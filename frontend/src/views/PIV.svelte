@@ -200,12 +200,20 @@
     loadSlots();
   }
 
+  /**
+   * The slots of the page. Only a slot that the selected backend reported is
+   * known to be empty or not, so only that one offers to write to it: another
+   * one, also one filled in here, can hold a key that is in use. Without the
+   * app around it the page has no service, and shows its own slots as empty.
+   */
   $: filteredSlots = (() => {
-    const base = selectedBackend
-      ? slots.filter(s => !s.backend || s.backend === selectedBackend)
-      : slots;
+    const base = slots
+      .filter(s => !selectedBackend || !s.backend || s.backend === selectedBackend)
+      .map(s => ({ ...s, reported: !!s.backend || !isWailsAvailable() }));
     const slotIds = new Set(base.map(s => s.slotId));
-    const missing = defaultSlots.filter(d => !slotIds.has(d.slotId));
+    const missing = defaultSlots
+      .filter(d => !slotIds.has(d.slotId))
+      .map(d => ({ ...d, reported: false }));
     return [...base, ...missing].sort((a, b) => a.slotId.localeCompare(b.slotId));
   })();
 
@@ -503,7 +511,7 @@
         <Card variant={slot.loaded ? 'elevated' : 'outlined'} hoverable on:click={() => viewSlot(slot)}>
           <div class="slot-card" data-testid="piv-slot-card-{slot.slotId}">
             <!-- Overflow action menu in upper-right corner (only for cert / key-only states) -->
-            {#if slot.loaded || slot.hasKey}
+            {#if slot.reported && (slot.loaded || slot.hasKey)}
               <!-- svelte-ignore a11y-click-events-have-key-events -->
               <div class="slot-menu-corner" on:click|stopPropagation role="none">
                 <ActionMenu
@@ -561,6 +569,12 @@
                   {/if}
                 </div>
                 <span class="text-body-small slot-key-only-text">Key generated — no certificate</span>
+              </div>
+
+            {:else if !slot.reported}
+              <!-- Not reported by the selected backend: it can hold a key -->
+              <div class="slot-empty" data-testid="piv-slot-unknown-{slot.slotId}">
+                <span class="text-body-medium slot-empty-text">Not reported by the backend</span>
               </div>
 
             {:else}

@@ -18,8 +18,8 @@ const backend = (id: string) => ({
 });
 
 /** A slot as PIVService.GetSlots returns it. */
-const slot = (id: string, hasKey: boolean) => ({
-  slot: id, name: `Slot ${id}`, description: '', has_cert: false, has_key: hasKey, backend: 'software',
+const slot = (id: string, hasKey: boolean, of = 'software') => ({
+  slot: id, name: `Slot ${id}`, description: '', has_cert: false, has_key: hasKey, backend: of,
 });
 
 /**
@@ -59,7 +59,7 @@ function installMock(chosen: string, ids: string[]) {
       chosen = id;
       return Promise.resolve();
     }),
-    GetSlots: vi.fn().mockResolvedValue([slot('9a', false)]),
+    GetSlots: vi.fn().mockImplementation(() => Promise.resolve([slot('9a', false, chosen)])),
     GenerateKeyAdvanced: vi.fn().mockResolvedValue({ message: 'Key generated' }),
     DeleteCertificate: vi.fn().mockResolvedValue(undefined),
     ImportCertificate: vi.fn().mockResolvedValue(undefined),
@@ -249,7 +249,7 @@ describe('PIV view slots that cannot be read', () => {
 
     await fireEvent.click(view.getByTestId('piv-slots-reload'));
     await waitFor(() => expect(view.getByTestId('piv-slot-action-9C')).toHaveTextContent('Generate Key'));
-    expect(view.getByTestId('piv-slot-action-F9')).toHaveTextContent('Import Certificate');
+    expect(view.queryByTestId('piv-slot-action-F9')).not.toBeInTheDocument();
     expect(view.queryByRole('alert')).not.toBeInTheDocument();
     // The slot that holds a key is not offered as an empty one.
     expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
@@ -302,6 +302,34 @@ describe('PIV view slots that cannot be read', () => {
     const view = await openPage(piv, 'software');
     await waitFor(() => expect(view.getByRole('alert')).toHaveTextContent('the backend returned no slots'));
     expectNothingOffered(view);
+  });
+});
+
+describe('PIV view slots that the selected backend did not report', () => {
+  it.each([
+    ['of another backend', [slot('9a', false, 'software'), slot('9c', true, 'software')]],
+    ['of no backend', [slot('9a', false, ''), slot('9c', true, '')]],
+  ])('offers no write when the reply holds only slots %s', async (_name, reply) => {
+    const { piv } = installMock('token-a', ['software', 'token-a']);
+    piv.GetSlots.mockResolvedValue(reply);
+    const view = await openPage(piv, 'token-a');
+    await waitFor(() => expect(view.getByTestId('piv-slot-unknown-9A')).toBeInTheDocument());
+    for (const id of ['9A', '9C', '9D', '9E', 'F9']) {
+      expect(view.getByTestId(`piv-slot-card-${id}`)).toBeInTheDocument();
+      expect(view.queryByTestId(`piv-slot-action-${id}`)).not.toBeInTheDocument();
+    }
+    expect(view.queryByText('Empty slot')).not.toBeInTheDocument();
+    expect(view.queryByTestId('action-menu-kebab')).not.toBeInTheDocument();
+  });
+
+  it('offers a write only on the slots that the reply holds', async () => {
+    const { piv } = installMock('token-a', ['software', 'token-a']);
+    piv.GetSlots.mockResolvedValue([slot('9a', false, 'token-a'), slot('9c', false, 'software')]);
+    const view = await openPage(piv, 'token-a');
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toHaveTextContent('Generate Key'));
+    for (const id of ['9C', '9D', '9E', 'F9']) {
+      expect(view.queryByTestId(`piv-slot-action-${id}`)).not.toBeInTheDocument();
+    }
   });
 });
 
@@ -405,6 +433,7 @@ describe('PIV view dialogs over a new load of the slots', () => {
 
     // The mock of this call does not keep the choice, so the service says it.
     piv.GetBackend.mockResolvedValue(active);
+    piv.GetSlots.mockResolvedValue([slot('9a', false, active)]);
     if (works) call.resolve();
     else call.reject(new Error('no answer'));
     await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
@@ -428,6 +457,7 @@ describe('PIV view dialogs over a new load of the slots', () => {
     await settle();
     expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
 
+    piv.GetSlots.mockResolvedValue([slot('9a', false, 'token-a')]);
     call.resolve();
     await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
   });
@@ -440,6 +470,7 @@ describe('PIV view dialogs over a new load of the slots', () => {
     const last = deferred<void>();
     piv.SetBackend.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => last.promise);
     piv.GetSlots.mockClear();
+    piv.GetSlots.mockResolvedValue([slot('9a', false, 'token-b')]);
     await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
     await fireEvent.click(view.getByRole('button', { name: 'token-b' }));
 
