@@ -593,14 +593,13 @@ func TestPIVService_IsConnected_AfterSetClient(t *testing.T) {
 
 // --- GetSlots ---
 
+// Without a server and without local PIV there is nothing to read slots from.
 func TestPIVService_GetSlots_NilClient_NoLocal(t *testing.T) {
 	svc := NewPIVService(nil, "")
 	slots, err := svc.GetSlots()
-	require.NoError(t, err)
-	assert.Len(t, slots, 5)
-	assert.Equal(t, "9a", slots[0].Slot)
-	assert.Equal(t, "PIV Authentication", slots[0].Name)
-	assert.False(t, slots[0].HasCert)
+	require.ErrorIs(t, err, ErrPIVClientNotSet)
+	assert.Contains(t, err.Error(), "no PIV backend")
+	assert.Nil(t, slots)
 }
 
 func TestPIVService_GetSlots_Success(t *testing.T) {
@@ -1625,8 +1624,8 @@ func TestPIVService_LocalOperations_OtherTokenConnected(t *testing.T) {
 	}
 }
 
-// Without a connected token an operation is refused, and the slot list is
-// empty as it is for any backend that is not there.
+// Without a connected token an operation is refused, and so is the slot list:
+// nobody knows what is in the slots of the token.
 func TestPIVService_LocalOperations_NoTokenConnected(t *testing.T) {
 	svc, token := newTwoTokenPIVService(t)
 	SetPIVRegisteredToken(svc, nil)
@@ -1638,8 +1637,8 @@ func TestPIVService_LocalOperations_NoTokenConnected(t *testing.T) {
 	assert.Zero(t, token.signers)
 
 	slots, err := svc.GetSlots()
-	require.NoError(t, err)
-	assert.Equal(t, svc.emptySlots(), slots)
+	require.ErrorIs(t, err, ErrPIVTokenNotConnected)
+	assert.Nil(t, slots)
 }
 
 // A backend ID that states no slot stands for its module, whose library comes
@@ -1877,6 +1876,26 @@ func TestPIVService_FallbackToLocal(t *testing.T) {
 	assert.NotEqual(t, "CN=Remote", slots[0].Subject)
 }
 
+// A slot list that cannot be read is an error: empty slots would offer to
+// generate a key where one can be in use.
+func TestPIVService_ListSlots_LocalReadError(t *testing.T) {
+	initTestPIVManager(t)
+	svc := NewPIVService(nil, "software")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
+
+	slots, err := svc.GetSlots()
+	require.NoError(t, err)
+	assert.Len(t, slots, 5, "a list that was read and is empty gives the empty slots")
+
+	xkms.XKMSResetPIV()
+	slots, err = svc.GetSlots()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot read the PIV slots")
+	assert.NotNil(t, errors.Unwrap(err), "the error must hold its cause")
+	assert.Nil(t, slots)
+}
+
 func TestPIVService_LocalGetSlots_DegradedMode(t *testing.T) {
 	// Do NOT initialize the PIV manager - simulates degraded mode.
 	xkms.XKMSResetPIV()
@@ -1886,13 +1905,10 @@ func TestPIVService_LocalGetSlots_DegradedMode(t *testing.T) {
 	svc.SetLocalEnabled(true)
 	svc.SetContext(context.Background())
 
-	// Should return empty slots without error in degraded mode.
+	// Without the PIV manager the slots are unknown, not empty.
 	slots, err := svc.GetSlots()
-	require.NoError(t, err)
-	assert.Len(t, slots, 5)
-	for _, slot := range slots {
-		assert.False(t, slot.HasCert)
-	}
+	require.Error(t, err)
+	assert.Nil(t, slots)
 }
 
 // --- Algorithm name mapping ---
@@ -2106,8 +2122,11 @@ func TestPIVService_GetSlots_BackendDisplayName_EmptySlots(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// No client and no local — emptySlots path uses localBackend ("software").
+	// The list of the local backend ("software") was read and is empty.
+	initTestPIVManager(t)
 	svc := NewPIVService(nil, "")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
 	svc.SetLocalBackend("software")
 	svc.SetRegistry(reg)
 
@@ -2123,7 +2142,10 @@ func TestPIVService_GetSlots_BackendDisplayName_EmptySlots(t *testing.T) {
 
 func TestPIVService_GetSlots_BackendDisplayName_NoRegistry(t *testing.T) {
 	// Without a registry, BackendDisplayName should be empty.
-	svc := NewPIVService(nil, "")
+	initTestPIVManager(t)
+	svc := NewPIVService(nil, "software")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
 	slots, err := svc.GetSlots()
 	require.NoError(t, err)
 	require.Len(t, slots, 5)
