@@ -107,16 +107,36 @@ status 1; none is ignored:
 - `--enable-tcp` or an address with `-transport usb`;
 - a USB timeout that is zero or negative.
 
+A value is checked at each occurrence of its flag, so a later valid one does
+not hide an earlier invalid one.
+
 A USB run needs no TCP opt-in, so it resolves no xKey home and loads no
 configuration: `phone.tcp_transport_enabled` has no effect on it, and a
 locked home does not stop it. A TCP run, and a run whose arguments do not
 parse, check the home and load its configuration first, so an error there is
 reported before an argument error.
 
+A USB run also checks the phone's store status, after the checks every run
+makes and on the same session (`cmd/e2eprobe/usb_checks.go`). A TCP run sends
+neither request. Each is a required step:
+
+| Step and method | Fields that must be present |
+|---|---|
+| `PasswordStoreStatus` | `access_mode`, `is_locked`, `barrier_sealed`, `auto_unsealed`, `password_count` |
+| `SealStoreStatus` | `available`, `secret_count` (`sealer_id` and `secret_names` may be left out) |
+
+The checks are of the methods, not of the stores: a complete answer passes
+whatever state it reports, a locked password store or an unavailable seal
+store included. An RPC error, an unknown method, a required field that is
+missing or null, a null element in `secret_names`, or a field of the wrong
+type fails the step.
+
 ### USB device access
 
-No released build of xkey has USB support yet. The repository already ships
-the udev rule that a USB build will need, `deploy/udev/70-xkey-aoa.rules`.
+No xkey command opens a phone over USB yet. The release files with the desktop
+app are built with the `usb` tag, but nothing in them uses the transport. The
+repository already ships the udev rule that USB access will need,
+`deploy/udev/70-xkey-aoa.rules`.
 xkey does not install it, and no package contains it.
 
 The rule matches a phone in Android Open Accessory mode, `18d1:2d00` to
@@ -133,16 +153,20 @@ Then unplug the phone and plug it in again. Keep the file's number below 73:
 systemd applies the tag in `73-seat-late.rules`, and a rule that sorts after
 that file grants nothing.
 
-The file also holds two rules as comments, to edit in the installed copy:
+The file also holds rules as comments, to edit in the installed copy:
 
 - **The phone's normal ID.** Before accessory mode a phone has its maker's
   IDs, which the rule does not match. Most distributions ship Android device
   rules that cover it. Where they do not, put the phone's IDs from `lsusb`
   in the template line and remove its leading `#`.
 - **A host without a seat**, such as a server or a login over SSH only.
-  `uaccess` grants nothing there. The variant gives one group access with
-  `GROUP` and `MODE="0660"`. Create a system group, put its name in the line,
-  remove the leading `#`, and add the users who need the phone:
+  `uaccess` grants nothing there, in this file or in a distribution's rules.
+  The variant gives one group access with `GROUP` and
+  `MODE="0660"`, in two lines: one for the accessory IDs, and one for the
+  phone's normal ID, because xkey must open the phone under that ID to switch
+  it to accessory mode. Enable both. Create a system group, put its name in
+  both lines and the phone's exact vendor and product IDs from `lsusb` in the
+  second, remove each leading `#`, and add the users who need the phone:
 
   ```bash
   sudo groupadd --system <group>
@@ -229,7 +253,7 @@ the package.
 
 | Source | Key | Meaning |
 |---|---|---|
-| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` (`fido2.go:473`), which only the flag sets: a config file's `fido2.phone_device` has no effect |
+| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` (`fido2.go`), which only the flag sets: a config file's `fido2.phone_device` has no effect |
 | `devices.yaml` | shared with the CLI's `device` group | Paired-device records: name, address, static keys, stored fingerprint, attestation policy |
 
 ### Bidirectional xkmsd bridge

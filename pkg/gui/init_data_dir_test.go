@@ -47,6 +47,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,6 +64,7 @@ func newMinimalApp(t *testing.T) *App {
 
 	xkeyHome := t.TempDir()
 	t.Setenv("XKEY_HOME", xkeyHome)
+	t.Setenv("XKEY_DATA_DIR", "")
 
 	log := slog.Default()
 
@@ -139,7 +141,7 @@ func newMinimalApp(t *testing.T) *App {
 // closeStaticPWStore released the file backend the DAO store does not own.
 func TestApp_CloseStaticPWStore_ReleasesFileBackend(t *testing.T) {
 	app := newMinimalApp(t)
-	app.storageEngineOnce.Do(func() { app.storageEngine = "pebble" })
+	app.storageEngine = "pebble"
 
 	require.NoError(t, app.initializeDataDir())
 	t.Cleanup(xkmssdk.Reset)
@@ -229,6 +231,45 @@ func TestInitializeDataDir_AuditMovesBehindTheBarrier(t *testing.T) {
 	assert.Contains(t, actions, string(audit.OpKeyCreated), "post-init event persisted")
 }
 
+// A signature by the app's key service is a record of the app's own audit
+// chain: it is there after the barrier was sealed and unsealed again.
+func TestInitializeDataDir_KeyUseIsKeptBehindTheBarrier(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	t.Cleanup(xkmssdk.Reset)
+	app := newMinimalApp(t)
+	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	require.NoError(t, app.initializeDataDir())
+	service, err := xkmssdk.Get()
+	require.NoError(t, err)
+	_, err = service.GenerateKey(t.Context(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "audited", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+	_, err = service.Sign(t.Context(), &transport.SignRequest{
+		Backend: "software", KeyID: "audited", Data: []byte("data"),
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, app.auditStore.Close())
+	require.NoError(t, app.barrierService.Seal())
+	require.NoError(t, app.barrierService.Unseal("test-password", "passphrase"))
+
+	be, err := xkmssdk.NewStoragePrefixBackend(app.barrierService.GetBackend(), auditBarrierPrefix)
+	require.NoError(t, err)
+	sink, err := audit.OpenBarrierSink(t.Context(), be, auditRingCapacity)
+	require.NoError(t, err)
+	defer func() { _ = sink.Close() }()
+	require.NoError(t, sink.VerifyChain(t.Context()))
+	page, err := sink.Query(t.Context(), xkmssdk.QRDBNodeAuditFilter{})
+	require.NoError(t, err)
+	var actions []string
+	for _, ev := range page.Events {
+		actions = append(actions, ev.Action)
+	}
+	assert.Contains(t, actions, "key_use", "the action go-xkms records a key-use decision under")
+}
+
 // TestInitializeDataDir_AuditKeepsStartupEventsBeyondTheRing records more
 // events before the barrier opens than the startup ring holds: every accepted
 // event must reach the persisted chain, not only the ring's survivors.
@@ -305,6 +346,7 @@ func TestInitializeDataDir_AuditSinkFailureFailsInit(t *testing.T) {
 // dataReady stays false and no store serves operations without auditing.
 func TestStartDataDirServices_AuditSinkFailureStopsStartup(t *testing.T) {
 	app := newMinimalApp(t)
+	app.appService = services.NewAppService(nil)
 	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
 	require.NoError(t, app.barrierService.GetBackend().Put(context.Background(), auditBarrierPrefix+"not-a-record", []byte("x")))
 
@@ -312,6 +354,7 @@ func TestStartDataDirServices_AuditSinkFailureStopsStartup(t *testing.T) {
 	assert.False(t, app.dataReady.Load(), "post-data-dir startup must not run")
 	assert.False(t, app.dataDirInit)
 	assert.Nil(t, app.staticpwStore)
+	assert.Contains(t, app.GetStatus().StartupError, "audit store unavailable")
 }
 
 // A second xkey on the same data dir cannot open the same audit chain: the

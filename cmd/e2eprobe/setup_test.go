@@ -16,11 +16,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +37,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
 // probeHomes isolates the probe's configuration: activeYAML is the active
@@ -90,7 +94,7 @@ func setupForTest(t *testing.T, argv ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	tr, key, err := setupProbe(ctx, argv, &out, slog.New(slog.DiscardHandler))
+	tr, _, key, err := setupProbe(ctx, argv, &out, slog.New(slog.DiscardHandler))
 	if err == nil {
 		require.NoError(t, tr.Close())
 		key.Destroy()
@@ -141,9 +145,10 @@ func TestSetupProbe_ReportWriteFailureFailsTheSetup(t *testing.T) {
 	for _, ok := range []int{0, 1} {
 		probeHomes(t, tcpOn, "")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		tr, key, err := setupProbe(ctx, []string{acceptingListener(t)}, &failingWriter{ok: ok}, slog.New(slog.DiscardHandler))
+		tr, kind, key, err := setupProbe(ctx, []string{acceptingListener(t)}, &failingWriter{ok: ok}, slog.New(slog.DiscardHandler))
 		cancel()
 		require.Nil(t, tr)
+		require.Empty(t, kind)
 		require.Nil(t, key)
 		if !outsideFIPSKeyRefusal(t, err) {
 			return
@@ -409,6 +414,34 @@ func TestSetupProbe_HomeLockedDuringLoadIsRefused(t *testing.T) {
 	}
 }
 
+// A home that goes away while its configuration is read is refused even
+// though the read succeeded, whether the read returned the home's own
+// config.yaml or the system configuration.
+func TestSetupProbe_HomeUnmountedDuringRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		homeYAML string
+		mounted  []bool
+	}{
+		"home configuration":   {homeYAML: tcpOn, mounted: []bool{true, false}},
+		"system configuration": {mounted: []bool{true, true, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			probeHomes(t, tc.homeYAML, "")
+			withLUKSVolume(t)
+			stubVolumeMountedSequence(t, tc.mounted, nil)
+			loads := recordConfigLoads(t, tcpOn)
+
+			out, err := setupForTest(t, acceptingListener(t))
+			require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked)
+			var setup *SetupError
+			require.ErrorAs(t, err, &setup)
+			assert.Equal(t, "check xkey home", setup.Step)
+			assert.Equal(t, []string{os.Getenv(xhome.EnvHome)}, *loads)
+			assert.Empty(t, out)
+		})
+	}
+}
+
 // A home whose config.yaml was missing when read but is present before the
 // fallback changed during the load (unmounted and remounted): the probe
 // refuses rather than take the system configuration's opt-in.
@@ -447,7 +480,7 @@ func TestSetupProbe_USBNeedsNoTCPOptIn(t *testing.T) {
 	requireUSBRunStopped(t, out, err)
 }
 
-// A USB run looks at no xKey home and loads no configuration, so a locked
+// A USB run resolves no xKey home, looks at none and loads no configuration, so a locked
 // home does not stop it. A TCP run, and a run whose arguments do not parse,
 // check the home first.
 func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
@@ -456,6 +489,13 @@ func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
 	withLUKSVolume(t)
 	stubVolumeMounted(t, false, nil)
 	loads := recordConfigLoads(t, "")
+	resolutions := 0
+	resolve := resolveProbeHome
+	t.Cleanup(func() { resolveProbeHome = resolve })
+	resolveProbeHome = func() (*xhome.Home, error) {
+		resolutions++
+		return resolve()
+	}
 	lookups := 0
 	lookup := probeVolumeLookup
 	t.Cleanup(func() { probeVolumeLookup = lookup })
@@ -466,6 +506,7 @@ func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
 
 	out, err := setupForTest(t, "-transport", "usb")
 	requireUSBRunStopped(t, out, err)
+	assert.Zero(t, resolutions, "a USB run must not resolve the home")
 	assert.Zero(t, lookups, "a USB run must not look at the home")
 	assert.Empty(t, *loads, "a USB run must not load configuration")
 
@@ -477,7 +518,155 @@ func TestSetupProbe_USBAndTheHomeChecks(t *testing.T) {
 	} {
 		_, err := setupForTest(t, argv...)
 		require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked, "argv %v", argv)
+		assert.Equal(t, i+1, resolutions, "argv %v", argv)
 		assert.Equal(t, i+1, lookups, "argv %v", argv)
 		assert.Empty(t, *loads)
+	}
+}
+
+// bridgeTCP carries messages between conn, framed as the TCP transport
+// frames them (a two-byte big-endian length), and end, until either closes.
+func bridgeTCP(ctx context.Context, conn net.Conn, end *pipe) {
+	go func() {
+		defer func() { _ = conn.Close() }()
+		for {
+			message, err := end.Receive(ctx)
+			if err != nil {
+				return
+			}
+			frame := binary.BigEndian.AppendUint16(nil, uint16(len(message)))
+			if _, err := conn.Write(append(frame, message...)); err != nil {
+				return
+			}
+		}
+	}()
+	defer func() { _ = end.Close() }()
+	for {
+		header := make([]byte, 2)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			return
+		}
+		message := make([]byte, binary.BigEndian.Uint16(header))
+		if _, err := io.ReadFull(conn, message); err != nil {
+			return
+		}
+		if err := end.Send(ctx, message); err != nil {
+			return
+		}
+	}
+}
+
+// argvSwapper replaces the contents of argv with other at the first write,
+// which setup makes once it has chosen its transport.
+// servePhone runs run, the probe's side, and plays the phone behind phoneEnd
+// until run ends or ctx does. The phone's handlers run on the caller's
+// goroutine, the test's: one that fails the test ends it at once. run has
+// ended when servePhone returns or a handler has failed the test.
+func servePhone(ctx context.Context, phoneEnd *pipe, answer answerFunc, run func(ctx context.Context)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// A run that stops before it uses its transport never hangs up.
+		defer func() { _ = phoneEnd.Close() }()
+		run(ctx)
+	}()
+	defer func() {
+		cancel()
+		_ = phoneEnd.Close()
+		<-done
+	}()
+	if err := serve(ctx, phoneEnd, answer); err != nil {
+		return err
+	}
+	// The probe hung up: let it finish its report before ctx is cancelled.
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type argvSwapper struct {
+	bytes.Buffer
+	argv, other []string
+}
+
+func (w *argvSwapper) Write(p []byte) (int, error) {
+	copy(w.argv, w.other)
+	return w.Buffer.Write(p)
+}
+
+// The checks follow the transport that setup opened: the store status checks
+// run over USB and not over TCP. The command line names the other transport
+// once setup has read it, so a second reading would pick the wrong checks.
+func TestProbeMain_ChecksFollowTheOpenedTransport(t *testing.T) {
+	usbArgv := func() []string { return []string{"-transport", "usb", "-usb-serial=phone"} }
+	tcpArgv := func(addr string) []string { return []string{"-transport", "tcp", addr} }
+	cases := []struct {
+		name        string
+		storeChecks bool
+		// open puts probeEnd behind the run's transport and returns
+		// the run's command line and the other transport's.
+		open func(t *testing.T, ctx context.Context, probeEnd *pipe) (argv, other []string)
+	}{
+		{"usb", true, func(t *testing.T, _ context.Context, probeEnd *pipe) (argv, other []string) {
+			support, open := probeUSBSupport, probeOpenUSB
+			t.Cleanup(func() { probeUSBSupport, probeOpenUSB = support, open })
+			probeUSBSupport = func() error { return nil }
+			probeOpenUSB = func(_ context.Context, args probeArgs) (pairingproto.Transport, error) {
+				assert.Equal(t, "phone", args.usbSerial)
+				return probeEnd, nil
+			}
+			return usbArgv(), tcpArgv("127.0.0.1:1")
+		}},
+		{"tcp", false, func(t *testing.T, ctx context.Context, probeEnd *pipe) (argv, other []string) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = l.Close() })
+			go func() {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				bridgeTCP(ctx, conn, probeEnd)
+			}()
+			return tcpArgv(l.Addr().String()), usbArgv()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The probe makes its own key; this one only settles whether the
+			// FIPS mode allows any.
+			key, ok := noiseStaticKey(t)
+			if !ok {
+				return
+			}
+			key.Destroy()
+			probeHomes(t, tcpOn, "")
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			probeEnd, phoneEnd := newPipePair()
+			argv, other := tc.open(t, ctx, probeEnd)
+			require.Len(t, other, len(argv))
+			ph := withStoreStatus(conformantPhone(t))
+			out := &argvSwapper{argv: argv, other: other}
+			var code int
+
+			err := servePhone(ctx, phoneEnd, answerAs(ph), func(ctx context.Context) {
+				code = probeMain(ctx, argv, out, slog.New(slog.DiscardHandler))
+			})
+
+			// A setup that failed ends the phone's side with an error too.
+			require.NotContains(t, out.String(), "FAIL setup")
+			require.NoError(t, err)
+			assert.Zero(t, code, out.String())
+			assert.Equal(t, other, argv, "the command line was not replaced")
+			for _, method := range []string{"PasswordStoreStatus", "SealStoreStatus"} {
+				assert.Equal(t, tc.storeChecks, ph.called(method), method)
+				assert.Equal(t, tc.storeChecks, strings.Contains(out.String(), "[PASS] "+method), method)
+			}
+		})
 	}
 }

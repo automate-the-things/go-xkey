@@ -29,6 +29,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/sshstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -397,7 +398,7 @@ func openLocalSSHClient(cmd *cobra.Command) (sshsdk.Client, *sshsdk.Stores, func
 	if err != nil {
 		return nil, nil, nil, errors.Join(&SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}, backend.Close())
 	}
-	keyBackends := &sshKeyBackends{cmd: cmd, barrier: backend.barrier}
+	keyBackends := &sshKeyBackends{cmd: cmd, barrier: backend.barrier, dataDir: backend.dataDir}
 	provider, err := sshsdk.NewBackendProvider(keyBackends.keyProvider)
 	if err != nil {
 		return nil, nil, nil, errors.Join(&SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}, backend.Close())
@@ -421,9 +422,11 @@ func openLocalSSHClient(cmd *cobra.Command) (sshsdk.Client, *sshsdk.Stores, func
 type sshKeyBackends struct {
 	cmd     *cobra.Command
 	barrier xkmssdk.StorageBackend
+	dataDir string // of barrier
 
 	mu     sync.Mutex
 	opened bool
+	keyUse xkmssdk.QRDBNodeAuditLogger // set while opened
 }
 
 // keyProvider returns the key provider of the backend named id.
@@ -440,7 +443,7 @@ func (b *sshKeyBackends) keyProvider(_ context.Context, id string) (xkmssdk.KeyP
 	if err != nil {
 		return nil, &SSHKeyBackendError{Backend: id, Err: err}
 	}
-	return backend.KeyProvider(), nil
+	return keyUseRecorder{sink: b.keyUse, backend: id}.provider(backend.KeyProvider()), nil
 }
 
 // open starts the key backends. Without a barrier there is no place to keep
@@ -466,8 +469,10 @@ func (b *sshKeyBackends) open() error {
 	if token != nil {
 		configs[xkmssdk.BackendPKCS11] = token
 	}
+	// The barrier the SSH store opened holds the audit store too.
+	b.keyUse = audit.NewSharedKeyUseSink(b.barrier, b.dataDir, nil)
 	xkmssdk.Reset()
-	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs, KeyUseAudit: b.keyUse}); err != nil {
 		return &SentinelCauseError{Sentinel: ErrSSHKeyStoreOpenFailed, Cause: err}
 	}
 	if token != nil {
@@ -613,14 +618,15 @@ func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
 	if err != nil {
 		return nil, errors.Join(err, barrier.Close())
 	}
-	return &sshBackend{StorageBackend: backend, barrier: barrier}, nil
+	return &sshBackend{StorageBackend: backend, barrier: barrier, dataDir: dataDir}, nil
 }
 
 // sshBackend is the CLI's open SSH storage backend. barrier is the unsealed
-// barrier it is a view of, nil for a plain store.
+// barrier it is a view of, nil for a plain store, and dataDir its directory.
 type sshBackend struct {
 	xkmssdk.StorageBackend
 	barrier xkmssdk.StorageBackend
+	dataDir string
 }
 
 // Close closes the backend and the barrier under it: closing the view alone

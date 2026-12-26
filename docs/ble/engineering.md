@@ -10,7 +10,7 @@
 | Symbol | Kind | Notes |
 |---|---|---|
 | `phone.BLETransportConfig` | type | `DeviceAddress`, `ScanTimeout`, `ConnectTimeout`, `OperationTimeout`, `MTU`, `Logger` |
-| `phone.DefaultBLETransportConfig()` | func | `ScanTimeout=30s`, `ConnectTimeout=10s`, `OperationTimeout=60s`, `MTU=247` (`ble_transport.go:201`; the constants are in `phone.go:83-92`) |
+| `phone.DefaultBLETransportConfig()` | func | `ScanTimeout=30s`, `ConnectTimeout=10s`, `OperationTimeout=60s`, `MTU=247` (`ble_transport.go`; the constants are in `phone.go`) |
 | `phone.NewBLETransport(cfg)` | func | enables the default adapter; returns `ErrBLEUnavailable` if it can't |
 | `phone.BLETransport` | type | implements `pairingproto.Transport` and the package-local `BLECapableTransport` |
 | `(*BLETransport).Scan/ScanAll/ScanWithOptions(ctx, ...)` | methods | `Scan` stops on first match, `ScanAll` runs the full timeout |
@@ -83,9 +83,11 @@ identically regardless of transport (`pkg/phone/errors.go:55-124`); the full lis
 No dedicated config schema for BLE itself. There is no `--transport`
 selector for the phone pairing protocol (unlike `xkey usb device start`'s
 `--transport uhid|gadget`, a different feature): BLE is simply what
-`device pair`, `device scan`, and `device listen` construct directly
-(`newBLEPairingTransport`, `cmd/xkey/cmd/device_pair.go:136`;
-`phone.NewBLEPeripheral` in `device_listen.go:249`). The USB AOA and TCP
+`device pair`, `device scan`, and `device listen` use. In a release build
+`device pair` opens `phone.NewBLETransport` through `openPairingPhoneLink`
+(`cmd/xkey/cmd/device_pair.go`), `device scan` calls it directly, and
+`device listen` builds `phone.NewBLEPeripheral` through `newBLEPeripheral`
+(`device_listen.go`). The USB AOA and TCP
 relay alternatives are separate commands and flags documented in
 [phone-hsm](../phone-hsm/).
 
@@ -113,7 +115,7 @@ Noise session are in go-xkms (`go-xkms/pkg/pairingproto`,
 `go-xkms/pkg/trust/bootstrap`), and their tests run in that repository.
 
 ```bash
-make test-phone                      # ./pkg/phone/... with TEST_TAGS (Makefile:550)
+make test-phone                      # ./pkg/phone/... with TEST_TAGS
 make test                            # every package, pkg/pairing included
 ```
 
@@ -149,7 +151,7 @@ go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # a go-xkms checkou
 
 ### Phone integration tests
 
-`make integration-test-phone` (`Makefile:638`) runs
+`make integration-test-phone` runs
 `./test/integration/phone/...` with `INTEGRATION_TEST_FLAGS` (the
 `integration` tag plus `BUILD_TAGS`). No BLE hardware is involved:
 
@@ -160,7 +162,7 @@ go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # a go-xkms checkou
 | `android_e2e_test.go` | Emulator boot and TCP pairing; needs the additional `androidemu` tag |
 
 `mock_phone.go` and `mock_transport.go` simulate the phone and the transport
-in-process. `make integration-test-ble` is at `Makefile:758`.
+in-process. `make integration-test-ble` runs the virtual-HCI tests in Docker.
 
 ### Manual testing with a phone
 
@@ -170,9 +172,9 @@ Needs the xkey-android app and a desktop built with the `ble` tag
 `ErrBLEUnavailable` (`pkg/phone/errors.go:131`).
 
 ```bash
-xkey device pair                 # pair (prints the verification code, cmd/xkey/cmd/device_pair.go:386)
+xkey device pair                 # pair (prints the verification code)
 xkey device status               # print the stored pairing record (does not contact the phone)
-sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone       # then register/authenticate on a WebAuthn test site (fido2.go:423, --phone-device fido2.go:429)
+sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone       # then register/authenticate on a WebAuthn test site (--phone-device selects a phone)
 ```
 
 `xkey fido2` opens `/dev/uhid`, so it needs root or access to that device.

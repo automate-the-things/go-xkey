@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +68,14 @@ func makeFetchCA(t *testing.T) (*x509.Certificate, []byte) {
 // bundle endpoint at the fetcher's canonical bootstrap path.
 func startFetchServer(t *testing.T, bundlePEM []byte) *httptest.Server {
 	t.Helper()
+	srv, _ := startCountingFetchServer(t, bundlePEM)
+	return srv
+}
+
+// startCountingFetchServer is startFetchServer with a count of the requests
+// that reach the HTTP handler, whatever their path.
+func startCountingFetchServer(t *testing.T, bundlePEM []byte) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
 	mux := http.NewServeMux()
 	// Registered from the constant the client actually requests, not a literal.
 	// These two drifted apart once already: the fetcher moved to the PUBLIC
@@ -79,9 +88,13 @@ func startFetchServer(t *testing.T, bundlePEM []byte) *httptest.Server {
 		_ = r // keep linter happy
 		_, _ = w.Write(bundlePEM)
 	})
-	srv := httptest.NewTLSServer(mux)
+	requests := new(atomic.Int32)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, requests
 }
 
 // newFetchTestCmd returns a fresh command with the trust-fetch flag set
@@ -367,6 +380,75 @@ func TestTrustImportPlatform_WrapsFailures(t *testing.T) {
 		require.ErrorIs(t, err, ErrTrustImportPlatformFailed)
 		require.ErrorIs(t, err, ErrTrustFetchInvalidArgs, "the missing --spki-pin is the cause")
 	})
+}
+
+// TestTrustFetch_PinMismatchKeepsStore checks that a well-formed pin of another
+// key stops both commands before they send a request, and that the trust store
+// keeps what it held.
+func TestTrustFetch_PinMismatchKeepsStore(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  func() *cobra.Command
+		arg  func(srv *httptest.Server) string
+		want error
+	}{
+		{
+			name: "fetch",
+			cmd:  newFetchTestCmd,
+			arg:  func(srv *httptest.Server) string { return srv.URL + xkms.TrustFetcherDefaultBundlePath },
+			want: ErrTrustFetchFailed,
+		},
+		{
+			name: "import-platform",
+			cmd:  newImportPlatformTestCmd,
+			arg:  func(srv *httptest.Server) string { return strings.TrimPrefix(srv.URL, "https://") },
+			want: ErrTrustImportPlatformFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			held, _ := makeFetchCA(t)
+			_, bundlePEM := makeFetchCA(t)
+			srv, requests := startCountingFetchServer(t, bundlePEM)
+			storeDir := configureTrustStorePath(t)
+
+			before, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+			require.NoError(t, err)
+			require.NoError(t, before.AddCertificateWithOptions(held, truststore.BootstrapImportOptions("held.example.com")))
+			require.NoError(t, before.Close())
+
+			// The pin of another certificate has the right form, 64 hex digits.
+			pin := xkms.TrustFetcherSPKIHash(held)
+			require.Len(t, pin, 64)
+			require.NotEqual(t, tlsServerPin(t, srv), pin)
+
+			run := func(pin string) error {
+				tcmd := tt.cmd()
+				tcmd.SetOut(&bytes.Buffer{})
+				tcmd.SetErr(&bytes.Buffer{})
+				require.NoError(t, setFlagForTest(t, tcmd.Flags(), "spki-pin", pin))
+				return tcmd.RunE(tcmd, []string{tt.arg(srv)})
+			}
+
+			err = run(pin)
+			require.ErrorIs(t, err, tt.want)
+			assert.Contains(t, err.Error(), "mismatch")
+			assert.Zero(t, requests.Load(), "the pin must be checked before anything is requested")
+
+			after, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+			require.NoError(t, err)
+			certs, err := after.Certificates()
+			require.NoError(t, err)
+			require.NoError(t, after.Close())
+			require.Len(t, certs, 1)
+			assert.Equal(t, truststore.Fingerprint(held), truststore.Fingerprint(certs[0]))
+
+			// The right pin shows that the server counts the requests.
+			counted := requests.Load()
+			require.NoError(t, run(tlsServerPin(t, srv)))
+			assert.Equal(t, counted+1, requests.Load())
+		})
+	}
 }
 
 // --- certIsSelfSigned helper ---

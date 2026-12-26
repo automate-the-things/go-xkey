@@ -20,14 +20,20 @@ package gui
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -157,6 +163,176 @@ func TestApp_StartupReturningUser_AuditFailureAfterAutoUnsealStaysLocked(t *test
 	assert.True(t, app.dataReady.Load(), "the retried unlock must finish the data directory startup")
 }
 
+// sharedTPM is one simulated TPM for every app of a test and for the xkms tpm2
+// backend, which reaches it through a unix socket. Its state outlives an app,
+// as that of a real TPM does.
+type sharedTPM struct {
+	mu   sync.Mutex
+	base xkmssdk.TrustedPlatformModule
+}
+
+func (s *sharedTPM) Send(input []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.base.Transport().Send(input)
+}
+
+// open is App.newTPM: a connection of its own over the storage of the app.
+func (s *sharedTPM) open(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+	cfg := xkmssdk.DefaultTPMConfig
+	params.Config = &cfg
+	params.Transport = s
+	return xkmssdk.NewTPM2(params)
+}
+
+// serve answers the TPM commands of one connection.
+func (s *sharedTPM) serve(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	for {
+		header := make([]byte, 10) // tag, size, command code
+		if _, err := io.ReadFull(conn, header); err != nil {
+			return
+		}
+		size := binary.BigEndian.Uint32(header[2:6])
+		if size < 10 || size > 1<<16 {
+			return
+		}
+		command := append(header, make([]byte, size-10)...)
+		if _, err := io.ReadFull(conn, command[10:]); err != nil {
+			return
+		}
+		response, err := s.Send(command)
+		if err != nil {
+			return
+		}
+		if _, err := conn.Write(response); err != nil {
+			return
+		}
+	}
+}
+
+// newSharedTPM provisions the TPM and names its socket as the tpm2 backend of
+// the unified config.
+func newSharedTPM(t *testing.T) *sharedTPM {
+	t.Helper()
+	factory, err := xkmssdk.NewTPMStorageFactory(lifecycleTestLogger(), "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = factory.Close() })
+	base, err := provisionedSimulatorTPM(&xkmssdk.TPMParams{Logger: lifecycleTestLogger(), Backend: factory.KeyBackend()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = base.Close() })
+	shared := &sharedTPM{base: base}
+
+	dir, err := os.MkdirTemp("", "tpm") // short: a socket path has at most 108 bytes
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "tpm.sock")
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go shared.serve(conn)
+		}
+	}()
+
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	ucfg.Backends.Local = append(ucfg.Backends.Local, config.LocalBackendConfig{
+		ID: "tpm2-shared", Category: "tpm2", Name: "Shared TPM",
+		TPM2: &config.TPM2BackendConfig{Device: socket},
+	})
+	require.NoError(t, config.Save(ucfg))
+	return shared
+}
+
+// The passphrase that one run of the app sealed on the open volume unlocks the
+// volume for the next run, which has nothing of the volume to read. What that
+// run opened for the attempt is gone afterwards.
+func TestApp_AutoUnsealVolume_NextStart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root unlocks without the elevated command this test replaces")
+	}
+	for name, unlockErr := range map[string]error{"unlocks": nil, "unlock fails": errors.New("cannot mount")} {
+		t.Run(name, func(t *testing.T) {
+			resetPIVManager(t)
+			var home string
+			first, _ := windowedAppWith(t, func(cfg *GUIConfig) {
+				home = os.Getenv("XKEY_HOME")
+				cfg.SetupComplete = true
+				cfg.StorageType = "luks"
+				cfg.AppLockOnScreenLock = false
+			})
+			t.Cleanup(xkmssdk.Reset)
+			shared := newSharedTPM(t)
+			useShared := func(app *App) {
+				app.newTPM = shared.open
+				app.tpmConfigOnce = sync.Once{}
+				app.tpmUnavailable = false
+				presentTPMDevice(t, app)
+			}
+			useShared(first)
+			first.startup(first.ctx)
+			require.True(t, first.dataReady.Load())
+			_, err := first.autoUnsealService.Enable("strongpassphrase", xkmssdk.TPMPolicyPlatform, "tpm2")
+			require.NoError(t, err)
+			enabled := first.config.AutoUnsealBlobID
+			first.shutdown(first.ctx)
+
+			// The volume is locked: only its container is there.
+			require.NoError(t, os.RemoveAll(filepath.Join(home, "data")))
+			require.NoError(t, os.MkdirAll(home, 0700))
+			writeLUKSHeader(t, filepath.Join(home, "xkey.luks"))
+			saved := persistedConfig(t)
+			require.True(t, saved.AutoUnsealEnabled)
+			require.NotEqual(t, enabled, saved.AutoUnsealBlobID, "the shutdown seals the passphrase again")
+			second, window, _ := onRecordingWindow(t, NewApp(saved))
+			useShared(second)
+			var opened []*xkmssdk.TPMParams
+			second.newTPM = func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+				opened = append(opened, params)
+				return shared.open(params)
+			}
+			elevator := &unlockingElevator{unlock: func() error {
+				if unlockErr != nil {
+					return unlockErr
+				}
+				return os.Remove(filepath.Join(home, "xkey.luks"))
+			}}
+			second.storageService.SetElevator(elevator)
+			logs := captureLog(second)
+			second.startup(second.ctx)
+			t.Cleanup(func() { second.shutdown(context.Background()) })
+
+			require.Equal(t, []string{"strongpassphrase\n"}, elevator.Passphrases())
+			require.NotEmpty(t, opened)
+			if unlockErr != nil {
+				assert.Contains(t, window.Events(), string(events.EventStorageLUKSLocked))
+				assert.False(t, second.dataReady.Load())
+				assert.Nil(t, second.tpmInstance)
+				assert.Nil(t, second.tpmStorageFactory)
+				_, err = xkmssdk.Get()
+				assert.Error(t, err, "the key store of the attempt is closed")
+				canSeal, err := second.sealService.CanSeal()
+				require.NoError(t, err)
+				assert.False(t, canSeal, "the seal service has no client left")
+				assert.Zero(t, logs.Count(sessionOnlyPasskeyNotice), "the key store of the attempt holds no passkeys")
+				return
+			}
+			assert.Equal(t, 1, logs.Count(sessionOnlyPasskeyNotice))
+			assert.Contains(t, window.Events(), "storage:auto_unseal_success")
+			assert.NotContains(t, window.Events(), string(events.EventStorageLUKSLocked))
+			assert.True(t, second.dataReady.Load())
+			require.Len(t, opened, 2, "the TPM is opened again over the storage on the volume")
+			assert.NotSame(t, opened[0], opened[1])
+		})
+	}
+}
+
 // The setup wizard's environment probe reports the TPM NewApp wires into it:
 // a provisioned TPM is both present and available.
 func TestApp_SetupWizardProbe_ReportsTheAppTPM(t *testing.T) {
@@ -228,4 +404,129 @@ func TestApp_InitializeAuthenticator_OffersConfiguredCloudBackendsToFIDO2(t *tes
 	assert.Contains(t, backends, xkmssdk.BackendTypeGCPKMS)
 	assert.NotContains(t, backends, xkmssdk.BackendTypeAWSKMS, "an unconfigured cloud backend must not be offered")
 	assert.NotContains(t, backends, xkmssdk.BackendTypeAzureKV, "an unconfigured cloud backend must not be offered")
+}
+
+// sharedSimulator is one in-process TPM simulator that several TPM objects
+// use in turn, as several starts of the app use one TPM. It has no Close, so
+// closing a TPM object opened over it leaves the simulator running.
+type sharedSimulator struct {
+	mu  sync.Mutex
+	tpm xkmssdk.TrustedPlatformModule
+}
+
+func newSharedSimulator(t *testing.T) *sharedSimulator {
+	t.Helper()
+	cfg := xkmssdk.DefaultTPMConfig
+	cfg.UseSimulator = true
+	tpm, err := xkmssdk.NewTPM2(&xkmssdk.TPMParams{Logger: lifecycleTestLogger(), Config: &cfg})
+	require.ErrorIs(t, err, xkmssdk.ErrTPMNotInitialized, "a new simulator has no EK")
+	require.NotNil(t, tpm)
+	t.Cleanup(func() { assert.NoError(t, tpm.Close()) })
+	return &sharedSimulator{tpm: tpm}
+}
+
+// Send runs one TPM command on the simulator.
+func (s *sharedSimulator) Send(command []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tpm.Transport().Send(command)
+}
+
+// listen serves the simulator on a Unix socket, one command a connection as
+// a TPM emulator does, and returns the socket's path.
+func (s *sharedSimulator) listen(t *testing.T) string {
+	t.Helper()
+	// Not t.TempDir: its path can pass the length limit of a socket address.
+	dir, err := os.MkdirTemp("", "xkey-tpm")
+	require.NoError(t, err)
+	path := filepath.Join(dir, "tpm.sock")
+	listener, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			command := make([]byte, 4096)
+			if n, err := conn.Read(command); err == nil {
+				if response, err := s.Send(command[:n]); err == nil {
+					_, _ = conn.Write(response)
+				}
+			}
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+		assert.NoError(t, os.RemoveAll(dir))
+	})
+	return path
+}
+
+// A TPM passkey registered while the barrier backs the key store still signs
+// after the app starts again on the same TPM, with TPM objects of its own.
+func TestApp_TPM2PasskeySurvivesRestartWithBarrier(t *testing.T) {
+	resetPIVManager(t)
+	sim := newSharedSimulator(t)
+	socket := sim.listen(t)
+	barrier, dataDir := xkmssdk.NewStorageMemory(), t.TempDir()
+	t.Cleanup(xkmssdk.Reset)
+
+	provisioned := false
+	start := func() *App {
+		app := fakeTPMApp(t, nil)
+		app.ctx = t.Context()
+		app.dataDir = dataDir
+		app.newTPM = func(params *xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+			cfg := xkmssdk.DefaultTPMConfig
+			params.Config, params.Transport = &cfg, sim
+			tpm, err := xkmssdk.NewTPM2(params)
+			if provisioned {
+				return tpm, err
+			}
+			if !errors.Is(err, xkmssdk.ErrTPMNotInitialized) {
+				return nil, errors.Join(errors.New("the first start must find an unprovisioned TPM"), err)
+			}
+			provisioned = true
+			if err := tpm.Provision(nil); err != nil {
+				return nil, err
+			}
+			return tpm, xkmstest.EnrollPlatformSRK(tpm, &cfg)
+		}
+		guiTPM := app.getTPM()
+		require.NotNil(t, guiTPM)
+
+		ucfg, err := config.Load()
+		require.NoError(t, err)
+		ucfg.Backends.Local = append(ucfg.Backends.Local, config.LocalBackendConfig{
+			ID:       "tpm2-sim",
+			Category: "tpm2",
+			Name:     "Simulated TPM",
+			TPM2:     &config.TPM2BackendConfig{Device: socket},
+		})
+		require.NoError(t, config.Save(ucfg))
+
+		app.initLocalKeyStore(barrier)
+		app.fido2Storage = newMemoryFIDO2Storage(t, barrier)
+		app.initializeAuthenticator()
+		require.NotNil(t, app.authenticatorInstance)
+		require.Contains(t, app.fido2KeyBackend.Backends(), xkmssdk.BackendTypeTPM2)
+		return app
+	}
+
+	first := start()
+	require.NoError(t, first.fido2Service.SetDefaultBackend(xkmssdk.BackendTypeTPM2))
+	passkey := registerAppPasskey(t, first.authenticatorInstance)
+	first.shutdown(first.ctx)
+	blobs, err := barrier.List(t.Context(), "keys/tpm2/")
+	require.NoError(t, err)
+	require.NotEmpty(t, blobs, "the passkey's key is a TPM blob in the barrier")
+
+	second := start()
+	defer second.shutdown(second.ctx)
+	requireAppPasskeySigns(t, second.authenticatorInstance, passkey)
 }

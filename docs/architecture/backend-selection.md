@@ -27,10 +27,10 @@ Setup Wizard → GUIConfig.SealerBackend → AdminService.SetDefaultBackend()
 
 | Component | Role |
 |-----------|------|
-| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`pkg/gui/services/setup_wizard_service.go:657-665`) |
+| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`pkg/gui/services/setup_wizard_service.go`) |
 | `AdminService.SetDefaultBackend()` | Validates backend, updates registry defaults for all supported capabilities, syncs SealService, persists to config (`admin_service.go:892`) |
 | `AdminService.GetSystemDefaultBackend()` | Returns current default: SealService default, else the registry's `signing` default, else `"software"` (`admin_service.go:948`; the fallback is `GetDefaultBackend()` at `:879`) |
-| `SealService` | Manages sealers; `BestSealer()` picks the highest `SecurityLevel`, ties broken by ID (`seal_service.go:459`) |
+| `SealService` | Manages sealers; `BestSealer()` picks the highest `SecurityLevel`, ties broken by ID (`seal_service.go`) |
 | `GUIConfig.SealerBackend` | Persistent storage in `gui.json` (`pkg/gui/config.go:154`, JSON key `sealer_backend`) |
 
 ### Auto-Selection Priority

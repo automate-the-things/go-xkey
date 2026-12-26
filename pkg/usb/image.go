@@ -164,6 +164,10 @@ func createOnImageFile(ctx context.Context, cfg ImageConfig) error {
 
 	if err := partitionAndFormat(ctx, loopDev, cfg); err != nil {
 		detachErr := luksDetachLoopDevice(ctx, loopDev)
+		if errors.Is(err, ErrUnmountFailed) {
+			// The image is still mounted: keep it.
+			return errors.Join(err, detachErr)
+		}
 		removeErr := os.Remove(cfg.Path)
 		return errors.Join(err, detachErr, removeErr)
 	}
@@ -386,20 +390,17 @@ func formatAndInitLUKS(ctx context.Context, partition string, pass enclave.ByteA
 }
 
 // populateFAT32 mounts the FAT32 partition, copies binaries and
-// support files, then unmounts.
-func populateFAT32(partition string, binaries []string) error {
+// support files, then unmounts. A failed unmount is returned, joined to any
+// earlier error.
+func populateFAT32(partition string, binaries []string) (err error) {
 	mountDir, err := os.MkdirTemp("", "xkey-fat32-")
 	if err != nil {
 		return &USBError{Operation: "create_mount_dir", Err: err}
 	}
-	defer func() {
-		if removeErr := os.RemoveAll(mountDir); removeErr != nil {
-			slog.Warn("failed to remove temp mount dir", "path", mountDir, "error", removeErr)
-		}
-	}()
 
 	// Mount the FAT32 partition.
 	if err := execCommand("mount", "-t", "vfat", partition, mountDir); err != nil {
+		removeMountDir(mountDir)
 		return &USBError{
 			Operation: "mount_fat32",
 			Path:      partition,
@@ -407,8 +408,8 @@ func populateFAT32(partition string, binaries []string) error {
 		}
 	}
 	defer func() {
-		if umountErr := execCommand("umount", mountDir); umountErr != nil {
-			slog.Warn("failed to unmount FAT32", "path", mountDir, "error", umountErr)
+		if umountErr := unmountFAT32(mountDir); umountErr != nil {
+			err = errors.Join(err, umountErr)
 		}
 	}()
 
@@ -437,6 +438,30 @@ func populateFAT32(partition string, binaries []string) error {
 		}
 	}
 
+	return nil
+}
+
+// removeMountDir removes the empty temporary mount directory. It never
+// removes content: whatever is still in the directory may be on a mounted
+// partition.
+func removeMountDir(mountDir string) {
+	if err := os.Remove(mountDir); err != nil {
+		slog.Warn("failed to remove temp mount dir", "path", mountDir, "error", err)
+	}
+}
+
+// unmountFAT32 unmounts mountDir and removes the empty directory. When the
+// unmount fails it deletes nothing and returns an error naming the mount
+// point.
+func unmountFAT32(mountDir string) error {
+	if err := execCommand("umount", mountDir); err != nil {
+		return &USBError{
+			Operation: "unmount_fat32",
+			Path:      mountDir,
+			Err:       &SentinelCauseError{Sentinel: ErrUnmountFailed, Cause: err},
+		}
+	}
+	removeMountDir(mountDir)
 	return nil
 }
 
@@ -578,13 +603,9 @@ func UpdateBinaries(ctx context.Context, path string, binaries []string) (err er
 	if err != nil {
 		return &USBError{Operation: "create_mount_dir", Err: err}
 	}
-	defer func() {
-		if removeErr := os.RemoveAll(mountDir); removeErr != nil {
-			slog.Warn("failed to remove temp mount dir", "path", mountDir, "error", removeErr)
-		}
-	}()
 
 	if err := execCommand("mount", "-t", "vfat", part1, mountDir); err != nil {
+		removeMountDir(mountDir)
 		return &USBError{
 			Operation: "mount_fat32",
 			Path:      part1,
@@ -592,8 +613,8 @@ func UpdateBinaries(ctx context.Context, path string, binaries []string) (err er
 		}
 	}
 	defer func() {
-		if umountErr := execCommand("umount", mountDir); umountErr != nil {
-			slog.Warn("failed to unmount FAT32", "path", mountDir, "error", umountErr)
+		if umountErr := unmountFAT32(mountDir); umountErr != nil {
+			err = errors.Join(err, umountErr)
 		}
 	}()
 

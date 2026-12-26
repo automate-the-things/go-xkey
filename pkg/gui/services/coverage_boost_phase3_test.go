@@ -132,6 +132,10 @@ func (s *phase3OATHStore) Update(c *oath.Credential) error {
 	s.accounts[c.ID] = c
 	return nil
 }
+func (s *phase3OATHStore) UseCounter(c *oath.Credential) error {
+	c.Counter++
+	return s.Update(c)
+}
 func (s *phase3OATHStore) Close() error { return nil }
 
 var _ oath.Store = (*phase3OATHStore)(nil)
@@ -503,13 +507,13 @@ func TestCoverageBoostPhase3_OATHService_AddAccountFromURI_ValidTOTP(t *testing.
 
 func TestCoverageBoostPhase3_OATHService_AddAccountManual_NilStore(t *testing.T) {
 	svc := NewOATHService(nil)
-	_, err := svc.AddAccountManual("user", "issuer", "JBSWY3DPEHPK3PXP")
+	_, err := svc.AddAccountManual("user", "issuer", "JBSWY3DPEHPK3PXP", 6, 30, "")
 	assert.ErrorIs(t, err, ErrOATHStoreNotSet)
 }
 
 func TestCoverageBoostPhase3_OATHService_AddAccountManual_EmptySecret(t *testing.T) {
 	svc := NewOATHService(newPhase3OATHStore())
-	_, err := svc.AddAccountManual("user", "issuer", "")
+	_, err := svc.AddAccountManual("user", "issuer", "", 6, 30, "")
 	assert.ErrorIs(t, err, ErrOATHMissingSecret)
 }
 
@@ -519,7 +523,7 @@ func TestCoverageBoostPhase3_OATHService_AddAccountManual_Success(t *testing.T) 
 	logger := &phase3AuditLogger{}
 	svc.SetAuditLogger(logger)
 
-	acct, err := svc.AddAccountManual("user@example.com", "TestIssuer", "JBSWY3DPEHPK3PXP")
+	acct, err := svc.AddAccountManual("user@example.com", "TestIssuer", "JBSWY3DPEHPK3PXP", 6, 30, "")
 	require.NoError(t, err)
 	require.NotNil(t, acct)
 	assert.Equal(t, "TestIssuer", acct.Issuer)
@@ -538,7 +542,7 @@ func TestCoverageBoostPhase3_OATHService_AddAccountManual_StoreAddError(t *testi
 	logger := &phase3AuditLogger{}
 	svc.SetAuditLogger(logger)
 
-	_, err := svc.AddAccountManual("user", "issuer", "JBSWY3DPEHPK3PXP")
+	_, err := svc.AddAccountManual("user", "issuer", "JBSWY3DPEHPK3PXP", 6, 30, "")
 	require.Error(t, err)
 	assert.Equal(t, "store add failed", err.Error())
 

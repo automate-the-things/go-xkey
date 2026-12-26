@@ -63,6 +63,10 @@ pending request". A daemon that is not running fails with
 `ErrTouchDaemonNotRunning` rather than a generic connection error; any other
 IPC failure is `ErrTouchFailed`.
 
+The daemon writes a record of the touch to its log before it approves the
+request, at every `--log-level`. If it cannot write the record, it refuses the
+touch: the request fails and `xkey touch` ends with `ErrTouchFailed`.
+
 ```bash
 xkey touch
 xkey touch --password "DatabaseProd"
@@ -137,9 +141,9 @@ At rest:      NOT encrypted — credential records, including passkey
               private keys, are readable with your file permissions
 ```
 
-`Store path` is printed only when the daemon has a storage path set and
-`Store prefix` only for `file` and `barrier` storage, so under
-`--storage memory` both are omitted. A daemon that does not report its store
+`Store path` and `Store prefix` are printed for `file` and `barrier` storage.
+Under `--storage barrier` the path is the xkey data directory, whatever
+`--storage-path` says. Under `--storage memory` both are omitted. A daemon that does not report its store
 prints `Store: unknown (daemon did not report it)` instead of all three lines. Under
 `--storage barrier` the last line reads `At rest: encrypted by the barrier`;
 under `--storage memory` it reads `At rest: nothing stored — credentials are
@@ -192,12 +196,15 @@ daemon owns the device state while it runs, so `provision-attestation`
 refuses while `xkey fido2 status` reports one listening
 (`ErrFIDO2DaemonRunning`), and refuses on
 `--storage memory` (`ErrAttestProvisionVolatileStorage`), where a
-provisioned identity cannot survive the process exiting. Start the daemon
-with `--attestation packed` or set `XKEY_FIDO2_ATTESTATION=packed` so it
-actually presents the identity once installed (the daemon reads
-`fido2.attestation` from `~/.config/xkey/xkey.yaml`, else
-`/etc/xkey/xkey.yaml`, never from `--config` or the home's `config.yaml`) — the command names this when the current setting
-would leave it unused.
+provisioned identity cannot survive the process exiting. The daemon
+presents the installed identity only when its attestation format is
+`packed`. That is the format in effect when nothing sets one, although
+`--help` shows `none`. If `--attestation`, `XKEY_FIDO2_ATTESTATION` or
+`fido2.attestation` names another format, set it back to `packed`. The
+daemon reads `fido2.attestation` from `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml`, never from `--config` or the home's `config.yaml`.
+The command says so when the current setting would leave the identity
+unused.
 
 An unreachable CA (`ErrAttestProvisionCAUnreachable`) leaves the device
 exactly as it was: the CA is reached before the device generates a key. A

@@ -139,7 +139,8 @@ store; xkey builds it from its own barrier config:
   `xkey barrier init` sealed into the preseal store (`<data-dir>/preseal`)
   under the Platform SRK and the platform PCR policy, and
   `go-xkms/sdk/go.BuildPKCS11StrategyWithSealedPIN` releases it and logs in. That is
-  the same path `xkmsd` takes for a PKCS#11 node seal. `shamir` is still
+  the same path `xkmsd` takes for a PKCS#11 node seal. A barrier sealed with
+  the go-xkms `shamir` strategy, which `xkey barrier init` does not offer, is
   refused (see cli.md), because no headless process can collect an operator
   share quorum.
 
@@ -226,7 +227,10 @@ open) that records its own `backend_id`. A blob's protection is:
   unseal; each tpm2 blob is sealed as its own object (`xkey-sealed-<id>`), so
   each keeps its own policy binding, and a blob sealed locally under a named
   policy is recorded against it, so the policy cannot be deleted while the
-  blob exists (deleting the blob removes the record);
+  blob exists. Deleting a blob removes its record first, then the object and
+  its policy assignment. If the record cannot be read or removed, the object
+  stays. If only the object cannot be removed, the error names it. When a new
+  blob cannot be saved, both are removed again in the same order;
 - plus an optional **password**: on the tpm2 backend the sealed object's
   TPM authorization value (with a policy, the policy's password branch,
   which still unseals after the PCRs change); on other backends a software

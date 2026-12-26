@@ -95,7 +95,9 @@ It requires local app access, the same setting the GUI's socket follows (see
 [../gui/cli.md](../gui/cli.md)). When the setting is off, `serve` checks it
 before anything else and exits with `ErrServeLocalAppAccessDisabled`
 (the first step of `runExtensionServe`): it opens no socket and creates nothing. An
-unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
+unreadable settings file fails with `ErrAppAccessLoadFailed`; when the policy
+seal in the config directory cannot be looked up either, the error is
+`ErrServePolicyRefused`. Unlike the GUI,
 `serve` keeps its socket for as long as it runs.
 
 | Flag | Default | Description |
@@ -108,14 +110,14 @@ unreadable settings file fails with `ErrAppAccessLoadFailed`. Unlike the GUI,
 | `--no-barrier` | `false` | Plain file storage, no encryption (testing/development) |
 | `--auto-lock-minutes` | `15` | Inactivity lock timeout (`0` disables) |
 | `--pin-state` | | PIN state directory path |
-| `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch) |
+| `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch). Ignored with a warning when the enterprise policy requires authentication. When the policy does not require it but sets `user_can_configure_extension` to `false`, `serve` refuses to start (`ErrServeNoAuthRefused`) |
 | `--no-pairing` | `false` | No effect on `serve`, which only logs it: the browser starts `xkey extension host`, which does the pairing check (`xkey extension host --no-pairing` turns it off) |
 | `--so-pin-stdin` | `false` | Read the SO PIN from stdin, to verify a sealed enterprise policy (no `--so-pin` value flag exists, deliberately — see `xkey pin --help`) |
-| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy; a software TPM (swtpm) is named by its socket path |
+| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy; a software TPM (swtpm) is named by its socket path (`*.sock`), its address `tcp://host:port`, or its device path |
 
 The barrier password comes from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
-stdin is a terminal (`cmd/xkey/cmd/extension_serve.go:729`). There is no
+stdin is a terminal (`resolveBarrierPassword`, `cmd/xkey/cmd/extension_serve.go`). There is no
 `--barrier-password` value flag.
 
 The barrier strategy is read from the stored root key:
@@ -141,7 +143,12 @@ only after it verifies with the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`).
 With no SO PIN, `serve` starts with the built-in default policy and logs a
 warning; the sealed policy, including its domain lists, is not applied. A
 wrong SO PIN or an unverifiable policy stops the command
-(`ErrServePolicyRefused`).
+(`ErrServePolicyRefused`), and so does a failed lookup of the policy seal, with
+or without an SO PIN. The default policy requires authentication, so
+`--no-auth` is ignored under it. A verified policy that does not require
+authentication lets `--no-auth` turn it off, unless it sets
+`user_can_configure_extension` to `false`: then the command stops
+(`ErrServeNoAuthRefused`); start without the flag.
 
 The global `--socket` defaults to `$XKEY_HOME/run/xkey.sock` when `XKEY_HOME`
 is set, otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without
@@ -188,7 +195,7 @@ with `--allowed-origin`); Firefox manifests use `allowed_extensions`
 `0750`, files mode `0644`.
 
 The file is `com.automatethethings.xkey.json` in each browser's directory
-(`pkg/nativemsg/manifest.go:132`), for example:
+(`manifestFileName`, `pkg/nativemsg/manifest.go`), for example:
 
 | Browser | Linux | macOS |
 |---|---|---|

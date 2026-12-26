@@ -15,6 +15,7 @@ package services
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +33,9 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
+	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
+	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,6 +46,11 @@ import (
 type mockPIVClient struct {
 	// Fake serves the TPM policy API, which these tests do not exercise.
 	*tpmpolicyfake.Fake
+
+	// CryptoPolicyService and DeviceService complete transport.Client;
+	// these tests never call them.
+	transport.CryptoPolicyService
+	transport.DeviceService
 
 	// OIDCCredentialService completes transport.Client; these tests never
 	// call it.
@@ -92,6 +102,23 @@ type mockPIVClient struct {
 	// listKeysResp above.
 	deleteKeyResp *transport.DeleteKeyResponse
 	deleteKeyErr  error
+}
+
+// OfflineSigningRequests completes transport.Client; these tests never call
+// it.
+func (m *mockPIVClient) OfflineSigningRequests(context.Context, *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ImportIssuedCA completes transport.Client; these tests never call it.
+func (m *mockPIVClient) ImportIssuedCA(context.Context, *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CompleteDeviceEnrollment completes transport.Client; these tests never
+// call it.
+func (m *mockPIVClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 var errMockNotImplemented = errors.New("mock: not implemented")
@@ -1360,29 +1387,385 @@ func TestPIVService_LocalDeleteCertificate_NoCert(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
 }
 
+// useSoftwareKeyStoreForTest opens an xkms service whose only backend is a
+// software one in memory, and routes PIV keys to it, as the app does.
+func useSoftwareKeyStoreForTest(t *testing.T) xkms.ServiceBackend {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	backend, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{Backend: provider, CertStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
+		Backends:       map[string]xkms.ServiceBackend{"software": backend},
+		DefaultBackend: "software",
+		KeyUseAudit:    xkms.NewQRDBAuditRingBuffer(16),
+	}))
+	service, err := xkms.Get()
+	require.NoError(t, err)
+	require.NoError(t, service.InitPIVBackendResolver())
+	return backend
+}
+
 func TestPIVService_LocalGenerateCSR(t *testing.T) {
 	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
 
 	svc := NewPIVService(nil, "software")
 	svc.SetLocalEnabled(true)
+	svc.SetLocalBackend("software")
 	svc.SetContext(context.Background())
 
 	// Generate a key first so a signer exists for CSR generation.
-	// Set a persistent resolver so the same generator (and its signer map)
-	// is used for both GenerateKey and GenerateCSR.
-	gen := xkms.NewSoftwarePIVKeyGenerator()
-	err := xkms.SetPIVBackendResolver(func(_ string) (xkms.PIVKeyGenerator, error) {
-		return gen, nil
+	_, err := svc.GenerateKey("9a", "ECCP256")
+	require.NoError(t, err)
+
+	data, err := svc.GenerateCSR("9a", &CSRSubject{
+		CommonName: "test.local", Organization: "ACME", OrganizationalUnit: "IT",
+		Country: "US", State: "Ohio", Locality: "Dayton",
 	})
 	require.NoError(t, err)
+	block, _ := pem.Decode([]byte(data))
+	require.NotNil(t, block)
+	assert.Equal(t, "CERTIFICATE REQUEST", block.Type)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	require.NoError(t, err)
+	require.NoError(t, csr.CheckSignature())
+	assert.Equal(t, "test.local", csr.Subject.CommonName)
+	assert.Equal(t, []string{"ACME"}, csr.Subject.Organization)
+	assert.Equal(t, []string{"IT"}, csr.Subject.OrganizationalUnit)
+	assert.Equal(t, []string{"US"}, csr.Subject.Country)
+	assert.Equal(t, []string{"Ohio"}, csr.Subject.Province)
+	assert.Equal(t, []string{"Dayton"}, csr.Subject.Locality)
+}
 
+// fakeSlotToken is a PKCS#11 key backend with two keys: auth states slot 9a,
+// and piv-9a only has the slot's key name.
+type fakeSlotToken struct {
+	xkms.ServiceBackend
+	inSlot, named crypto.Signer
+}
+
+func (*fakeSlotToken) Type() xkms.StoreType { return xkms.StorePKCS11 }
+func (*fakeSlotToken) Close() error         { return nil }
+
+// KeyProvider answers as a real token does: slot 9a holds an ECDSA key.
+func (*fakeSlotToken) KeyProvider() xkms.KeyProvider {
+	return fakeSlotProvider{model: &fakeSlotModel{occupancy: map[xkms.PIVSlot]*xkms.PIVSlotOccupancyInfo{
+		"9a": {Slot: "9a", Occupied: true, KeyAlgorithm: "ECDSA P-256"},
+	}}}
+}
+
+// fakeSlotProvider is a key provider that knows the PIV slots of its token.
+type fakeSlotProvider struct {
+	xkms.KeyProvider
+	model xkms.PIVSlotModel
+}
+
+func (p fakeSlotProvider) SlotModel() xkms.PIVSlotModel { return p.model }
+
+func (*fakeSlotToken) ListKeys(context.Context) ([]*xkms.KeyAttributes, error) {
+	return []*xkms.KeyAttributes{{CN: "piv-9a"}, {CN: "auth", PIVSlot: "9a"}}, nil
+}
+
+func (f *fakeSlotToken) Signer(_ context.Context, attrs *xkms.KeyAttributes) (crypto.Signer, error) {
+	if attrs.PIVSlot == "9a" {
+		return f.inSlot, nil
+	}
+	return f.named, nil
+}
+
+func TestPIVService_LocalGenerateCSR_SlotKeySignsNotTheNamedKey(t *testing.T) {
+	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
+	inSlot, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	named, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	token := &fakeSlotToken{inSlot: inSlot, named: named}
+	require.NoError(t, xkms.RegisterServiceBackend("pkcs11", token))
+	daos, err := xkms.NewBackendDAOFactory(xkms.NewStorageMemory())
+	require.NoError(t, err)
+	certs, err := xkms.NewPIVFileBackend(&xkms.PIVFileStorageConfig{DAOs: daos})
+	require.NoError(t, err)
+	require.NoError(t, xkms.RegisterPIVStore("pkcs11", certs))
+
+	svc := NewPIVService(nil, "")
+	svc.SetLocalEnabled(true)
+	svc.SetLocalBackend("pkcs11")
+	svc.SetContext(context.Background())
+
+	data, err := svc.GenerateCSR("9A", &CSRSubject{CommonName: "test.local"})
+	require.NoError(t, err)
+	block, _ := pem.Decode([]byte(data))
+	require.NotNil(t, block)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	require.NoError(t, err)
+	assert.True(t, inSlot.PublicKey.Equal(csr.PublicKey))
+}
+
+// signerCountingToken counts how often a key of the token is asked for.
+type signerCountingToken struct {
+	xkms.ServiceBackend
+	signers int
+}
+
+func (c *signerCountingToken) Signer(ctx context.Context, attrs *xkms.KeyAttributes) (crypto.Signer, error) {
+	c.signers++
+	return c.ServiceBackend.Signer(ctx, attrs)
+}
+
+const (
+	tokenLibraryPath = "/opt/test/libtoken.so"
+	tokenA           = "module-slot-1"
+	tokenB           = "module-slot-2"
+)
+
+// newTwoTokenPIVService returns a service that knows the tokens A and B of one
+// module, with B connected and a key and a certificate in slot 9a of B.
+func newTwoTokenPIVService(t *testing.T) (*PIVService, *signerCountingToken) {
+	t.Helper()
+	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
+	provider, err := software.NewBackend(&software.Config{KeyStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	keys, err := xkms.NewServiceBackend(&xkms.ServiceBackendConfig{Backend: provider, CertStorage: pkgstorage.New()})
+	require.NoError(t, err)
+	token := &signerCountingToken{ServiceBackend: keys}
+	require.NoError(t, xkms.RegisterServiceBackend("pkcs11", token))
+	daos, err := xkms.NewBackendDAOFactory(xkms.NewStorageMemory())
+	require.NoError(t, err)
+	certs, err := xkms.NewPIVFileBackend(&xkms.PIVFileStorageConfig{DAOs: daos})
+	require.NoError(t, err)
+	require.NoError(t, xkms.RegisterPIVStore("pkcs11", certs))
+
+	reg := backendregistry.NewMemoryRegistry()
+	t.Cleanup(func() { _ = reg.Close() })
+	for id, slot := range map[string]string{tokenA: "1", tokenB: "2"} {
+		require.NoError(t, reg.Register(&backendregistry.RegisteredBackend{
+			ID:       id,
+			Location: backendregistry.LocationLocal,
+			Category: backendregistry.CategoryPKCS11,
+			Metadata: map[string]string{"library_path": tokenLibraryPath, slotBackendMetadataKey: slot},
+		}))
+	}
+
+	svc := NewPIVService(nil, "")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
+	svc.SetRegistry(reg)
+	SetPIVTokenLookup(svc, func(string) string { return "" })
+	SetPIVRegisteredToken(svc, &PKCS11Token{LibraryPath: tokenLibraryPath, SlotID: 2})
+	svc.SetLocalBackend(tokenB)
 	_, err = svc.GenerateKey("9a", "ECCP256")
 	require.NoError(t, err)
+	return svc, token
+}
 
-	data, err := svc.GenerateCSR("9a", &CSRSubject{CommonName: "test.local"})
+// tokenContents returns the names of the keys and the certificates of slots 9a
+// and 9c on the connected token.
+func tokenContents(t *testing.T) []string {
+	t.Helper()
+	var contents []string
+	keys, err := xkms.ListKeys(context.Background(), "pkcs11")
 	require.NoError(t, err)
-	assert.NotEmpty(t, data)
-	assert.Contains(t, string(data), "BEGIN CERTIFICATE REQUEST")
+	for _, key := range keys {
+		contents = append(contents, key.CN)
+	}
+	for _, slot := range []string{"9a", "9c"} {
+		cert, err := xkms.GetPIVCertificate(context.Background(), &transport.GetPIVCertificateRequest{
+			Backend: "pkcs11", Slot: slot, Format: "pem",
+		})
+		if err == nil {
+			contents = append(contents, slot+string(cert.Certificate))
+		}
+	}
+	return contents
+}
+
+// Every operation on a slot of token A is refused while token B is connected,
+// and leaves B as it was. The same operation on B itself works.
+func TestPIVService_LocalOperations_OtherTokenConnected(t *testing.T) {
+	certPEM := generatePIVCertPEM(t, "imported cert")
+	for name, operation := range map[string]func(*PIVService) error{
+		"GetSlots":       func(s *PIVService) error { _, err := s.GetSlots(); return err },
+		"GetCertificate": func(s *PIVService) error { _, err := s.GetCertificate("9a"); return err },
+		"GenerateKey":    func(s *PIVService) error { _, err := s.GenerateKey("9c", "ECCP256"); return err },
+		"GenerateKeyAdvanced": func(s *PIVService) error {
+			_, err := s.GenerateKeyAdvanced(PIVGenerateOptions{Slot: "9c", Algorithm: "ECCP256", Subject: "advanced"})
+			return err
+		},
+		"ImportCertificate": func(s *PIVService) error { return s.ImportCertificate("9c", certPEM) },
+		"ExportCertificate": func(s *PIVService) error { _, err := s.ExportCertificate("9a"); return err },
+		"ExportPublicKey":   func(s *PIVService) error { _, err := s.ExportPublicKey("9a"); return err },
+		"GenerateCSR": func(s *PIVService) error {
+			_, err := s.GenerateCSR("9a", &CSRSubject{CommonName: "test.local"})
+			return err
+		},
+		"SelfSignExistingKey": func(s *PIVService) error { _, err := s.SelfSignExistingKey("9a", "again", 30); return err },
+		"DeleteCertificate":   func(s *PIVService) error { return s.DeleteCertificate("9a") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, token := newTwoTokenPIVService(t)
+			before := tokenContents(t)
+			require.NotEmpty(t, before)
+			token.signers = 0
+
+			svc.SetLocalBackend(tokenA)
+			err := operation(svc)
+			require.ErrorIs(t, err, ErrPIVOtherToken)
+			assert.Contains(t, err.Error(), tokenA, "the error must name the chosen token")
+			assert.Zero(t, token.signers, "no key of the connected token may be used")
+			assert.Equal(t, before, tokenContents(t), "nothing may be written or deleted")
+
+			svc.SetLocalBackend(tokenB)
+			assert.NoError(t, operation(svc), "the connected token must keep working")
+		})
+	}
+}
+
+// Without a connected token an operation is refused, and the slot list is
+// empty as it is for any backend that is not there.
+func TestPIVService_LocalOperations_NoTokenConnected(t *testing.T) {
+	svc, token := newTwoTokenPIVService(t)
+	SetPIVRegisteredToken(svc, nil)
+	token.signers = 0
+
+	_, err := svc.GenerateCSR("9a", &CSRSubject{CommonName: "test.local"})
+	require.ErrorIs(t, err, ErrPIVTokenNotConnected)
+	assert.Contains(t, err.Error(), tokenB)
+	assert.Zero(t, token.signers)
+
+	slots, err := svc.GetSlots()
+	require.NoError(t, err)
+	assert.Equal(t, svc.emptySlots(), slots)
+}
+
+// A backend ID that states no slot stands for its module, whose library comes
+// from the registry entry or else from the lookup.
+func TestPIVService_LocalXKMSBackend_ComparesWhatTheIDStates(t *testing.T) {
+	reg := backendregistry.NewMemoryRegistry()
+	t.Cleanup(func() { _ = reg.Close() })
+	for id, metadata := range map[string]map[string]string{
+		"configured": {"library_path": tokenLibraryPath},
+		"bare":       {},
+	} {
+		require.NoError(t, reg.Register(&backendregistry.RegisteredBackend{
+			ID: id, Location: backendregistry.LocationLocal, Category: backendregistry.CategoryPKCS11, Metadata: metadata,
+		}))
+	}
+	svc := NewPIVService(nil, "")
+	svc.SetRegistry(reg)
+	svc.SetBackendTypeFn(func(id string) string {
+		if id == "detected" {
+			return "pkcs11"
+		}
+		return ""
+	})
+
+	// Without the lookup nothing is compared, also when no token is recorded.
+	svc.SetLocalBackend("configured")
+	name, err := svc.localXKMSBackend()
+	require.NoError(t, err)
+	assert.Equal(t, "pkcs11", name)
+
+	SetPIVTokenLookup(svc, func(id string) string {
+		if id == "configured" {
+			return "/opt/test/unused.so"
+		}
+		return tokenLibraryPath
+	})
+	for _, id := range []string{"configured", "bare", "detected"} {
+		svc.SetLocalBackend(id)
+		SetPIVRegisteredToken(svc, &PKCS11Token{LibraryPath: tokenLibraryPath, SlotID: 7})
+		name, err := svc.localXKMSBackend()
+		require.NoError(t, err, id)
+		assert.Equal(t, "pkcs11", name, id)
+
+		SetPIVRegisteredToken(svc, &PKCS11Token{LibraryPath: "/opt/test/libother.so", SlotID: 7})
+		_, err = svc.localXKMSBackend()
+		assert.ErrorIs(t, err, ErrPIVOtherToken, id)
+	}
+
+	// The bare name and the backends that are no token are never refused.
+	SetPIVRegisteredToken(svc, nil)
+	for _, id := range []string{"pkcs11", "software", "tpm2"} {
+		svc.SetLocalBackend(id)
+		name, err := svc.localXKMSBackend()
+		require.NoError(t, err, id)
+		assert.Equal(t, id, name)
+	}
+}
+
+// The service keeps its own copy of the recorded token.
+func TestPIVRegisteredToken_IsACopy(t *testing.T) {
+	svc := NewPIVService(nil, "")
+	_, ok := PIVRegisteredToken(svc)
+	assert.False(t, ok)
+
+	token := &PKCS11Token{LibraryPath: tokenLibraryPath, SlotID: 1}
+	SetPIVRegisteredToken(svc, token)
+	token.SlotID = 2
+	recorded, ok := PIVRegisteredToken(svc)
+	assert.True(t, ok)
+	assert.Equal(t, PKCS11Token{LibraryPath: tokenLibraryPath, SlotID: 1}, recorded)
+
+	SetPIVRegisteredToken(svc, nil)
+	_, ok = PIVRegisteredToken(svc)
+	assert.False(t, ok)
+}
+
+// Tokens connect while the page chooses a backend and requests read both. The
+// race detector reports an access without the lock.
+func TestPIVService_RegisteredToken_ConcurrentWithRequests(t *testing.T) {
+	svc, _ := newTwoTokenPIVService(t)
+	const rounds = 200
+	var wg sync.WaitGroup
+	run := func(step func(round int)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for round := range rounds {
+				step(round)
+			}
+		}()
+	}
+	run(func(round int) {
+		SetPIVRegisteredToken(svc, nil)
+		SetPIVRegisteredToken(svc, &PKCS11Token{LibraryPath: tokenLibraryPath, SlotID: uint(1 + round%2)})
+	})
+	run(func(round int) { svc.SetBackend([]string{tokenA, tokenB}[round%2]) })
+	run(func(int) { PIVRegisteredToken(svc) })
+	run(func(int) {
+		name, err := svc.localXKMSBackend()
+		if err == nil {
+			assert.Equal(t, "pkcs11", name)
+			return
+		}
+		assert.True(t, errors.Is(err, ErrPIVOtherToken) || errors.Is(err, ErrPIVTokenNotConnected), "%v", err)
+	})
+	wg.Wait()
+
+	SetPIVRegisteredToken(svc, &PKCS11Token{LibraryPath: tokenLibraryPath, SlotID: 2})
+	svc.SetBackend(tokenB)
+	_, err := svc.localXKMSBackend()
+	assert.NoError(t, err)
+}
+
+func TestPIVService_LocalGenerateCSR_Refusals(t *testing.T) {
+	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
+
+	svc := NewPIVService(nil, "software")
+	svc.SetLocalEnabled(true)
+	svc.SetLocalBackend("software")
+	svc.SetContext(context.Background())
+
+	_, err := svc.GenerateCSR("zz", &CSRSubject{CommonName: "test.local"})
+	require.ErrorIs(t, err, ErrPIVInvalidSlot)
+	_, err = svc.GenerateCSR("9a", &CSRSubject{CommonName: "test.local"})
+	require.ErrorIs(t, err, pivslot.ErrKeyNotFound)
 }
 
 func TestPIVService_SelfSignExistingKey_EmptySlot(t *testing.T) {

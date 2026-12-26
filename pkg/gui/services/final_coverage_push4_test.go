@@ -584,12 +584,12 @@ func TestFCP6_OIDCService_ExecuteScript_NoProvider(t *testing.T) {
 
 func TestFCP6_OIDCService_ExecuteScript_Success(t *testing.T) {
 	svc := NewOIDCService(slog.Default())
-	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["test-exec"] = &OIDCProviderEntry{
 		Name:     "test-exec",
 		Issuer:   "https://exec.example.com",
 		ClientID: "c",
 	}
+	saveTestTokens(t, svc, "test-exec")
 
 	result, err := svc.ExecuteScript("test-exec", "echo hello")
 	assert.NoError(t, err)
@@ -600,12 +600,12 @@ func TestFCP6_OIDCService_ExecuteScript_Success(t *testing.T) {
 
 func TestFCP6_OIDCService_ExecuteScript_NonZeroExit(t *testing.T) {
 	svc := NewOIDCService(slog.Default())
-	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["test-exec"] = &OIDCProviderEntry{
 		Name:     "test-exec",
 		Issuer:   "https://exec.example.com",
 		ClientID: "c",
 	}
+	saveTestTokens(t, svc, "test-exec")
 
 	result, err := svc.ExecuteScript("test-exec", "exit 42")
 	assert.NoError(t, err)
@@ -633,12 +633,12 @@ func TestFCP6_OIDCService_ExecuteProgram_NoProvider(t *testing.T) {
 
 func TestFCP6_OIDCService_ExecuteProgram_NotFound(t *testing.T) {
 	svc := NewOIDCService(slog.Default())
-	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["test-prog"] = &OIDCProviderEntry{
 		Name:     "test-prog",
 		Issuer:   "https://prog.example.com",
 		ClientID: "c",
 	}
+	saveTestTokens(t, svc, "test-prog")
 
 	result, err := svc.ExecuteProgram("test-prog", "/nonexistent/binary/path")
 	assert.Error(t, err)
@@ -666,7 +666,6 @@ func TestFCP6_OIDCService_ExecuteScriptFile_FileNotFound(t *testing.T) {
 
 func TestFCP6_OIDCService_ExecuteScriptFile_Success(t *testing.T) {
 	svc := NewOIDCService(slog.Default())
-	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["test-sf"] = &OIDCProviderEntry{
 		Name:     "test-sf",
 		Issuer:   "https://sf.example.com",
@@ -676,6 +675,7 @@ func TestFCP6_OIDCService_ExecuteScriptFile_Success(t *testing.T) {
 	// Write a script to a temp file.
 	tmpFile := filepath.Join(t.TempDir(), "test.sh")
 	require.NoError(t, os.WriteFile(tmpFile, []byte("#!/bin/sh\necho scriptfile"), 0700))
+	saveTestTokens(t, svc, "test-sf")
 
 	result, err := svc.ExecuteScriptFile("test-sf", tmpFile)
 	assert.NoError(t, err)
@@ -962,7 +962,8 @@ func TestFCP6_BarrierService_GetSealInfo_NotInitialized(t *testing.T) {
 func TestFCP6_BarrierService_ProbeRootKey_NonExistentDir(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 
-	result := svc.probeRootKey("/nonexistent/path")
+	result, err := svc.probeRootKey("/nonexistent/path")
+	require.NoError(t, err)
 	assert.False(t, result)
 }
 

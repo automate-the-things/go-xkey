@@ -62,6 +62,12 @@ directly — only the SDK.
   `ErrSSHConsoleNotConfigured`, `ErrSSHConsoleProfileNotFound`,
   `ErrSSHConsoleMissingAlias`, `ErrSSHConsoleInvalidToken`,
   `ErrSSHConsoleSessionStoreNotSet`.
+- `SSHHostKeyService` — lists and removes the host keys the app has pinned
+  in the local store (`ListHostKeys`, `RemoveHostKey`).
+  `NewSSHHostKeyService(embedded sshclient.Client) *SSHHostKeyService`.
+  Types: `SSHHostKeyInfo`. Errors: `SSHHostKeyMissingHostError`,
+  `ErrSSHUnavailable`. It is not bound to the window, so the app does
+  not show it.
 - `SSHLocalService` — thin Wails wrapper over `pkg/sshlocal`.
   `NewSSHLocalService() *SSHLocalService`. Types: `SSHConfigHostEntry`,
   `SSHLocalKeyInfo`.
@@ -74,18 +80,28 @@ directly — only the SDK.
 `ErrSSHMissingKeyName`, `ErrSSHMissingImportFile`,
 `ErrSSHInvalidKeyType`, `ErrSSHMissingHost`, `ErrSSHMissingHostKey`,
 `ErrSSHReadHostKeyFile`, `ErrSSHParseHostKey`, `ErrSSHClientConstruct`,
-`ErrSSHStoreBarrierEncrypted`, `ErrSSHConnectTarget`,
-`ErrSSHProfileAddRequired`, `ErrSSHProfileMoveFolder`, and
-`SSHConfigError{Op, Err}`.
+`ErrSSHKeyBackendRequiresBarrier`, `ErrSSHKeyStoreOpenFailed`,
+`ErrSSHConnectTarget`, `ErrSSHKnownHostsPolicy`,
+`ErrSSHProfileAddRequired`, `ErrSSHProfileMoveFolder`,
+`SSHKeyBackendError{Backend, Err}`, `SSHStdinConflictError{Reader}`, and
+`SSHConfigError{Op, Err}`. A barrier that does not open is
+`ErrBarrierStoreOpenFailed` (shared with the other barrier-backed commands).
 
 ## Invariants
 
 - `sshstore.ResolveBackend` never migrates data between the
   barrier-routed and plain-engine forms — see
   [architecture.md](architecture.md#shape-chosen-one-shared-storage-resolver-routed-by-barrier-state).
-- The CLI never attempts to unlock a barrier-encrypted SSH store; it fails
-  with `ErrSSHStoreBarrierEncrypted` before any store operation is
-  attempted (`xkeySSHBackend`, `ssh.go`).
+- Once a barrier root key exists, the CLI opens the SSH store only inside
+  the barrier, with the barrier password; a missing password or a
+  barrier that does not open is `ErrBarrierStoreOpenFailed`, never a plain
+  store (`xkeySSHBackend`,
+  `ssh.go`). The password is read once per command (`sshBarrierPassword`).
+- `connect` and `console` take a target for a plain hostname only when no
+  profile has that name; a store that cannot be opened or read is an error
+  (`lookupSSHProfile`, `ssh_connect.go`).
+- The local key backends keep their keys in the same barrier, under `keys/`,
+  and start at the first key that names one (`sshKeyBackends`, `ssh.go`).
 - `sshHostPublicKeyFromFlags` (`ssh.go`) requires the **full** host public
   key (`--key` or `--file`) — `ErrSSHMissingHostKey` when neither is set.
   A pin cannot be created from a fingerprint alone.
@@ -124,6 +140,8 @@ directly — only the SDK.
 | Environment | `SSH_AUTH_SOCK` | `sshlocal.ListLocalKeys`, `ResolveLocalSigners` (via the SDK) — system agent socket |
 | Environment | `TERM` | `runSSHConsole` (CLI) — terminal type sent to the remote PTY; falls back to `xterm-256color` |
 | Environment | `USER`, `LOGNAME` | `defaultOwner` (CLI) — default `--owner` when unset |
+| Environment | `XKEY_BARRIER_PASSWORD` | `sshBarrierPassword` (CLI) — barrier password when neither `--barrier-password-stdin` nor `--barrier-password-file` is given |
+| Config file / environment | `piv.pkcs11_token`, `piv.pkcs11_library`, `XKEY_PIV_PKCS11_PIN` | `sshKeyBackends` (CLI) via `vaultPKCS11Token` — token label, module and user PIN of the local `pkcs11` key backend |
 
 There is no `ssh:` section in the xkey config file — every other setting
 (`--known-hosts-policy`, `--key-source`, host-key/known-hosts store
@@ -136,9 +154,6 @@ restore a choice across restarts happens entirely on the frontend side,
 outside this module's Go surface.
 
 ## Known gaps
-
-- **The CLI cannot unlock a barrier-encrypted SSH store.** See
-  [architecture.md](architecture.md#shape-chosen-the-cli-has-no-unlock-flow-and-fails-closed).
 - **Local, encrypted PEM import is CLI/embedded-only.** Root docs note
   encrypted PEM import over remote transports is not supported (no
   passphrase channel); the xkey CLI's `ssh keys import` reads the
@@ -162,6 +177,9 @@ outside this module's Go surface.
   bookkeeping (register/watch/`StopAll`).
 - `pkg/gui/services/ssh_console_service_test.go` — ticket issuance,
   policy defaults, session save/list/delete, and token resolution.
+- `pkg/gui/services/ssh_hostkey_service_test.go` — host-key list and
+  remove, an empty list, missing client, empty host, a host without a pin,
+  store errors, and a removed pin that is asked for again.
 - `pkg/gui/services/ssh_console_e2e_test.go` — a fresh
   `SSHConsoleService` (default policies, empty pin store) driven through a
   real WebSocket client and an in-process SSH server, so it covers first
@@ -173,8 +191,12 @@ outside this module's Go surface.
   inference, target parsing).
 - `cmd/xkey/cmd/ssh_local_test.go` — `ssh local hosts`/`keys` output.
 - `cmd/xkey/cmd/ssh_store_test.go` — `xkeySSHBackend` /
-  `resolveXKeySSHDataDir` resolution, including the
-  barrier-encrypted-store rejection.
+  `resolveXKeySSHDataDir` resolution, including the refusal of a
+  barrier-encrypted store without a password.
+- `cmd/xkey/cmd/ssh_barrier_test.go` — the store opened with the barrier
+  password and its inputs, standard-input conflicts, a store that cannot be
+  opened, alias-only `console`, `--known-hosts-policy` values, and local
+  `keys generate --backend`.
 
 ## See also
 

@@ -290,17 +290,40 @@ func guiConfigPath() (string, error) {
 
 // LoadGUIConfig loads the GUI configuration from viper settings and the
 // GUI-specific JSON file. Viper values take precedence, then the JSON file,
-// then defaults.
+// then defaults. The defaults are also returned when the config directory can
+// be neither found nor made; LoadReachableGUIConfig reports that, and
+// a file that is a link without a target.
 func LoadGUIConfig() (*GUIConfig, error) {
-	cfg := DefaultGUIConfig()
-
-	// Attempt to load from the GUI-specific JSON file.
 	cfgPath, err := guiConfigPath()
 	if err != nil {
-		return cfg, nil // Return defaults on path error.
+		return DefaultGUIConfig(), nil // Return defaults on path error.
 	}
+	return parseGUIConfig(os.ReadFile(cfgPath))
+}
 
+// LoadReachableGUIConfig is LoadGUIConfig for a caller that must tell a
+// setting from a default: a config directory that can be neither found nor
+// made is an error, and so is a file that is a link without a target. A file
+// that has no entry at all still means the defaults.
+func LoadReachableGUIConfig() (*GUIConfig, error) {
+	cfgPath, err := guiConfigPath()
+	if err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(cfgPath)
+	if os.IsNotExist(err) {
+		if _, entryErr := os.Lstat(cfgPath); !os.IsNotExist(entryErr) {
+			return nil, &SentinelCauseError{Sentinel: ErrConfigLoad, Cause: err}
+		}
+	}
+	return parseGUIConfig(data, err)
+}
+
+// parseGUIConfig makes the configuration from the outcome of reading the JSON
+// file. A file that does not exist means the defaults.
+func parseGUIConfig(data []byte, err error) (*GUIConfig, error) {
+	cfg := DefaultGUIConfig()
+
 	if err != nil {
 		if os.IsNotExist(err) {
 			// No file yet; fall through to viper overlay.

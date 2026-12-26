@@ -78,8 +78,11 @@ neither fails with `ErrPIVSlotKeyNotFound`),
 `ensurePKCS11BackendResolver`, `pivPINSecret` (`piv_pkcs11.go` only).
 
 `piv_software.go` (no build tag): `ensureSoftwarePIVKeyStore(cmd, logger)`
-opens xKey's barrier-protected key store through `openKeyDatastore` and
-`startLocalKeyStore`, without the PKCS#11 token of the piv settings, and hands it to the PIV manager with `InitPIVBackendResolver`.
+opens xKey's barrier-protected key store under `resolveDataDir` through
+`openKeyDatastore`, starts the software backend alone on it
+(`startSoftwareKeyBackend`; no TPM, no token), and hands it to the PIV manager
+with `InitPIVBackendResolver`. `probeSoftwarePIVKeyStore` tells an absent store
+from one that holds keys and has no root key, which is an error.
 
 `piv_tpm2.go` (build tag `tpm2`) / `piv_tpm2_stub.go` (`!tpm2`):
 `createTPM2PIVStorage`.
@@ -89,7 +92,8 @@ builds a `PIVConfig` for `xkey auth login --piv` from that command's own
 `--backend` flag plus the same unified-config-resolved storage settings the
 `piv` group uses (see Configuration below); errors
 `ErrAuthPIVSignerCreationFailed`, `ErrAuthPIVLoginFailed`,
-`ErrAuthPIVClientCreationFailed`.
+`ErrAuthPIVClientCreationFailed`. The server is identified before the slot
+certificate is used; when that fails the error is `ErrAuthConnectFailed`.
 
 ## Exported surface — SDK types this feature consumes
 
@@ -141,9 +145,37 @@ error)`.
   key xKey can reach (`ErrPIVSlotKeyNotFound` from `openPIVSlotSigner`).
   Any other lookup or read failure refuses the import with
   `ErrPIVVerificationFailed` and its cause.
-- `pivSlotSigner` picks the key by its `PIVSlot`, then by the name
-  `piv-<slot>` if the key states no slot, then (PKCS#11) by asking the token
-  for the slot. It never uses a key that states another slot.
+- `pivslot.Signer` (`pkg/pivslot`) is the one slot lookup of `piv import`,
+  `piv csr`, `cert request` and the desktop app's local request
+  (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
+  `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
+  not used there, because it looks the key up by its name first. An empty or
+  unknown slot is refused before any key is read. The lookup
+  - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
+    token for the slot, then takes a key named `piv-<slot>` that states no
+    slot; it never uses a key that states another slot;
+  - takes that named key on a token only after a "key not found" for the slot
+    and a positive statement of the token's slot model (`SlotModel`): it has
+    no slots, or, after a refresh, the slot holds no private key. "Key not
+    found" alone stays an error, because the SDK reports other failures that
+    way too;
+  - uses the key that the token returns for `piv-<slot>` only when the token,
+    after a refresh, states that the slot holds a private key and states no
+    other algorithm for it. When the token states that the slot is empty or
+    that it has no slots, the answer must be the listed key named
+    `piv-<slot>` that states no slot. Any other answer is refused with
+    `pivslot.ErrKeyAmbiguous`;
+  - refuses with `pivslot.ErrKeyAmbiguous` when the label of the key is not
+    unique, when two keys state the slot, when the token states another
+    algorithm for the slot than the listed key has, or when a key of another tenant on
+    the token states it. In the last case the token is not asked for the slot,
+    because it could answer with that key. It also refuses when a listed key
+    is named `piv-<slot>` but states another slot or belongs to another
+    tenant, and the token's answer is not known to be a different key from it
+    (that key cannot be read, or the public keys do not differ).
+- The software PIV key store and the vault's key factors
+  (`openLocalKeyBackends`) take their data directory from `resolveDataDir`, so
+  `XKEY_DATA_DIR` moves both.
 
 ## Configuration
 
@@ -160,7 +192,7 @@ and `pivStorageOverride` (`piv.go:531-588`) implement the precedence, mirroring
 |---|---|---|
 | `--backend` | `software` | `piv.backend` / `XKEY_PIV_BACKEND` |
 | `--piv-storage` | (matches backend) | `piv.storage` / `XKEY_PIV_STORAGE` |
-| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`cmd/xkey/cmd/piv.go`) to `<xkey-home>/data/piv` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
+| `--storage-path` | empty: resolved by `resolvePIVStoragePath` (`cmd/xkey/cmd/piv.go`) to `<data dir>/piv`; the data directory is `XKEY_DATA_DIR`, else `<xkey-home>/data` | `piv.storage_path` / `XKEY_PIV_STORAGE_PATH` |
 | `--tpm-device` | `/dev/tpmrm0` | `piv.tpm_device` / `XKEY_PIV_TPM_DEVICE` |
 | `--pkcs11-library` | `/usr/lib/softhsm/libsofthsm2.so` | `piv.pkcs11_library` / `XKEY_PIV_PKCS11_LIBRARY` |
 | `--pkcs11-token` | (none) | `piv.pkcs11_token` / `XKEY_PIV_PKCS11_TOKEN` |
@@ -195,8 +227,13 @@ always uses, so `XKEY_PIV_BACKEND` has no effect there.
 
 ## Tests
 
-`cmd/xkey/cmd/piv_test.go` and the other `piv_*_test.go` files, `piv_tpm2_test.go`,
+`cmd/xkey/cmd/piv_test.go` and the other `piv_*_test.go` files (among them
+`piv_pkcs11_commands_test.go`, build tag `pkcs11`: a key generated on a token
+is used by a new process), `piv_tpm2_test.go`,
 `piv_tpm2_simulator_test.go` (build tags `tpm2 && tpm_simulator`); GUI-side
 `pkg/gui/services/piv_service_test.go`, `piv_service_backend_test.go`,
-`piv_cert_absent_test.go`; integration coverage under
-`test/integration/piv/`.
+`piv_cert_absent_test.go`, `piv_slot_key_test.go` (export, delete and generate
+work on the key of the slot); integration coverage under
+`test/integration/piv/`. `make integration-test-piv-pkcs11` runs the
+`TestPKCS11CertStorage_*` tests there and
+`TestPKCS11PIV_KeyOutlivesTheProcess` in `cmd/xkey/cmd`; it needs SoftHSM.

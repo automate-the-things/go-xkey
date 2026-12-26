@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/jeremyhahn/go-xkms/sdk/go/logins"
 )
 
@@ -188,4 +189,43 @@ func TestCheckHarnessArgv_AcceptsBareBoolAndInheritedFlags(t *testing.T) {
 	require.NoError(t, checkHarnessArgv(RootCmd, []string{"fido2", "--require-touch", "--pin=false"}))
 	require.NoError(t, checkHarnessArgv(RootCmd, []string{"fido2", "--pin=false", "--config=/dev/null"}))
 	require.NoError(t, checkHarnessArgv(RootCmd, []string{"fido", "--pin=false"}), "the fido alias must resolve too")
+}
+
+// TestFIDO2Cmd_RequireTouchReachesAuthenticator follows --require-touch from
+// the command line, through its viper binding, buildFIDO2Config and
+// newFIDO2Device, to the authenticator the device holds. Both values are
+// needed: true is the flag's default and false is the zero value, so either
+// one alone could pass with a link of the chain missing.
+func TestFIDO2Cmd_RequireTouchReachesAuthenticator(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		arg := fmt.Sprintf("--require-touch=%t", want)
+		t.Run(arg, func(t *testing.T) {
+			// Restores the value and the Changed mark of every flag.
+			resetCommandFlagsForTest(t, fido2Cmd)
+			xkeyconfig.SetConfigDir(t.TempDir())
+			t.Cleanup(xkeyconfig.ResetConfigDir)
+
+			target, rest, err := RootCmd.Find([]string{"fido2", arg})
+			require.NoError(t, err)
+			require.Same(t, fido2Cmd, target)
+			require.NoError(t, target.ParseFlags(rest))
+
+			// Only what lets the device run without hardware, desktop
+			// notifications or the user's files is replaced.
+			cfg, err := buildFIDO2Config()
+			require.NoError(t, err)
+			isolated := seedPINConfig(t, FIDO2StorageTypeMemory, t.TempDir(), "")
+			cfg.StorageType = isolated.StorageType
+			cfg.StoragePath = isolated.StoragePath
+			cfg.Backend = isolated.Backend
+			cfg.NotifyType = isolated.NotifyType
+
+			// The UHID device opens only in Run, which is not called.
+			device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+			require.NoError(t, err)
+			defer func() { require.NoError(t, device.Close()) }()
+
+			require.Equal(t, want, device.auth.Config().RequireUserPresence)
+		})
+	}
 }

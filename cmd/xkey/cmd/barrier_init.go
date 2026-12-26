@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -113,26 +114,26 @@ func runBarrierInit(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 
-	// A cloud KMS strategy's connection settings are persisted to the xkey
-	// config before the barrier is built, so every later command that
-	// rebuilds this strategy (unseal, headless serve) reads the same
-	// settings back rather than requiring the flags again.
-	if err := persistBarrierCloudKMSConfig(barrierStrategy); err != nil {
-		return err
-	}
-
 	// Resolve data directory.
 	dataDir, err := resolveBarrierDataDir()
 	if err != nil {
 		return err
 	}
 
-	// Check if barrier already initialized.
+	// Check if barrier already initialized, before any setting is saved.
 	if barrierRootKeyExists(dataDir) {
 		return &BarrierError{
 			Operation: "check_initialized",
 			Message:   "barrier already initialized (root key exists)",
 		}
+	}
+
+	// A cloud KMS strategy's connection settings are persisted to the xkey
+	// config before the barrier is built, so every later command that
+	// rebuilds this strategy (unseal, headless serve) reads the same
+	// settings back rather than requiring the flags again.
+	if err := persistBarrierCloudKMSConfig(cmd.Flags(), barrierStrategy); err != nil {
+		return err
 	}
 
 	// The pkcs11 strategy's token is saved to the xkey config and its PIN
@@ -202,12 +203,14 @@ func isValidStrategy(s string) bool {
 
 // persistBarrierCloudKMSConfig builds the BarrierAWSKMSConfig/
 // BarrierGCPKMSConfig/BarrierAzureKVConfig/BarrierVaultConfig section for
-// strategyFlag from the --aws-*/--gcp-*/--azure-*/--vault-* flags, validates
-// it, and saves it into the xkey config so every later command that rebuilds
-// this strategy (unseal, headless serve) reads the same settings back
-// instead of requiring the flags again. A no-op for every non-cloud-KMS
-// strategy (including "", auto-detect).
-func persistBarrierCloudKMSConfig(strategyFlag string) error {
+// strategyFlag from the loaded config and the --aws-*/--gcp-*/--azure-*/
+// --vault-* flags, validates it, and saves it into the xkey config so every
+// later command that rebuilds this strategy (unseal, headless serve) reads
+// the same settings back instead of requiring the flags again. Only the
+// settings whose flag is given change; the rest, such as credential
+// references set by hand, stay. A no-op for every non-cloud-KMS strategy
+// (including "", auto-detect).
+func persistBarrierCloudKMSConfig(flags *pflag.FlagSet, strategyFlag string) error {
 	switch strategyFlag {
 	case "aws_kms", "gcp_kms", "azure_kv", "vault":
 		// Handled below; every other value (including "", auto-detect) is a
@@ -222,46 +225,60 @@ func persistBarrierCloudKMSConfig(strategyFlag string) error {
 	}
 	section := &cfg.Barrier.CloudKMS
 
+	// Each case edits a copy, so a refused configuration leaves the loaded
+	// one as it was.
 	switch strategyFlag {
 	case "aws_kms":
-		awsCfg := &config.BarrierAWSKMSConfig{
-			Region:   barrierAWSRegion,
-			Endpoint: barrierAWSEndpoint,
-			KeyID:    barrierAWSKeyID,
+		var awsCfg config.BarrierAWSKMSConfig
+		if section.AWSKMS != nil {
+			awsCfg = *section.AWSKMS
 		}
+		awsCfg.SecretAccessKey = normalizeAmbientSecret(awsCfg.SecretAccessKey)
+		awsCfg.SessionToken = normalizeAmbientSecret(awsCfg.SessionToken)
+		applyBarrierFlag(flags, "aws-region", &awsCfg.Region, barrierAWSRegion)
+		applyBarrierFlag(flags, "aws-endpoint", &awsCfg.Endpoint, barrierAWSEndpoint)
+		applyBarrierFlag(flags, "aws-key-id", &awsCfg.KeyID, barrierAWSKeyID)
 		if err := awsCfg.Validate(); err != nil {
 			return err
 		}
-		section.AWSKMS = awsCfg
+		section.AWSKMS = &awsCfg
 	case "gcp_kms":
-		gcpCfg := &config.BarrierGCPKMSConfig{
-			ProjectID:       barrierGCPProjectID,
-			LocationID:      barrierGCPLocationID,
-			KeyRingID:       barrierGCPKeyRingID,
-			CredentialsFile: barrierGCPCredentialsFile,
+		var gcpCfg config.BarrierGCPKMSConfig
+		if section.GCPKMS != nil {
+			gcpCfg = *section.GCPKMS
 		}
+		applyBarrierFlag(flags, "gcp-project-id", &gcpCfg.ProjectID, barrierGCPProjectID)
+		applyBarrierFlag(flags, "gcp-location", &gcpCfg.LocationID, barrierGCPLocationID)
+		applyBarrierFlag(flags, "gcp-key-ring", &gcpCfg.KeyRingID, barrierGCPKeyRingID)
+		applyBarrierFlag(flags, "gcp-credentials-file", &gcpCfg.CredentialsFile, barrierGCPCredentialsFile)
 		if err := gcpCfg.Validate(); err != nil {
 			return err
 		}
-		section.GCPKMS = gcpCfg
+		section.GCPKMS = &gcpCfg
 	case "azure_kv":
-		azureCfg := &config.BarrierAzureKVConfig{
-			VaultURL:           barrierAzureVaultURL,
-			AllowLocalVaultURL: barrierAzureAllowLocalVaultURL,
+		var azureCfg config.BarrierAzureKVConfig
+		if section.AzureKV != nil {
+			azureCfg = *section.AzureKV
 		}
+		azureCfg.ClientSecret = normalizeAmbientSecret(azureCfg.ClientSecret)
+		applyBarrierFlag(flags, "azure-vault-url", &azureCfg.VaultURL, barrierAzureVaultURL)
+		applyBarrierFlag(flags, "azure-allow-local-vault-url", &azureCfg.AllowLocalVaultURL, barrierAzureAllowLocalVaultURL)
 		if err := azureCfg.Validate(); err != nil {
 			return err
 		}
-		section.AzureKV = azureCfg
+		section.AzureKV = &azureCfg
 	case "vault":
-		vaultCfg := &config.BarrierVaultConfig{
-			Address:   barrierVaultAddress,
-			MountPath: barrierVaultMountPath,
+		var vaultCfg config.BarrierVaultConfig
+		if section.Vault != nil {
+			vaultCfg = *section.Vault
 		}
+		vaultCfg.Token = normalizeAmbientSecret(vaultCfg.Token)
+		applyBarrierFlag(flags, "vault-address", &vaultCfg.Address, barrierVaultAddress)
+		applyBarrierFlag(flags, "vault-mount-path", &vaultCfg.MountPath, barrierVaultMountPath)
 		if err := vaultCfg.Validate(); err != nil {
 			return err
 		}
-		section.Vault = vaultCfg
+		section.Vault = &vaultCfg
 	default:
 		return nil
 	}
@@ -270,4 +287,14 @@ func persistBarrierCloudKMSConfig(strategyFlag string) error {
 		return &BarrierError{Operation: "save_config", Err: err}
 	}
 	return nil
+}
+
+// applyBarrierFlag sets *setting to value when the flag name gave one: the
+// flag was on the command line, even with an empty or false value, or value
+// is not the zero value. Otherwise the setting keeps what the config holds.
+func applyBarrierFlag[T comparable](flags *pflag.FlagSet, name string, setting *T, value T) {
+	var zero T
+	if flags.Changed(name) || value != zero {
+		*setting = value
+	}
 }
