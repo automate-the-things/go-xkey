@@ -7,7 +7,7 @@ The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Eve
 
 ## Resolution Order
 
-`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:160`):
+`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:161`):
 
 | Priority | Strategy | Path | Notes |
 |----------|----------|------|-------|
@@ -78,7 +78,8 @@ func ResolvePlanned() (*Home, error)
 Returns the home `Resolve` would return, but creates nothing: a missing
 `XKEY_HOME`, or a missing `~/.xkey/` that `Resolve` could create, is returned
 as it would be once created. Unlike `ResolveExisting`, a missing `~/.xkey/`
-does not yield to `/etc/xkey/`. A command that only inspects the active
+does not yield to `/etc/xkey/`. An `XKEY_HOME` that `Resolve` could not create
+is an error. A command that only inspects the active
 home's configuration uses it.
 
 ### Constants
@@ -87,7 +88,7 @@ home's configuration uses it.
 |----------|-------|
 | `EnvHome` | `"XKEY_HOME"` |
 | `MarkerFile` | `".xkey-home"` |
-| `AuthDirName` | `"auth"` (the segment `AuthDir()` appends to the data directory) |
+| `AuthDirName` | `"auth"` (the segment `AuthDir()` appends to the data directory). While `xkey barrier init` or the setup wizard makes the storage, the directory can have the name `<data directory>.login-store` for a moment; a later start puts it back when the run was interrupted (`MakeStorage`, `RestoreLoginStore`) |
 
 ### Home
 
@@ -133,6 +134,7 @@ func ResetRoot()           // Clear the override
 | Variable | Description |
 |----------|-------------|
 | `XKEY_HOME` | Overrides all other resolution strategies. The directory is created if it does not exist. Relative paths are resolved to absolute. |
+| `XKEY_DATA_DIR` | Names the data directory, for the CLI and the desktop app. See the next section. |
 
 ## CLI Data Directory Chain
 
@@ -152,12 +154,18 @@ used by read-only commands so that inspecting state never manufactures an
 empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 `featureDataDir` / `featureDataDirExisting`.
 
+The desktop app uses `XKEY_DATA_DIR`, else the home's data directory
+(`dataDir`, `pkg/gui/app.go`). When the home is an encrypted volume, it refuses
+a data directory outside that volume. `XKEY_DATA_DIR` moves no data: the app
+logs a warning when the directory in use is empty and the one in the home holds
+data.
+
 | Group | Location | Variant |
 |-------|----------|---------|
 | `pin` | `<dataDir>/pin` | creating for `set-*`, existing for reads |
 | `barrier` | `<dataDir>` | creating |
 | `extension` | `<dataDir>/extension/pairing.json` | creating for `host`, existing for `unpair` / `pair-status` |
-| `trust` (and `browser launch`) | `<dataDir>/trust` (`trustStoreDir` also checks the global viper's `trust.store_path`, which no flag sets and a config file does not reach) | creating (the store creates itself on open) |
+| `trust` (and `browser launch`) | `<dataDir>/trust` (`trustStoreDir`), unless the config key `trust.store_path` names another directory | creating (the store creates itself on open) |
 | `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open) |
 | `agent` / `device enroll` | `<dataDir>/agent` | creating |
 | `backup` / `device sync` | `<dataDir>` | creating |

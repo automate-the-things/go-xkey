@@ -74,7 +74,9 @@ offers `ed25519` (TPM 2.0 has no native Ed25519 key object type).
 (local/no-key) depending on the resolved `KeySource` — see
 [architecture.md](architecture.md#shape-chosen-three-ways-to-reach-a-host-chosen-by-key-source).
 A launched session is tracked (`register`/`watch`) so `StopAll` (called on
-app shutdown) can terminate every outstanding `ssh` process.
+app shutdown) can end every one: it syncs the host keys a last time, stops the
+session's agent and removes the session. It does not end the `ssh` process in
+the terminal.
 
 ### `SSHConsoleService` (`ssh_console_service.go`) — embedded console
 

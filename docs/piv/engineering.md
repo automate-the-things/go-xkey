@@ -126,6 +126,17 @@ string) (string, error)`, `GenerateCSR(slot string, subject *CSRSubject)
 `SelfSignExistingKey(slot, commonName string, validityDays int) (string,
 error)`.
 
+These are functions and not methods, because the window binds the methods:
+`SetPIVTokenLookup(svc, libraryOf)`, `SetPIVRegisteredToken(svc, token
+*PKCS11Token)` and `PIVRegisteredToken(svc) (PKCS11Token, bool)`. `PKCS11Token`
+names a slot of a PKCS#11 module (`LibraryPath`, `SlotID`). `App` records in it
+the token that is connected. A local operation is refused when the token chosen
+for PIV is not that one: with `ErrPIVTokenNotConnected` when no token is
+connected, with `ErrPIVOtherToken` when another one is. `GetSlots` returns empty
+slots when no token is connected. The ID of a module accepts each of its slots,
+and the bare name `pkcs11`, when it is not configured as a backend, accepts any
+token.
+
 ## Invariants
 
 - `PIVConfig.Validate()` refuses an unknown `Backend` or `StorageType`, and
@@ -147,13 +158,23 @@ error)`.
   `ErrPIVVerificationFailed` and its cause.
 - `pivslot.Signer` (`pkg/pivslot`) is the one slot lookup of `piv import`,
   `piv csr`, `cert request` and the desktop app's local request
-  (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
+  (`PIVService.GenerateCSR`), and of `PIVService.ExportPublicKey`. It finds the
+  backend by its name and calls `pivslot.BackendSigner`, which has the rules
+  below. The desktop app calls
+  `BackendSigner` itself for a sign request over the socket that names no
+  backend, and to check the certificate of a token for such a request, so that
+  the key comes from the backend it checked. To sign, the backend must also list
+  the key (`listedSlotKeyID`); see
+  [../xkeysigner/architecture.md](../xkeysigner/architecture.md#which-backend-and-key-answer).
+  The CLI calls `Signer` through `pivSlotSigner`, and
   `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
   not used there, because it looks the key up by its name first. An empty or
   unknown slot is refused before any key is read. The lookup
-  - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
-    token for the slot, then takes a key named `piv-<slot>` that states no
-    slot; it never uses a key that states another slot;
+  - picks the listed key whose `PIVSlot` is the slot. If there is none, it asks
+    a PKCS#11 token for the slot, and the token must also confirm the key it
+    answers with, as described below. A listed key named `piv-<slot>` that
+    states no slot comes last. The lookup never picks a listed key that states
+    another slot;
   - takes that named key on a token only after a "key not found" for the slot
     and a positive statement of the token's slot model (`SlotModel`): it has
     no slots, or, after a refresh, the slot holds no private key. "Key not
@@ -173,6 +194,11 @@ error)`.
     is named `piv-<slot>` but states another slot or belongs to another
     tenant, and the token's answer is not known to be a different key from it
     (that key cannot be read, or the public keys do not differ).
+- `pivslot.KeyToDelete` chooses the key that `PIVService.DeleteCertificate`
+  deletes on this computer, by the same rules. With `pivslot.ErrKeyAmbiguous`
+  nothing is deleted, not even the certificate. With `pivslot.ErrKeyNotFound`,
+  also when the token answers with a key that it does not list, only the
+  certificate is deleted.
 - The software PIV key store and the vault's key factors
   (`openLocalKeyBackends`) take their data directory from `resolveDataDir`, so
   `XKEY_DATA_DIR` moves both.
@@ -180,7 +206,7 @@ error)`.
 ## Configuration
 
 `buildPIVConfig` (`cmd/xkey/cmd/piv.go:596-631`) resolves six of the
-eight settings through `xkeyconfig.PIVConfig` (`pkg/config/config.go:95-109`):
+eight settings through `xkeyconfig.PIVConfig` (`pkg/config/config.go:99-113`):
 an explicit flag wins, then the loaded config's `piv.<field>` value -- which
 itself already merges the matching `XKEY_PIV_*` environment variable and the
 config file's `piv:` section via `pkg/config/load.go`'s

@@ -53,7 +53,7 @@ xkey auth register \
 | you have both a CA file and a pin | `--tls-ca` and `--spki-pin` | the chain **and** the pin, on top of each other |
 
 The trust store anchors only the certificates whose purpose is `user-ca`,
-`bootstrap-ca` or `general` (`cmd/xkey/cmd/trust.go:939`). The attestation
+`bootstrap-ca` or `general` (`cmd/xkey/cmd/trust.go:990`). The attestation
 purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`) anchor
 device attestation chains, not a session to a server, and `synced`
 certificates, received from a paired device, anchor nothing. Each CA source

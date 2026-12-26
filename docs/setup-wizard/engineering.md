@@ -136,6 +136,7 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupSOPINVerifyFailed` | user onboarding presented the wrong SO PIN |
 | `ErrSetupPINServiceUnavailable` | an SO-PIN-authorized operation reached without a PIN service; refused, never assumed |
 | `ErrSetupNotSOProvisioned` | user onboarding before SO provisioning |
+| a config load error | the unified config exists but cannot be loaded. SO provisioning stops with it in `Errors`; user onboarding is not marked complete. Repair the file and run the step again |
 | `ErrSetupPasswordFailed` | declared, but no code path returns it |
 | `ErrSetupSealStrategyUnavailable` | a failed barrier attempt requested `tpm2` and no usable TPM sealer is wired in on this build/host; the config write for `barrier_strategy` is skipped |
 | `ErrSetupTPMProvisioningFailed` / `*SetupTPMProvisionError` | `ApplySetup` or `ApplySOProvisioning` on a host with a TPM, and `TPMService.Install` (step `TPM key provisioning`) or `InitializePlatformKeyStore` (step `platform key store initialization`) failed; also no TPM on the host when `tpm2` or `RequireTPM` was asked for (cause `ErrTPMNotAvailable`). Returned as `(nil, err)` before any xkey state is written, except after an explicit Passphrase choice without `RequireTPM`, which goes on with a warning |

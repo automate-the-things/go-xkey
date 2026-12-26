@@ -259,11 +259,12 @@ file (`config.SaveToPath(cfg, home.ConfigPath())`, i.e.
 `config.Save` (which targets the operator's shared
 `~/.config/xkey/xkey.yaml`): saving to the shared XDG path would leak one
 agent's display name into every other agent's config on a host running one
-xkey instance per agent. `xkey fido2` does not read that file: it takes
-`fido2.device_name` only from `~/.config/xkey/xkey.yaml`, else
-`/etc/xkey/xkey.yaml`, and `XKEY_FIDO2_DEVICE_NAME` (`buildFIDO2Config`,
-`cmd/xkey/cmd/fido2.go`). An agent's daemon presents the persisted name only
-when it is started with `--name` or `XKEY_FIDO2_DEVICE_NAME`.
+xkey instance per agent. `xkey fido2` does not read that file by itself: it
+takes `fido2.device_name` from the `--config` file or, without that flag, from
+`~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from
+`XKEY_FIDO2_DEVICE_NAME` (`buildFIDO2Config`, `cmd/xkey/cmd/fido2.go`). An
+agent's daemon presents the persisted name only when it is started with
+`--config <home>/config.yaml`, `--name` or `XKEY_FIDO2_DEVICE_NAME`.
 
 `AgentProvisionResult` (JSON and human-readable) never carries a secret: it
 names the `XKEY_HOME` export line, the resolved socket path, the barrier
@@ -370,6 +371,7 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
 | `xkey provision` with no user PIN | `ErrProvisionUserPINRequired` (or the underlying `resolvePINInput` error), non-zero; nothing is written |
 | `xkey provision` with no SO PIN | `ErrProvisionSOPINRequired` (or the underlying `resolveSOPINInput` error), non-zero; nothing is written |
 | `xkey provision` with no barrier password | `ErrProvisionBarrierPasswordRequired` wrapping `resolveBarrierPassword`'s error, non-zero; nothing is written |
+| `xkey provision` with a config file that cannot be loaded | the config error, non-zero; nothing is provisioned |
 | `xkey provision --force` against an already-initialized home | PIN/FIDO2/PIV steps still run (or report "already set"/"already initialized"); SSH key generation is reported as skipped, not failed |
 
 **Fail closed:** none of these degrade to an unauthenticated path, and none

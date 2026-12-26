@@ -112,18 +112,43 @@ A signed digest:
            "data_is_digest": true, "padding": "pss", "salt_length": -1}}}
 ```
 
+Two requests that name no `backend` are for the backend chosen on the app's
+PIV page (`PKCS11IPCHandler`, `pkg/gui/services/pkcs11_ipc_handler.go`):
+
+- `get_piv_certificate` reads the slot on that backend.
+- `sign` with the key ID `piv-9a`, `piv-9c`, `piv-9d` or `piv-9e`, in lower
+  case, signs with the key in that slot of that backend. It is refused if the
+  slot gave out a certificate of another key last.
+
+Every other request, also `export_piv_certificate` without a `backend`, goes to
+the embedded transport unchanged. The rules for the chosen backend are in
+[../xkeysigner/architecture.md](../xkeysigner/architecture.md#which-backend-and-key-answer).
+
 The server validates the request before dispatch: a missing request body or
 required field fails with `ipc: invalid message` and never reaches the
 handler. Every action except `barrier_status` requires an unsealed
 barrier; a sealed one fails with `ipc: barrier is sealed`. `IPCTransport` asks
 for PEM when a `get_piv_certificate` or `export_piv_certificate` request
-names no format.
+names no format. The app itself answers a `get_piv_certificate` request without
+a format and without a `backend` with PEM.
 
 Response envelope (`pkg/ipc.Response`): `status` (`ok`/`error`),
 `error` (message, when `status == "error"`), and the action's result in
-`pkcs11`. Error text is sanitized: only the invalid-message, sealed-barrier
-and autofill-disabled messages reach the client; any other handler failure
-reads `ipc: handler returned error`, and the cause stays in the GUI's log.
+`pkcs11`. Error text is sanitized: only fixed messages reach the client
+(`publicErrors`, `pkg/ipc/server.go`). These are the invalid-message,
+sealed-barrier and autofill-disabled messages, and the refusals of a PIV request
+that names no backend:
+
+- `ipc: no backend is chosen for PIV`
+- `ipc: the backend chosen for PIV does not list the key of the slot`
+- `ipc: the connected token is not the one chosen for PIV`
+- `ipc: the TPM in use is not the one chosen for PIV`
+- `ipc: the backend chosen for PIV is on a server`
+- `ipc: the key of the PIV slot is not the one of the certificate given out last`
+
+Any other handler failure reads `ipc: handler returned error`. The cause stays
+in the GUI's log.
+
 `BarrierStatusResult` is shared with the unrelated `state` message type and
 also carries `initialized`, `strategy`, and `hardware_backed` fields, but
 `HandlePKCS11BarrierStatus` populates only `sealed` — the other three are

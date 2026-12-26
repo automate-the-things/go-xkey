@@ -46,7 +46,11 @@ the password store for the first lock. Note it too; once the app locks you
 need it to open the store it is in.
 
 If you go back and run Quick Setup again, new PINs are generated and the
-acknowledgement resets. The earlier SO PIN is gone.
+acknowledgement resets. The earlier SO PIN is gone. Quick Setup also clears the
+storage choice and the passwords you entered in the manual setup.
+
+If Quick Setup or Skip Setup fails, the Welcome step shows the error. Nothing is
+closed, and you can try again.
 
 ## Manual setup (personal)
 

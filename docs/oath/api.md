@@ -15,10 +15,11 @@ surface, invariants and tests: [engineering.md](engineering.md).
 |---|---|
 | List accounts | `ListAccounts() ([]OATHAccount, error)` |
 | Add from an `otpauth://` URI | `AddAccount(uri string) (*OATHAccount, error)`, `AddAccountFromURI(uri string) (*OATHAccount, error)` |
-| Add by hand (no digits, period or algorithm) | `AddAccountManual(accountName, issuer, secret string) (*OATHAccount, error)` |
+| Add a scanned `otpauth://` URI to a chosen backend | `AddScannedAccount(uri, backendID string) (*OATHAccount, error)`; an empty `backendID` is the default backend |
+| Add a TOTP account by hand (algorithm SHA1) | `AddAccountManual(accountName, issuer, secret string, digits, period int, backendID string) (*OATHAccount, error)`; an empty `backendID` is the default backend |
 | Scan a QR code on a display | `ScanQR(displayIndex int) (*QRScanResult, error)` |
 | Delete an account | `DeleteAccount(id string) error` |
-| Generate a code | `GenerateTOTP(id string) (*TOTPCode, error)`, `GenerateHOTP(id string) (*HOTPCode, error)` (no view calls it: the app shows codes for TOTP accounts only) |
+| Generate a code | `GenerateTOTP(id string) (*TOTPCode, error)`, `GenerateHOTP(id string) (*HOTPCode, error)`; the OATH view calls it for **Next code** |
 | Wiring (Go-side) | `SetContext`, `SetStore`, `SetAuditLogger` |
 
 `App` builds the store with `oath.OpenStores` (one partition per

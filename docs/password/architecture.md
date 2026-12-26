@@ -115,6 +115,12 @@ edit, a move or a delete of an entry that has changed since it was loaded is
 refused. An import that overwrites an entry keeps the old
 one when the write fails (read-only entries: see
 [engineering.md](engineering.md#exported-surface-gui-pkgguiservicesstaticpw_servicego)).
+With the TOTP option on, an import also saves the OATH accounts of entries with
+an otpauth URL. They go to the OATH store that the app has open, and each one is
+recorded in the audit log. Without an OATH store the passwords are still
+imported, and each such entry is reported. Locking, creating, migrating or
+wiping the encrypted volume, and closing the app, stop a running import: it
+saves nothing more and reports each entry it did not import as failed.
 It also binds the session verbs
 (`Unlock`/`Lock`/`GetStoreStatus`/`SetAccessMode`) over the same
 `transport.Client` the CLI's session verbs use, although no view calls

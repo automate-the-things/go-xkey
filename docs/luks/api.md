@@ -19,7 +19,7 @@ StorageService.*`) from these signatures on build.
 |---|---|---|
 | `GetStatus` | `() (*StorageStatus, error)` | safe to call anytime, no root required |
 | `CreateVolume` | `(CreateVolumeParams) error` | root: direct; non-root: elevated `luks2 seal --unseal` |
-| `UnlockVolume` | `(passphrase string) error` | root: direct; non-root: elevated `luks2 unseal` |
+| `UnlockVolume` | `(passphrase string) error` | root: direct; non-root: elevated `luks2 unseal`. After an unlock at startup it also runs the rest of the startup (`SetPostUnlockHook`), which reports its own errors |
 | `LockVolume` | `() error` | root: direct; non-root: elevated `luks2 lock` |
 | `MigrateToEncrypted` | `(sizeGB int, passphrase string, backupOriginal bool) error` | creates+imports+re-mounts; see architecture.md |
 | `WipeVolume` | `(standard string) error` | `"nist" \| "dod3" \| "dod7"` |
@@ -55,16 +55,22 @@ type CreateVolumeParams struct {
 (whole gigabytes) with `ErrStorageInvalidSize`, and they and `UnlockVolume`
 reject a passphrase shorter than 8 characters with
 `ErrStorageWeakPassphrase`, before touching the volume. `WipeVolume`
-returns `ErrStorageInvalidStandard` for any other standard name. A non-root
+returns `ErrStorageInvalidStandard` for any other standard name, before it stops
+password imports or asks for elevation. `LockVolume`, `CreateVolume`,
+`MigrateToEncrypted` and `WipeVolume` stop running password imports first and
+wait up to 3 seconds for a write in progress. When it does not end in time, they
+return `ErrStorageImportWriting` and change nothing. After a creation, a
+migration or a wipe, password imports are refused until the app opens new
+stores. A non-root
 call with no available elevator returns `ErrStorageRequiresRoot`.
-`GetStatus` returns an error only when the mount state of an existing
-volume cannot be determined.
+`GetStatus` returns an error when the volume cannot be looked up, or when the
+mount state of an existing volume cannot be determined.
 
 ## Data-directory initialization
 
-`App.InitializeDataDir()` and `App.PostUnlockInitialize()` — the Wails-bound
-entry points the frontend calls from the setup wizard callback and the
-unlock dialog respectively — both call the unexported
+`App.InitializeDataDir()` and `App.PostUnlockInitialize()` are Wails-bound
+entry points. The unlock dialog needs neither: a successful `UnlockVolume`
+continues the startup. Both reach the unexported
 `App.initializeDataDir()`, which — after refusing a second initialization
 (`ErrDataDirAlreadyInit`) and whenever a `storageService` is wired — calls
 `a.storageService.RequireUnlocked()` before opening anything. A locked, configured volume makes
@@ -76,6 +82,6 @@ there is no separate error-shaped event for it.
 
 | Event | Payload | When |
 |---|---|---|
-| `events.EventStorageLUKSLocked` | none | `App.startupReturningUser` finds a configured, unmounted volume at startup (`GetStatus()` reports `IsLUKS && !IsMounted`) — before `initializeDataDir` would even be attempted. The frontend's response is to show the unlock dialog and, on success, call `PostUnlockInitialize`. |
-| `events.EventDataDirInitialized` | `events.DataDirInitializedPayload{DataDir}` (JSON `{"data_dir": string}`) | emitted by `InitializeDataDir`/`PostUnlockInitialize`/`PostBarrierUnseal` after `initializeDataDir` succeeds |
+| `events.EventStorageLUKSLocked` | none | `App.startupOnVolume` finds a configured, unmounted volume at startup (`GetStatus()` reports `IsLUKS && !IsMounted`) — before `initializeDataDir` would even be attempted. The frontend's response is to show the unlock dialog and call `UnlockVolume`, which continues the startup when it succeeds. |
+| `events.EventDataDirInitialized` | `events.DataDirInitializedPayload{DataDir}` (JSON `{"data_dir": string}`) | emitted by `InitializeDataDir`/`PostUnlockInitialize`/`PostBarrierUnseal` after `initializeDataDir` succeeds, and after a manual volume unlock at startup when the data directory opened |
 | `storage:auto_unseal_success` / `storage:auto_unseal_failed` | `AutoUnsealResult` | TPM-driven auto-unseal attempt at startup, before the manual-unlock check runs |

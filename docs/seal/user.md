@@ -57,11 +57,9 @@ xkey barrier init --strategy pkcs11 \
 The cloud strategies are in the release binaries; a source build needs the
 matching tag (`awskms`, `gcpkms`, `azurekv`, `vault`).
 
-The cloud and pkcs11 strategies save their settings to
-`~/.config/xkey/xkey.yaml`, the desktop app's file. The CLI reads
-`~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), so give a later
-`xkey barrier unseal` `--config ~/.config/xkey/xkey.yaml`, or copy the
-settings into the CLI's file (see
+The cloud and pkcs11 strategies save their settings to the file the CLI reads:
+`~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), or the file you give with
+`--config`. A later `xkey barrier unseal` finds them there (see
 [configuration](../configuration/app-configuration.md)).
 
 The pkcs11 strategy saves the module and token label in that file.
@@ -87,11 +85,9 @@ credentials by default (the AWS SDK's default credential chain, GCP
 Application Default Credentials, Azure `DefaultAzureCredential`, or Vault's
 `VAULT_TOKEN` environment variable) — nothing further to set up if the
 machine already has those. `xkey barrier init` saves the strategy's
-connection settings (region, project, vault URL, etc.) to
-`~/.config/xkey/xkey.yaml`, the desktop app's file, not to the file the CLI
-reads, so a later `xkey barrier unseal` or `xkey extension serve` finds the
-same key again only when given `--config ~/.config/xkey/xkey.yaml`, or after
-the settings are copied into the CLI's file (see above). This binary must have been built with the matching Go
+connection settings (region, project, vault URL, etc.) to the file the CLI
+reads (see above), so a later `xkey barrier unseal` or `xkey extension serve`
+finds the same key again. This binary must have been built with the matching Go
 build tag (`awskms`, `gcpkms`, `azurekv`, or `vault`) for the strategy to be
 available at all; a build without it reports which tag is missing rather
 than silently falling back to another strategy.
@@ -179,13 +175,11 @@ A cloud KMS barrier does not use the password. `xkey extension serve` asks
 for none; `xkey barrier unseal` still asks, and any non-empty value will do.
 Both rebuild the strategy from
 the connection settings in the config file the CLI loads and authenticate
-with the same ambient (or configured) credentials. `xkey barrier init` saved
-those settings to `~/.config/xkey/xkey.yaml`, so pass
-`--config ~/.config/xkey/xkey.yaml`, or copy the settings into the CLI's
-file first:
+with the same ambient (or configured) credentials. If you ran `xkey barrier
+init` with `--config`, give the same file again:
 
 ```bash
-xkey barrier unseal --config ~/.config/xkey/xkey.yaml   # prompts; type any non-empty value
+xkey barrier unseal   # prompts; type any non-empty value
 ```
 
 ## Recover after a platform change
@@ -244,3 +238,8 @@ the CLI — see [setup-wizard/](../setup-wizard/) for that flow. It is
 unrelated to the barrier auto-unseal above: a LUKS volume (if you chose
 LUKS storage) is unlocked first, and the barrier that lives on top of it is
 unlocked independently, by the mechanism this document describes.
+
+For this, seal the passphrase in the TPM under the built-in platform policy. A
+named TPM policy and the keys of the `software` backend are stored on the volume
+itself, so they cannot open it at startup; the app then asks for the
+passphrase.

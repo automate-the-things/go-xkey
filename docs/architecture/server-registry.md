@@ -23,7 +23,7 @@ Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS co
 |------|-------------|
 | `ServerEntry` | Registered server: URL, Name, CAFingerprint, Protocol, RegisteredAt, LastConnectedAt (`types.go:30`) |
 | `ServerRegistry` | Persistence interface (`types.go:48`) |
-| `BackendServerRegistry` | Persistence via `xkms.StorageBackend`, used by the CLI (`backend_store.go:30`) |
+| `BackendServerRegistry` | Persistence via `xkms.StorageBackend`, used by the CLI (`backend_store.go:47`) |
 | `DAOStore` | Persistence via a go-qrdb `GenericDAO` keyed by a hash of the URL (`dao_store.go:29`) |
 | `MemoryServerRegistry` | In-memory store, used by the GUI (`memory_store.go:25`, `pkg/gui/app.go`) |
 
@@ -49,7 +49,7 @@ Request URL -> ServerRegistry.Lookup(url) -> CAFingerprint -> SPKI pin -> TLS co
 
 ## Configuration
 
-`BackendServerRegistry` requires an `xkms.StorageBackend` and a key prefix (`backend_store.go:43`). When backed by a barrier, server entries are encrypted at rest. `xkey auth` uses the prefix `servers/` (`cmd/xkey/cmd/auth.go:1147`). `DAOStore` is built with `NewDAOStore(kvStore)` (`dao_store.go:41`); no command builds one today. Besides the interface methods it has `Page(ctx, qrdbsdk.PageQuery)` (`dao_store.go:211`), which returns one page of `ServerEntity` values (`entity.go:20`).
+`BackendServerRegistry` requires an `xkms.StorageBackend` and a key prefix (`backend_store.go:60`). When backed by a barrier, server entries are encrypted at rest. `xkey auth` uses the prefix `servers/` (`cmd/xkey/cmd/auth.go:1151`). `DAOStore` is built with `NewDAOStore(kvStore)` (`dao_store.go:41`); no command builds one today. Besides the interface methods it has `Page(ctx, qrdbsdk.PageQuery)` (`dao_store.go:211`), which returns one page of `ServerEntity` values (`entity.go:20`).
 
 ```go
 registry, err := serverregistry.NewBackendServerRegistry(barrierBackend, "servers/")

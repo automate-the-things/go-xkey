@@ -343,7 +343,9 @@ No code re-imports a stored key into the backend; the adapter's
   no unsealed barrier, and also with an unsealed one when
   `state.storage_engine` is `memory`, because the barrier's data is then in
   memory too; that covers every passkey made in the app, also one whose key is
-  in a cloud KMS or on a PKCS#11 token. The app warns in its log only.
+  in a cloud KMS or on a PKCS#11 token. When the config that names the engine
+  cannot be loaded, it logs that it cannot tell whether passkeys outlast it.
+  The app warns in its log only.
 - **One daemon owns a `file` or `barrier` store.** Two of them could set a
   signature counter back. `newFIDO2Device` takes a lock before it opens the
   store, because opening one writes to it, and holds it until `Close`
@@ -481,8 +483,12 @@ material through `keybackend` to software, TPM or phone. RP policies are
   real relying party.
 - **Daemon end to end** — `test/integration/fido2` starts `xkey fido2` and
   registers and signs through its virtual device (needs `/dev/uhid` and
-  `fido2-token`). Its `TestCTAPHIDClient_*` tests check the test client itself
-  and need no device.
+  `fido2-token` from libfido2 1.15.0 or later). Its `TestCTAPHIDClient_*` tests
+  check the test client itself and need no device. The `fido2-uhid` CI job
+  builds the libfido2 release pinned in `scripts/tool-pins.sh` and runs
+  `TestFIDO2_RegisterAndSign`, `TestFIDO2_MakeCredential` and
+  `TestFIDO2_GetAssertion`, on github.com only. It fails when one of them is
+  skipped.
 
 ## Observability
 

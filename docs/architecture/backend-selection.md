@@ -96,7 +96,7 @@ The `BackendSelector` component filters backends by capability:
 <BackendSelector capability="fido2" bind:selected={selectedBackend} />
 ```
 
-Capabilities are defined in `pkg/backendregistry/types.go:114-122`:
+Capabilities are defined in `pkg/backendregistry/types.go:118-126`:
 
 | Capability | Description |
 |------------|-------------|

@@ -96,4 +96,8 @@ In `frontend/src/views/SetupWizard.svelte`, quick-setup step 4:
 | Acknowledgement checkbox | `wizard-so-pin-recorded` | bound to `choices.so_pin_recorded`; Continue is disabled until it is checked |
 
 Calling `GenerateSetupPINs` again (re-entering Quick Setup) resets
-`so_pin_recorded` to `false` and re-masks both values.
+`so_pin_recorded` to `false` and re-masks both values. Entering Quick Setup also
+clears the storage choice, the storage passphrase and the master and barrier
+passwords of the manual setup, with their confirmations. When
+`GenerateSetupPINs` or `SkipSetup` fails, the Welcome step shows the error, the
+wizard stays open and the action can be tried again.
