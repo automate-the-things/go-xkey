@@ -127,7 +127,7 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupSOPINRequired` | empty SO PIN |
 | `ErrSetupUserPINRequired` | empty User PIN |
 | `ErrSetupSOPINNotRecorded` | quick setup without `so_pin_recorded` |
-| `ErrSetupPINGenerationFailed` | `crypto/rand` failure in `GenerateSetupPINs` |
+| `ErrSetupPINGenerationFailed` | the PIN generator of the go-xkms SDK failed in `GenerateSetupPINs` |
 | `ErrSetupInvalidDeploymentMode` | enterprise flow with an unknown mode |
 | `ErrSetupSOPINVerifyFailed` | user onboarding presented the wrong SO PIN |
 | `ErrSetupPINServiceUnavailable` | an SO-PIN-authorized operation reached without a PIN service; refused, never assumed |
