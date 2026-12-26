@@ -259,6 +259,23 @@ describe('SetupWizard Welcome step', () => {
     await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
     expect(wizard.SkipSetup).toHaveBeenCalledTimes(2);
   });
+
+  it('failed PIN generation stays on the step', async () => {
+    const wizard = installMock();
+    wizard.GenerateSetupPINs.mockRejectedValueOnce(new Error('no random numbers'));
+    const view = render(SetupWizard);
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+
+    await fireEvent.click(view.getByRole('button', { name: 'Quick Setup' }));
+    expect(await view.findByText('no random numbers')).toBeInTheDocument();
+    expect(get(wizardStep)).toBe(1);
+    expect(get(wizardState).isQuickSetup).toBe(false);
+
+    await fireEvent.click(view.getByRole('button', { name: 'Quick Setup' }));
+    await waitFor(() => expect(get(wizardStep)).toBe(2));
+    expect(get(wizardChoices)).toMatchObject({ so_pin: '11223344', user_pin: '55667788' });
+    expect(get(wizardState).error).toBeNull();
+  });
 });
 
 describe('SetupWizard password confirmations', () => {

@@ -213,22 +213,24 @@
     await probing;
     if (probeError) return;
     const env = $wizardProbe;
-    setQuickSetup(true);
     // DO NOT force hierarchy auth - let user decide. The PINManager works with
     // software backends and does not require TPM hierarchy authorization.
     // Setting hierarchy auth locks the TPM and requires a TPM clear to recover.
     // Generate PINs from the backend
-    const pins = await callBackend<GeneratedPINs>('SetupWizardService', 'GenerateSetupPINs');
-    if (pins) {
-      setChoice('so_pin', pins.so_pin);
-      setChoice('user_pin', pins.user_pin);
-      // A freshly generated SO PIN has not been recorded yet, whatever the
-      // operator acknowledged for a previous generation. It is shown once on
-      // the credentials step and never stored on the device (#290).
-      setChoice('so_pin_recorded', false);
-      showSOPin = false;
-      showUserPin = false;
+    const { result: pins, error: err } = await callBackendWithError<GeneratedPINs>('SetupWizardService', 'GenerateSetupPINs');
+    if (!pins) {
+      setError(err || 'Failed to generate PINs');
+      return;
     }
+    setQuickSetup(true);
+    setChoice('so_pin', pins.so_pin);
+    setChoice('user_pin', pins.user_pin);
+    // A freshly generated SO PIN has not been recorded yet, whatever the
+    // operator acknowledged for a previous generation. It is shown once on
+    // the credentials step and never stored on the device (#290).
+    setChoice('so_pin_recorded', false);
+    showSOPin = false;
+    showUserPin = false;
     // Auto-select sealer backend based on TPM availability
     if (env && (env.tpm_available || env.tpm_device_exists)) {
       setChoice('sealer_backend', 'tpm2');
