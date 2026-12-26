@@ -674,6 +674,79 @@ func TestLoad_NoConfigFiles_InvalidEnvironmentIsRejected(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConfigInvalid)
 }
 
+// TestLoadForEdit_IgnoresEnvironment proves that the loader for a config that
+// is saved again holds the values of the file and the defaults only, reads the
+// same files as Load, and refuses the same faults.
+func TestLoadForEdit_IgnoresEnvironment(t *testing.T) {
+	setup := func(t *testing.T) {
+		t.Helper()
+		SetConfigDir(t.TempDir())
+		t.Cleanup(ResetConfigDir)
+		previous := systemConfDir
+		systemConfDir = t.TempDir()
+		t.Cleanup(func() { systemConfDir = previous })
+
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+		t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "true")
+		t.Setenv("XKEY_XKMSD_ADDRESS", "env.example.com:9443")
+	}
+
+	t.Run("user file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log:\n  level: warn\n"), 0o600))
+		require.NoError(t, os.WriteFile(SystemConfigPath(), []byte("log:\n  level: error\n"), 0o600))
+
+		loaded, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, "debug", loaded.Log.Level, "Load must see the environment")
+		require.True(t, loaded.Phone.TCPTransportEnabled, "Load must see the environment")
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		want := DefaultConfig()
+		want.Log.Level = "warn"
+		assert.Equal(t, want, cfg)
+	})
+
+	t.Run("system file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(SystemConfigPath(), []byte("log:\n  level: error\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		assert.Equal(t, "error", cfg.Log.Level)
+		assert.False(t, cfg.Phone.TCPTransportEnabled)
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		setup(t)
+		// A fault in the environment is no fault of the config to edit.
+		t.Setenv("XKEY_LOG_LEVEL", "shouting")
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		assert.Equal(t, DefaultConfig(), cfg)
+	})
+
+	t.Run("invalid value", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log:\n  level: shouting\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.ErrorIs(t, err, ErrConfigInvalid)
+		assert.Nil(t, cfg)
+	})
+
+	t.Run("unreadable file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log: [\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.ErrorIs(t, err, ErrConfigLoadFailed)
+		assert.Nil(t, cfg)
+	})
+}
+
 // TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies proves the same for
 // the home-directory loader, valid and invalid.
 func TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies(t *testing.T) {
