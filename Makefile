@@ -493,14 +493,16 @@ UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./sc
 GO_TEST_PKGS ?= $(filter-out ./frontend,$(UNIT_TEST_PKGS))
 # Tested packages no CI unit-test job runs, each with the reason (none now).
 GO_TEST_EXEMPT_PKGS ?=
+# unit_tests: go test with the flags $(1) over GO_TEST_PKGS, writing
+# COVERAGE_FILE. A word <import path>@<part>/<parts>, which only
+# scripts/ci-test-shard.sh writes, is a part of a slow package: then
+# scripts/go-test-parts.sh runs the packages and each part (go-xkey #119).
+unit_tests = $(if $(findstring @,$(GO_TEST_PKGS)),./scripts/go-test-parts.sh $(COVERAGE_FILE) $(GOTEST) $(1) -- $(GO_TEST_PKGS),$(GOTEST) $(1) -coverprofile=$(COVERAGE_FILE) -covermode=atomic $(GO_TEST_PKGS))
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) $(TEST_FLAGS) \
-		-coverprofile=$(COVERAGE_FILE) \
-		-covermode=atomic \
-		$(GO_TEST_PKGS)
+	@$(call unit_tests,$(TEST_FLAGS))
 	@$(GO) tool cover -func=$(COVERAGE_FILE) | tail -1
 	@echo "$(GREEN)Unit tests passed$(RESET)"
 
@@ -864,10 +866,7 @@ coverage-profile: export XKMS_DENY_HARDWARE_TPM := 1
 coverage-profile:
 	@echo "$(CYAN)$(BOLD)Generating aggregate coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race \
-		-coverprofile=$(COVERAGE_FILE) \
-		-covermode=atomic \
-		$(GO_TEST_PKGS)
+	@$(call unit_tests,-race)
 
 .PHONY: coverage-check
 ## coverage-check: Write the HTML report of COVERAGE_FILE and fail below COVERAGE_THRESHOLD
