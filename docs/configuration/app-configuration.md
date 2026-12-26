@@ -32,9 +32,14 @@ exist is an error before the command runs.
 
 `xkey config init` writes a default file to the `--config` path or, without
 it, to the desktop app's path, `~/.config/xkey/xkey.yaml`. `xkey barrier
-init`, when it saves cloud KMS or PKCS#11 settings, always writes to
-`~/.config/xkey/xkey.yaml` and ignores `--config` (`config.Save`,
-`pkg/config/save.go`). `xkey config show`
+init`, when it saves cloud KMS or PKCS#11 settings, writes to the file the CLI
+reads: the `--config` file when the flag is given, otherwise the home's
+`config.yaml`. Only `barrier.cloud_kms` and `barrier.pkcs11` change, and a
+value that comes only from an `XKEY_` variable is not saved, so later commands
+need that variable too. If the home has no `config.yaml`, the new file starts
+from `/etc/xkey/xkey.yaml` or the defaults. A file that cannot be loaded is an
+error and is left as it was. The desktop app's file is written only when
+`--config` names it (`saveBarrierConfig`, `cmd/xkey/cmd/barrier_init.go`). `xkey config show`
 prints the values the CLI loaded, in the CLI's order above; only its header
 names a path, the `--config` file or else `~/.config/xkey/xkey.yaml`, which
 need not be the file the values came from (`cmd/xkey/cmd/config.go`,

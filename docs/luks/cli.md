@@ -178,6 +178,15 @@ sudo xkey luks2 migrate --keep-old
 sudo xkey luks2 migrate --wipe --wipe-standard dod7
 ```
 
+`migrate` locks both containers after the copy, before it removes or wipes
+the old one. If only the old container does not lock, that is a warning and
+the migration goes on. If the new container does not lock, the command fails
+with a `MigrateError` (operation `lock_new`), and the old container is
+neither removed nor wiped, with or without `--wipe`. The output names the old
+container's path and its `.old` name, and the temporary mount point of the
+new container. Lock the new container with the `luks2 lock` command that the
+output shows, check its contents, then remove the old container yourself.
+
 ## wipe — securely destroy a container
 
 ```bash

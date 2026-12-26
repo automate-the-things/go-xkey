@@ -84,10 +84,10 @@ func initBarrierPKCS11(ctx context.Context, out io.Writer, strategyFlag, dataDir
 		return err
 	}
 
-	cfg.Barrier.PKCS11 = pkcs11Cfg
-	if err := config.Save(cfg); err != nil {
-		return &BarrierError{Operation: "save_config", Err: err}
+	if err := saveBarrierConfig(func(saved *config.BarrierSection) { saved.PKCS11 = pkcs11Cfg }); err != nil {
+		return err
 	}
+	cfg.Barrier.PKCS11 = pkcs11Cfg
 	return nil
 }
 

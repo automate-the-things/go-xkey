@@ -446,10 +446,15 @@ func plannedDataDir() (string, error) {
 
 // dataDir returns the path of plannedDataDir. The directory is created with
 // 0700 permissions if it does not exist, but not outside the encrypted volume.
+// Every store is opened below the path it returns, so a login store that a
+// stopped setup left beside the directory is put back here.
 func dataDir() (string, error) {
 	dir, err := plannedDataDir()
 	if err == nil {
 		err = makeDataDir(dir)
+	}
+	if err == nil {
+		err = xhome.RestoreLoginStore(dir)
 	}
 	if err != nil {
 		return "", err
@@ -2558,6 +2563,7 @@ func NewApp(cfg *GUIConfig) *App {
 	// GUI makes (a connection, the API explorer) presents the login stored
 	// for its server.
 	loginTokens := &loginStore{resolve: resolveDataDir}
+	barrierSvc.SetLoginStoreGuard(loginTokens.whileClosed)
 	connSvc.SetTokenStore(loginTokens)
 	if ucfg, ucfgErr := config.Load(); ucfgErr == nil {
 		connSvc.SetServerName(ucfg.XKMSD.ServerName)
