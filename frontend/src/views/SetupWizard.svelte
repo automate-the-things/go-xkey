@@ -7,7 +7,7 @@
     wizardDeploymentMode, wizardMaxStep, wizardIsQuickSetup,
     navigateStep, setChoice, setOnboardingChoice, setDeploymentMode,
     setProbe, setApplying, setResult, setError, resetWizard, setWizardFlow,
-    setQuickSetup
+    setQuickSetup, resetStorageAndPasswords
   } from '$lib/stores/wizard';
   import type { EnvironmentProbe, SealerInfo, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
   import type { PINStatus } from '$lib/api/backend';
@@ -223,6 +223,10 @@
       return;
     }
     setQuickSetup(true);
+    resetStorageAndPasswords();
+    confirmPassphrase = '';
+    confirmMasterPW = '';
+    confirmBarrierPW = '';
     setChoice('so_pin', pins.so_pin);
     setChoice('user_pin', pins.user_pin);
     // A freshly generated SO PIN has not been recorded yet, whatever the

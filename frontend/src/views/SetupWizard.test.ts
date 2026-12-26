@@ -465,6 +465,49 @@ describe('SetupWizard password confirmations', () => {
     await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
   });
 
+  /** Type into the storage step, go back to Welcome and choose Quick Setup. */
+  async function quickSetupAfterManual() {
+    const opened = await openStep('personal', 5, {
+      ...pins, ...luks, use_user_pin_as_master: false, enable_master_password: true, master_password: 'old-master',
+    }, noHardware);
+    const { wizard, view, type } = opened;
+    await type('wizard-storage-passphrase', 'old-passphrase');
+    await type('wizard-storage-confirm', 'other-passphrase');
+    await type('wizard-barrier-password', 'old-barrier');
+    await type('wizard-barrier-confirm', 'other-barrier');
+    for (const step of [4, 3, 2, 1]) {
+      await fireEvent.click(view.getByRole('button', { name: 'Back' }));
+      await waitFor(() => expect(get(wizardStep)).toBe(step));
+    }
+    await fireEvent.click(await view.findByRole('button', { name: 'Quick Setup' }));
+    await waitFor(() => expect(get(wizardStep)).toBe(4));
+    expect(wizard.GenerateSetupPINs).toHaveBeenCalledTimes(1);
+    return opened;
+  }
+
+  it('Quick Setup sends no storage choice and no password of the manual setup', async () => {
+    const { wizard, view } = await quickSetupAfterManual();
+    await fireEvent.click(await view.findByTestId('wizard-so-pin-recorded'));
+    navigateStep(6);
+    await fireEvent.click(await view.findByRole('button', { name: 'Apply Setup' }));
+    await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySetup.mock.calls[0][0]).toMatchObject({
+      quick_setup: true, so_pin: '11223344', user_pin: '55667788',
+      storage_type: 'barrier', enable_storage: false, storage_passphrase: '',
+      barrier_password: '', enable_master_password: false, master_password: '',
+    });
+  });
+
+  it('Quick Setup empties the confirmation fields of the manual setup', async () => {
+    const { view } = await quickSetupAfterManual();
+    setQuickSetup(false);
+    wizardState.update((s) => ({ ...s, choices: { ...s.choices, ...luks } }));
+    navigateStep(5);
+    for (const id of ['wizard-storage-confirm', 'wizard-barrier-confirm']) {
+      await waitFor(() => expect(view.container.querySelector(`#${id}`), id).toHaveValue(''));
+    }
+  });
+
   it('checks the enterprise fields after Quick Setup too', async () => {
     const { view, next } = await openStep('enterprise', 4, { ...luks, storage_passphrase: 'typed' });
     setQuickSetup(true);

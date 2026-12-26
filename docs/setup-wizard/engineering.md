@@ -75,7 +75,10 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
    operator typed and confirmed the SO PIN themselves.
 3. **The acknowledgement is not persisted.** It is a property of one
    `ApplySetup` call. A regenerated PIN needs a fresh acknowledgement; the
-   frontend clears `so_pin_recorded` whenever it calls `GenerateSetupPINs`.
+   frontend clears `so_pin_recorded` whenever `GenerateSetupPINs` returns new
+   PINs. It then also drops the storage choice and the passwords of an earlier
+   manual setup. When the call fails, the wizard shows the error and stays on
+   the Welcome step.
 4. **The User PIN copy is a convenience, not recovery.** Quick-setup personal
    mode, and manual setup with `SavePinsToStore`, write the User PIN to the
    `xKey` folder of the password store. That store is unlocked by the same
