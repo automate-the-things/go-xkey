@@ -16,6 +16,7 @@ package nssdb
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/des" //nolint:gosec // NSS encrypted the password check of older databases with 3DES
 	"crypto/fips140"
 	"crypto/hmac"
 	"crypto/md5" //nolint:gosec // NSS requires MD5 hash for cert fingerprint
@@ -66,6 +67,8 @@ const (
 
 // Well-known ASN.1 OIDs used in PBES2/PBMAC1 structures.
 var (
+	oidPBESHA1TripleDES = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 5, 1, 3}
+
 	oidPBES2          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
 	oidPBKDF2         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 12}
 	oidPBMAC1         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 14}
@@ -187,6 +190,18 @@ func NewWriter(nssdbDir string) (*Writer, error) {
 		return nil, &DetailError{Err: ErrOpenDatabase, Detail: fmt.Sprintf(": key4.db: %s%s", err, cleanupSuffix(certDB.Close()))}
 	}
 
+	w := &Writer{
+		certDB: certDB,
+		keyDB:  keyDB,
+		dir:    nssdbDir,
+	}
+
+	// Read the password entry before the first write, so that a database the
+	// writer cannot sign for stays exactly as it is.
+	if err := w.loadPassword(); err != nil {
+		return nil, w.abandon(err)
+	}
+
 	// Enable WAL mode for better concurrent read performance.
 	for _, db := range []*sql.DB{certDB, keyDB} {
 		if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
@@ -202,27 +217,27 @@ func NewWriter(nssdbDir string) (*Writer, error) {
 		return nil, &DetailError{Err: ErrCreateSchema, Detail: fmt.Sprintf(": key4.db: %s%s", err, cleanupSuffix(certDB.Close(), keyDB.Close()))}
 	}
 
-	w := &Writer{
-		certDB: certDB,
-		keyDB:  keyDB,
-		dir:    nssdbDir,
-	}
-
-	// Initialize the password entry if not already present, and derive the
-	// intermediate key used for trust object signatures.
-	if err := w.ensurePassword(); err != nil {
-		if closeErr := errors.Join(certDB.Close(), keyDB.Close()); closeErr != nil {
-			return nil, &WrappedError{Msg: fmt.Sprintf("nssdb: cleanup failed after password init error (%s)", closeErr), Err: err}
+	if w.intermediateKey == nil {
+		if err := w.createPassword(); err != nil {
+			return nil, w.abandon(err)
 		}
-		return nil, err
 	}
 
 	return w, nil
 }
 
+// abandon closes the databases of a Writer that NewWriter does not return
+// because of err, and returns err.
+func (w *Writer) abandon(err error) error {
+	if closeErr := errors.Join(w.certDB.Close(), w.keyDB.Close()); closeErr != nil {
+		return &WrappedError{Msg: fmt.Sprintf("nssdb: cleanup failed after password init error (%s)", closeErr), Err: err}
+	}
+	return err
+}
+
 // AddTrustedCA inserts a certificate object and a corresponding trust object
 // into cert9.db, then writes PBMAC1 signatures for the trust attributes
-// into key4.db metaData.
+// into key4.db metaData. When one of them cannot be written, none stays.
 func (w *Writer) AddTrustedCA(cert *x509.Certificate, label string) error {
 	if w.closed {
 		return ErrWriterClosed
@@ -247,19 +262,29 @@ func (w *Writer) AddTrustedCA(cert *x509.Certificate, label string) error {
 	certAttrs := w.buildCertAttrs(cert, label, serialDER)
 	trustAttrs := w.buildTrustAttrs(cert, serialDER)
 
-	// Insert certificate object into cert9.db.
-	if err := w.insertObject(w.certDB, "nssPublic", certID, certAttrs); err != nil {
+	// Both objects are in cert9.db: one transaction writes them, and it stays
+	// open until the signatures are in key4.db.
+	tx, err := w.certDB.Begin()
+	if err != nil {
 		return &DetailError{Err: ErrInsertCertificate, Detail: fmt.Sprintf(": %s", err)}
 	}
 
-	// Insert trust object into cert9.db.
-	if err := w.insertObject(w.certDB, "nssPublic", trustID, trustAttrs); err != nil {
-		return &DetailError{Err: ErrInsertTrust, Detail: fmt.Sprintf(": %s", err)}
+	if err := w.insertObject(tx, "nssPublic", certID, certAttrs); err != nil {
+		return errors.Join(&DetailError{Err: ErrInsertCertificate, Detail: fmt.Sprintf(": %s", err)}, tx.Rollback())
+	}
+
+	if err := w.insertObject(tx, "nssPublic", trustID, trustAttrs); err != nil {
+		return errors.Join(&DetailError{Err: ErrInsertTrust, Detail: fmt.Sprintf(": %s", err)}, tx.Rollback())
 	}
 
 	// Write PBMAC1 signatures for trust object attributes into key4.db.
 	if err := w.writeTrustSignatures(trustID, trustAttrs); err != nil {
-		return &DetailError{Err: ErrSignatureInsert, Detail: fmt.Sprintf(": %s", err)}
+		return errors.Join(&DetailError{Err: ErrSignatureInsert, Detail: fmt.Sprintf(": %s", err)}, tx.Rollback())
+	}
+
+	if err := tx.Commit(); err != nil {
+		// The signatures are in another file and need their own removal.
+		return errors.Join(&DetailError{Err: ErrCommitTx, Detail: fmt.Sprintf(": cert9.db: %s", err)}, w.removeSignatures(trustID))
 	}
 
 	return nil
@@ -290,10 +315,12 @@ func (w *Writer) RemoveByPrefix(prefix string) (err error) {
 
 	// Capture (id, issuer, serial) for every certificate matching the label
 	// prefix. The issuer+serial pairs are what links a trust object to its
-	// certificate in NSS.
+	// certificate in NSS. The prefix is compared byte by byte: LIKE ignores
+	// case and gives "_" and "%" a meaning, so it also selects certificates
+	// of the user.
 	rows, err := w.certDB.Query(
-		"SELECT id, a81, a82 FROM nssPublic WHERE typeof(a3) = 'blob' AND CAST(a3 AS TEXT) LIKE ?",
-		prefix+"%",
+		"SELECT id, a81, a82 FROM nssPublic WHERE typeof(a3) = 'blob' AND substr(a3, 1, ?) = ?",
+		len(prefix), []byte(prefix),
 	)
 	if err != nil {
 		return &DetailError{Err: ErrRemoveCertificate, Detail: fmt.Sprintf(": %s", err)}
@@ -366,13 +393,20 @@ func (w *Writer) RemoveByPrefix(prefix string) (err error) {
 
 	// Drop HMAC signatures for every removed object.
 	for _, id := range allIDs {
-		sigPrefix := fmt.Sprintf("sig_cert_%x_%%", id)
-		if _, err := w.keyDB.Exec("DELETE FROM metaData WHERE id LIKE ?", sigPrefix); err != nil {
+		if err := w.removeSignatures(id); err != nil {
 			return &DetailError{Err: ErrRemoveTrust, Detail: fmt.Sprintf(": %s", err)}
 		}
 	}
 
 	return nil
+}
+
+// removeSignatures deletes the key4.db signatures of the object with the given
+// id, and of no other object.
+func (w *Writer) removeSignatures(id int64) error {
+	sigPrefix := fmt.Sprintf("sig_cert_%x_", id)
+	_, err := w.keyDB.Exec("DELETE FROM metaData WHERE substr(id, 1, ?) = ?", len(sigPrefix), sigPrefix)
+	return err
 }
 
 // deleteObjects deletes the nssPublic rows with the given ids in a single
@@ -571,10 +605,15 @@ var (
 	}
 )
 
+// sqlExecer is the part of *sql.DB and *sql.Tx that writes need.
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 // insertObject inserts a row into the specified table with the given ID and
 // attribute column values. The table and every column name must be in
 // insertTables / insertColumns; the values are bound parameters.
-func (w *Writer) insertObject(db *sql.DB, table string, id int64, attrs map[string][]byte) error {
+func (w *Writer) insertObject(db sqlExecer, table string, id int64, attrs map[string][]byte) error {
 	if !insertTables[table] {
 		return fmt.Errorf("nssdb: insert into unknown table %q", table)
 	}
@@ -606,20 +645,43 @@ func (w *Writer) insertObject(db *sql.DB, table string, id int64, attrs map[stri
 
 // ---- password and signature management ----
 
-// ensurePassword checks whether the key4.db metaData already has a "password"
-// entry. If not, it creates one for an empty password and derives the
-// intermediate key. If the entry exists, it re-derives the intermediate key
-// from the stored global salt.
-func (w *Writer) ensurePassword() error {
-	var item1 []byte
-	err := w.keyDB.QueryRow("SELECT item1 FROM metaData WHERE id = 'password'").Scan(&item1)
-	if err == nil && len(item1) > 0 {
-		// Password entry exists; derive intermediate key from stored global salt.
-		w.intermediateKey = deriveIntermediateKey(item1)
+// loadPassword reads the "password" entry of the key4.db metaData and derives
+// the intermediate key from its global salt. It writes nothing. The key stays
+// nil when there is no entry, and only then may createPassword add one: the
+// keys in the database are encrypted under the entry, so an entry that cannot
+// be read, or that belongs to a password, is an error.
+func (w *Writer) loadPassword() error {
+	var tables int
+	if err := w.keyDB.QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'metaData'").Scan(&tables); err != nil {
+		return &DetailError{Err: ErrOpenDatabase, Detail: fmt.Sprintf(": key4.db: %s", err)}
+	}
+	if tables == 0 {
 		return nil
 	}
 
-	// Generate a new password entry for empty password.
+	var salt, entry []byte
+	err := w.keyDB.QueryRow("SELECT item1, item2 FROM metaData WHERE id = 'password'").Scan(&salt, &entry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return &DetailError{Err: ErrPasswordInit, Detail: fmt.Sprintf(": %s", err)}
+	}
+	if len(salt) == 0 {
+		return &DetailError{Err: ErrPasswordInit, Detail: ": the password entry has no salt"}
+	}
+
+	key := deriveIntermediateKey(salt)
+	if err := checkPasswordEntry(key, entry); err != nil {
+		return err
+	}
+	w.intermediateKey = key
+	return nil
+}
+
+// createPassword writes a "password" entry for the empty password to the
+// key4.db metaData and derives the intermediate key.
+func (w *Writer) createPassword() error {
 	globalSalt := make([]byte, 20)
 	if _, err := rand.Read(globalSalt); err != nil {
 		return &DetailError{Err: ErrPasswordInit, Detail: fmt.Sprintf(": %s", err)}
@@ -633,7 +695,9 @@ func (w *Writer) ensurePassword() error {
 	}
 
 	_, err = w.keyDB.Exec(
-		"INSERT OR REPLACE INTO metaData (id, item1, item2) VALUES (?, ?, ?)",
+		// ABORT overrides the REPLACE of the table: an entry another program
+		// wrote since the read above is kept.
+		"INSERT OR ABORT INTO metaData (id, item1, item2) VALUES (?, ?, ?)",
 		"password", globalSalt, item2,
 	)
 	if err != nil {
@@ -679,12 +743,115 @@ func buildPBES2PasswordEntry(intermediateKey []byte) ([]byte, error) {
 	return marshalPBES2(perKeySalt, iv, ciphertext)
 }
 
+// checkPasswordEntry reports whether the check value of a password entry
+// decrypts under intermediateKey, which is derived from the empty password.
+func checkPasswordEntry(intermediateKey, entry []byte) error {
+	var p passwordEntry
+	if _, err := asn1.Unmarshal(entry, &p); err != nil {
+		return &DetailError{Err: ErrPasswordInit, Detail: fmt.Sprintf(": password entry: %s", err)}
+	}
+
+	var (
+		block cipher.Block
+		iv    []byte
+		err   error
+	)
+	switch {
+	case p.AlgorithmID.OID.Equal(oidPBES2):
+		block, iv, err = pbes2Cipher(intermediateKey, p.AlgorithmID.Params.FullBytes)
+	case p.AlgorithmID.OID.Equal(oidPBESHA1TripleDES):
+		block, iv, err = tripleDESCipher(intermediateKey, p.AlgorithmID.Params.FullBytes)
+	default:
+		err = &MessageError{Msg: fmt.Sprintf("unknown algorithm %s", p.AlgorithmID.OID)}
+	}
+	if err != nil {
+		return &DetailError{Err: ErrPasswordInit, Detail: fmt.Sprintf(": password entry: %s", err)}
+	}
+
+	want := pkcs7Pad([]byte("password-check"), block.BlockSize())
+	if len(p.Encrypted) != len(want) {
+		return &DetailError{Err: ErrPasswordInit, Detail: ": password entry: unexpected length"}
+	}
+	got := make([]byte, len(want))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(got, p.Encrypted)
+	if !hmac.Equal(got, want) {
+		return ErrPasswordNotEmpty
+	}
+	return nil
+}
+
+// pbes2Cipher returns the AES-256 cipher and IV for PBES2 parameters.
+func pbes2Cipher(intermediateKey, params []byte) (cipher.Block, []byte, error) {
+	var p pbes2InnerParams
+	if _, err := asn1.Unmarshal(params, &p); err != nil {
+		return nil, nil, err
+	}
+
+	iv := p.Encryption.IV
+	if len(iv) == aes.BlockSize-2 {
+		// NSS uses the whole DER encoding of a 14-byte string as the IV.
+		iv = append([]byte{asn1.TagOctetString, aes.BlockSize - 2}, iv...)
+	}
+
+	kdf := p.KDF.Params
+	if !p.KDF.OID.Equal(oidPBKDF2) || !kdf.PRF.OID.Equal(oidHMACWithSHA256) || kdf.KeyLength != 32 ||
+		!p.Encryption.OID.Equal(oidAES256CBC) || len(iv) != aes.BlockSize {
+		return nil, nil, &MessageError{Msg: "unknown PBES2 parameters"}
+	}
+
+	block, err := aes.NewCipher(pbkdf2.Key(intermediateKey, kdf.Salt, kdf.Iterations, kdf.KeyLength, sha256.New))
+	return block, iv, err
+}
+
+// tripleDESCipher returns the cipher and IV for the parameters that NSS wrote
+// before it used AES: pbeWithSha1AndTripleDES-CBC with the NSS key derivation,
+// which does not iterate.
+func tripleDESCipher(intermediateKey, params []byte) (cipher.Block, []byte, error) {
+	var p tripleDESParams
+	if _, err := asn1.Unmarshal(params, &p); err != nil {
+		return nil, nil, err
+	}
+
+	padded := make([]byte, max(sha1.Size, len(p.Salt)))
+	copy(padded, p.Salt)
+
+	h := sha1.New() //nolint:gosec // algorithm-mandated by the NSS format, not a security choice
+	h.Write(intermediateKey)
+	h.Write(p.Salt)
+	chainKey := h.Sum(nil)
+
+	prf := func(parts ...[]byte) []byte {
+		mac := hmac.New(sha1.New, chainKey)
+		for _, part := range parts {
+			mac.Write(part)
+		}
+		return mac.Sum(nil)
+	}
+	derived := append(prf(padded, p.Salt), prf(prf(padded), p.Salt)...)
+
+	block, err := des.NewTripleDESCipher(derived[:24]) //nolint:gosec // algorithm-mandated by the NSS format, not a security choice
+	return block, derived[len(derived)-des.BlockSize:], err
+}
+
 // writeTrustSignatures writes a PBMAC1 signature into key4.db metaData for
 // the trust attributes NSS verifies on a trust object. NSS only checks the
 // CKA_TRUST_* and CKA_CERT_*_HASH attribute signatures; signing the
 // structural attributes (CLASS/TOKEN/PRIVATE/LABEL/ISSUER/SERIAL/OVERRIDE)
-// just adds noise to metaData. We match what certutil writes.
+// just adds noise to metaData. We match what certutil writes. One transaction
+// writes all signatures or none.
 func (w *Writer) writeTrustSignatures(trustID int64, attrs map[string][]byte) error {
+	tx, err := w.keyDB.Begin()
+	if err != nil {
+		return err
+	}
+	if err := w.insertSignatures(tx, trustID, attrs); err != nil {
+		return errors.Join(err, tx.Rollback())
+	}
+	return tx.Commit()
+}
+
+// insertSignatures inserts the signatures of writeTrustSignatures through db.
+func (w *Writer) insertSignatures(db sqlExecer, trustID int64, attrs map[string][]byte) error {
 	for attrName, attrValue := range attrs {
 		attrType, err := parseAttrHex(attrName)
 		if err != nil {
@@ -705,7 +872,7 @@ func (w *Writer) writeTrustSignatures(trustID int64, attrs map[string][]byte) er
 		// silently ignores the signature, treats the trust attribute as
 		// untrusted, and certutil -L shows the cert with ",," trust flags.
 		sigID := fmt.Sprintf("sig_cert_%x_%x", trustID, attrType)
-		_, err = w.keyDB.Exec(
+		_, err = db.Exec(
 			"INSERT OR REPLACE INTO metaData (id, item1, item2) VALUES (?, ?, NULL)",
 			sigID, sigBlob,
 		)
@@ -802,6 +969,22 @@ func pkcs7Pad(data []byte, blockSize int) []byte {
 }
 
 // ---- ASN.1 structures ----
+
+// passwordEntry is the ASN.1 wrapper of a password check value, for any
+// algorithm.
+type passwordEntry struct {
+	AlgorithmID struct {
+		OID    asn1.ObjectIdentifier
+		Params asn1.RawValue
+	}
+	Encrypted []byte
+}
+
+// tripleDESParams are the parameters of pbeWithSha1AndTripleDES-CBC.
+type tripleDESParams struct {
+	Salt       []byte
+	Iterations int
+}
 
 // pbes2Params represents the full PBES2 ASN.1 wrapper.
 type pbes2Params struct {
