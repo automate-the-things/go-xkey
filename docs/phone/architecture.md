@@ -235,7 +235,10 @@ An opt-in is then checked against the enterprise policy, before anything is
 dialled or bound (`config.ResolveTCPTransport`, `pkg/config/tcp_transport.go`).
 A verified policy that sets `lock_phone_transport_policy` without
 `phone_allow_tcp_transport` refuses TCP with `*config.TCPTransportPolicyError`,
-which also matches `pairing.ErrTCPTransportDisabled`. No policy turns TCP on.
+which also matches `pairing.ErrTCPTransportDisabled`. A sealed policy that the
+run cannot verify (no SO PIN, or a PIN that does not match) refuses TCP with
+`*config.TCPTransportPolicyUnverifiedError`, which matches it too. No policy
+turns TCP on.
 See [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync).
 
 Each `xkey device relay` start with TCP enabled writes one `service_started`

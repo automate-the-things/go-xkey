@@ -85,7 +85,8 @@ registers `--enable-tcp` (`enableTCPFlag`), and `phoneTCPTransportOptIn`
 reads the flag and `phone.tcp_transport_enabled`. With neither,
 `runDeviceRelay` refuses through `pairing.CheckTCPTransportEnabled` before it
 reads the SO PIN, the barrier or `devices.yaml`, or binds anything. Otherwise
-`config.ResolveTCPTransport` applies the enterprise policy, and once the
+`config.ResolveTCPTransport` applies the enterprise policy (a sealed policy
+that the SO PIN does not verify refuses the start), and once the
 listener is bound `auditTCPTransportEnabled` records the start. The listen
 address resolves through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go`): `--listen`,
 then `phone.relay_listen_address`, then `127.0.0.1:8444`. `device relay` itself -- its pinning to a

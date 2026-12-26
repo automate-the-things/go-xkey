@@ -148,11 +148,19 @@ together with the config key `phone.tcp_transport_enabled` and the flag
 | not locked, not allowed | The key or the flag decides; one warning is logged when TCP is enabled |
 | not locked, allowed | The key or the flag decides |
 
-As for `--allow-sync`, the pair counts only from a section verified with the
-SO PIN (`--so-pin-stdin` for the relay, or `XKEY_SO_PIN`). Without the SO PIN a
-sealed section is not consulted and the key or the flag decides, so the lock
-binds only runs that supply it. A section that fails verification refuses the
-run.
+**The policy pair on a sealed host.** Only a verified policy is consulted.
+Where the policy section is sealed and the run cannot verify it (no SO PIN, or
+a PIN that does not match), TCP is refused, also with the config key or the
+flag: the run cannot know whether the Security Officer locked it off. The error
+is typed (`*config.TCPTransportPolicyUnverifiedError`), matches
+`pairing.ErrTCPTransportDisabled`, and names the sealed policy and the ways to
+supply the SO PIN (`XKEY_SO_PIN`, or `--so-pin-stdin` for the relay). An
+unsealed section is the user's own file and decides nothing here: the key or
+the flag does. A run that nobody opted in to reads no policy. A policy sealed
+before the two fields existed is sealed again by the Security Officer; there is
+no second canonical form. A policy imported as a signed file (row
+`signed-policy-file`, planned) is verified at every start without a PIN, and
+the refusal for want of a PIN does not arise there.
 
 The answers of the pairing and sync fields (not the locks, and not the
 transport pair) form one `DeviceSharePolicy`
