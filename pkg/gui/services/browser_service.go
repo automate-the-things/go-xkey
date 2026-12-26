@@ -27,6 +27,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
+
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // BrowserSystem is the default browser selection that delegates to the
@@ -102,7 +104,7 @@ type BrowserService struct {
 	ctx             context.Context
 	mu              sync.RWMutex
 	config          BrowserConfig
-	configPath      string
+	configPath      string // where the configuration is saved
 	trustBundlePath string
 
 	// trustSyncer injects certificates into the browsers' own stores. Set
@@ -114,6 +116,64 @@ type BrowserService struct {
 	// execCommand is the function used to create exec.Cmd instances.
 	// It defaults to exec.CommandContext and can be overridden in tests.
 	execCommand func(ctx context.Context, name string, arg ...string) *exec.Cmd
+}
+
+// browserConfigFile is the file name of the browser configuration.
+const browserConfigFile = "browser.json"
+
+// BrowserConfigPath returns the path of the browser.json that the app and the
+// CLI share: <xkey home>/config/browser.json.
+func BrowserConfigPath() (string, error) {
+	home, err := xhome.Resolve()
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrBrowserConfigLoad, Cause: err}
+	}
+	return filepath.Join(home.Root, "config", browserConfigFile), nil
+}
+
+// BrowserConfigSource returns the file the browser configuration is read
+// from: the shared one (see BrowserConfigPath), or, while that does not
+// exist, the one earlier versions of the app kept in the OS config directory.
+func BrowserConfigSource() (string, error) {
+	shared, err := BrowserConfigPath()
+	if err != nil {
+		return "", err
+	}
+	if _, statErr := os.Stat(shared); !os.IsNotExist(statErr) {
+		return shared, nil
+	}
+	cfgBase, err := os.UserConfigDir()
+	if err != nil {
+		home, homeErr := os.UserHomeDir()
+		if homeErr != nil {
+			return shared, nil
+		}
+		cfgBase = filepath.Join(home, ".config")
+	}
+	earlier := filepath.Join(cfgBase, "xkey", browserConfigFile)
+	if _, statErr := os.Stat(earlier); statErr != nil {
+		return shared, nil
+	}
+	return earlier, nil
+}
+
+// NewSharedBrowserService creates the BrowserService of the app and the CLI.
+// It reads BrowserConfigSource and saves to BrowserConfigPath.
+func NewSharedBrowserService(logger *slog.Logger) (*BrowserService, error) {
+	shared, err := BrowserConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	source, err := BrowserConfigSource()
+	if err != nil {
+		return nil, err
+	}
+	svc, err := NewBrowserService(source, logger)
+	if err != nil {
+		return nil, err
+	}
+	svc.configPath = shared
+	return svc, nil
 }
 
 // NewBrowserService creates a new BrowserService. The configPath is the
