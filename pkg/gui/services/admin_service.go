@@ -700,7 +700,7 @@ func (s *AdminService) RenameBackend(backendID string, newName string) error {
 	// Persist to config file.
 	backendConfigMu.Lock()
 	defer backendConfigMu.Unlock()
-	ucfg, loadErr := config.Load()
+	ucfg, loadErr := config.LoadForEdit()
 	if loadErr != nil {
 		return &SentinelCauseError{Sentinel: ErrAdminConfigLoadFailed, Cause: loadErr}
 	}
@@ -1234,7 +1234,7 @@ func saveLocalBackend(localCfg *config.LocalBackendConfig) error {
 	backendConfigMu.Lock()
 	defer backendConfigMu.Unlock()
 
-	ucfg, loadErr := config.Load()
+	ucfg, loadErr := config.LoadForEdit()
 	if loadErr != nil {
 		return &SentinelCauseError{Sentinel: ErrAdminConfigLoadFailed, Cause: loadErr}
 	}

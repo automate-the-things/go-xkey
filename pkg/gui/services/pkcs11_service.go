@@ -409,7 +409,7 @@ func (s *PKCS11Service) persistModule(moduleID, libraryPath, displayName string)
 	backendConfigMu.Lock()
 	defer backendConfigMu.Unlock()
 
-	ucfg, err := config.Load()
+	ucfg, err := config.LoadForEdit()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
 	}
@@ -527,7 +527,7 @@ func (s *PKCS11Service) removeModule(moduleID string) ([]closedConnection, error
 
 	// Load before touching the manager: a configuration that cannot be read
 	// must not leave the module half removed.
-	ucfg, err := config.Load()
+	ucfg, err := config.LoadForEdit()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrPKCS11ConfigPersistFailed, Cause: err}
 	}
