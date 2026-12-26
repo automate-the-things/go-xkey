@@ -21,11 +21,23 @@ rest of the application (admin area, setup wizard, key operations) to read.
 | `RegisterModuleFromConfig(moduleID, libraryPath, displayName string) (string, error)` | Same, used when restoring modules saved in the unified config at startup; does not write the config back. Returns the ID the manager assigns, which the slot backends use |
 | `RefreshSlots(moduleID string) ([]PKCS11SlotInfo, error)` | Re-enumerates the module's slots, then re-synchronizes: a newly present token gains a backend, one that is no longer present loses it |
 | `InitializeToken(moduleID string, slotID uint, label, soPin, userPin string) error` | Re-synchronizes so the slot's backend reflects the new label and serial without a separate `RefreshSlots` call |
-| `Connect(moduleID string, slotID uint, userPin, soPin string) error` | Calls `RefreshSlots` first (so slot backends are re-synchronized), then sets the module-level entry (ID = `moduleID`, if one exists) to `ready` with `connected_slot`, `library_path` and `token_label` metadata |
-| `Disconnect(moduleID string, slotID uint) error` | Sets the module-level entry (if one exists) to `offline`; slot backends are left as they are |
-| `UnregisterModule(moduleID string) error` | Removes every backend registered for the module's slots |
+| `Connect(moduleID string, slotID uint, userPin, soPin string) error` | Re-enumerates and re-synchronizes the slots first, then sets the slot's backend and the module-level entry (if one exists) to `ready`. The module-level entry gets `connected_slot`, `library_path` and `token_label` metadata |
+| `Disconnect(moduleID string, slotID uint) error` | Sets the slot's backend to `offline`. The module-level entry becomes `offline` with the last connection of the module; until then it stays `ready`, and if it named the closed slot, `connected_slot` and `token_label` change to a slot that is still connected. Runs the disconnect hook |
+| `UnregisterModule(moduleID string) error` | Unloads the module, removes it and the defaults that name it from the unified config, and removes its module-level and slot backends and the registry defaults that name them. Runs the disconnect hook for every connection this closed. Refused with `ErrPKCS11ModuleIDConflict` when the ID names two different libraries, and with `ErrPKCS11ModuleIDRequired` when it is empty |
 | `Close() error` | Removes every slot backend for every registered module, then shuts down the manager |
 | `TestConnection(libraryPath string, slotID uint, userPIN string) error`, `ProbeSlots(libraryPath string) ([]PKCS11SlotInfo, error)` | Do **not** touch the registry -- both register the module with the manager directly, without the synchronizing wrapper methods above. `ProbeSlots` always unregisters it again; `TestConnection` unregisters it only when the login fails, and on success keeps it for a following `RegisterModule` of the same library |
+
+`RefreshSlots`, `InitializeToken`, `Connect`, `Disconnect`, `UnregisterModule`
+and `GetModule` accept the ID the manager assigned or the ID of a configured
+backend that uses the same library. The hooks always get the manager's ID.
+
+`Connect`, `Disconnect`, `UnregisterModule` and `Close` wait until no PIV
+request uses a connected token, and hold back new ones until their hooks ended.
+
+A module without a module-level registry entry (one added since the start)
+still has a card: `AdminService.ListBackends` makes it from `ListModules` and
+`ListConnections`, with `library_path`, `slot_count` and, while a slot is
+connected, `connected_slot` metadata.
 
 None of these calls return the registry entries themselves; read them back
 through `pkg/backendregistry.Registry` (`Get`, `List`,

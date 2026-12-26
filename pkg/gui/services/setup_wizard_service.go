@@ -1864,16 +1864,8 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// and save.
 	// Stop when that fails: the HMAC file alone turns enterprise mode on, so
 	// it is written only for a policy that was saved.
-	cfg, loadErr := config.LoadForEdit()
-	if loadErr != nil {
-		result.Errors = append(result.Errors,
-			fmt.Sprintf("config load failed: %v", loadErr))
-		return provisioningStopped(result, soPINSet, barrierInitialized), nil
-	}
-	cfg.Policy = *policy
-	if saveErr := config.Save(cfg); saveErr != nil {
-		result.Errors = append(result.Errors,
-			fmt.Sprintf("config save failed: %v", saveErr))
+	if err := saveUnifiedPolicy(policy); err != nil {
+		result.Errors = append(result.Errors, err.Error())
 		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
@@ -2127,9 +2119,28 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	return result, nil
 }
 
+// saveUnifiedPolicy stores the policy section in the unified config.
+func saveUnifiedPolicy(policy *config.PolicySection) error {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
+	cfg, err := config.LoadForEdit()
+	if err != nil {
+		return &WrappedError{Msg: "config load failed", Err: err}
+	}
+	cfg.Policy = *policy
+	if err := config.Save(cfg); err != nil {
+		return &WrappedError{Msg: "config save failed", Err: err}
+	}
+	return nil
+}
+
 // saveUnifiedOnboarding records the outcome of an onboarding run in the
 // unified config. The barrier fields are written only when the barrier is open.
 func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy string) error {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
 	cfg, err := config.LoadForEdit()
 	if err != nil {
 		return &WrappedError{Msg: "unified config load failed", Err: err}

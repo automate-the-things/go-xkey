@@ -1657,7 +1657,7 @@ func TestPKCS11Service_ConnectWhileBackendsAreListed(t *testing.T) {
 	i := slices.IndexFunc(backends, func(b BackendInfo) bool { return b.ID == "module" })
 	require.GreaterOrEqual(t, i, 0)
 	assert.Equal(t, map[string]string{
-		"connected_slot": "0", "library_path": "/lib/module.so", "token_label": "token a",
+		"connected_slot": "0", "library_path": "/lib/module.so", "token_label": "token a", "source": "local",
 	}, backends[i].Metadata)
 }
 
