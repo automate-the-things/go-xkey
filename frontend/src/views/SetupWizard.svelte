@@ -7,7 +7,7 @@
     wizardDeploymentMode, wizardMaxStep, wizardIsQuickSetup,
     navigateStep, setChoice, setOnboardingChoice, setDeploymentMode,
     setProbe, setApplying, setResult, setError, resetWizard, setWizardFlow,
-    setQuickSetup
+    setQuickSetup, resetStorageAndPasswords
   } from '$lib/stores/wizard';
   import type { EnvironmentProbe, SealerInfo, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
   import type { PINStatus } from '$lib/api/backend';
@@ -213,22 +213,28 @@
     await probing;
     if (probeError) return;
     const env = $wizardProbe;
-    setQuickSetup(true);
     // DO NOT force hierarchy auth - let user decide. The PINManager works with
     // software backends and does not require TPM hierarchy authorization.
     // Setting hierarchy auth locks the TPM and requires a TPM clear to recover.
     // Generate PINs from the backend
-    const pins = await callBackend<GeneratedPINs>('SetupWizardService', 'GenerateSetupPINs');
-    if (pins) {
-      setChoice('so_pin', pins.so_pin);
-      setChoice('user_pin', pins.user_pin);
-      // A freshly generated SO PIN has not been recorded yet, whatever the
-      // operator acknowledged for a previous generation. It is shown once on
-      // the credentials step and never stored on the device (#290).
-      setChoice('so_pin_recorded', false);
-      showSOPin = false;
-      showUserPin = false;
+    const { result: pins, error: err } = await callBackendWithError<GeneratedPINs>('SetupWizardService', 'GenerateSetupPINs');
+    if (!pins) {
+      setError(err || 'Failed to generate PINs');
+      return;
     }
+    setQuickSetup(true);
+    resetStorageAndPasswords();
+    confirmPassphrase = '';
+    confirmMasterPW = '';
+    confirmBarrierPW = '';
+    setChoice('so_pin', pins.so_pin);
+    setChoice('user_pin', pins.user_pin);
+    // A freshly generated SO PIN has not been recorded yet, whatever the
+    // operator acknowledged for a previous generation. It is shown once on
+    // the credentials step and never stored on the device (#290).
+    setChoice('so_pin_recorded', false);
+    showSOPin = false;
+    showUserPin = false;
     // Auto-select sealer backend based on TPM availability
     if (env && (env.tpm_available || env.tpm_device_exists)) {
       setChoice('sealer_backend', 'tpm2');
@@ -535,7 +541,11 @@
 
   async function skipSetup(): Promise<void> {
     clearWizardClipboard();
-    await callBackend<void>('SetupWizardService', 'SkipSetup');
+    const { error: err } = await callBackendWithError<void>('SetupWizardService', 'SkipSetup');
+    if (err !== undefined) {
+      setError(err || 'Failed to skip setup');
+      return;
+    }
     dispatch('complete');
   }
 
@@ -879,6 +889,13 @@
               <Icon path={mdiAlert} size={18} />
               <span class="text-body-medium">The check of this device failed, so Quick Setup cannot choose how to protect your data: {probeError}</span>
               <button class="btn btn-text" on:click={() => { probing = probeEnvironment(); }}>Check again</button>
+            </div>
+          {/if}
+
+          {#if error}
+            <div class="info-banner warning" role="alert">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{error}</span>
             </div>
           {/if}
 

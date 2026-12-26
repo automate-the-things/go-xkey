@@ -114,6 +114,20 @@ export function setChoice<K extends keyof SetupChoices>(key: K, value: SetupChoi
   }));
 }
 
+/** Drop the storage choice and the passwords of the manual setup: Quick Setup
+ *  shows none of their fields. */
+export function resetStorageAndPasswords(): void {
+  const { enable_storage, storage_type, storage_size_gb, storage_passphrase,
+    enable_master_password, master_password, barrier_password } = defaultChoices;
+  wizardState.update((s) => ({
+    ...s,
+    choices: {
+      ...s.choices, enable_storage, storage_type, storage_size_gb, storage_passphrase,
+      enable_master_password, master_password, barrier_password,
+    },
+  }));
+}
+
 export function setOnboardingChoice<K extends keyof UserOnboardingChoices>(key: K, value: UserOnboardingChoices[K]): void {
   wizardState.update((s) => ({
     ...s,
