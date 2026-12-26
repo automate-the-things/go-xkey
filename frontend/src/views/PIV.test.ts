@@ -386,6 +386,74 @@ describe('PIV view dialogs over a new load of the slots', () => {
   });
 
   it.each([
+    ['works', true, 'token-a'],
+    ['fails', false, 'software'],
+  ])('offers nothing until the choice of a backend is answered, and shows the slots after it %s', async (_name, works, active) => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await openGenerate(view);
+
+    const call = deferred<void>();
+    piv.SetBackend.mockImplementationOnce(() => call.promise);
+    piv.GetSlots.mockClear();
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await waitFor(() => expect(piv.SetBackend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
+    expect(view.getByTestId('piv-slots-loading')).toBeInTheDocument();
+    expect(piv.GetSlots).not.toHaveBeenCalled();
+
+    // The mock of this call does not keep the choice, so the service says it.
+    piv.GetBackend.mockResolvedValue(active);
+    if (works) call.resolve();
+    else call.reject(new Error('no answer'));
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
+    expect(view.getByRole('button', { name: active })).toHaveClass('active');
+    expect(view.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(piv.GenerateKeyAdvanced).not.toHaveBeenCalled();
+  });
+
+  it('does not show the answer of an older load while a choice is not answered', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const answer = deferred<unknown[]>();
+    piv.GetSlots.mockImplementationOnce(() => answer.promise);
+    const view = render(PIV);
+    await waitFor(() => expect(view.getByRole('button', { name: 'token-a' })).toBeInTheDocument());
+    await waitFor(() => expect(piv.GetSlots).toHaveBeenCalledTimes(1));
+
+    const call = deferred<void>();
+    piv.SetBackend.mockImplementationOnce(() => call.promise);
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    answer.resolve([slot('9a', false)]);
+    await settle();
+    expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
+
+    call.resolve();
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
+  });
+
+  it('does not read the slots before the last of two choices is answered', async () => {
+    const { piv } = installMock('software', ['software', 'token-a', 'token-b']);
+    const view = await openPage(piv, 'token-b');
+    await slotsShown(view);
+    const first = deferred<void>();
+    const last = deferred<void>();
+    piv.SetBackend.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => last.promise);
+    piv.GetSlots.mockClear();
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await fireEvent.click(view.getByRole('button', { name: 'token-b' }));
+
+    first.resolve();
+    await settle();
+    expect(piv.GetSlots).not.toHaveBeenCalled();
+    expect(view.queryByTestId('piv-slot-action-9A')).not.toBeInTheDocument();
+
+    last.resolve();
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toBeInTheDocument());
+    expect(piv.GetSlots).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     ['success', true, 'Slot 9A cleared'],
     ['failure', false, 'Failed to delete key from slot 9A'],
   ])('reports the %s of a delete that ends after a new load', async (_name, works, message) => {

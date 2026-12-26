@@ -109,10 +109,24 @@
     actionSlot = null;
   }
 
-  async function loadSlots(): Promise<void> {
-    const request = ++slotsRequest;
+  /** Choices of a backend that the service has not answered yet. */
+  let pendingChoices = 0;
+
+  /**
+   * Makes the slots unknown: nothing acts on them until they are read again,
+   * and the answer of a load that still runs is not shown.
+   */
+  function forgetSlots(): number {
     slotsKnown = false;
     closeSlotDialogs();
+    return ++slotsRequest;
+  }
+
+  async function loadSlots(): Promise<void> {
+    const request = forgetSlots();
+    // The slots can be those of either backend now. The end of the last choice
+    // loads them.
+    if (pendingChoices > 0) return;
     if (isWailsAvailable()) {
       const { result: backendSlots, error } = await callBackendWithError<BackendPIVSlot[]>('PIVService', 'GetSlots');
       if (request !== slotsRequest) return;
@@ -172,6 +186,8 @@
     const backend = e.detail;
     if (!backend) return;
     const request = newPIVChoiceRequest();
+    pendingChoices++;
+    forgetSlots();
     const { ok } = await callBackendVoidWithError('PIVService', 'SetBackend', backend);
     if (ok && isLatestPIVChoiceRequest(request)) {
       setPIVBackend(backend);
@@ -180,6 +196,7 @@
       if (!ok) addNotification('error', 'Failed to choose the PIV backend');
       await showServiceChoice();
     }
+    pendingChoices--;
     loadSlots();
   }
 

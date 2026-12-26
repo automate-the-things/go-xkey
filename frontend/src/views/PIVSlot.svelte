@@ -109,12 +109,17 @@
         loading = false;
         return;
       }
-      if (slotList) {
-        const match = slotList.find(s => s.slot.toUpperCase() === id);
-        if (match) {
-          hasKey = match.has_key || (match.algorithm !== undefined && match.algorithm !== '');
-          keyAlgorithm = match.algorithm || null;
-        }
+      if (!slotList || slotList.length === 0) {
+        // The service lists every slot, also the empty ones.
+        slot = null;
+        slotError = 'the backend returned no slots';
+        loading = false;
+        return;
+      }
+      const match = slotList.find(s => s.slot.toUpperCase() === id);
+      if (match) {
+        hasKey = match.has_key || (match.algorithm !== undefined && match.algorithm !== '');
+        keyAlgorithm = match.algorithm || null;
       }
 
       slot = {

@@ -44,6 +44,14 @@ describe('PIV slot view', () => {
     expect(view.queryByTestId('piv-slot-empty')).not.toBeInTheDocument();
   });
 
+  it.each([['an empty list', []], ['no list', null]])('shows an error when the backend returns %s', async (_name, answer) => {
+    installMock().GetSlots.mockResolvedValue(answer);
+    const view = render(PIVSlot);
+    await waitFor(() => expect(view.getByRole('alert')).toHaveTextContent('the backend returned no slots'));
+    expect(view.queryByTestId('piv-slot-empty')).not.toBeInTheDocument();
+    expect(view.queryByRole('button', { name: /generate|import/i })).not.toBeInTheDocument();
+  });
+
   it('shows the key of the slot after a reload that works', async () => {
     const piv = installMock();
     piv.GetSlots.mockRejectedValueOnce(new Error('storage is locked'));
