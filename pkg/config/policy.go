@@ -133,7 +133,8 @@ type PolicySection struct {
 	//
 	// LockPhoneTransportPolicy makes PhoneAllowTCPTransport binding on the key
 	// and the flag. Like every lock here, it counts only from a sealed and
-	// verified policy section.
+	// verified policy section. A sealed section that the run cannot verify
+	// refuses TCP, because it may hold this lock (ResolveTCPTransport).
 	PhoneAllowTCPTransport   bool `yaml:"phone_allow_tcp_transport" json:"phone_allow_tcp_transport" mapstructure:"phone_allow_tcp_transport"`
 	LockPhoneTransportPolicy bool `yaml:"lock_phone_transport_policy" json:"lock_phone_transport_policy" mapstructure:"lock_phone_transport_policy"`
 

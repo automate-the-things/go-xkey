@@ -62,20 +62,49 @@ func (e *TCPTransportPolicyError) Is(target error) bool {
 	return target == pairing.ErrTCPTransportDisabled
 }
 
+// TCPTransportPolicyUnverifiedError refuses the TCP phone transport because
+// the enterprise policy is sealed and the run cannot verify it: the run cannot
+// know whether the Security Officer locked TCP off. It matches
+// pairing.ErrTCPTransportDisabled, the sentinel of every TCP transport refusal.
+type TCPTransportPolicyUnverifiedError struct {
+	// Cause is why the check of the policy failed. It is nil when no SO PIN
+	// was supplied, so that nothing was checked.
+	Cause error
+}
+
+// Error implements error.
+func (e *TCPTransportPolicyUnverifiedError) Error() string {
+	const help = "supply the SO PIN with XKEY_SO_PIN, or with --so-pin-stdin where the command has it"
+	if e.Cause == nil {
+		return "the TCP transport is refused: the enterprise policy is sealed and no SO PIN was supplied to verify it; " + help
+	}
+	return fmt.Sprintf("the TCP transport is refused: the sealed enterprise policy could not be verified: %v; %s", e.Cause, help)
+}
+
+// Is matches pairing.ErrTCPTransportDisabled.
+func (e *TCPTransportPolicyUnverifiedError) Is(target error) bool {
+	return target == pairing.ErrTCPTransportDisabled
+}
+
+// Unwrap returns the cause.
+func (e *TCPTransportPolicyUnverifiedError) Unwrap() error { return e.Cause }
+
 // ResolveTCPTransport decides whether the TCP phone transport is enabled, and
 // by what. It is the one place that combines the config key, the --enable-tcp
 // flag and the enterprise policy:
 //
-//   - locked and not allowed: a *TCPTransportPolicyError, whatever the key and
-//     the flag say;
+//   - a nil policy means that the section is sealed and was not verified. An
+//     opt-in is then refused with a *TCPTransportPolicyUnverifiedError; with
+//     no opt-in there is nothing to refuse;
+//   - verified, locked and not allowed: a *TCPTransportPolicyError, whatever
+//     the key and the flag say;
 //   - otherwise the key or the flag decides, and the flag is the source when
 //     both are set. The policy alone never enables TCP. When a verified policy
 //     does not allow TCP and does not lock it, one warning is logged.
 //
-// Only a sealed and verified policy counts, as for the phone sync policy: an
-// unsealed section and a nil policy (sealed, but no SO PIN to verify it with)
-// leave the decision to the key and the flag. A section that was checked and
-// failed never gets here; the caller refuses on LoadVerifiedPolicy's error.
+// An unsealed section is the user's own file. The caller passes it as such
+// (PolicyUnsealed), and it decides nothing here. A section that was checked
+// and failed never gets here; the caller refuses on LoadVerifiedPolicy's error.
 func ResolveTCPTransport(keyEnabled, flagEnabled bool, policy *VerifiedPolicy, logger *slog.Logger) (TCPTransportSource, error) {
 	source := TCPTransportSourceNone
 	switch {
@@ -85,7 +114,13 @@ func ResolveTCPTransport(keyEnabled, flagEnabled bool, policy *VerifiedPolicy, l
 		source = TCPTransportSourceKey
 	}
 
-	if policy == nil || policy.State != PolicySealedVerified || policy.Policy.PhoneAllowTCPTransport {
+	if policy == nil {
+		if source.Enabled() {
+			return TCPTransportSourceNone, &TCPTransportPolicyUnverifiedError{}
+		}
+		return source, nil
+	}
+	if policy.State != PolicySealedVerified || policy.Policy.PhoneAllowTCPTransport {
 		return source, nil
 	}
 	if policy.Policy.LockPhoneTransportPolicy {

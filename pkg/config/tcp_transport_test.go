@@ -81,11 +81,42 @@ func TestResolveTCPTransport_PolicyMatrix(t *testing.T) {
 	}
 }
 
-// A policy that is not sealed and verified has no say in either direction, as
-// for the phone sync policy: it neither enables TCP nor refuses it.
+// A sealed policy that was not verified (nil) refuses every opt-in: it may lock
+// TCP off. The error names the sealed policy and the ways to supply the SO PIN.
+func TestResolveTCPTransport_SealedUnverifiedPolicyRefuses(t *testing.T) {
+	for _, opt := range tcpOptIns {
+		t.Run(opt.name, func(t *testing.T) {
+			source, err := ResolveTCPTransport(opt.key, opt.flag, nil, slog.New(slog.DiscardHandler))
+			assert.False(t, source.Enabled())
+			if !opt.key && !opt.flag {
+				require.NoError(t, err, "with no opt-in there is nothing to refuse")
+				return
+			}
+			var refused *TCPTransportPolicyUnverifiedError
+			require.ErrorAs(t, err, &refused)
+			require.NoError(t, refused.Cause)
+			require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+			for _, want := range []string{"enterprise policy is sealed", "XKEY_SO_PIN", "--so-pin-stdin"} {
+				assert.Contains(t, err.Error(), want)
+			}
+		})
+	}
+}
+
+// The refusal after a failed check keeps the cause reachable.
+func TestTCPTransportPolicyUnverifiedError_KeepsTheCause(t *testing.T) {
+	err := error(&TCPTransportPolicyUnverifiedError{Cause: ErrPolicyHMACMismatch})
+	require.ErrorIs(t, err, pairing.ErrTCPTransportDisabled)
+	require.ErrorIs(t, err, ErrPolicyHMACMismatch)
+	for _, want := range []string{"sealed enterprise policy", ErrPolicyHMACMismatch.Error(), "XKEY_SO_PIN", "--so-pin-stdin"} {
+		assert.Contains(t, err.Error(), want)
+	}
+}
+
+// An unsealed policy is the user's own file and has no say in either
+// direction: it neither enables TCP nor refuses it.
 func TestResolveTCPTransport_UnverifiedPolicyDoesNotCount(t *testing.T) {
 	policies := map[string]*VerifiedPolicy{
-		"sealed, no SO PIN": nil,
 		"unsealed, locked off": {State: PolicyUnsealed, Policy: PolicySection{
 			LockPhoneTransportPolicy: true,
 		}},
