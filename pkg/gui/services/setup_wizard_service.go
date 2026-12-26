@@ -182,6 +182,7 @@ type SetupWizardService struct {
 	configSave      func(*GUIConfigData) error
 	eventEmitter    func(events.Event)
 	initDataDirFunc func() error
+	pinPreparer     func() error // see SetOnboardingPreparer
 	configDir       string
 
 	// storagePassKey and storagePassTag are the keyed hash of the passphrase
@@ -391,6 +392,16 @@ func (s *SetupWizardService) SetEventEmitter(fn func(events.Event)) {
 // ApplySetup or SkipSetup to ensure the data directory is created.
 func (s *SetupWizardService) SetInitDataDirFunc(fn func() error) {
 	s.initDataDirFunc = fn
+}
+
+// SetOnboardingPreparer registers fn to run in user onboarding before the SO
+// PIN is verified. fn opens the PIN service when startup could not; an error
+// stops the onboarding, and no PIN is checked.
+//
+// It is a function, not a method of SetupWizardService: Wails binds every
+// exported method of the service to the window.
+func SetOnboardingPreparer(svc *SetupWizardService, fn func() error) {
+	svc.pinPreparer = fn
 }
 
 // SetConfigDir sets the configuration directory path used for enterprise
@@ -1872,7 +1883,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		policy.UserCanConfigureExtension = choices.AllowConfigureExtension
 	}
 
-	// Load the unified config, set the policy section, and save.
+	// Load the unified config without the environment, set the policy section,
+	// and save.
+	// Stop when that fails: the HMAC file alone turns enterprise mode on, so
+	// it is written only for a policy that was saved.
 	if err := saveUnifiedPolicy(policy); err != nil {
 		result.Errors = append(result.Errors, err.Error())
 		return provisioningStopped(result, soPINSet, barrierInitialized), nil
@@ -1956,6 +1970,11 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	s.emitUserOnboardingProgress(1, "Verifying SO PIN")
 	if s.pinSvc == nil {
 		return nil, ErrPINServiceNotConfigured
+	}
+	if s.pinPreparer != nil {
+		if err := s.pinPreparer(); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.pinSvc.VerifySOPIN(choices.SOPIN); err != nil {
 		return nil, ErrSetupSOPINVerifyFailed
@@ -2128,7 +2147,7 @@ func saveUnifiedPolicy(policy *config.PolicySection) error {
 	backendConfigMu.Lock()
 	defer backendConfigMu.Unlock()
 
-	cfg, err := config.Load()
+	cfg, err := config.LoadForEdit()
 	if err != nil {
 		return &WrappedError{Msg: "config load failed", Err: err}
 	}
@@ -2145,7 +2164,7 @@ func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy st
 	backendConfigMu.Lock()
 	defer backendConfigMu.Unlock()
 
-	cfg, err := config.Load()
+	cfg, err := config.LoadForEdit()
 	if err != nil {
 		return &WrappedError{Msg: "unified config load failed", Err: err}
 	}

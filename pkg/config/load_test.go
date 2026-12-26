@@ -674,6 +674,79 @@ func TestLoad_NoConfigFiles_InvalidEnvironmentIsRejected(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConfigInvalid)
 }
 
+// TestLoadForEdit_IgnoresEnvironment proves that the loader for a config that
+// is saved again holds the values of the file and the defaults only, reads the
+// same files as Load, and refuses the same faults.
+func TestLoadForEdit_IgnoresEnvironment(t *testing.T) {
+	setup := func(t *testing.T) {
+		t.Helper()
+		SetConfigDir(t.TempDir())
+		t.Cleanup(ResetConfigDir)
+		previous := systemConfDir
+		systemConfDir = t.TempDir()
+		t.Cleanup(func() { systemConfDir = previous })
+
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+		t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "true")
+		t.Setenv("XKEY_XKMSD_ADDRESS", "env.example.com:9443")
+	}
+
+	t.Run("user file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log:\n  level: warn\n"), 0o600))
+		require.NoError(t, os.WriteFile(SystemConfigPath(), []byte("log:\n  level: error\n"), 0o600))
+
+		loaded, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, "debug", loaded.Log.Level, "Load must see the environment")
+		require.True(t, loaded.Phone.TCPTransportEnabled, "Load must see the environment")
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		want := DefaultConfig()
+		want.Log.Level = "warn"
+		assert.Equal(t, want, cfg)
+	})
+
+	t.Run("system file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(SystemConfigPath(), []byte("log:\n  level: error\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		assert.Equal(t, "error", cfg.Log.Level)
+		assert.False(t, cfg.Phone.TCPTransportEnabled)
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		setup(t)
+		// A fault in the environment is no fault of the config to edit.
+		t.Setenv("XKEY_LOG_LEVEL", "shouting")
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		assert.Equal(t, DefaultConfig(), cfg)
+	})
+
+	t.Run("invalid value", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log:\n  level: shouting\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.ErrorIs(t, err, ErrConfigInvalid)
+		assert.Nil(t, cfg)
+	})
+
+	t.Run("unreadable file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log: [\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.ErrorIs(t, err, ErrConfigLoadFailed)
+		assert.Nil(t, cfg)
+	})
+}
+
 // TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies proves the same for
 // the home-directory loader, valid and invalid.
 func TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies(t *testing.T) {
@@ -718,13 +791,120 @@ func TestLoadFromHomeGuarded_GuardPrecedesSystemFallback(t *testing.T) {
 	})
 }
 
-// A home config that is a symbolic link with a missing target is there and
-// cannot be read: an error, never a reason to use the system-wide file.
-func TestLoadFromHome_BrokenSymlinkIsAnError(t *testing.T) {
+// danglingConfigLink creates a symbolic link at path whose target is missing.
+func danglingConfigLink(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing.yaml"), path))
+}
+
+// useSystemConfig redirects the system config path of the loaders to a
+// temporary path, which it returns.
+func useSystemConfig(t *testing.T) string {
+	t.Helper()
 	previous := systemConfDir
 	systemConfDir = t.TempDir()
 	t.Cleanup(func() { systemConfDir = previous })
-	require.NoError(t, os.WriteFile(SystemConfigPath(),
+	return SystemConfigPath()
+}
+
+// requireDanglingRefused checks that a load was refused because of the
+// dangling link at path.
+func requireDanglingRefused(t *testing.T, cfg *Config, err error, path string) {
+	t.Helper()
+	require.ErrorIs(t, err, ErrConfigLoadFailed)
+	assert.NotErrorIs(t, err, os.ErrNotExist, "a caller must not take it for a missing config")
+	assert.ErrorContains(t, err, path, "the error names the link")
+	assert.Nil(t, cfg)
+}
+
+// TestLoad_DanglingLinkIsAnError proves that Load and LoadForEdit report a
+// config file that is a symbolic link to a missing file, and never fall back
+// past it.
+func TestLoad_DanglingLinkIsAnError(t *testing.T) {
+	for name, load := range map[string]func() (*Config, error){
+		"Load":        Load,
+		"LoadForEdit": LoadForEdit,
+	} {
+		t.Run(name+" user config", func(t *testing.T) {
+			SetConfigDir(t.TempDir())
+			t.Cleanup(ResetConfigDir)
+			require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
+			danglingConfigLink(t, ConfigPath())
+
+			cfg, err := load()
+			requireDanglingRefused(t, cfg, err, ConfigPath())
+		})
+
+		t.Run(name+" system config", func(t *testing.T) {
+			SetConfigDir(t.TempDir())
+			t.Cleanup(ResetConfigDir)
+			system := useSystemConfig(t)
+			danglingConfigLink(t, system)
+
+			cfg, err := load()
+			requireDanglingRefused(t, cfg, err, system)
+		})
+	}
+}
+
+// TestLoadFromHomeGuarded_DanglingLinkIsAnError proves the same for the home
+// loaders, and that a dangling home config is refused before the guard runs.
+func TestLoadFromHomeGuarded_DanglingLinkIsAnError(t *testing.T) {
+	t.Run("home config", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
+		danglingConfigLink(t, home.ConfigPath())
+
+		calls := 0
+		cfg, err := LoadFromHomeGuarded(home, func() error { calls++; return nil })
+		requireDanglingRefused(t, cfg, err, home.ConfigPath())
+		assert.Zero(t, calls, "the guard is for an absent file only")
+
+		cfg, err = LoadFromHome(home)
+		requireDanglingRefused(t, cfg, err, home.ConfigPath())
+	})
+
+	t.Run("system config", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		system := useSystemConfig(t)
+		danglingConfigLink(t, system)
+
+		cfg, err := LoadFromHome(home)
+		requireDanglingRefused(t, cfg, err, system)
+	})
+}
+
+// TestLoad_AbsentFilesFallBack guards old behaviour: it passes with and
+// without the check for a dangling link. An absent file yields the system
+// config, and with no file at all the defaults.
+func TestLoad_AbsentFilesFallBack(t *testing.T) {
+	SetConfigDir(t.TempDir())
+	t.Cleanup(ResetConfigDir)
+	home := &xhome.Home{Root: t.TempDir()}
+	system := useSystemConfig(t)
+
+	for name, load := range map[string]func() (*Config, error){
+		"Load":         Load,
+		"LoadFromHome": func() (*Config, error) { return LoadFromHome(home) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load()
+			require.NoError(t, err)
+			assert.Equal(t, DefaultConfig(), cfg)
+
+			require.NoError(t, os.WriteFile(system, []byte("log:\n  level: warn\n"), 0o600))
+			t.Cleanup(func() { require.NoError(t, os.Remove(system)) })
+			cfg, err = load()
+			require.NoError(t, err)
+			assert.Equal(t, "warn", cfg.Log.Level)
+		})
+	}
+}
+
+// A home config that is a symbolic link with a missing target is there and
+// cannot be read: an error, never a reason to use the system-wide file.
+func TestLoadFromHome_BrokenSymlinkIsAnError(t *testing.T) {
+	require.NoError(t, os.WriteFile(useSystemConfig(t),
 		[]byte("phone:\n  tcp_transport_enabled: true\n"), 0o600))
 
 	// With no home config at all the system file is read, so the refusal

@@ -520,7 +520,10 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 	logger := slog.Default()
 
 	// Build configuration from Viper (merges flags, env vars, config file)
-	cfg := buildFIDO2Config()
+	cfg, err := buildFIDO2Config()
+	if err != nil {
+		return err
+	}
 	// Only the phone backend reads this (createFIDO2PhoneKeyBackend), to wire
 	// the xkmsd bridge's OATH/PIV/sync collaborators from this command's own
 	// barrier flags (go-xkms#1041); every other backend ignores it.
@@ -598,6 +601,20 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// selectedConfig returns the unified config that holds the fido2 settings:
+// the file named with --config, which the root command has loaded, or else
+// the user's xkey config.
+func selectedConfig() (*xkeyconfig.Config, error) {
+	if cfg := GetConfig(); cfgFile != "" && cfg != nil {
+		return cfg, nil
+	}
+	cfg, err := xkeyconfig.Load()
+	if err != nil {
+		return nil, &ConfigError{Operation: opLoadConfig, Err: err}
+	}
+	return cfg, nil
+}
+
 // buildFIDO2Config creates a FIDO2Config from Viper configuration.
 //
 // Every key pkg/config's FIDO2Config declares (storage, storage_path,
@@ -609,20 +626,25 @@ func runFIDO2(cmd *cobra.Command, args []string) error {
 // gives the config/environment source its intended precedence: an explicit
 // flag still wins, because viper only falls back to a default for a flag the
 // user did not set (go-xkms#871).
-func buildFIDO2Config() *FIDO2Config {
-	if xcfg, err := xkeyconfig.Load(); err == nil {
-		if xcfg.FIDO2.Storage != "" {
-			viper.SetDefault("fido2.storage", xcfg.FIDO2.Storage)
-		}
-		if xcfg.FIDO2.StoragePath != "" {
-			viper.SetDefault("fido2.storage_path", xcfg.FIDO2.StoragePath)
-		}
-		if xcfg.FIDO2.DeviceName != "" {
-			viper.SetDefault("fido2.name", xcfg.FIDO2.DeviceName)
-		}
-		if xcfg.FIDO2.Attestation != "" {
-			viper.SetDefault("fido2.attestation", xcfg.FIDO2.Attestation)
-		}
+//
+// A config file that cannot be loaded is an error, so that a command stops
+// before it opens a store on defaults that replace the stored choice.
+func buildFIDO2Config() (*FIDO2Config, error) {
+	xcfg, err := selectedConfig()
+	if err != nil {
+		return nil, err
+	}
+	if xcfg.FIDO2.Storage != "" {
+		viper.SetDefault("fido2.storage", xcfg.FIDO2.Storage)
+	}
+	if xcfg.FIDO2.StoragePath != "" {
+		viper.SetDefault("fido2.storage_path", xcfg.FIDO2.StoragePath)
+	}
+	if xcfg.FIDO2.DeviceName != "" {
+		viper.SetDefault("fido2.name", xcfg.FIDO2.DeviceName)
+	}
+	if xcfg.FIDO2.Attestation != "" {
+		viper.SetDefault("fido2.attestation", xcfg.FIDO2.Attestation)
 	}
 
 	cfg := &FIDO2Config{
@@ -659,7 +681,7 @@ func buildFIDO2Config() *FIDO2Config {
 	}
 	cfg.PlatformSRKPIN, cfg.PlatformSRKPINErr = resolveFIDO2PlatformSRKPIN()
 
-	return cfg
+	return cfg, nil
 }
 
 // fido2SetPINSource is the one way the initial FIDO2 PIN to establish enters
@@ -681,9 +703,9 @@ var fido2SetPINSource = pinSource{
 // buildFIDO2Config populates FIDO2Config.BarrierPassword with: read from
 // standard input when --barrier-password-stdin was given, otherwise
 // XKEY_BARRIER_PASSWORD. buildFIDO2Config has no *cobra.Command (see its doc
-// comment) and no error return, so a resolution failure is logged and
-// treated as "no password provided" rather than propagated -- the same
-// non-fallible contract fido2PINSecret already follows.
+// comment) and returns only the config load error, so a resolution failure is
+// logged and treated as "no password provided" rather than propagated -- the
+// same non-fallible contract fido2PINSecret already follows.
 func resolveFIDO2BarrierPassword() string {
 	secret, err := barrierPasswordSource.resolveBytesFrom(viper.GetBool("fido2.barrier_password_stdin"))
 	if err != nil {
@@ -750,8 +772,7 @@ func resolveFIDO2PlatformSRKPIN() (*secure.Secret, error) {
 // fido2PINSecret seals s into a *secure.Secret for FIDO2Config.PIN. An
 // empty s returns nil: no --set-pin-stdin was provided.
 //
-// buildFIDO2Config has no error return -- it is called from more than a
-// dozen commands that are not themselves fallible at this point -- so a
+// buildFIDO2Config returns only the config load error, so a
 // sealing failure is logged and treated as "no PIN provided" rather than
 // propagated. In practice this path is rare: it needs the seal itself
 // to fail (the process Sealer already destroyed by enclave.WipeAll, or the
