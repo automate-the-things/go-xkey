@@ -25,6 +25,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math/big"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,8 +124,11 @@ func (m *mockSecureBrowserTrustStore) RemoveCertificate(_ string) error {
 func (m *mockSecureBrowserTrustStore) Certificates() ([]*x509.Certificate, error) {
 	return m.certs, nil
 }
-func (m *mockSecureBrowserTrustStore) CertificatesByPurpose(_ truststore.CertPurpose) ([]*x509.Certificate, error) {
-	return nil, nil
+func (m *mockSecureBrowserTrustStore) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	if purpose != truststore.PurposeGeneral {
+		return nil, nil
+	}
+	return m.certs, nil
 }
 func (m *mockSecureBrowserTrustStore) CertPool() (*x509.CertPool, error) { return nil, nil }
 func (m *mockSecureBrowserTrustStore) Contains(_ string) (bool, error)   { return false, nil }
@@ -629,6 +634,183 @@ func TestRebuildUpdatesHash(t *testing.T) {
 	data2, err := os.ReadFile(hashPath)
 	require.NoError(t, err)
 	assert.NotEqual(t, string(data1), string(data2))
+}
+
+// TestPurposeChangeKeepsSyncedCertificateOut changes the purpose of one CA
+// while a second one is only synced, and expects the browser stores, on rebuild
+// and on launch, to hold the first alone.
+func TestPurposeChangeKeepsSyncedCertificateOut(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+
+	changed := testSecureBrowserCA(t, "Changed CA")
+	synced := testSecureBrowserCA2(t)
+	store := newTestFileStore(t)
+	defer store.Close()
+	for _, cert := range []*x509.Certificate{changed, synced} {
+		require.NoError(t, store.AddCertificateWithOptions(cert, &truststore.AddCertificateOptions{Purpose: truststore.PurposeSynced}))
+	}
+	svc, baseDir := newTestSecureBrowserService(t, nil)
+	svc.trustService.SetStore(store)
+	svc.trustService.SetAuditLogger(&recordingAuditLogger{})
+	svc.trustService.SetOnMutate(func() { require.NoError(t, svc.Rebuild()) })
+
+	// Nothing may anchor yet, so there is nothing to launch with.
+	_, err := svc.LaunchBrowser("/usr/bin/firefox", "https://example.com")
+	require.ErrorIs(t, err, ErrSecureBrowserNoCerts)
+
+	fp := truststore.Fingerprint(changed)
+	require.NoError(t, svc.trustService.SetCertificatePurpose(fp, string(truststore.PurposeSynced), string(truststore.PurposeUserCA)))
+
+	wantHash := computeTrustHash([]*x509.Certificate{changed})
+	assertStores := func() {
+		t.Helper()
+		for _, family := range []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox} {
+			hash, hashErr := svc.readTrustHash(family)
+			require.NoError(t, hashErr)
+			assert.Equal(t, wantHash, hash, "family %s", family)
+		}
+		pems, globErr := filepath.Glob(filepath.Join(svc.firefoxCertsDir(), "*.pem"))
+		require.NoError(t, globErr)
+		assert.Equal(t, []string{filepath.Join(svc.firefoxCertsDir(), certFingerprint(changed)+".pem")}, pems)
+	}
+	assertStores()
+
+	_, err = svc.LaunchBrowser("/usr/bin/firefox", "https://example.com")
+	require.NoError(t, err)
+	assertStores()
+
+	// Back to synced: the rebuild takes it out again.
+	require.NoError(t, svc.trustService.SetCertificatePurpose(fp, string(truststore.PurposeUserCA), string(truststore.PurposeSynced)))
+	wantHash = computeTrustHash(nil)
+	pems, err := filepath.Glob(filepath.Join(svc.firefoxCertsDir(), "*.pem"))
+	require.NoError(t, err)
+	assert.Empty(t, pems)
+	hash, err := os.ReadFile(filepath.Join(baseDir, trustHashFilePrefix+".chrome.isolated"))
+	require.NoError(t, err)
+	assert.Equal(t, wantHash, strings.TrimSpace(string(hash)))
+}
+
+// newBundleService returns a service on a file store with the given bootstrap
+// CAs, whose purpose changes rebuild the browser stores, and its bundle path.
+func newBundleService(t *testing.T, cas ...*x509.Certificate) (*SecureBrowserService, truststore.TrustStore, string) {
+	t.Helper()
+	store := newTestFileStore(t)
+	t.Cleanup(func() { _ = store.Close() })
+	for _, cert := range cas {
+		require.NoError(t, store.AddCertificateWithOptions(cert, &truststore.AddCertificateOptions{
+			Purpose: truststore.PurposeBootstrapCA,
+			Tags:    []string{TagBrowserExport},
+		}))
+	}
+	svc, _ := newTestSecureBrowserService(t, nil)
+	svc.trustService.SetStore(store)
+	svc.trustService.SetAuditLogger(&recordingAuditLogger{})
+	svc.trustService.SetOnMutate(func() { require.NoError(t, svc.Rebuild()) })
+	bundlePath := filepath.Join(t.TempDir(), "trust-bundle.pem")
+	svc.browserService.SetTrustBundlePath(bundlePath)
+	return svc, store, bundlePath
+}
+
+// TestDemotedBootstrapCALeavesTheActiveBundle demotes two bootstrap CAs one
+// after the other. The first change renews the bundle that child processes get,
+// and the second one removes it, together with its manifest.
+func TestDemotedBootstrapCALeavesTheActiveBundle(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	first, second := testSecureBrowserCA(t, "First CA"), testSecureBrowserCA2(t)
+	svc, _, bundlePath := newBundleService(t, first, second)
+	count, err := svc.trustService.ExportBrowserTrustBundle(bundlePath)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+
+	demote := func(cert *x509.Certificate) {
+		t.Helper()
+		require.NoError(t, svc.trustService.SetCertificatePurpose(truststore.Fingerprint(cert),
+			string(truststore.PurposeBootstrapCA), string(truststore.PurposeSynced)))
+	}
+
+	demote(first)
+	certs, listed := readBundle(t, bundlePath)
+	want := []string{truststore.Fingerprint(second)}
+	assert.Equal(t, want, certs)
+	assert.Equal(t, want, listed)
+
+	demote(second)
+	assert.NoFileExists(t, bundlePath)
+	assert.NoFileExists(t, filepath.Join(filepath.Dir(bundlePath), browserBundleManifestFile))
+}
+
+// TestRebuildCreatesTheBundleOnlyWithOptIn expects no new bundle file until the
+// operator asks for one.
+func TestRebuildCreatesTheBundleOnlyWithOptIn(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	svc, _, bundlePath := newBundleService(t, testSecureBrowserCA(t, "Only CA"))
+	require.NoError(t, svc.Rebuild())
+	assert.NoFileExists(t, bundlePath)
+
+	config := svc.browserService.GetConfig()
+	config.IncludeTrustBundle = true
+	require.NoError(t, svc.browserService.SetConfig(config))
+	require.NoError(t, svc.Rebuild())
+	assert.FileExists(t, bundlePath)
+}
+
+// TestRebuildRemovesABundleItCannotRenew expects no bundle after a rebuild that
+// could not read the trust store.
+func TestRebuildRemovesABundleItCannotRenew(t *testing.T) {
+	svc, _, bundlePath := newBundleService(t)
+	require.NoError(t, os.WriteFile(bundlePath, []byte("old"), 0o600))
+	svc.trustService.SetStore(nil)
+
+	require.ErrorIs(t, svc.Rebuild(), ErrNilTrustStore)
+	assert.NoFileExists(t, bundlePath)
+}
+
+// TestRebuildReportsAManifestItCannotRenew expects the renewed bundle to stay
+// when only its manifest failed.
+func TestRebuildReportsAManifestItCannotRenew(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	svc, _, bundlePath := newBundleService(t, testSecureBrowserCA(t, "Only CA"))
+	require.NoError(t, os.WriteFile(bundlePath, []byte("old"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(filepath.Dir(bundlePath), browserBundleManifestFile, "occupied"), 0o700))
+
+	require.ErrorIs(t, svc.Rebuild(), ErrBrowserTrustBundleManifestWrite)
+	data, err := os.ReadFile(bundlePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "BEGIN CERTIFICATE")
+}
+
+// TestTLSAnchorsErrors verifies that a store that cannot be read yields an
+// error and no certificates.
+func TestTLSAnchorsErrors(t *testing.T) {
+	_, err := NewTrustService(nil).tlsAnchors()
+	require.ErrorIs(t, err, ErrNilTrustStore)
+
+	store := newTestFileStore(t)
+	require.NoError(t, store.Close())
+	_, err = NewTrustService(store).tlsAnchors()
+	require.Error(t, err, "a closed store must not look like an empty one")
+
+	broken := &brokenPurposeStore{err: errors.New("purpose lookup failed")}
+	_, err = NewTrustService(broken).tlsAnchors()
+	require.ErrorIs(t, err, broken.err)
+}
+
+// brokenPurposeStore fails every lookup by purpose.
+type brokenPurposeStore struct {
+	mockSecureBrowserTrustStore
+	err error
+}
+
+func (b *brokenPurposeStore) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return nil, b.err
 }
 
 // TestSyncIfChangedSkipsWhenUnchanged verifies no-op when hash matches.

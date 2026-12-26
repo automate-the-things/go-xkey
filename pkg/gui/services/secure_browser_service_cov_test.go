@@ -14,12 +14,17 @@
 package services
 
 import (
+	"context"
 	"crypto/x509"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
+	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -142,4 +147,217 @@ func TestBuildLaunchArgsIsolatedProfileUncreatable(t *testing.T) {
 			assert.NotContains(t, args, "https://kms.example.com", "no URL is passed when the profile cannot be prepared")
 		})
 	}
+}
+
+// openCert9 opens the certificate database of the target store of family.
+func openCert9(t *testing.T, svc *SecureBrowserService, family nativemsg.Browser) *sql.DB {
+	t.Helper()
+	dir, ok := svc.targetNSSDBDir(family)
+	require.True(t, ok)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "cert9.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// targetLabels returns the xkey labels in the target store of family.
+func targetLabels(t *testing.T, svc *SecureBrowserService, family nativemsg.Browser) map[string]struct{} {
+	t.Helper()
+	dir, ok := svc.targetNSSDBDir(family)
+	require.True(t, ok)
+	return nssdbCertLabels(t, dir)
+}
+
+// While another process writes to the NSS database the certificate cannot be
+// removed: the sync fails, records no hash, and the next one removes it.
+func TestSyncReportsBusyNSSDBAndRepairsItLater(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for _, family := range []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox} {
+		t.Run(string(family), func(t *testing.T) {
+			cert := testSecureBrowserCA(t, "Busy CA")
+			label := expectedCertLabel(cert)
+			svc, _ := newTestSecureBrowserService(t, nil)
+			require.NoError(t, svc.syncIfChanged(family, []*x509.Certificate{cert}))
+			require.Contains(t, targetLabels(t, svc, family), label)
+
+			busy, err := openCert9(t, svc, family).Conn(context.Background())
+			require.NoError(t, err)
+			_, err = busy.ExecContext(context.Background(), "BEGIN IMMEDIATE")
+			require.NoError(t, err)
+
+			require.ErrorIs(t, svc.syncIfChanged(family, nil), ErrSecureBrowserNSSDB)
+			require.Contains(t, targetLabels(t, svc, family), label)
+			hash, err := svc.readTrustHash(family)
+			require.NoError(t, err)
+			assert.Empty(t, hash, "a failed sync leaves no hash to compare with")
+
+			_, err = busy.ExecContext(context.Background(), "ROLLBACK")
+			require.NoError(t, err)
+			require.NoError(t, busy.Close())
+			require.NoError(t, svc.syncIfChanged(family, nil))
+			assert.Empty(t, targetLabels(t, svc, family))
+		})
+	}
+}
+
+// A certificate that the database refuses fails the sync, and going back to
+// the set synced before it repairs the database instead of trusting its hash.
+func TestSyncReportsRefusedCertificateAndRepairsTheOldSet(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for _, family := range []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox} {
+		t.Run(string(family), func(t *testing.T) {
+			first := testSecureBrowserCA(t, "First CA")
+			svc, _ := newTestSecureBrowserService(t, nil)
+			require.NoError(t, svc.syncIfChanged(family, []*x509.Certificate{first}))
+
+			db := openCert9(t, svc, family)
+			_, err := db.Exec("CREATE TRIGGER refuse BEFORE INSERT ON nssPublic BEGIN SELECT RAISE(ABORT, 'refused'); END")
+			require.NoError(t, err)
+			err = svc.syncIfChanged(family, []*x509.Certificate{first, testSecureBrowserCA2(t)})
+			require.ErrorIs(t, err, ErrSecureBrowserNSSDB)
+			require.Empty(t, targetLabels(t, svc, family))
+
+			_, err = db.Exec("DROP TRIGGER refuse")
+			require.NoError(t, err)
+			require.NoError(t, svc.syncIfChanged(family, []*x509.Certificate{first}))
+			assert.Equal(t, map[string]struct{}{expectedCertLabel(first): {}}, targetLabels(t, svc, family))
+		})
+	}
+}
+
+func TestSyncTargetUnknownFamily(t *testing.T) {
+	svc, _ := newTestSecureBrowserService(t, nil)
+	assert.ErrorIs(t, svc.syncIfChanged("safari", nil), ErrSecureBrowserUnknownFamily)
+}
+
+// A launch without any TLS anchor is refused, but it first takes the
+// certificates of an earlier sync out of the store it would have used.
+func TestLaunchWithoutAnchorsEmptiesAnExistingTarget(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for _, tc := range []struct {
+		binary, mode string
+		family       nativemsg.Browser
+	}{
+		{"/usr/bin/google-chrome", ProfileModeIsolated, nativemsg.BrowserChrome},
+		{"/usr/bin/google-chrome", ProfileModeShared, nativemsg.BrowserChrome},
+		{"/usr/bin/firefox", ProfileModeIsolated, nativemsg.BrowserFirefox},
+	} {
+		t.Run(string(tc.family)+" "+tc.mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			store := &mockSecureBrowserTrustStore{certs: []*x509.Certificate{testSecureBrowserCA(t, "Last CA")}}
+			svc, _ := newTestSecureBrowserService(t, nil)
+			svc.trustService = NewTrustService(store)
+			if tc.family == nativemsg.BrowserChrome {
+				setChromeMode(t, svc, tc.mode)
+			}
+			_, err := svc.LaunchBrowser(tc.binary, "https://example.com")
+			require.NoError(t, err)
+			require.Len(t, targetLabels(t, svc, tc.family), 1)
+			dir, _ := svc.targetNSSDBDir(tc.family)
+			modules := filepath.Join(dir, "pkcs11.txt")
+			require.NoError(t, os.WriteFile(modules, []byte("library=mine\n"), 0o600))
+
+			store.certs = nil
+			_, err = svc.LaunchBrowser(tc.binary, "https://example.com")
+
+			require.ErrorIs(t, err, ErrSecureBrowserNoCerts)
+			assert.Empty(t, targetLabels(t, svc, tc.family))
+			kept, err := os.ReadFile(modules)
+			require.NoError(t, err)
+			assert.Equal(t, "library=mine\n", string(kept))
+		})
+	}
+}
+
+// When the store cannot be emptied, the launch says so.
+func TestLaunchWithoutAnchorsReportsFailedCleanup(t *testing.T) {
+	svc, baseDir := newTestSecureBrowserService(t, nil)
+	require.NoError(t, svc.writeTrustHash(nativemsg.BrowserChrome, "older"))
+	blockPath(t, filepath.Join(baseDir, "chrome"))
+
+	_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+
+	assert.ErrorIs(t, err, ErrSecureBrowserNSSDB)
+}
+
+// A target that never existed is not created for an empty set.
+func TestLaunchWithoutAnchorsCreatesNoTarget(t *testing.T) {
+	svc, baseDir := newTestSecureBrowserService(t, nil)
+
+	_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+
+	require.ErrorIs(t, err, ErrSecureBrowserNoCerts)
+	assert.NoDirExists(t, filepath.Join(baseDir, "chrome"))
+}
+
+// A launch or a rebuild that waits for another process reads the anchors after
+// the wait, so it does not bring back a certificate demoted meanwhile.
+func TestWaitingSyncUsesTheAnchorsAfterTheWait(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for name, sync := range map[string]func(svc *SecureBrowserService) error{
+		"launch": func(svc *SecureBrowserService) error {
+			_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+			return err
+		},
+		"rebuild": (*SecureBrowserService).Rebuild,
+	} {
+		t.Run(name, func(t *testing.T) {
+			demoted, kept := testSecureBrowserCA(t, "Demoted CA"), testSecureBrowserCA2(t)
+			dir := t.TempDir()
+			store, err := xkeytrust.Open(dir)
+			require.NoError(t, err)
+			defer func() { _ = store.Close() }()
+			for _, cert := range []*x509.Certificate{demoted, kept} {
+				require.NoError(t, store.AddCertificateWithOptions(cert, &truststore.AddCertificateOptions{Purpose: truststore.PurposeUserCA}))
+			}
+			svc, baseDir := newTestSecureBrowserService(t, nil)
+			svc.trustService.SetStore(store)
+
+			unlock, err := xkeytrust.LockDir(baseDir)
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() { done <- sync(svc) }()
+			select {
+			case <-done:
+				t.Fatal("the sync did not wait for the lock")
+			case <-time.After(200 * time.Millisecond):
+			}
+
+			// The CLI has a store of its own over the same files.
+			other, err := xkeytrust.Open(dir)
+			require.NoError(t, err)
+			require.NoError(t, other.SetPurpose(truststore.Fingerprint(demoted), truststore.PurposeSynced))
+			require.NoError(t, other.Close())
+			require.NoError(t, unlock())
+
+			require.NoError(t, <-done)
+			assert.Equal(t, map[string]struct{}{expectedCertLabel(kept): {}}, targetLabels(t, svc, nativemsg.BrowserChrome))
+		})
+	}
+}
+
+func TestSyncWithoutLockIsRefused(t *testing.T) {
+	cert := testSecureBrowserCA(t, "Unlocked CA")
+	t.Run("base directory cannot be created", func(t *testing.T) {
+		svc, baseDir := newTestSecureBrowserService(t, []*x509.Certificate{cert})
+		require.NoError(t, os.Remove(baseDir))
+		blockPath(t, baseDir)
+		assert.ErrorIs(t, svc.Rebuild(), ErrSecureBrowserCertSync)
+	})
+	t.Run("lock cannot be opened", func(t *testing.T) {
+		svc, baseDir := newTestSecureBrowserService(t, []*x509.Certificate{cert})
+		require.NoError(t, os.Mkdir(filepath.Join(baseDir, ".lock"), 0o700))
+		_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+		assert.ErrorIs(t, err, ErrSecureBrowserCertSync)
+		assert.ErrorIs(t, err, xkeytrust.ErrLock)
+		assert.NoDirExists(t, filepath.Join(baseDir, "chrome"))
+	})
 }

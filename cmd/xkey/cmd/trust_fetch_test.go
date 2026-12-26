@@ -360,6 +360,7 @@ func TestTrustFetch_RefetchSkipsKnownCertificates(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, meta)
 	assert.Equal(t, "corp-ca-portal", meta.Source)
+	assert.FileExists(t, filepath.Join(storeDir, ".lock"), "fetch must write under the shared lock")
 }
 
 // TestTrustImportPlatform_WrapsFailures proves import-platform reports every

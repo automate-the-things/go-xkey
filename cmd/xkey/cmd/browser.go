@@ -22,8 +22,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
-	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
 
 // Browser command errors.
@@ -125,9 +125,7 @@ func runBrowserLaunch(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrBrowserLaunchFailed, Cause: err}
 	}
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{
-		BaseDir: trustStorePath,
-	})
+	store, err := xkeytrust.Open(trustStorePath)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrBrowserLaunchFailed,
 			Cause: &WrappedError{Msg: fmt.Sprintf("failed to open trust store at %s", trustStorePath), Err: err}}

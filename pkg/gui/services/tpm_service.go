@@ -469,7 +469,12 @@ type TPMService struct {
 	elevator     Elevator
 	elevatorFunc ElevatorFunc
 	mfgCACerts   []*x509.Certificate
-	trustStore   truststore.TrustStore
+
+	// mfgCAStored holds the fingerprints of the mfgCACerts that the trust
+	// store has taken: only the store says whether these are still trusted.
+	mfgCAStored map[string]struct{}
+
+	trustStore truststore.TrustStore
 }
 
 // NewTPMService creates a new TPMService.
@@ -537,7 +542,7 @@ func (s *TPMService) SetElevatorFunc(fn ElevatorFunc) {
 
 // SetTrustStore sets the trust store used for EK and IDevID certificate verification.
 func (s *TPMService) SetTrustStore(ts truststore.TrustStore) {
-	s.trustStore = ts
+	s.trustStore = shareTrustStore(ts)
 }
 
 // getTPM acquires the shared TPM accessor and returns the current TPM instance.
@@ -2788,13 +2793,32 @@ func (s *TPMService) ImportManufacturerCA(certPEM string) (retErr error) {
 			Purpose: truststore.PurposeTPMManufacturer,
 			Source:  "user-import",
 		}
-		if err := s.trustStore.AddCertificateWithOptions(cert, opts); err != nil {
-			if !errors.Is(err, truststore.ErrCertificateExists) {
-				s.log.Warn("failed to persist manufacturer CA to trust store", "error", err)
-			}
+		err := s.trustStore.AddCertificateWithOptions(cert, opts)
+		if err != nil && !errors.Is(err, truststore.ErrCertificateExists) {
+			s.log.Warn("failed to persist manufacturer CA to trust store", "error", err)
+			return nil
 		}
+		if s.mfgCAStored == nil {
+			s.mfgCAStored = make(map[string]struct{})
+		}
+		s.mfgCAStored[truststore.Fingerprint(cert)] = struct{}{}
 	}
 	return nil
+}
+
+// storeDecides reports whether the trust store, not this session's import,
+// says if ca is a manufacturer CA: it holds ca, or held it once. A store that
+// cannot tell decides too, so that ca is not trusted on a guess.
+func (s *TPMService) storeDecides(ca *x509.Certificate) bool {
+	if s.trustStore == nil {
+		return false
+	}
+	fingerprint := truststore.Fingerprint(ca)
+	if _, stored := s.mfgCAStored[fingerprint]; stored {
+		return true
+	}
+	held, err := s.trustStore.Contains(fingerprint)
+	return held || err != nil
 }
 
 // VerifyTPM verifies the TPM EK certificate against the loaded manufacturer
@@ -2818,9 +2842,19 @@ func (s *TPMService) VerifyTPM() (retVal *VerificationStatus, retErr error) {
 		return &VerificationStatus{Verified: false, ErrorMessage: "EK certificate not found"}, nil
 	}
 
+	// Another process may have changed the purpose of a stored CA.
+	if s.trustStore != nil {
+		if err := s.trustStore.Reload(); err != nil {
+			return &VerificationStatus{Verified: false, ErrorMessage: "trust store cannot be read: " + err.Error()}, nil
+		}
+	}
+
 	roots := x509.NewCertPool()
 	certsLoaded := 0
 	for _, ca := range s.mfgCACerts {
+		if s.storeDecides(ca) {
+			continue
+		}
 		roots.AddCert(ca)
 		certsLoaded++
 	}

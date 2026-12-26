@@ -66,6 +66,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/sshstore"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
@@ -1368,7 +1369,7 @@ func (a *App) initializeDataDir() error {
 		}
 	} else {
 		trustStorePath := filepath.Join(dir, "trust")
-		ts, tsErr := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: trustStorePath})
+		ts, tsErr := xkeytrust.Open(trustStorePath)
 		if tsErr != nil {
 			a.log.Warn("failed to open trust store", "error", tsErr)
 		} else {

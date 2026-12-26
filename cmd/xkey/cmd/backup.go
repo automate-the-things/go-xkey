@@ -34,6 +34,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/backup"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-enclave"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -665,7 +666,7 @@ func resolveBackupSources(cmd *cobra.Command, paths backupStorePaths, strict boo
 			Item: backup.ItemTrustStore, Reason: "no store found at " + trustPath,
 		})
 	} else {
-		trustStore, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: trustPath})
+		trustStore, err := xkeytrust.Open(trustPath)
 		if err != nil {
 			sources.Close()
 			return nil, backupStoreError(backup.ItemTrustStore, trustPath, err)
@@ -984,7 +985,7 @@ var (
 // trustStoreAdapter bridges the xkey trust store to the backup service,
 // translating trust-store metadata into the service's storage-neutral form.
 type trustStoreAdapter struct {
-	store *truststore.FileStore
+	store *xkeytrust.Store
 	path  string
 }
 
