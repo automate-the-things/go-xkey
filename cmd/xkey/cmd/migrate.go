@@ -324,9 +324,15 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	if lockErr != nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not lock old container: %v\n", lockErr)
 	}
-	lockErr = newVolOps.Lock()
-	if lockErr != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not lock new container: %v\n", lockErr)
+	// The lock writes the new file system out. Until it succeeds the old
+	// container is the only copy known to be good, so it is not touched.
+	if err := newVolOps.Lock(); err != nil {
+		out := cmd.OutOrStdout()
+		_, _ = fmt.Fprintf(out, "Migration not finished: could not lock new container: %v\n", err)
+		_, _ = fmt.Fprintf(out, "  Old container: %s, kept as %s\n", sourceVol.LUKSPath, oldPath)
+		_, _ = fmt.Fprintf(out, "  New container: %s, temporary mount point %s\n", newPath, newMount)
+		_, _ = fmt.Fprintf(out, "Lock the new container with 'xkey luks2 lock --path %s --mount-point %s', check its contents, then remove the old container %s.\n", newPath, newMount, oldPath)
+		return &MigrateError{Operation: "lock_new", Err: &WrappedError{Msg: "failed to lock new container", Err: err}}
 	}
 
 	// Handle old container based on flags

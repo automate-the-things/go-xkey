@@ -73,19 +73,70 @@ func TestC704gMigrate_RollbackSurvivesLockFailures(t *testing.T) {
 	}
 }
 
-// Locks that fail after the data is copied do not undo a migration that
-// has already succeeded.
-func TestC704gMigrate_FinalLockFailuresAreWarnings(t *testing.T) {
+// An old volume that does not lock after the copy does not undo a migration
+// that has already succeeded.
+func TestC704gMigrate_FinalLockFailureOfTheOldVolumeIsAWarning(t *testing.T) {
 	host, _ := c704cMigrate(t)
 	host.fail["lock xkey.luks.old"] = errC704cHost
-	host.fail["lock xkey.luks"] = errC704cHost
 
 	out, err := runLUKSCmd(t, runMigrate)
 	require.NoError(t, err)
 	assert.Contains(t, out, "Warning: could not lock old container")
-	assert.Contains(t, out, "Warning: could not lock new container")
 	assert.Contains(t, out, "Migration complete!")
 	assert.NoFileExists(t, migrateSourcePath+".old")
+}
+
+// A new volume that does not lock after the copy is an error: the old
+// container is kept as it was, and the output says what is left to do.
+func TestC704gMigrate_FinalLockFailureOfTheNewVolumeIsAnError(t *testing.T) {
+	tests := []struct {
+		name    string
+		wipe    bool
+		oldFail bool
+	}{
+		{name: "remove"},
+		{name: "wipe", wipe: true},
+		{name: "remove, both locks fail", oldFail: true},
+		{name: "wipe, both locks fail", wipe: true, oldFail: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, content := c704cMigrate(t)
+			migrateWipe = tt.wipe
+			setVar(t, &openLUKSVolume, func(vol *luks.Volume) luksVolume {
+				return migrateFilesVolume{c704cVolume{host: host, vol: vol}}
+			})
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			host.fail["lock xkey.luks"] = errC704cHost
+			if tt.oldFail {
+				host.fail["lock xkey.luks.old"] = errC704cHost
+			}
+
+			out, err := runLUKSCmd(t, runMigrate)
+			c704cRequireOp(t, err, "lock_new")
+			require.ErrorIs(t, err, errC704cHost)
+
+			oldPath := migrateSourcePath + ".old"
+			kept, rerr := os.ReadFile(oldPath)
+			require.NoError(t, rerr, "the old container is kept")
+			assert.Equal(t, content, kept, "the old container is not wiped")
+			assert.FileExists(t, migrateSourcePath, "the new container is kept")
+
+			mounts, gerr := filepath.Glob(filepath.Join(tmp, "xkey-migrate-new-*"))
+			require.NoError(t, gerr)
+			require.Len(t, mounts, 1, "the new mount point is kept")
+			assert.Contains(t, out, "Old container: "+migrateSourcePath+", kept as "+oldPath)
+			assert.Contains(t, out, "temporary mount point "+mounts[0])
+			assert.Contains(t, out, fmt.Sprintf(
+				"Lock the new container with 'xkey luks2 lock --path %s --mount-point %s', check its contents, then remove the old container %s.",
+				migrateSourcePath, mounts[0], oldPath))
+			assert.NotContains(t, out, "Migration complete!")
+			assert.NotContains(t, out, "Securely wiping")
+			assert.NotContains(t, out, "Removing old container")
+			assert.Equal(t, tt.oldFail, strings.Contains(out, "Warning: could not lock old container"))
+		})
+	}
 }
 
 // migrateFilesVolume is a fake volume whose mount holds a file: the file
@@ -126,6 +177,7 @@ func TestMigrate_KeepsTheFilesOfAMountedVolume(t *testing.T) {
 		{
 			name: "final lock of the new volume",
 			fail: []string{"lock xkey.luks"},
+			op:   "lock_new",
 			kept: map[string]string{"new": mounted},
 		},
 		{
@@ -255,6 +307,7 @@ func TestTempMount_IsUsedUnderItsResolvedPath(t *testing.T) {
 			name:  "migrate",
 			setup: func(t *testing.T) *c704cLUKSHost { host, _ := c704cMigrate(t); return host },
 			run:   runMigrate,
+			op:    "lock_new",
 			kept:  []string{"xkey-migrate-old-*", "xkey-migrate-new-*"},
 		},
 		{
