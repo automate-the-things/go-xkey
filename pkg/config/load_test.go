@@ -817,28 +817,34 @@ func requireDanglingRefused(t *testing.T, cfg *Config, err error, path string) {
 	assert.Nil(t, cfg)
 }
 
-// TestLoad_DanglingLinkIsAnError proves that Load reports a config file that
-// is a symbolic link to a missing file, and never falls back past it.
+// TestLoad_DanglingLinkIsAnError proves that Load and LoadForEdit report a
+// config file that is a symbolic link to a missing file, and never fall back
+// past it.
 func TestLoad_DanglingLinkIsAnError(t *testing.T) {
-	t.Run("user config", func(t *testing.T) {
-		SetConfigDir(t.TempDir())
-		t.Cleanup(ResetConfigDir)
-		require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
-		danglingConfigLink(t, ConfigPath())
+	for name, load := range map[string]func() (*Config, error){
+		"Load":        Load,
+		"LoadForEdit": LoadForEdit,
+	} {
+		t.Run(name+" user config", func(t *testing.T) {
+			SetConfigDir(t.TempDir())
+			t.Cleanup(ResetConfigDir)
+			require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
+			danglingConfigLink(t, ConfigPath())
 
-		cfg, err := Load()
-		requireDanglingRefused(t, cfg, err, ConfigPath())
-	})
+			cfg, err := load()
+			requireDanglingRefused(t, cfg, err, ConfigPath())
+		})
 
-	t.Run("system config", func(t *testing.T) {
-		SetConfigDir(t.TempDir())
-		t.Cleanup(ResetConfigDir)
-		system := useSystemConfig(t)
-		danglingConfigLink(t, system)
+		t.Run(name+" system config", func(t *testing.T) {
+			SetConfigDir(t.TempDir())
+			t.Cleanup(ResetConfigDir)
+			system := useSystemConfig(t)
+			danglingConfigLink(t, system)
 
-		cfg, err := Load()
-		requireDanglingRefused(t, cfg, err, system)
-	})
+			cfg, err := load()
+			requireDanglingRefused(t, cfg, err, system)
+		})
+	}
 }
 
 // TestLoadFromHomeGuarded_DanglingLinkIsAnError proves the same for the home
