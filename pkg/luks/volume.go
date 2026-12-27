@@ -545,12 +545,17 @@ func removeTree(root *os.Root, dir string, keep *containerPath, left *DataLeftEr
 // in dir, that file, each symlink to it and the directories above them stay as
 // they are, as does each symlink and each directory that path goes through, and
 // the rest moves. It returns ErrContainerInBackup, and changes nothing, when the
-// container, such a symlink or such a directory lies in the older backup, and a
+// container, such a symlink or such a directory is or lies in the older backup, and a
 // *DataLeftError when something is left in dir that should have moved.
 func BackupDirExcept(dir, backup, container string) error {
 	keep, err := findContainer(container)
 	if err != nil {
 		return err
+	}
+	if keep.needs(backup) {
+		// Not below it: the path of the container goes through backup itself,
+		// a symlink or a directory.
+		return &WrappedError{Msg: backup, Err: ErrContainerInBackup}
 	}
 	inBackup, err := holdsContainer(backup, keep)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
