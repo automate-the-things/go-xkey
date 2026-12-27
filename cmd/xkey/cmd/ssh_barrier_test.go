@@ -8,7 +8,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -378,28 +380,160 @@ func TestSSHBarrier_TPM2BarrierAsksForNoPassword(t *testing.T) {
 	assert.Zero(t, password.reads)
 }
 
-// TestRefuseSSHStdinConflict_OnlyWhenABarrierPasswordIsRead gives
-// --barrier-password-stdin with a barrier that needs the password and with
-// one that does not.
-func TestRefuseSSHStdinConflict_OnlyWhenABarrierPasswordIsRead(t *testing.T) {
-	refuse := func(t *testing.T) error {
-		t.Helper()
-		cmd, _ := sshTestCmd(t)
-		require.NoError(t, cmd.Flags().Set("barrier-password-stdin", "true"))
-		return refuseSSHStdinConflict(cmd, "the test")
-	}
-
-	t.Run("tpm2", func(t *testing.T) {
+// sshBarrierKinds prepares the SSH store of a temp HOME for each kind of
+// barrier, and without one.
+var sshBarrierKinds = map[string]func(t *testing.T){
+	"tpm2": func(t *testing.T) {
 		home := withEmbeddedSSHStore(t)
+		t.Setenv("XKEY_BARRIER_PASSWORD", "")
+		t.Setenv("SSH_AUTH_SOCK", "")
 		writeTPM2BarrierRootKey(t, filepath.Join(home, ".xkey-store"))
-		require.NoError(t, refuse(t))
+	},
+	"passphrase": func(t *testing.T) { withBarrierSSHStore(t) },
+	"no barrier": func(t *testing.T) {
+		withEmbeddedSSHStore(t)
+		t.Setenv("XKEY_BARRIER_PASSWORD", "")
+		t.Setenv("SSH_AUTH_SOCK", "")
+	},
+}
+
+// TestRefuseSSHStdinConflict_ForEveryBarrier gives --barrier-password-stdin
+// with each kind of barrier and without one.
+func TestRefuseSSHStdinConflict_ForEveryBarrier(t *testing.T) {
+	for kind, prepare := range sshBarrierKinds {
+		t.Run(kind, func(t *testing.T) {
+			prepare(t)
+			cmd, _ := sshTestCmd(t)
+			require.NoError(t, refuseSSHStdinConflict(cmd, "the test"), "without the flag nothing is refused")
+
+			require.NoError(t, cmd.Flags().Set("barrier-password-stdin", "true"))
+			var conflict *SSHStdinConflictError
+			require.ErrorAs(t, refuseSSHStdinConflict(cmd, "the test"), &conflict)
+			assert.Equal(t, "the test", conflict.Reader)
+		})
+	}
+}
+
+// pipePasswordOnStdin puts the barrier password on standard input, a pipe,
+// and returns a check that nothing read it: neither the password source nor a
+// session or a passphrase prompt.
+func pipePasswordOnStdin(t *testing.T) (requireUnread func(t *testing.T)) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	_, err = io.WriteString(w, testSSHBarrierPassword+"\n")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	savedStdin, savedReader := os.Stdin, stdinReader
+	os.Stdin = r
+	stdinReader = func() ([]byte, error) {
+		t.Error("the barrier password was read from standard input")
+		return io.ReadAll(r)
+	}
+	t.Cleanup(func() {
+		os.Stdin, stdinReader = savedStdin, savedReader
+		_ = r.Close()
 	})
-	t.Run("passphrase", func(t *testing.T) {
-		withBarrierSSHStore(t)
-		var conflict *SSHStdinConflictError
-		require.ErrorAs(t, refuse(t), &conflict)
-		assert.Equal(t, "the test", conflict.Reader)
+	return func(t *testing.T) {
+		t.Helper()
+		left, err := io.ReadAll(r)
+		require.NoError(t, err)
+		assert.Equal(t, testSSHBarrierPassword+"\n", string(left), "standard input must stay unread")
+	}
+}
+
+// refuseConnections listens on a local port and fails the test if a command
+// connects to it.
+func refuseConnections(t *testing.T) (port string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			t.Error("a session was started")
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
 	})
+	_, port, err = net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	return port
+}
+
+// TestSSHBarrier_PasswordOnStdinReachesNoSession runs every command that also
+// reads standard input with --barrier-password-stdin: with each kind of
+// barrier, and without one, it is refused before a session starts and the
+// password stays on standard input.
+func TestSSHBarrier_PasswordOnStdinReachesNoSession(t *testing.T) {
+	importEncryptedKey := func(t *testing.T, flags map[string]string) error {
+		t.Helper()
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		block, err := gossh.MarshalPrivateKeyWithPassphrase(priv, "", []byte("key-passphrase"))
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "id")
+		require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(block), 0o600))
+		flags["barrier-password-stdin"] = "true"
+		_, err = runSSHTestCmd(t, runSSHKeysImport, flags, path)
+		return err
+	}
+	commands := map[string]struct {
+		reader string
+		run    func(t *testing.T) error
+	}{
+		"connect": {"ssh connect", func(t *testing.T) error {
+			cmd := newSSHConnectCmd(t)
+			setSSHFlags(t, cmd, map[string]string{"barrier-password-stdin": "true"})
+			return runSSHConnect(cmd, []string{"127.0.0.1"})
+		}},
+		"connect to an alias": {"ssh connect", func(t *testing.T) error {
+			cmd := newSSHConnectCmd(t)
+			setSSHFlags(t, cmd, map[string]string{"barrier-password-stdin": "true", "ssh-config-alias": "box"})
+			return runSSHConnect(cmd, nil)
+		}},
+		"console": {"ssh console", func(t *testing.T) error {
+			cmd := sshConsoleTestCmd()
+			setSSHFlags(t, cmd, map[string]string{
+				"barrier-password-stdin": "true",
+				"port":                   refuseConnections(t),
+				"user":                   "ops",
+				"identity":               writeTestIdentity(t),
+			})
+			return runSSHConsole(cmd, []string{"127.0.0.1"})
+		}},
+		"key passphrase": {"key passphrase", func(t *testing.T) error {
+			return importEncryptedKey(t, map[string]string{})
+		}},
+		"key passphrase for a server": {"key passphrase", func(t *testing.T) error {
+			return importEncryptedKey(t, map[string]string{"server": "https://127.0.0.1:1"})
+		}},
+	}
+	for kind, prepare := range sshBarrierKinds {
+		for name, command := range commands {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				prepare(t)
+				refuseSSHClientRuns(t)
+				requireUnread := pipePasswordOnStdin(t)
+
+				err := command.run(t)
+				var conflict *SSHStdinConflictError
+				if assert.ErrorAs(t, err, &conflict) {
+					assert.Contains(t, conflict.Reader, command.reader)
+				}
+				requireUnread(t)
+			})
+		}
+	}
 }
 
 // TestSSHBarrier_PasswordIsNotPrintedWithTheContext checks that a printed
