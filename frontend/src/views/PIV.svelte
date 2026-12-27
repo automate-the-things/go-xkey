@@ -196,12 +196,16 @@
     loadSlots();
   });
 
-  /** Shows the choice of the service, unless a newer request was made since. */
+  /**
+   * Shows the choice of the service, unless a newer request was made since. When
+   * the service does not answer, the choice of an earlier answer is dropped: it
+   * is not confirmed any more.
+   */
   async function showServiceChoice(): Promise<void> {
     if (!isWailsAvailable()) return;
     const request = newPIVChoiceRequest();
-    const { result, error } = await callBackendWithError<string>('PIVService', 'GetBackend');
-    if (!error && isLatestPIVChoiceRequest(request)) setPIVBackend(result ?? '');
+    const { result } = await callBackendWithError<string>('PIVService', 'GetBackend');
+    if (isLatestPIVChoiceRequest(request)) setPIVBackend(result ?? '');
   }
 
   async function handleBackendChange(e: CustomEvent<string>): Promise<void> {
