@@ -190,9 +190,8 @@ func TestSyncReportsBusyNSSDBAndRepairsItLater(t *testing.T) {
 
 			require.ErrorIs(t, svc.syncIfChanged(family, nil), ErrSecureBrowserNSSDB)
 			require.Contains(t, targetLabels(t, svc, family), label)
-			hash, err := svc.readTrustHash(family)
-			require.NoError(t, err)
-			assert.Empty(t, hash, "a failed sync leaves no hash to compare with")
+			_, err = svc.readTrustHash(family)
+			require.ErrorIs(t, err, os.ErrNotExist, "a failed sync leaves no hash to compare with")
 
 			_, err = busy.ExecContext(context.Background(), "ROLLBACK")
 			require.NoError(t, err)
@@ -219,8 +218,12 @@ func TestSyncReportsRefusedCertificateAndRepairsTheOldSet(t *testing.T) {
 			_, err := db.Exec("CREATE TRIGGER refuse BEFORE INSERT ON nssPublic BEGIN SELECT RAISE(ABORT, 'refused'); END")
 			require.NoError(t, err)
 			err = svc.syncIfChanged(family, []*x509.Certificate{first, testSecureBrowserCA2(t)})
-			require.ErrorIs(t, err, ErrSecureBrowserNSSDB)
+			var partial *partialSyncError
+			require.ErrorAs(t, err, &partial)
+			require.Zero(t, partial.written)
 			require.Empty(t, targetLabels(t, svc, family))
+			_, err = svc.readTrustHash(family)
+			require.ErrorIs(t, err, os.ErrNotExist, "a partial write leaves no hash")
 
 			_, err = db.Exec("DROP TRIGGER refuse")
 			require.NoError(t, err)
@@ -514,6 +517,51 @@ func TestRebuildPartialWriteRemovesStoredHash(t *testing.T) {
 	for _, family := range families {
 		_, err := svc.readTrustHash(family)
 		assert.NoError(t, err)
+	}
+}
+
+// A partial write leaves no hash, neither its own nor that of the full write
+// before it, so a launch with either set of certificates writes again.
+func TestLaunchPartialWriteDropsTheHashOfAnEarlierFullWrite(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for family, browser := range map[nativemsg.Browser]string{
+		nativemsg.BrowserChrome:  "/usr/bin/google-chrome",
+		nativemsg.BrowserFirefox: "/usr/bin/firefox",
+	} {
+		t.Run(string(family), func(t *testing.T) {
+			kept, added := testSecureBrowserCA(t, "Kept CA"), testSecureBrowserCA(t, "Added CA")
+			store := &mockSecureBrowserTrustStore{certs: []*x509.Certificate{kept}}
+			svc, _ := newTestSecureBrowserService(t, nil)
+			svc.trustService = NewTrustService(store)
+			opens, allow := refuseCerts(svc, kept)
+			allow()
+			launch := func(wantCount, wantOpens int) {
+				t.Helper()
+				result, err := svc.LaunchBrowser(browser, "https://example.com")
+				require.NoError(t, err)
+				assert.Equal(t, wantCount, result.CertCount)
+				assert.Len(t, targetLabels(t, svc, family), wantCount)
+				assert.Equal(t, wantOpens, *opens)
+			}
+
+			launch(1, 1)
+			_, err := svc.readTrustHash(family)
+			require.NoError(t, err, "a full write stores its hash")
+
+			_, allow = refuseCerts(svc, kept)
+			store.certs = []*x509.Certificate{kept, added}
+			launch(1, 2)
+			_, err = svc.readTrustHash(family)
+			require.ErrorIs(t, err, os.ErrNotExist, "a partial write leaves no hash")
+
+			allow()
+			store.certs = []*x509.Certificate{kept}
+			launch(1, 3)
+			assert.Contains(t, targetLabels(t, svc, family), expectedCertLabel(kept))
+			launch(1, 3)
+		})
 	}
 }
 
