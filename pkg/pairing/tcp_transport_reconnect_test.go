@@ -180,3 +180,149 @@ func TestTCPTransport_TimeoutBetweenOrInsideMessages(t *testing.T) {
 		})
 	}
 }
+
+// scriptedConn is the desktop's end of a connection whose reads and deadlines
+// follow a script instead of the clock. It hands out data one byte per read.
+// Its first read deadline is over once firstEnds bytes were read, and every
+// deadline is over when no data is left.
+type scriptedConn struct {
+	net.Conn
+	data        []byte
+	read        int
+	firstEnds   int
+	deadlines   []time.Time
+	deadlineErr map[int]error // by the number of deadlines set before
+}
+
+func (c *scriptedConn) SetReadDeadline(deadline time.Time) error {
+	if err := c.deadlineErr[len(c.deadlines)]; err != nil {
+		return err
+	}
+	c.deadlines = append(c.deadlines, deadline)
+	return nil
+}
+
+func (c *scriptedConn) Read(p []byte) (int, error) {
+	firstOver := len(c.deadlines) == 1 && c.read >= c.firstEnds
+	if firstOver || c.read == len(c.data) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	n := copy(p[:1], c.data[c.read:])
+	c.read += n
+	return n, nil
+}
+
+func (c *scriptedConn) Close() error { return nil }
+
+// newScriptedTransport returns a transport connected over conn.
+func newScriptedTransport(t *testing.T, conn net.Conn) *TCPTransport {
+	t.Helper()
+	cfg := DefaultTCPTransportConfig()
+	cfg.OperationTimeout = time.Hour
+	cfg.Logger = testLogger()
+	cfg.TCPEnabled = true
+	transport, err := NewTCPTransport(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = transport.Close() })
+	transport.conn = conn
+	transport.connected.Store(true)
+	return transport
+}
+
+// TestTCPTransport_Receive_StartedMessageHasItsOwnDeadline proves a message is
+// received whole when the deadline of the wait for it passes after it started.
+func TestTCPTransport_Receive_StartedMessageHasItsOwnDeadline(t *testing.T) {
+	t.Parallel()
+	cases := map[string]int{
+		"over in the header":      1,
+		"over before the payload": 2,
+		"over in the payload":     3,
+	}
+	for name, firstEnds := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			conn := &scriptedConn{data: []byte{0, 3, 'a', 'b', 'c'}, firstEnds: firstEnds}
+			transport := newScriptedTransport(t, conn)
+
+			message, err := transport.Receive(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, []byte("abc"), message)
+			assert.True(t, transport.IsConnected())
+			assert.Len(t, conn.deadlines, 2, "one deadline for the wait and one for the message")
+		})
+	}
+}
+
+// TestTCPTransport_Receive_UnfinishedMessageEndsTheConnection proves a message
+// that stops arriving times out, however many reads it took, and that the
+// connection is not used after it.
+func TestTCPTransport_Receive_UnfinishedMessageEndsTheConnection(t *testing.T) {
+	t.Parallel()
+	cases := map[string][]byte{
+		"in the header":      {0},
+		"before the payload": {0, 4},
+		"in the payload":     {0, 4, 'a', 'b', 'c'},
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			conn := &scriptedConn{data: data, firstEnds: len(data)}
+			transport := newScriptedTransport(t, conn)
+
+			_, err := transport.Receive(context.Background())
+			require.ErrorIs(t, err, pairingproto.ErrTimeout)
+			assert.False(t, transport.IsConnected())
+			assert.Len(t, conn.deadlines, 2, "a slow message must not get more time with each read")
+		})
+	}
+}
+
+// TestTCPTransport_Receive_TimeoutBeforeAMessageKeepsTheConnection proves the
+// next call receives a message that starts after a timeout.
+func TestTCPTransport_Receive_TimeoutBeforeAMessageKeepsTheConnection(t *testing.T) {
+	t.Parallel()
+	conn := &scriptedConn{}
+	transport := newScriptedTransport(t, conn)
+
+	_, err := transport.Receive(context.Background())
+	require.ErrorIs(t, err, pairingproto.ErrTimeout)
+	require.True(t, transport.IsConnected())
+	require.Len(t, conn.deadlines, 1)
+
+	conn.data = []byte{0, 1, 'a'}
+	message, err := transport.Receive(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []byte("a"), message)
+}
+
+// TestTCPTransport_Receive_ContextDeadlineLimitsAStartedMessage proves a
+// message that started gets no time beyond the deadline of the context.
+func TestTCPTransport_Receive_ContextDeadlineLimitsAStartedMessage(t *testing.T) {
+	t.Parallel()
+	deadline := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	t.Cleanup(cancel)
+	conn := &scriptedConn{data: []byte{0, 4, 'a'}, firstEnds: 3}
+	transport := newScriptedTransport(t, conn)
+
+	_, err := transport.Receive(ctx)
+	require.ErrorIs(t, err, pairingproto.ErrTimeout)
+	assert.False(t, transport.IsConnected())
+	assert.Equal(t, []time.Time{deadline, deadline}, conn.deadlines)
+}
+
+// TestTCPTransport_Receive_FailedDeadlineOfAStartedMessage proves the
+// connection is not used after a message that could not be read further.
+func TestTCPTransport_Receive_FailedDeadlineOfAStartedMessage(t *testing.T) {
+	t.Parallel()
+	conn := &scriptedConn{
+		data:        []byte{0, 1, 'a'},
+		firstEnds:   3,
+		deadlineErr: map[int]error{1: net.ErrClosed},
+	}
+	transport := newScriptedTransport(t, conn)
+
+	_, err := transport.Receive(context.Background())
+	require.ErrorIs(t, err, pairingproto.ErrConnectionFailed)
+	assert.False(t, transport.IsConnected())
+}

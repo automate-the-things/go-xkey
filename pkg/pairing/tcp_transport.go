@@ -244,7 +244,9 @@ func (t *TCPTransport) Send(ctx context.Context, message []byte) error {
 	return nil
 }
 
-// Receive reads a complete length-prefixed message from the phone.
+// Receive reads a complete length-prefixed message from the phone. The
+// operation timeout limits the wait for a message to start, and then again the
+// time the rest of it takes. A deadline of ctx limits both together.
 func (t *TCPTransport) Receive(ctx context.Context) ([]byte, error) {
 	if t.closed.Load() {
 		return nil, pairingproto.ErrBackendClosed
@@ -267,10 +269,20 @@ func (t *TCPTransport) Receive(ctx context.Context) ([]byte, error) {
 		return nil, pairingproto.ErrConnectionFailed
 	}
 
-	// Read the 2-byte length header.
+	// Wait for the first byte of the 2-byte length header.
 	header := make([]byte, tcpFrameHeaderSize)
-	if n, err := io.ReadFull(conn, header); err != nil {
-		return nil, t.classifyReadError(conn, err, n > 0)
+	if _, err := io.ReadFull(conn, header[:1]); err != nil {
+		return nil, t.classifyReadError(conn, err, false)
+	}
+
+	// The message has started. The wait for it may have used up most of the
+	// deadline, so the rest gets its own. It is set once for the message, not
+	// for each read: a peer that sends slowly cannot extend it.
+	if err := conn.SetReadDeadline(t.resolveDeadline(ctx)); err != nil {
+		return nil, t.classifyReadError(conn, err, true)
+	}
+	if _, err := io.ReadFull(conn, header[1:]); err != nil {
+		return nil, t.classifyReadError(conn, err, true)
 	}
 
 	length := binary.BigEndian.Uint16(header)
