@@ -945,37 +945,44 @@ func TestRunOIDCRefresh_WithProviderSendsItsClientSecret(t *testing.T) {
 	assert.Equal(t, "refresh-1", string(token.RefreshToken()))
 }
 
-// TestRunOIDCRefresh_KeepsTheSecretOfAnotherClient proves that a saved
-// provider's secret is not sent for a session of another issuer or client.
-func TestRunOIDCRefresh_KeepsTheSecretOfAnotherClient(t *testing.T) {
+// TestRunOIDCRefresh_RefusesTheProviderOfAnotherClient proves that a saved
+// provider of another issuer or client than the session's is refused, and
+// that no endpoint, discovered or entered by hand, gets a request.
+func TestRunOIDCRefresh_RefusesTheProviderOfAnotherClient(t *testing.T) {
 	tests := []struct {
-		name     string
-		issuer   string // empty for the session's issuer
-		clientID string
+		name        string
+		otherIssuer bool
+		clientID    string
+		manual      bool
 	}{
-		{name: "issuer", issuer: "https://other.invalid", clientID: "client"},
+		{name: "issuer", otherIssuer: true, clientID: "client"},
 		{name: "client ID", clientID: "other-client"},
+		{name: "issuer with manual endpoints", otherIssuer: true, clientID: "client", manual: true},
+		{name: "client ID with manual endpoints", clientID: "other-client", manual: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			idp := newOIDCTestIdP(t, replyWithTokens(OIDCTokenResponse{AccessToken: xkms.SecretBytes("new-access")}))
+			reply := replyWithTokens(OIDCTokenResponse{AccessToken: xkms.SecretBytes("new-access")})
+			idp, other := newOIDCTestIdP(t, reply), newOIDCTestIdP(t, reply)
 			cmd, _, store := oidcTestCmd(t)
 			seedRefreshableToken(t, cmd, store, idp.URL, "client")
-			issuer := tt.issuer
-			if issuer == "" {
-				issuer = idp.URL
+			values := map[string]string{
+				"name": "corp", "issuer": idp.URL, "client-id": tt.clientID, "client-secret": testClientSecret,
 			}
-			addStandardProvider(t, store, map[string]string{
-				"name": "corp", "issuer": issuer, "client-id": tt.clientID, "client-secret": testClientSecret,
-			})
+			if tt.otherIssuer {
+				values["issuer"] = other.URL
+			}
+			if tt.manual {
+				values["authorization-endpoint"] = other.URL + "/authorize"
+				values["token-endpoint"] = other.URL + "/token"
+				values["jwks-uri"] = other.URL + "/jwks"
+			}
+			addStandardProvider(t, store, values)
 
 			setOIDCFlags(t, cmd, map[string]string{"provider": "corp"})
-			require.NoError(t, runOIDCRefresh(cmd, nil))
-
-			requests := idp.tokenRequests()
-			require.Len(t, requests, 1)
-			assert.Equal(t, "client", requests[0].Get("client_id"))
-			assert.NotContains(t, requests[0], "client_secret")
+			require.ErrorIs(t, runOIDCRefresh(cmd, nil), ErrOIDCProviderMismatch)
+			assert.Empty(t, idp.tokenRequests())
+			assert.Empty(t, other.tokenRequests())
 		})
 	}
 }
@@ -1005,7 +1012,7 @@ func TestRunOIDCRefresh_RefusalSaysHowToSupplyASecret(t *testing.T) {
 	require.ErrorIs(t, err, ErrOIDCTokenRefreshFailed)
 	assert.ErrorContains(t, err, "status 401")
 	assert.ErrorContains(t, err, "xkey oidc providers add --client-secret")
-	assert.ErrorContains(t, err, "--provider NAME")
+	assert.ErrorContains(t, err, "--provider NAME --token-store "+store)
 	for _, secret := range []string{testClientSecret, "old-access", "old-refresh"} {
 		assert.NotContains(t, err.Error(), secret)
 	}
@@ -1081,7 +1088,7 @@ func TestRunAutoRefresh_MalformedIDToken_SkipsExecHook(t *testing.T) {
 	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- runAutoRefresh(server.URL, "client", "", store, storePath, execCmd, "", 10*time.Millisecond, &buf, oidc.TokenEncodingForm, stop)
+		done <- runAutoRefresh(server.URL, "client", "", nil, store, storePath, execCmd, "", 10*time.Millisecond, &buf, oidc.TokenEncodingForm, stop)
 	}()
 
 	require.Eventually(t, func() bool {
@@ -1112,7 +1119,7 @@ func autoRefreshUntil(t *testing.T, tokenEndpoint string, store *oidcCLITokenSto
 	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- runAutoRefresh(tokenEndpoint, "client", "", store, storePath, execCmd, "corp", 10*time.Millisecond, log, oidc.TokenEncodingForm, stop)
+		done <- runAutoRefresh(tokenEndpoint, "client", "", nil, store, storePath, execCmd, "corp", 10*time.Millisecond, log, oidc.TokenEncodingForm, stop)
 	}()
 
 	var result error

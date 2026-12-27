@@ -547,7 +547,7 @@ func TestRunOIDCLogin_BackgroundRefusesAnUnsavedClientSecret(t *testing.T) {
 			err := loginError(t, func() error { return runOIDCLogin(cmd, nil) })
 			require.ErrorIs(t, err, ErrOIDCBackgroundSecretNotSaved)
 			assert.ErrorContains(t, err, "xkey oidc providers add --client-secret")
-			assert.ErrorContains(t, err, "--provider NAME")
+			assert.ErrorContains(t, err, "--provider NAME --token-store "+store)
 			assert.NotContains(t, err.Error(), testClientSecret)
 			assert.NotContains(t, err.Error(), "older-made-up-value")
 			assert.Empty(t, launched, "no browser may open")

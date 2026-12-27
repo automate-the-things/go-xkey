@@ -1051,6 +1051,10 @@ func TestRefreshTokens_JSONEncoding(t *testing.T) {
 			http.Error(w, "invalid refresh_token", http.StatusBadRequest)
 			return
 		}
+		if decoded["client_secret"] != testClientSecret {
+			http.Error(w, "invalid client_secret", http.StatusBadRequest)
+			return
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(OIDCTokenResponse{
@@ -1061,7 +1065,7 @@ func TestRefreshTokens_JSONEncoding(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tokens, err := refreshTokens(server.URL, "test-client", "", []byte("old-refresh-token"), oidc.TokenEncodingJSON)
+	tokens, err := refreshTokens(server.URL, "test-client", testClientSecret, []byte("old-refresh-token"), oidc.TokenEncodingJSON)
 	if err != nil {
 		t.Fatalf("refreshTokens with json encoding failed: %v", err)
 	}
