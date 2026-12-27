@@ -298,15 +298,21 @@ func TestPairKeepsTheBlueZTrustOnlyOfASavedPhone(t *testing.T) {
 	})
 	t.Run("not saved", func(t *testing.T) {
 		h, ca := newHarness(t)
-		dir := filepath.Join(h.home, ".xkey")
-		require.NoError(t, os.Chmod(dir, 0o500))
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-		if probe, err := os.CreateTemp(dir, "probe"); err == nil {
-			_ = probe.Close()
-			t.Skip("this user can write to a read-only directory")
-		}
+		// The verified attestation is reported after devices.yaml was read for
+		// the policy and before the record is written. A directory put in the
+		// file's place at that point makes the save fail for every user.
+		path := filepath.Join(h.home, ".xkey", devicesConfigFileName)
+		h.svc.SetEventEmitter(func(evt events.Event) {
+			h.events = append(h.events, evt)
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Mkdir(path, 0o700))
+		})
 		_, err := h.pair(attesttest.NewPhone(t, healthyDAK(t, ca)), 2, testPairAddress)
 		require.ErrorIs(t, err, ErrPhonePairFailed)
+		evts := h.attestationEvents()
+		require.Len(t, evts, 1)
+		require.True(t, evts[0].Success, "the pairing must get as far as the save")
+		require.DirExists(t, path, "the save must not have replaced the directory")
 		require.False(t, h.keptTrust, "a phone that was not saved must not keep the BlueZ trust")
 	})
 }
