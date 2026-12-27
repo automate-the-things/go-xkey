@@ -556,6 +556,61 @@ func TestRunAuthStatus_TokenStatus(t *testing.T) {
 	assert.Contains(t, output, "fido2")
 }
 
+// A token whose expiry is not known has no time left to print.
+func TestRunAuthStatus_NoExpiry(t *testing.T) {
+	const (
+		serverURL = "https://no-expiry.example.com:8443"
+		rawToken  = "opaque-token-without-expiry"
+	)
+	t.Setenv("HOME", t.TempDir())
+
+	logger := slog.Default()
+	ctx := context.Background()
+
+	registry, registryCleanup, err := openServerRegistry(logger)
+	require.NoError(t, err)
+	defer registryCleanup()
+	require.NoError(t, registry.Register(ctx, &serverregistry.ServerEntry{
+		URL:      serverURL,
+		Name:     "no-expiry",
+		Protocol: serverregistry.ProtocolREST,
+	}))
+
+	tokens, tokenCleanup, err := openTokenStore(logger)
+	require.NoError(t, err)
+	defer tokenCleanup()
+	require.NoError(t, tokens.Save(ctx, &tokenstore.TokenEntry{
+		ServerURL: serverURL,
+		TokenType: tokenstore.TypeBearer,
+		Source:    tokenstore.SourceFIDO2,
+		Token:     rawToken,
+		IssuedAt:  time.Now(),
+	}))
+
+	var status bytes.Buffer
+	statusCmd := &cobra.Command{}
+	statusCmd.Flags().String("server", "", "")
+	statusCmd.SetOut(&status)
+	require.NoError(t, runAuthStatus(statusCmd, nil))
+	assert.Contains(t, status.String(), "Token:          valid (fido2, expiry not known)\n")
+	assert.NotContains(t, status.String(), "expires in")
+
+	var printed bytes.Buffer
+	tokenCmd := &cobra.Command{}
+	tokenCmd.Flags().String("server", "", "")
+	tokenCmd.SetOut(&printed)
+	require.NoError(t, setFlagForTest(t, tokenCmd.Flags(), "server", serverURL))
+	require.NoError(t, runAuthToken(tokenCmd, nil))
+	assert.Equal(t, rawToken, printed.String())
+}
+
+// The help states what TestRunAuthToken_ExpiredTokenPrintsWarning checks.
+func TestAuthTokenHelp_ExpiredToken(t *testing.T) {
+	help := strings.Join(strings.Fields(authTokenCmd.Long), " ")
+	assert.Contains(t, help, "Returns an error if no token exists.")
+	assert.Contains(t, help, "An expired token is still printed, with exit status 0 and a warning on standard error.")
+}
+
 // --- authStoragePath tests ---
 
 func TestAuthStoragePath(t *testing.T) {
