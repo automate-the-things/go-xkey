@@ -14,8 +14,9 @@ authenticator itself presents is
 The daemon's Unix socket (`--socket` or the environment variable
 `XKEY_IPC_SOCKET`, no config file key; default derived from `XKEY_HOME`, else
 `$XDG_RUNTIME_DIR/xkey/xkey.sock`, else a per-user fallback) is the local API this folder owns a slice
-of. Filesystem permissions are its access control — there is no
-authentication on top. Message types relevant here (`pkg/ipc/protocol.go`):
+of. Its access control is filesystem permissions and a check of the peer's
+user ID: the server drops a client that is not this user, root or the user
+who ran `sudo`. There is no other authentication. Message types relevant here (`pkg/ipc/protocol.go`):
 
 | Message | Client method | Used by |
 |---|---|---|

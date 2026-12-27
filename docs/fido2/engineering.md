@@ -28,7 +28,7 @@ same package; neither repeats the other's tables.
 | `keyBackend` | `keybackend.FIDO2KeyBackend` | Where private keys live |
 | `keyboard` | `*keyboard.Keyboard` | Types stored passwords |
 | `ipcServer` | `*ipc.Server` | The daemon's IPC socket |
-| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password` and browser-extension autofill |
+| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password` and the default password on a bare touch |
 | `socketHandler` | `*presence.SocketHandler` | Turns an IPC `touch` into a CTAP2 presence answer |
 | `notifier` | `notify.Notifier` | Tells a human a touch is pending |
 | `cdpBridge` | `*cdp.Bridge` | Alternative to UHID under `--cdp` |
@@ -79,9 +79,9 @@ which fans out to several without one failure blocking the rest. Selected by
 
 ### `pkg/keyboard`
 
-`Keyboard` (`keyboard.go`), constructed by `New` (real `/dev/uinput`
+`Keyboard` (`keyboard.go`), constructed by `New` (real `/dev/uhid`
 device) or `NewWithDevice` (an injected `DeviceWriter`, for tests). Used by
-the daemon and the GUI to type stored passwords via `xkey touch --password`
+the daemon to type stored passwords via `xkey touch --password`
 and default-password-on-bare-touch.
 
 ### `pkg/gui/services` (GUI device host)
@@ -92,7 +92,7 @@ inside the GUI process:
 | Method | Purpose |
 |---|---|
 | `Start(storage, notifier)` / `Stop()` | Bring the UHID device up or down |
-| `AttachPresenceHandler(notifier)` | Install a `SocketHandler`, saving the authenticator's prior handler in `priorUPHandler` |
+| `AttachPresenceHandler(notifier)` | Install a `SocketHandler` on the shared authenticator for the whole session; the handler it replaces is not kept. `Start` saves the current handler in `priorUPHandler` for `Stop` |
 | `ApproveTouchRequest` / `DenyTouchRequest` / `HasPendingTouch` | Answer a pending presence request from the GUI |
 | `GetStatus() *FIDO2DeviceStatus` | `Running`, `DeviceName`, `VendorID`, `ProductID`, `HasPending`, `Reason`, `RawReason`, `AuthenticatorAvailable` |
 | `GetRequireUserPresence` / `SetRequireUserPresence`, `GetUserIntentCheck` / `SetUserIntentCheck` | The GUI's equivalent of `--require-touch` and the user-intent policy |
@@ -113,16 +113,18 @@ GUI's FIDO2 settings screen — no UHID involvement:
 
 `NativeVirtualDevice` (`native_virtual_device.go`), constructed by
 `NewNativeVirtualDevice`. It is the GUI's equivalent of the CLI daemon's
-`uhidDevice` + `hidHandler` pair: it owns a UHID device and a
-`CTAPHIDHandler`, and exposes `Authenticator() *authenticator.Authenticator`
+`auth` + `hidHandler` pair: it holds an authenticator and a
+`CTAPHIDHandler`, but no UHID device (`FIDO2DeviceService` opens that one), and exposes `Authenticator() *authenticator.Authenticator`
 and `HIDHandler() *authenticator.CTAPHIDHandler` so `FIDO2DeviceService` can
 wire the GUI's authenticator instance to it.
 
 ## Invariants
 
 - **Two hosts, one engine, never both at once against the same store.**
-  Nothing in the code refuses to start a second host — the daemon and the
-  GUI simply each construct their own `authenticator.Authenticator`. Running
+  A second daemon on the same `file` or `barrier` store is refused with
+  `ErrFIDO2StoreInUse` (`fido2_store_lock.go`). The GUI does not take that
+  lock: the daemon and the GUI simply each construct their own
+  `authenticator.Authenticator`. Running
   both against the same data directory produces two authenticators with two
   independent PIN states and no coordination between them.
 - **`Stop` restores the prior presence handler, not a default one.**
@@ -472,7 +474,7 @@ level, never constructed inline: `touch.go` (`ErrTouchDaemonNotRunning`,
 `ErrTouchFailed`), `unlock.go` (`ErrUnlockDaemonNotRunning`,
 `ErrUnlockMissingPIN`, `ErrUnlockFailed`, `ErrUnlockStillLocked`,
 `ErrUnlockIncomplete`), `fido2_status.go` (`ErrFIDO2StatusDaemonNotRunning`,
-`ErrFIDO2StatusFailed`), `fido2_provision_attestation.go` (thirteen
+`ErrFIDO2StatusFailed`), `fido2_provision_attestation.go` (fourteen
 `ErrAttestProvision*` sentinels covering storage, SO auth, CA reachability
 and chain installation), `pkg/gui/services/fido2_device_service.go`
 (`ErrFIDO2DeviceAlreadyRunning`, `ErrFIDO2DeviceNotRunning`,
