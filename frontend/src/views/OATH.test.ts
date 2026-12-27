@@ -197,6 +197,47 @@ describe('OATH view: HOTP', () => {
   });
 });
 
+describe('OATH view: copy', () => {
+  /** Shows one account with the given clipboard, and clicks its copy button. */
+  async function copyWith(clipboard: unknown): Promise<void> {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    installMock([backendAccount('Okta')]);
+    render(OATH);
+    const card = await findCard('Okta');
+    await waitFor(() => expect(card).toHaveTextContent('123 456'));
+    await fireEvent.click(within(card).getByRole('button', { name: 'Copy code' }));
+  }
+
+  function shown(): string[][] {
+    return get(notifications).map((n) => [n.type, n.message]);
+  }
+
+  afterEach(() => {
+    delete (navigator as any).clipboard;
+  });
+
+  it('says that the code was copied after the write', async () => {
+    let finish: () => void = () => {};
+    const writeText = vi.fn().mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await copyWith({ writeText });
+    expect(writeText.mock.calls).toEqual([['123456']]);
+    expect(shown()).toEqual([]);
+
+    finish();
+    await waitFor(() => expect(shown()).toEqual([['success', 'Code copied to clipboard']]));
+  });
+
+  it('copy failure shows an error', async () => {
+    await copyWith({ writeText: vi.fn().mockRejectedValue(new Error('denied')) });
+    await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+  });
+
+  it('a missing clipboard shows an error', async () => {
+    await copyWith(undefined);
+    await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+  });
+});
+
 describe('OATH view: delete', () => {
   /** Clicks the delete button of the card, and then its confirmation. */
   async function deleteCard(issuer: string): Promise<void> {

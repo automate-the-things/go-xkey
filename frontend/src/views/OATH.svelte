@@ -92,11 +92,14 @@
     oathState.update((s) => ({ ...s, searchQuery: value }));
   }
 
-  function handleCopy(code: string): void {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(code);
+  async function handleCopy(code: string): Promise<void> {
+    try {
+      // Without a clipboard this throws too.
+      await navigator.clipboard.writeText(code);
+      addNotification('success', 'Code copied to clipboard');
+    } catch {
+      addNotification('error', 'Failed to copy code');
     }
-    addNotification('success', 'Code copied to clipboard');
   }
 
   // The HOTP accounts whose next code is being made, by account ID.
