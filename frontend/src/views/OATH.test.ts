@@ -18,7 +18,7 @@ function backend(id: string) {
   return { id, type: id, display_name: `Backend ${id}`, enabled: true, connected: true };
 }
 
-/** Installs a mock OATHService whose list grows by what is added. */
+/** Installs a mock OATHService whose list follows what is added and deleted. */
 function installMock(accounts: BackendOATHAccount[] = []) {
   const list = [...accounts];
   const oath = {
@@ -39,7 +39,10 @@ function installMock(accounts: BackendOATHAccount[] = []) {
       list.push(added);
       return Promise.resolve(added);
     }),
-    DeleteAccount: vi.fn().mockResolvedValue(null),
+    DeleteAccount: vi.fn().mockImplementation((id: string) => {
+      list.splice(list.findIndex((a) => a.id === id), 1);
+      return Promise.resolve(null);
+    }),
   };
   (window as any).go = {
     services: {
@@ -222,6 +225,26 @@ describe('OATH view: delete', () => {
     expect(oath.DeleteAccount.mock.calls).toEqual([['Okta']]);
     expect(await findCard('GitHub')).toBeInTheDocument();
     expect(get(notifications).map((n) => n.message)).toEqual(['Account deleted']);
+  });
+
+  it('late older reply does not replace a newer code', async () => {
+    // The clock stands still, so both requests are made in the same period.
+    vi.useFakeTimers({ now: 1_200_000_000, toFake: ['Date'] });
+    const oath = installMock([backendAccount('Okta')]);
+    const replies: ((code: unknown) => void)[] = [];
+    oath.GenerateTOTP.mockImplementation(() => new Promise((resolve) => { replies.push(resolve); }));
+    render(OATH);
+    await deleteCard('Okta');
+    await waitFor(() => expect(screen.queryByText('Okta', { selector: '.totp-issuer' })).toBeNull());
+    await addAccount('Okta');
+    const card = await findCard('Okta');
+    await waitFor(() => expect(replies).toHaveLength(2));
+
+    replies[1]({ code: '222222', time_left: 30, period: 30, account_id: 'Okta' });
+    await waitFor(() => expect(card).toHaveTextContent('222 222'));
+    replies[0]({ code: '111111', time_left: 30, period: 30, account_id: 'Okta' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(card).toHaveTextContent('222 222');
   });
 });
 
