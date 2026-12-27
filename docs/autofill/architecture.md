@@ -200,7 +200,8 @@ offers manual search. Permissions: `nativeMessaging`, `activeTab`, `tabs`,
 ## Data flow: credential fill with CTAP2 authentication required
 
 1. User clicks the xKey icon on a password field; content script sends
-   `{action:"search", domain:"github.com"}`.
+   the runtime message `{type:"search", domain:"github.com"}`, and the background
+   worker sends it on as the action `search`.
 2. Background worker's session (X25519 + paired-identity signature) is
    already established, or established now via the handshake/pairing
    sequence above.

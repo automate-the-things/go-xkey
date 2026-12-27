@@ -13,7 +13,8 @@ stdin/stdout, length-prefixed JSON (`pkg/nativemsg.ReadMessage`/
 Chrome's limit). Message types (`MsgType*` constants in
 `pkg/nativemsg/protocol.go`):
 `handshake`/`handshake_ok` (X25519 key exchange), `handshake_pair` (host
-requires pairing), `handshake_rejected` (identity check failed),
+requires pairing), `handshake_rejected` (identity check failed, or
+pairing could not start),
 `pairing_confirm`/`pairing_ok`/`pairing_failed` (pairing-code ceremony),
 `encrypted` (every payload after handshake, AES-256-GCM with a monotonic
 nonce), `error`. See [architecture.md](architecture.md) for the full

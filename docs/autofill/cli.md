@@ -114,7 +114,7 @@ seal in the config directory cannot be looked up either, the error is
 | `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch). Ignored with a warning when the enterprise policy requires authentication. When the policy does not require it but sets `user_can_configure_extension` to `false`, `serve` refuses to start (`ErrServeNoAuthRefused`) |
 | `--no-pairing` | `false` | No effect on `serve`, which only logs it: the browser starts `xkey extension host`, which does the pairing check (`xkey extension host --no-pairing` turns it off) |
 | `--so-pin-stdin` | `false` | Read the SO PIN from stdin, to verify a sealed enterprise policy (no `--so-pin` value flag exists, deliberately — see `xkey pin --help`) |
-| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy; a software TPM (swtpm) is named by its socket path (`*.sock`), its address `tcp://host:port`, or its device path |
+| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy, the sealed token PIN of the `pkcs11` strategy, and a user PIN kept in the TPM; a software TPM (swtpm) is named by its socket path (`*.sock`), its address `tcp://host:port`, or its device path |
 
 The barrier password comes from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
