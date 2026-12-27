@@ -306,7 +306,7 @@ Add `--barrier-password-file <file>` when the store is barrier-encrypted. Phone 
 xKey generates and holds the keys, locally or on xkmsd (with `--server` or `XKMSD_URL`), and serves them through an in-process SSH agent. The private key never leaves its backend.
 
 ```bash
-xkey ssh keys generate --name deploy --type ed25519 --backend tpm2 --comment agent
+xkey ssh keys generate --name deploy --type ecdsa-p256 --backend tpm2 --comment agent
 xkey ssh keys import --name legacy [file]           # PEM private key, passphrase prompted
 xkey ssh keys list
 xkey ssh keys export --name deploy                  # authorized_keys line to install on servers
