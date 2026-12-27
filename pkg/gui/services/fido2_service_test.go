@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
@@ -622,6 +623,47 @@ func TestFIDO2Service_HandleBridgeRequest_NilParams(t *testing.T) {
 // ---------------------------------------------------------------------------
 // StartPhoneBridge with audit logger
 // ---------------------------------------------------------------------------
+
+// failingServiceAudit fails every service record.
+type failingServiceAudit struct {
+	audit.Logger
+}
+
+func (failingServiceAudit) LogServiceEvent(audit.OperationType, map[string]any) error {
+	return errors.New("audit store full")
+}
+
+// TestFIDO2Service_BridgeEvents reads the events of a start and a stop, which
+// follow the bridge itself: a start whose record failed still runs, and a
+// start or stop that changed nothing sends nothing.
+func TestFIDO2Service_BridgeEvents(t *testing.T) {
+	type sent struct {
+		event   string
+		running bool
+	}
+	var got []sent
+	svc := NewFIDO2Service(nil)
+	svc.SetEmitFunc(func(eventType string, data any) {
+		got = append(got, sent{eventType, data.(*BridgeStatus).Running})
+	})
+
+	require.ErrorIs(t, svc.StartPhoneBridge(), ErrFIDO2BridgeNoClient)
+	require.ErrorIs(t, svc.StopPhoneBridge(), ErrFIDO2BridgeStopped)
+	require.Empty(t, got)
+
+	svc.SetClientFunc(func() xkms.Client { return &mockCAClient{} })
+	require.NoError(t, svc.StartPhoneBridge())
+	require.ErrorIs(t, svc.StartPhoneBridge(), ErrFIDO2BridgeRunning)
+	require.NoError(t, svc.StopPhoneBridge())
+
+	svc.SetAuditLogger(failingServiceAudit{})
+	require.Error(t, svc.StartPhoneBridge())
+	require.Error(t, svc.StopPhoneBridge())
+
+	started := sent{string(events.EventBridgeStarted), true}
+	stopped := sent{string(events.EventBridgeStopped), false}
+	require.Equal(t, []sent{started, stopped, started, stopped}, got)
+}
 
 func TestFIDO2Service_StartStopBridge_WithAuditLogger(t *testing.T) {
 	logger := &testFIDO2AuditLogger{}
