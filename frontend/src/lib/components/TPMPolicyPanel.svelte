@@ -215,7 +215,14 @@
     }
     const name = details.name;
     busy = `UpdateBranch:${name}:${branch}`;
-    const corim = Array.from(new Uint8Array(await file.arrayBuffer()));
+    let corim: number[];
+    try {
+      corim = Array.from(new Uint8Array(await file.arrayBuffer()));
+    } catch {
+      busy = '';
+      addNotification('error', `Failed to read "${file.name}"`);
+      return;
+    }
     const { result, error } = await callBackendWithError<TPMPolicyInfo>('TPMPolicyService', 'UpdateBranch', name, branch, corim);
     busy = '';
     if (error || !result) {
