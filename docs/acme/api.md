@@ -27,7 +27,7 @@ HMAC key, never the key).
 | Renew a certificate | `RenewCertificate(conn ACMEConnection, req ACMERenewRequest) (out string, err error)` |
 | Enroll this device | `EnrollDevice(conn ACMEConnection, req ACMEEnrollRequest) (info *ACMEEnrollmentInfo, err error)` |
 | Endorse this device | `EndorseDevice(conn ACMEConnection, req ACMEEnrollRequest) (out string, err error)` |
-| Wiring (Go-side) | `SetContext`, `SetTPMSource` |
+| Wiring (Go-side) | `NewACMEService`, `SetContext`, `SetTPMSource` |
 
 `ShutdownACMEService(s *ACMEService, timeout time.Duration) error` is
 called by `App` on shutdown and waits for running operations.

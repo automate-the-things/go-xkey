@@ -59,7 +59,7 @@ ACME=(--directory https://ca.example.com/acme/directory
 |---|---|---|
 | `enroll-01` | `--ip`, an EK certificate in the TPM | `idevid.pem` and `iak.pem`; `chain.pem` when the server returns a chain |
 | `endorse-01` | `--ip` | `ek.pem` |
-| `device-attest-01` | `--common-name` (no `--ip`) | `attested.pem` |
+| `device-attest-01` | `--common-name` (no `--ip`), an IAK certificate (`enroll-01` stores it) | `attested.pem` |
 
 ```bash
 xkey acme enroll "${ACME[@]}" --challenge enroll-01 --ip 192.0.2.10 --out-dir ./certs
