@@ -49,8 +49,9 @@ type BLECapableTransport interface {
 	// given address to prevent D-Bus errors during BLE connections.
 	CleanStaleBlueZEntry(address string)
 
-	// DisconnectAndRemove disconnects and removes the device from BlueZ to
-	// clear all stale D-Bus GATT state (cached characteristic handles,
-	// pending operations).
+	// DisconnectAndRemove disconnects the device, and removes it from BlueZ
+	// only when BlueZ reports it as neither paired nor bonded. The removal
+	// clears all stale D-Bus GATT state (cached characteristic handles,
+	// pending operations). Any other device keeps its entry and its bond.
 	DisconnectAndRemove() error
 }
