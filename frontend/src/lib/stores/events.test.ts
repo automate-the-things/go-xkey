@@ -34,6 +34,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('setupEventListeners', () => {
+  it('setup without the Wails runtime does not reject', async () => {
+    // This is the real wrapper module: each of its functions does nothing
+    // while window.runtime is missing, so no registration can throw.
+    delete (window as any).runtime;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(setupEventListeners()).resolves.toBeUndefined();
+    // The listeners went to the wrapper, not to the fallback in on().
+    expect(warn).not.toHaveBeenCalled();
+    expect(handlers).toEqual({});
+  });
+});
+
 describe('event payloads', () => {
   beforeEach(async () => {
     (window as any).runtime = {
