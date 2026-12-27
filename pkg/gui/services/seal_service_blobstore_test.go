@@ -438,18 +438,18 @@ func TestSealService_FullRoundTrip_Backend(t *testing.T) {
 	req := &SealRequest{
 		Label:       "round-trip",
 		Data:        base64.StdEncoding.EncodeToString([]byte("secret-data")),
-		StorageType: string(StorageTypeNVRAM),
+		StorageType: string(StorageTypeDisk),
 	}
 	entry, err := svc.SealData(req)
 	require.NoError(t, err)
-	assert.Equal(t, string(StorageTypeNVRAM), entry.StorageType)
+	assert.Equal(t, string(StorageTypeDisk), entry.StorageType)
 
 	// List.
 	entries, listErr := svc.ListBlobs()
 	require.NoError(t, listErr)
 	require.Len(t, entries, 1)
 	assert.Equal(t, entry.ID, entries[0].ID)
-	assert.Equal(t, string(StorageTypeNVRAM), entries[0].StorageType)
+	assert.Equal(t, string(StorageTypeDisk), entries[0].StorageType)
 
 	// Unseal.
 	result, unsealErr := svc.UnsealData(entry.ID, "")
