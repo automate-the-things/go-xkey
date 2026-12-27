@@ -1,6 +1,6 @@
 # Headless WebAuthn — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -63,7 +63,7 @@ and `XKEY_BARRIER_PASSWORD` the other barrier-password source.
 
 ## CTAP2 PIN input
 
-The PIN flag, on every command that takes a PIN, is declared by one helper
+The PIN flag of `xkey auth register` and `xkey auth login` is declared by one helper
 and read by one resolver — `addPINFlags` and `resolvePINInput` in
 `cmd/xkey/cmd/pin_input.go`. `xkey unlock` uses the same pair, so the
 precedence (`--pin-stdin` -> `XKEY_PIN`) cannot drift between verbs.
@@ -185,7 +185,7 @@ does not accept new accounts, an origin or RP-id mismatch, or an expired
 ceremony session all refuse. Nothing falls back to a weaker credential.
 
 Note that the relying party deliberately returns a uniform 401 for every
-ceremony failure ([`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md)),
+login failure except a missing or expired ceremony session ([`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md)),
 so the client's error is often the more specific of the two — and the server log
 is where the real reason is.
 

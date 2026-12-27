@@ -1,6 +1,6 @@
 # Headless WebAuthn — CLI
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs a running
@@ -53,7 +53,7 @@ xkey auth register \
 | you have both a CA file and a pin | `--tls-ca` and `--spki-pin` | the chain **and** the pin, on top of each other |
 
 The trust store anchors only the certificates whose purpose is `user-ca`,
-`bootstrap-ca` or `general` (`cmd/xkey/cmd/trust.go:990`). The attestation
+`bootstrap-ca` or `general` (`authTrustStoreCertificates`, `cmd/xkey/cmd/auth.go:307`). The attestation
 purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`) anchor
 device attestation chains, not a session to a server, and `synced`
 certificates, received from a paired device, anchor nothing. Each CA source
@@ -222,11 +222,11 @@ Registered Servers (2):
   Protocol:       rest
   Registered:     2025-06-15T10:30:00Z
   Last Connected: 2025-06-15T14:22:00Z
-  Token:          valid (webauthn, expires in 23h45m)
+  Token:          valid (fido2, expires in 23h45m)
   Refreshable:    no (re-run xkey auth login when it expires)
 
-  Server:         grpc://kms-dev.example.com:9090
-  Protocol:       grpc
+  Server:         https://kms-dev.example.com:8443
+  Protocol:       rest
   Registered:     2025-06-10T08:00:00Z
   Last Connected: never
   Token:          none
