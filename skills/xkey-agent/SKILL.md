@@ -441,7 +441,7 @@ xkey device status --device "<name>"
 xkey device device-info [device-name]
 xkey device attest-device --device "<name>" --barrier-password-file <file>
 xkey device attest <key-id> --device "<name>"
-xkey device enroll-phone --ca xkms --validity 720h    # Android-attested LDevID for the phone
+xkey device enroll-phone --ca xkms --allow-package <package> --allow-signer <sha256-hex> --validity 720h   # Android-attested LDevID for the phone; refused without an allowed package and signer
 xkey device listen --attestation-mode tpm2 &          # accept phone-initiated requests (--tpm-enrollment, --allow-sync)
 xkey device relay --enable-tcp --device "<name>"      # TCP counterpart of listen (TCP opt-in); 127.0.0.1:8444 unless --listen
 xkey device share <backend> <key-id> --device "<name>" --label deploy
