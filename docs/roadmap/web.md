@@ -5,9 +5,9 @@
 
 ## Context
 
-The xkey GUI is built with **Wails v2 + Svelte + TypeScript + Tailwind CSS**. The frontend is pure web technology, but it communicates with the Go backend exclusively through Wails-specific RPC (`window.go.services`) and events (`EventsOn`). This roadmap describes how to add a browser mode so the same Svelte frontend can run as a standalone web app served by a Go HTTP server, while preserving the existing Wails desktop mode unchanged.
+The xkey GUI is built with **Wails v2 + Svelte + TypeScript + Tailwind CSS**. The frontend is pure web technology, but it communicates with the Go backend through Wails-specific RPC (`window.go.services` and `window.go.gui.App`), events (`EventsOn`) and the runtime's `Quit`. This roadmap describes how to add a browser mode so the same Svelte frontend can run as a standalone web app served by a Go HTTP server, while preserving the existing Wails desktop mode unchanged.
 
-Most services are business logic with callback-injected events. Direct Wails file dialog calls remain in `app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go` and `trust_service.go` (see the inventory below).
+Most services are business logic with callback-injected events. Wails file dialog calls, made through the `pkg/gui/wailsrt` wrapper, remain in `app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go` and `trust_service.go` (see the inventory below).
 
 Browser authentication uses **WebAuthn** — the app's own FIDO2 authenticator authenticates the user into the web UI. The complete WebAuthn relying party server already exists in `go-xkms/pkg/webauthn/` (service, HTTP handlers, stores, JWT generation), requiring zero new ceremony code.
 
@@ -37,7 +37,7 @@ Browser authentication uses **WebAuthn** — the app's own FIDO2 authenticator a
 
 ### Modified Files
 
-4. **`frontend/src/lib/api/backend.ts`** — Replace `window.go.services[svc][method]()` with `getTransport().invoke()` inside `callBackend`, `callBackendWithError`, `callBackendVoid`, `callBackendVoidWithError`. Replace `isWailsAvailable()` with `getTransport().isAvailable()`. No changes to the function signatures — every view and store continues calling the same helpers.
+4. **`frontend/src/lib/api/backend.ts`** — Replace `window.go.services[svc][method]()` with `getTransport().invoke()` inside `callBackend`, `callBackendWithError`, `callBackendVoid`, `callBackendVoidWithError`. Replace `isWailsAvailable()` with `getTransport().isAvailable()`. No changes to the function signatures — the views and stores that call these helpers stay as they are. `frontend/src/lib/stores/auth-factors.ts` (`window.go.services`), `frontend/src/App.svelte` (`window.runtime.EventsOn`) and `frontend/src/views/Settings.svelte` (`Quit`) call Wails without the helpers and need their own change.
 
 5. **`frontend/src/lib/stores/events.ts`** — Replace the static `import * as wailsRuntimeModule from '../../wailsjs/runtime/runtime'` + `wailsRuntime.EventsOn()` pattern (inside the module's `on()` helper) with `getTransport().on()`. The `setupEventListeners()` function calls `transport.connect()` first (no-op for Wails, WebSocket connect for HTTP).
 
@@ -214,7 +214,7 @@ Add to **`auth.go`**:
 
 ### Modified Files
 
-3. **`app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go`, `trust_service.go`** (in `pkg/gui/services/`) — Use `FileDialogProvider` instead of direct `wailsruntime` calls (call sites in the inventory below)
+3. **`app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go`, `trust_service.go`** (in `pkg/gui/services/`) — Use `FileDialogProvider` instead of the `pkg/gui/wailsrt` calls (call sites in the inventory below)
 
 4. **TPM policy export/import** — needs the data-based alternatives below; `tpm_service.go` opens no Wails dialog
 
@@ -248,6 +248,7 @@ Add to **`auth.go`**:
 | `app.go:3836`, `:3839` | `a.ui.EventsEmit` for auto-unseal events | Through `windowRuntime` |
 | `app.go:4152` | `a.ui.EventsEmit` for `password:expired` | Through `windowRuntime` |
 | `App.Quit` | `a.ui.EventsEmit` for `app:shutting_down` | Through `windowRuntime` |
+| `systray.go:208` | `t.app.ui.EventsEmit` for tray navigation | Through `windowRuntime` |
 | `app.go:3578` | `a.ui.WindowHide` | No-op in web mode |
 | `App.ShowWindow` | `a.ui.WindowUnminimise/Show/Center/SetAlwaysOnTop` | No-op in web mode |
 | `App.HideWindow` | `a.ui.WindowHide` | No-op in web mode |

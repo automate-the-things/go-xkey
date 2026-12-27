@@ -65,7 +65,7 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 
 **mTLS via PKCS#11** (`go-xkms/pkg/auth/pkcs11_tls.go`):
 - `NewPKCS11TLSConfig()` (`pkcs11_tls.go:237`) creates a `tls.Config` for PKCS#11-backed client auth
-- The `libxkms_pkcs11.so` shared library is built by the root `Makefile`
+- The `Makefile` of this repository does not build the `libxkms_pkcs11.so` shared library
 
 **PIV Certificate Storage** (`go-xkms/pkg/pivcert/`):
 - Slots 9A, 9C, 9D, 9E, F9 and retired slots 82-95 (`pivcert.go`)
@@ -439,7 +439,7 @@ Core ISO 7816-4 / SP 800-73-4 command processor. There is no `pkg/piv/`. `pkg/cc
 | `20` | VERIFY | PIN verification |
 | `DB` | PUT DATA | Store data objects |
 | `47` | GENERATE ASYMMETRIC KEY PAIR | Generate key in slot |
-| `FD` | GET RESPONSE | Continue multi-part response |
+| `C0` | GET RESPONSE | Continue multi-part response |
 
 **Key Backend Interface**:
 
@@ -565,7 +565,7 @@ APDUs are transport-agnostic — if the APDU engine passes validation via vpcd, 
 
 ### Makefile Targets
 
-Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
+Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`); the recipes below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
 
 ```makefile
 test-piv:

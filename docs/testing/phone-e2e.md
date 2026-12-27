@@ -1,6 +1,6 @@
 # Phone/Device E2E Testing
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: how to run the phone pairing E2E tests under `test/integration/phone`; the targets are in the root `Makefile`. For the manual procedure on a real phone, see [phone-handset.md](phone-handset.md).
 
 Two levels of E2E testing for the device pairing protocol.
@@ -59,7 +59,7 @@ Full Android E2E tests require the xkey-android app to have a TCP pairing client
 
 - **Location:** `test/integration/phone/phone_integration_test.go`
 - **Build tag:** `integration`
-- Run the real `xkey` binary's `device` commands: help for each subcommand, `list`, `status` and `unpair` with no paired device, invalid arguments, the `phone` alias, and the relay starting, stopping and refusing to start without opt-in (`TestDevice_*`).
+- Run the real `xkey` binary's `device` commands: help for each subcommand (but not for `attest-device`, `enroll-phone`, `sync-status`, `sync-push` and `sync-pull`), `list`, `status` and `unpair` with no paired device, invalid arguments, the `phone` alias, and the relay starting, stopping and refusing to start without opt-in (`TestDevice_*`).
 
 `make integration-test-phone` runs them with the TCP E2E tests.
 `test/integration/phone/mock_transport.go` defines `MockTransport`, an

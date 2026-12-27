@@ -154,6 +154,6 @@ key and credential in it is lost. Use a test phone and run it last.**
 
 `make integration-test-xkmsd-live-pairing-real` runs a scripted form of this
 flow on a phone connected with `adb`. It needs `/dev/uhid`, `XKMS_SRC` and the
-`XKEY_REAL_PHONE_*` variables. It also turns touch and PIN off and restarts
-the daemon together with the phone, so it does not replace H2 or H5. See
+`XKEY_REAL_PHONE_*` variables. It also turns touch and PIN off, so it does not
+replace H2 or H5. See
 [xkmsd-suites.md](xkmsd-suites.md).

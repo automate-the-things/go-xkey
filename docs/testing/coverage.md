@@ -1,6 +1,6 @@
 # Unit-test coverage and its gate
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > How the unit suite's coverage profile is made and where CI enforces the threshold.
 
@@ -46,7 +46,7 @@ The run's final check job needs `image-coverage` and fails when it does.
 ## Running it locally
 
 ```sh
-make coverage                      # the whole suite and the gate
+make coverage                      # every package but ./frontend, and the gate
 make coverage-profile GO_TEST_PKGS=./pkg/oath/...   # one package's profile
 make coverage-check                # the gate on the last profile
 ```
