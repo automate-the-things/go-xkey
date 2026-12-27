@@ -1854,7 +1854,24 @@ func loadProvider(tokenStore, providerName string) (*OIDCProvider, error) {
 		}
 	}
 
-	return nil, &MessageError{Msg: fmt.Sprintf("provider not found: %s", providerName)}
+	return nil, &DetailError{Err: ErrOIDCProviderNotFound, Detail: ": " + providerName}
+}
+
+// readSavedSecret returns the client secret the saved provider holds now. A
+// provider that is gone, or is no longer the registration given, is
+// ErrOIDCProviderChanged: its secret belongs to another endpoint or client.
+func readSavedSecret(tokenStore, providerName, registration string) (string, error) {
+	provider, err := loadProvider(tokenStore, providerName)
+	if errors.Is(err, ErrOIDCProviderNotFound) {
+		return "", &DetailError{Err: ErrOIDCProviderChanged, Detail: ": " + providerName}
+	}
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrOIDCConfigLoadFailed, Cause: err}
+	}
+	if provider.registration() != registration {
+		return "", &DetailError{Err: ErrOIDCProviderChanged, Detail: ": " + providerName}
+	}
+	return provider.ClientSecret, nil
 }
 
 // saveOIDCConfig saves the OIDC configuration file.
@@ -2029,6 +2046,15 @@ func (r *oidcSessionRecord) replace(store *oidcCLITokenStore) error {
 // It exists so a test can end the loop deterministically after a known
 // number of ticks instead of sending the process a real signal.
 func runAutoRefresh(tokenEndpoint, clientID, clientSecret string, session *oidcSession, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
+	secret := func() (string, error) { return clientSecret, nil }
+	return runAutoRefreshWithSecret(tokenEndpoint, clientID, secret, session, store, tokenStorePath, execCmd, providerName, interval, logWriter, encoding, stop)
+}
+
+// runAutoRefreshWithSecret is runAutoRefresh with a client secret that can
+// change while the loop runs: currentSecret is called before each request to
+// the token endpoint. ErrOIDCProviderChanged from it ends the loop; after any
+// other error the loop sends nothing and tries again at the next tick.
+func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func() (string, error), session *oidcSession, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	if logWriter == nil {
 		logWriter = os.Stdout
 	}
@@ -2112,6 +2138,16 @@ func runAutoRefresh(tokenEndpoint, clientID, clientSecret string, session *oidcS
 		// Refresh the token
 		refreshToken := token.RefreshToken()
 		defer secure.Wipe(refreshToken)
+		clientSecret, err := currentSecret()
+		if err != nil {
+			updateStatus("error", err.Error())
+			if errors.Is(err, ErrOIDCProviderChanged) {
+				log("  %v. Stopping auto-refresh.\n", err)
+				return err
+			}
+			log("  Error reading the saved provider: %v\n", err)
+			return nil
+		}
 		newTokens, err := refreshTokens(tokenEndpoint, clientID, clientSecret, refreshToken, encoding)
 		if err != nil {
 			log("  Error refreshing: %v\n", err)
@@ -2504,19 +2540,18 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	}
 	_, _ = fmt.Fprintf(logWriter, "\n")
 
-	var clientSecret string
+	clientSecret := func() (string, error) { return "", nil }
 	if savedProvider != "" {
-		provider, loadErr := loadProvider(tokenStore, savedProvider)
-		if loadErr != nil {
-			return &SentinelCauseError{Sentinel: ErrOIDCConfigLoadFailed, Cause: loadErr}
-		}
 		// The endpoint and client come from the login, so a secret saved
-		// for another registration must not go to them.
-		if provider.registration() != registration {
-			_, _ = fmt.Fprintf(logWriter, "  %v. Stopping auto-refresh.\n", ErrOIDCProviderChanged)
-			return &DetailError{Err: ErrOIDCProviderChanged, Detail: ": " + savedProvider}
+		// for another registration must not go to them. The provider can
+		// change while the worker runs, so every refresh reads it again.
+		clientSecret = func() (string, error) {
+			return readSavedSecret(tokenStore, savedProvider, registration)
 		}
-		clientSecret = provider.ClientSecret
+	}
+	if _, secretErr := clientSecret(); secretErr != nil {
+		_, _ = fmt.Fprintf(logWriter, "  %v. Stopping auto-refresh.\n", secretErr)
+		return secretErr
 	}
 
 	// Opened once for the life of this (detached) process, exactly as the
@@ -2527,7 +2562,7 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
-	return runAutoRefresh(tokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
+	return runAutoRefreshWithSecret(tokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
 }
 
 // isProcessRunning checks if a process with the given PID file is running.

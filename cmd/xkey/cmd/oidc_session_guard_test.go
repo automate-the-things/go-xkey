@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -481,6 +482,115 @@ func TestBackgroundWorker_TakesARotatedSecret(t *testing.T) {
 	sendTick(t, ticks, done)
 	require.Eventually(t, func() bool { return len(idp.tokenRequests()) == 2 }, 20*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "rotated-made-up-secret", idp.tokenRequests()[1].Get("client_secret"))
+}
+
+// changeSavedProviders applies change to the providers saved beside store.
+func changeSavedProviders(t *testing.T, store string, change func(config *OIDCConfig)) {
+	t.Helper()
+	config, err := loadOIDCConfig(getConfigPath(store))
+	require.NoError(t, err)
+	require.Len(t, config.Providers, 1)
+	change(config)
+	require.NoError(t, saveOIDCConfig(getConfigPath(store), *config))
+}
+
+// waitForRefresh waits until the worker of corp has recorded refresh number
+// count and returns the status it recorded.
+func waitForRefresh(t *testing.T, store string, count int) *OIDCRefreshStatus {
+	t.Helper()
+	var status *OIDCRefreshStatus
+	require.Eventually(t, func() bool {
+		var err error
+		status, err = loadRefreshStatus(store, "corp")
+		return err == nil && status.RefreshCount == count
+	}, 20*time.Second, 5*time.Millisecond)
+	return status
+}
+
+// TestBackgroundWorker_StopsWhenItsProviderIsReplacedWhileItRuns proves that
+// a worker that has refreshed sends nothing more, and ends, once the saved
+// provider is another registration or gone.
+func TestBackgroundWorker_StopsWhenItsProviderIsReplacedWhileItRuns(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(config *OIDCConfig, other string)
+	}{
+		{name: "issuer", change: func(c *OIDCConfig, other string) { c.Providers[0].Issuer = other }},
+		{name: "client ID", change: func(c *OIDCConfig, _ string) { c.Providers[0].ClientID = "other-client" }},
+		{name: "token endpoint", change: func(c *OIDCConfig, other string) { c.Providers[0].TokenEndpoint = other + "/token" }},
+		{name: "removed", change: func(c *OIDCConfig, _ string) { c.Providers = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, _, _ := newHeldOIDCTestIdP(t, 0)
+			other, _, _ := newHeldOIDCTestIdP(t, 0)
+			store, worker := loginWithWorker(t, first)
+			ticks := withRefreshTicks(t)
+			done := startWorker(t, worker)
+			sendTick(t, ticks, done)
+			require.Equal(t, "success", waitForRefresh(t, store, 1).LastStatus)
+			want := storedSession(t, store)
+
+			changeSavedProviders(t, store, func(config *OIDCConfig) {
+				config.Providers[0].ClientSecret = "secret-of-the-replacement"
+				tt.change(config, other.URL)
+			})
+			sendTick(t, ticks, done)
+			status := waitForRefresh(t, store, 2)
+			assert.Equal(t, "error", status.LastStatus)
+			assert.Contains(t, status.LastError, ErrOIDCProviderChanged.Error())
+			assert.Len(t, first.tokenRequests(), 2, "only the login's request and the first refresh")
+			assert.Empty(t, other.tokenRequests())
+			assert.Equal(t, want, storedSession(t, store))
+			if !t.Failed() { // a worker that went on would never end
+				require.ErrorIs(t, <-done, ErrOIDCProviderChanged)
+			}
+		})
+	}
+}
+
+// TestBackgroundWorker_TakesASecretRotatedWhileItRuns proves that the worker
+// authenticates each refresh with the secret saved at that time.
+func TestBackgroundWorker_TakesASecretRotatedWhileItRuns(t *testing.T) {
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	store, worker := loginWithWorker(t, idp)
+	ticks := withRefreshTicks(t)
+	done := startWorker(t, worker)
+	for i, secret := range []string{testClientSecret, "rotated-made-up-secret"} {
+		changeSavedProviders(t, store, func(config *OIDCConfig) { config.Providers[0].ClientSecret = secret })
+		sendTick(t, ticks, done)
+		require.Equal(t, "success", waitForRefresh(t, store, i+1).LastStatus)
+		requests := idp.tokenRequests()
+		require.Len(t, requests, i+2)
+		assert.Equal(t, secret, requests[i+1].Get("client_secret"))
+	}
+}
+
+// TestBackgroundWorker_SkipsARefreshWithoutAReadableProvider proves that a
+// provider file the worker cannot read costs it that refresh only: it sends
+// nothing, and goes on once the file is readable.
+func TestBackgroundWorker_SkipsARefreshWithoutAReadableProvider(t *testing.T) {
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	store, worker := loginWithWorker(t, idp)
+	path := getConfigPath(store)
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	ticks := withRefreshTicks(t)
+	done := startWorker(t, worker)
+	sendTick(t, ticks, done)
+	require.Equal(t, "success", waitForRefresh(t, store, 1).LastStatus)
+
+	require.NoError(t, os.WriteFile(path, []byte("{"), 0600))
+	sendTick(t, ticks, done)
+	status := waitForRefresh(t, store, 2)
+	assert.Equal(t, "error", status.LastStatus)
+	assert.Contains(t, status.LastError, ErrOIDCConfigLoadFailed.Error())
+	assert.Len(t, idp.tokenRequests(), 2)
+
+	require.NoError(t, os.WriteFile(path, saved, 0600))
+	sendTick(t, ticks, done)
+	assert.Equal(t, "success", waitForRefresh(t, store, 3).LastStatus)
+	assert.Len(t, idp.tokenRequests(), 3)
 }
 
 // countingServer starts a server that answers with tokens and counts its
