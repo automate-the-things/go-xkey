@@ -105,7 +105,8 @@ itself does not exist, `status` stops with an error that contains
 `resolve_data_dir`. The JSON fields are
 `store_present`, `initialized`, `so_pin_set`, `user_pin_set`, `strategy`,
 `failed_attempts`, `max_attempts`, `is_locked` and `recovery_seconds`, plus
-`source`, `source_location` and `source_reason`.
+`source`, `source_location` and `source_reason`. `source_reason` is left out
+when the daemon answered.
 
 Scripts should test the exit code of `verify`: it prints `User PIN: VALID` or
 `User PIN: INVALID`, and `INVALID` exits non-zero. It also prints `INVALID` when

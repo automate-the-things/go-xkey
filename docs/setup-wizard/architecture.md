@@ -125,18 +125,20 @@ The wizard establishes two credentials with different jobs:
 
 - The **User PIN** unlocks the app, the FIDO2 authenticator, PKCS#11 and the
   password store. It is the everyday credential.
-- The **SO PIN** is the administrative and recovery credential. Its jobs are
-  the ones PKCS#11 gives the Security Officer: initialize the token, reset a
-  User PIN the user has lost, and authorize destructive operations such as
-  factory reset.
+- The **SO PIN** is the administrative and recovery credential. It authorizes
+  the first User PIN, clears the lockout after too many wrong attempts, and
+  authorizes destructive operations such as factory reset. It does not replace
+  a User PIN the user has lost.
 
 The password store is unlocked by the User PIN. That fixes where the SO PIN
 may live:
 
 > **A recovery credential must not live inside the thing it recovers.**
 
-So the wizard persists the SO PIN **only as the PIN service's verifier**,
-the same form the User PIN takes. The value is returned once from
+So the wizard saves no copy of the SO PIN. The PIN service keeps **only a
+verifier** of it, the same form the User PIN takes. In SO provisioning, and in
+personal setup with `set_hierarchy_auth`, the TPM also gets it as its hierarchy
+password. The value is returned once from
 `GenerateSetupPINs`, shown once on the Generated Credentials step, and never
 written to the device. Quick setup refuses to apply until the operator
 acknowledges recording it out of band (`so_pin_recorded`), because a device
@@ -153,7 +155,7 @@ path.
 
 | Alternative | Why not |
 |---|---|
-| Store the SO PIN in the device's own password store | Unreachable in every situation the SO role exists for: a forgotten User PIN after a lock or restart, a sealed barrier, a wiped or corrupt store. And readable by anything that can drive the IPC socket once the store is open, including the auto-unlock and open-access-mode paths. Unavailable when needed, or reachable by everything. |
+| Store the SO PIN in the device's own password store | Unreachable in every situation the SO role exists for: a lockout after too many wrong User PINs, a sealed barrier, a wiped or corrupt store. And readable by anything that can drive the IPC socket once the store is open, including the auto-unlock and open-access-mode paths. Unavailable when needed, or reachable by everything. |
 | Keep the store copy and document the loop | Implies a recovery story that does not exist. Strictly worse than not storing it. |
 | Escrow the SO PIN somewhere the User PIN does not gate (platform keychain, printed recovery sheet, separate sealed blob) | Not built. |
 
