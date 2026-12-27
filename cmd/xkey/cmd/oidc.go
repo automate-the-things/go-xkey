@@ -2620,7 +2620,7 @@ func stopPreviousWorker(out io.Writer, pidFile, name string) error {
 // isBackgroundWorker reports whether the process runs with the arguments
 // startBackgroundRefresh gives the worker for this name.
 func isBackgroundWorker(pid int, name string) bool {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err != nil {
 		return false
 	}
