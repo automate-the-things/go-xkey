@@ -1,6 +1,6 @@
 # Platform Trust — CLI
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `trust` (`cmd/xkey/cmd/trust.go`, plus `fetch` and
@@ -236,6 +236,8 @@ with the same output.
 | `user-ca` | user and client certificates |
 | `bootstrap-ca` | the trust-bootstrap path |
 | `idevid-issuer` | IDevID issuance |
+| `image-signer` | anchoring the signer chains of platform images |
+| `vm-vendor` | anchoring confidential-VM evidence (AMD SEV-SNP, Intel TDX) |
 | `synced` | nothing — received from a paired device by sync, quarantined until reclassified |
 
 ```
@@ -244,8 +246,8 @@ xkey trust classify 3fa1… --purpose tpm-manufacturer
 
 `general`, `user-ca`, and `bootstrap-ca` are the purposes that anchor a TLS
 server chain, so `xkey auth register` and `xkey auth login` reach a server
-issued by any of them with no pin and no `--tls-ca`. The three attestation
-purposes are deliberately not TLS anchors, and `synced` anchors nothing:
+issued by any of them with no pin and no `--tls-ca`. The attestation
+purposes and `image-signer` are deliberately not TLS anchors, and `synced` anchors nothing:
 promote a synced certificate with `classify` only once you have checked it
 yourself.
 
@@ -267,18 +269,18 @@ another purpose, `xkey trust remove` it and `xkey trust add` it again with
 
 ```
 sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install 3fa1…
-sudo xkey trust uninstall 3fa1…
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust uninstall 3fa1…
 ```
 
-Both need root (the command's own help says `sudo`). `install` reads the
+Both need root (the command's own help says `sudo`). Both read the
 local trust store, which xkey finds through its data directory; under `sudo`
 that would be root's, so pass yours (`~/.xkey/data` unless `XKEY_HOME` or
 `XKEY_DATA_DIR` is set). When your configuration sets `trust.store_path`, give
 that file with `--config` instead, so that root reads the same store.
 
-`install` writes into the **operating system and NSS trust stores**. Every
-application on the machine — browsers included — trusts the certificate
-afterwards, not just xkey. `uninstall` reverses it, and removing xkey does not.
+`install` writes into the **operating system trust store**. Every
+application that uses that store trusts the certificate afterwards, not just
+xkey. It does not write to the NSS database of a browser. `uninstall` reverses it, and removing xkey does not.
 
 **Against a server.** With an xkmsd endpoint configured, `install` takes the
 certificate from the server's trust-root store (`TrustRootGet`), checks that
@@ -467,5 +469,5 @@ The `go-xkms` parity runner covers `xkmsctl`. Bootstrap itself is covered by
 `go-xkms/test/integration/bootstrap`; `fetch`/`import-platform` are covered by
 `go-xkms/pkg/trust/fetcher/*_test.go` (the HTTP/TLS/pin layer) and
 `cmd/xkey/cmd/trust_fetch_test.go` (the CLI flag and dispatch layer, over
-an `httptest.Server`); xkey's remaining own coverage is the truststore and NSS
-suites.
+an `httptest.Server`); the other `trust` verbs are covered by
+`cmd/xkey/cmd/trust_test.go` and `cmd/xkey/cmd/trust_xkmsd_test.go`.
