@@ -87,8 +87,8 @@ that TPM provisioning was skipped, unless you asked for the TPM.
 Setup is complete only when no step reported an error and the configuration
 was saved. If a later step reports an error, xKey lists the errors and shows
 the wizard again at the next start. A step that setup can go on without, such
-as auto-unseal, gives only a warning when it fails. The PINs and the encrypted storage that the run
-already made stay, and the next run uses them:
+as auto-unseal, gives only a warning when it fails. The PINs and the encrypted
+storage that the run already made stay, and the next run uses them:
 
 - Choose manual setup and enter the User PIN, or the master password, of the
   earlier run. Another User PIN is refused. Built-in encryption that does not
@@ -149,8 +149,8 @@ lockout or factory reset from the app. Treat that
 as the moment to move your credentials off the device while you still
 can. If both PINs are lost, the device has to be re-initialised by removing
 its data directory (`~/.xkey/data/`, or `data/` under `$XKEY_HOME` when that
-is set, or `$XKEY_DATA_DIR` when that is set) and re-running the wizard (below), and everything stored on it is
-lost.
+is set, or `$XKEY_DATA_DIR` when that is set) and re-running the wizard
+(below), and everything stored on it is lost.
 
 ## Re-running the wizard
 
