@@ -412,9 +412,12 @@ function showPairingSection(): void {
   dot.className = 'status-dot locked';
   text.textContent = 'Pairing required';
 
-  // Focus the code input.
+  // Empty, enable and focus the code input: an earlier pairing in this popup
+  // leaves it disabled, with its code in it.
   const codeInput = document.getElementById('pairing-code') as HTMLInputElement | null;
   if (codeInput) {
+    codeInput.value = '';
+    codeInput.disabled = false;
     setTimeout(() => codeInput.focus(), 100);
   }
 }
