@@ -2,7 +2,7 @@
 #
 # Self-test of extension/build.sh (#101): the Firefox build packs the code in
 # src/ as it is now, not the code an earlier build left in dist/, and leaves
-# the Chrome build in dist/ alone.
+# the Chrome build in dist/ alone; the package holds no file that is gone.
 # It runs on a copy of the extension in a temporary folder, with stand-ins for
 # npm, the TypeScript compiler and zip. It needs node, which build.sh itself
 # uses. No network, and nothing is written to the checkout.
@@ -127,6 +127,13 @@ has "dist/ has the changed string" "$EXT/dist/popup.js" marker-three
 has "dist/ has the Chrome manifest" "$EXT/dist/manifest.json" service_worker
 has "dist-firefox/ has the changed string" "$EXT/dist-firefox/popup.js" marker-three
 hasnt "dist-firefox/ has the Firefox manifest" "$EXT/dist-firefox/manifest.json" service_worker
+
+section "a Firefox build after an icon was removed"
+has "the package of the earlier build has the icon" "$EXT/xkey-autofill.xpi" ./icons/icon-48.png
+must rm "${EXT:?}/src/icons/icon-48.png"
+built "the build passes" firefox
+hasnt "the package no longer has the icon" "$EXT/xkey-autofill.xpi" ./icons/icon-48.png
+has "the package keeps the other icons" "$EXT/xkey-autofill.xpi" ./icons/icon-16.png
 
 section "a source that does not compile"
 must touch "$WORK/tsc-fails"

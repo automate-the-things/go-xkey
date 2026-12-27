@@ -77,7 +77,9 @@ build_firefox() {
 
   copy_static dist-firefox
 
-  # Package as .xpi (signed or unsigned for development).
+  # Package as .xpi (signed or unsigned for development). zip adds to an
+  # archive that is already there, so files deleted since would stay in it.
+  rm -f xkey-autofill.xpi
   (cd dist-firefox && zip -qr ../xkey-autofill.xpi .)
   echo "Firefox build complete → dist-firefox/"
   echo "  Temporary: about:debugging → Load Temporary Add-on → select dist-firefox/manifest.json"
