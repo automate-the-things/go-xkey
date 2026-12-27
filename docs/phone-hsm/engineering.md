@@ -10,8 +10,8 @@
 The pairing package defines no Noise session of its own. It takes
 `*bootstrap.NoiseSession` from `go-xkms/sdk/go/bootstrap`
 (`go-xkms/sdk/go/bootstrap/bootstrap.go:196`), a type alias of the one interactive
-Noise XX session in `go-xkms/pkg/trust/bootstrap/noise_session.go:51`
-(`Noise_XX_25519_ChaChaPoly_SHA256`, `NoiseXXProtocolName` at line 28).
+Noise XX session in `go-xkms/pkg/trust/bootstrap/noise_session.go:59`
+(`Noise_XX_25519_ChaChaPoly_SHA256`, `NoiseXXProtocolName` at line 29).
 `InlineExchange`, `NewMessageRouter` and `ShortAuthString` all take that
 session.
 
@@ -88,14 +88,16 @@ request. A GUI-driven bridge (none exists yet; the GUI does not currently
 build a phone-initiated bridge at all) would want a live per-request prompt
 instead and should implement its own `SyncApprovalFunc`.
 
-Every field above is optional. When one is `nil`, its methods answer with a
+Every field in the table above is optional. When one is `nil`, its methods answer with a
 typed "not configured" sentinel (`ErrOATHNotConfigured`, `ErrPIVNotConfigured`,
 `ErrSyncNotConfigured`, all mapped to JSON-RPC `ErrorCodeFeatureUnavailable`)
 instead of a fabricated empty success — the same "unavailable here, not
 broken" distinction `ErrTPMNotConfigured` already draws for a host with no
 TPM. `remote.syncStatus` is the one exception: with no `SyncService` it
 reports an empty status (nothing has been synced yet) rather than an error,
-since that is a legitimate status, not a missing feature.
+since that is a legitimate status, not a missing feature. For the three gated
+sync methods the approval check runs first, so a missing or refusing
+`SyncApproval` is reported before a missing `SyncService`.
 
 **Sync writes are quarantined and audited.** `remote.syncTrustStore`
 stores every certificate the phone sends under `truststore.PurposeSynced`,
@@ -255,10 +257,12 @@ pairing keys are configured (`ErrNoiseNotConfigured`).
   USB today.
 - **Private keys never cross the channel.** No protocol message can export one.
 - **Secret results are wiped once encoded.** `RemoteDecryptResult`,
-  `RemoteDeriveKeyResult` and `RemoteActivateCredentialResult` implement
+  `RemoteDeriveKeyResult`, `RemoteActivateCredentialResult`,
+  `RemoteImportSharedKeyResult`, `RemoteSyncOATHResult`,
+  `RemoteSyncPasswordsResult` and `RemoteSyncAllResult` implement
   `Destroy`, which `Bridge.HandleRequest` calls after marshalling the result,
-  so the plaintext, shared secret or recovered credential secret the backend
-  returned is zeroed with `secure.Wipe`. A handler that fails its audit write
+  so the secret bytes the result carries are wiped. A decrypt, derive-key,
+  activate-credential or import-shared-key handler that fails its audit write
   wipes the same bytes before returning. The message loop wipes the encoded
   result and the response frame as soon as the Noise session has encrypted
   them. The phone-initiated listeners do the same: `xkey device
@@ -273,7 +277,7 @@ pairing keys are configured (`ErrNoiseNotConfigured`).
 
 ## The cipher suite is fixed, and not FIPS-approved
 
-`NoiseXXProtocolName` (`go-xkms/pkg/trust/bootstrap/noise_session.go:28`) is a
+`NoiseXXProtocolName` (`go-xkms/pkg/trust/bootstrap/noise_session.go:29`) is a
 constant: `Noise_XX_25519_ChaChaPoly_SHA256`. ChaChaPoly is not FIPS-approved,
 there is **no AES-GCM alternative**: in FIPS mode go-xkms refuses to create
 the session (`bootstrap.ErrNoiseFIPSUnsupported`), and `pkg/pairing/fips_test.go`
@@ -1126,7 +1130,9 @@ server's bind address is `phone.relay_listen_address` in the unified config
 (`pkg/config`, validated as `host:port`; `XKEY_PHONE_RELAY_LISTEN_ADDRESS`),
 resolved by `xkey device relay` as flag (`--listen`) over configuration over
 the built-in default, `127.0.0.1:8444` — loopback only. Reachable from the network
-needs an explicit non-loopback address.
+needs an explicit non-loopback address. TCP is off by default: `xkey device relay`
+binds nothing and returns an error unless `--enable-tcp` or
+`phone.tcp_transport_enabled` turns it on.
 
 Device-side policy: `device_enrollment_policy.go`, `sharing_policy.go`.
 
@@ -1228,9 +1234,9 @@ is a policy question one level up, decided per surface:
 
 - **No barrier initialized on this host at all**: never refused. `Pair`
   writes the plaintext form and logs `slog.Warn` once, pointing at
-  `xkey barrier init`; `Connect`/`device listen`/`device attest-device` read
-  a (necessarily plaintext) record the same way; the two CLI commands log the
-  same warning.
+  `xkey barrier init`; `Connect`/`device listen`/`device relay`/`device attest-device`
+  read a (necessarily plaintext) record the same way; the three CLI commands log
+  the same warning.
 - **A barrier exists but cannot currently be opened** (sealed — an app lock
   — or the CLI wasn't given a working password): still refused
   (`ErrPhoneBarrierRequired` / `ErrDeviceBarrierUnsealFailed`, or
@@ -1293,7 +1299,7 @@ at pairing time, via `sealOrWarnLocalNoiseKey`.
 - **Command flow** — `cmd/xkey/cmd/device_pair_flow_test.go` (build tag
   `ble`) drives `runDevicePair` itself against an `attesttest.Phone` on a
   memory transport, through the command's seams (`pairingSeams`: transport,
-  devices file, attestation trust). It proves the wiring the helper tests
+  devices file, attestation trust, barrier). It proves the wiring the helper tests
   cannot: under the default policy a failed attestation returns before the
   devices file is written; with the user plane opted in, the record is saved
   with the Noise identity and no attestation claim; a verified attestation
