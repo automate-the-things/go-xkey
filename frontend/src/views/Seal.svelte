@@ -12,6 +12,7 @@
   import BackendBadge from '$lib/components/BackendBadge.svelte';
   import SealPolicyPicker from '$lib/components/SealPolicyPicker.svelte';
   import { mdiFilter } from '$lib/utils/icons';
+  import { textToBase64 } from '$lib/utils/encoding';
   import {
     mdiPlus, mdiLockOutline, mdiDelete,
     mdiShieldCheckOutline, mdiContentCopy, mdiShieldOutline, mdiAlert
@@ -256,7 +257,7 @@
 
     sealing = true;
 
-    const encoded = btoa(sealData);
+    const encoded = textToBase64(sealData);
 
     const req: SealRequest = {
       label: sealLabel,
@@ -316,6 +317,20 @@
     await performUnseal(pendingUnsealId, pendingUnsealLabel, unsealPassword);
   }
 
+  /**
+   * Decodes unsealed base64 as UTF-8. Bytes that are not UTF-8, such as text
+   * sealed as Latin-1 by an older version, are shown one character per byte.
+   */
+  function decodeUnsealed(encoded: string): string {
+    const binary = atob(encoded);
+    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    try {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      return binary;
+    }
+  }
+
   async function performUnseal(id: string, label: string, password: string, reportFailure = true): Promise<boolean> {
     unsealBlobId = id;
     unsealBlobLabel = label;
@@ -328,7 +343,7 @@
 
     if (result) {
       try {
-        unsealedData = atob(result);
+        unsealedData = decodeUnsealed(result);
       } catch {
         unsealedData = result;
       }
