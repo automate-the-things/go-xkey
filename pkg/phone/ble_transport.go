@@ -472,8 +472,9 @@ func (t *BLETransport) Connect(ctx context.Context, address string) error {
 }
 
 // ConnectWithBondedAddress connects to a device at the scanned address.
-// The bondedAddress parameter is used to clean up stale BlueZ cache entries
-// when Android has rotated its RPA to a different address.
+// The bondedAddress parameter is the saved address of the paired phone, which
+// differs from address when Android has rotated its RPA. It is only logged:
+// trust and recovery act on the scanned address alone.
 // Device identity is verified via the Noise protocol handshake.
 func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bondedAddress string) error {
 	if t.adapter == nil {
@@ -508,19 +509,13 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 
 	t.attemptAddress = address
 
-	// Clean up BlueZ state before connecting.
-	// This helps with Android's RPA rotation where stale device objects
-	// can cause D-Bus errors or pairing prompts.
-	t.log.Debug("preparing BlueZ state for connection")
-
-	// If the address changed (Android RPA rotation), refresh the old address state
-	// but preserve bonding info so we don't need to re-pair. The refresh can
-	// remove an entry, so an attempt whose context ended skips it.
-	if bondedAddress != "" && bondedAddress != address && ctx.Err() == nil {
-		t.log.Info("detected address change (Android RPA rotation)",
-			"old_address", bondedAddress,
-			"new_address", address)
-		t.refreshBlueZDevice(bondedAddress)
+	// The entry of the saved address is not touched when the phone advertises
+	// another one: nothing ties the scanned device to it yet, and it may hold
+	// the bond of the paired phone.
+	if bondedAddress != "" && bondedAddress != address {
+		t.log.Info("the scanned address is not the saved one (Android RPA rotation)",
+			"saved_address", bondedAddress,
+			"scanned_address", address)
 	}
 
 	// Trust the device BEFORE connecting to avoid pairing prompts.
@@ -577,11 +572,6 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 					"address", address)
 			}
 			t.clearBlueZDevice(address)
-
-			// Also clear any stale old bonded address
-			if bondedAddress != "" && bondedAddress != address {
-				t.clearBlueZDevice(bondedAddress)
-			}
 
 			t.sleep(500 * time.Millisecond)
 

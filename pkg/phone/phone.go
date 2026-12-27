@@ -649,8 +649,8 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		}
 
 		// Connect to device
-		// Pass the bonded address (from pairing config) so BlueZ can use IRK resolution
-		// when Android has rotated its RPA to a different address
+		// The saved address (from pairing config) goes along for the log: it
+		// differs when Android has rotated its RPA
 		if err := bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress); err != nil {
 			b.log.Warn("connection failed", "address", address, "error", err, "attempt", attempt)
 			lastErr = err

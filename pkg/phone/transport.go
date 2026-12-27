@@ -32,8 +32,9 @@ type BLECapableTransport interface {
 	Scan(ctx context.Context) ([]ScanResult, error)
 
 	// ConnectWithBondedAddress connects to a device at the scanned address.
-	// The bondedAddress parameter is used for BlueZ IRK resolution when
-	// Android has rotated its Resolvable Private Address (RPA).
+	// The bondedAddress parameter is the saved address, which differs when
+	// Android has rotated its Resolvable Private Address (RPA). The BlueZ
+	// entry of that address is left alone.
 	ConnectWithBondedAddress(ctx context.Context, address, bondedAddress string) error
 
 	// Disconnect closes the BLE connection without closing the transport.
