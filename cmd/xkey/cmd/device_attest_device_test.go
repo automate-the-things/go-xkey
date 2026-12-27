@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/attestation"
 )
 
 // saveRecentlyAttestedDevice saves one device attested the given time ago,
@@ -97,4 +99,30 @@ func TestAttestDevice_GracePeriodSaveFailure(t *testing.T) {
 	cmd := attestDeviceCommand(t)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "set-grace-period", "45m"))
 	require.ErrorIs(t, runDeviceAttestDevice(cmd, nil), ErrDeviceConfigSaveFailed)
+}
+
+func TestAttestDevice_PrintsPolicyDefaultGracePeriod(t *testing.T) {
+	policy := &AttestationPolicy{DefaultGracePeriod: Duration(2 * time.Hour)}
+	tests := []struct {
+		name   string
+		own    time.Duration
+		policy *AttestationPolicy
+		want   string
+	}{
+		{name: "policy default", policy: policy, want: "2h0m0s"},
+		{name: "the device's own period wins", own: time.Minute, policy: policy, want: "1m0s"},
+		{name: "built-in default", want: defaultAttestationGracePeriod.String()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			device := &PairedDevice{Name: "A", AttestationGracePeriod: Duration(tt.own)}
+			out := captureDeviceInfoStdout(t, func() {
+				printAttestedDevice(device, tt.policy, &attestation.Verified{
+					Result: &attestation.Result{SecurityLevel: "strongbox", BootHashHex: "abcd"},
+				})
+			})
+			require.Contains(t, out, "Grace Period:     "+tt.want+"\n")
+			require.Contains(t, out, "Boot Hash:        abcd\n")
+		})
+	}
 }

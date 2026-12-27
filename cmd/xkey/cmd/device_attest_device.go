@@ -180,14 +180,8 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 		timeSinceLastAttestation := time.Since(device.LastDeviceAttestationTime)
 		fmt.Printf("Device \"%s\" was attested %s ago.\n", device.Name, formatAttestationDuration(timeSinceLastAttestation))
 
-		gracePeriod := time.Duration(device.AttestationGracePeriod)
-		if gracePeriod == 0 && cfg.AttestationPolicy != nil {
-			gracePeriod = time.Duration(cfg.AttestationPolicy.DefaultGracePeriod)
-		}
-		if gracePeriod == 0 {
-			gracePeriod = defaultAttestationGracePeriod
-		}
-		fmt.Printf("Grace period: %s (remaining: %s)\n", gracePeriod, formatAttestationDuration(remaining))
+		fmt.Printf("Grace period: %s (remaining: %s)\n",
+			attestationGracePeriod(device, cfg.AttestationPolicy), formatAttestationDuration(remaining))
 		fmt.Println("\nUse --force to re-attest anyway.")
 		return nil
 	}
@@ -395,26 +389,38 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
-	// Display results
+	printAttestedDevice(device, cfg.AttestationPolicy, verified)
+	return nil
+}
+
+// printAttestedDevice prints the result of a verified attestation.
+func printAttestedDevice(device *PairedDevice, policy *AttestationPolicy, verified *attestation.Verified) {
 	fmt.Println()
 	fmt.Printf("Device \"%s\" attestation VERIFIED\n", device.Name)
 	fmt.Println("============================================================")
 	fmt.Printf("  Trust Anchor:     %s\n", verified.TrustAnchor)
-	fmt.Printf("  Attested Key:     %s\n", truncateDeviceInfoHash(deviceFingerprint))
-	fmt.Printf("  Security Level:   %s\n", securityLevel)
+	fmt.Printf("  Attested Key:     %s\n", truncateDeviceInfoHash(verified.Result.DeviceFingerprint))
+	fmt.Printf("  Security Level:   %s\n", verified.Result.SecurityLevel)
 	fmt.Printf("  Boot State:       %s\n", verified.BootState)
-	if bootHashHex != "" {
-		fmt.Printf("  Boot Hash:        %s\n", truncateBootHash(bootHashHex))
+	if verified.Result.BootHashHex != "" {
+		fmt.Printf("  Boot Hash:        %s\n", truncateBootHash(verified.Result.BootHashHex))
 	}
 	fmt.Printf("  Attested At:      %s\n", device.LastDeviceAttestationTime.Format(time.RFC3339))
+	fmt.Printf("  Grace Period:     %s\n", attestationGracePeriod(device, policy))
+}
 
+// attestationGracePeriod is the grace period in force for a device: its own,
+// else the policy default, else the built-in default. It is the period
+// isDeviceAttestationRequired applies.
+func attestationGracePeriod(device *PairedDevice, policy *AttestationPolicy) time.Duration {
 	gracePeriod := time.Duration(device.AttestationGracePeriod)
+	if gracePeriod == 0 && policy != nil {
+		gracePeriod = time.Duration(policy.DefaultGracePeriod)
+	}
 	if gracePeriod == 0 {
 		gracePeriod = defaultAttestationGracePeriod
 	}
-	fmt.Printf("  Grace Period:     %s\n", gracePeriod)
-
-	return nil
+	return gracePeriod
 }
 
 // truncateBootHash truncates a hex hash for display, showing first and last parts.
