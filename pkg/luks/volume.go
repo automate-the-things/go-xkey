@@ -21,6 +21,7 @@
 package luks
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -514,12 +515,12 @@ func (c *containerPath) needs(path string) bool {
 func removeTree(root *os.Root, dir string, keep *containerPath, left *DataLeftError) (kept bool) {
 	entries, err := readDir(root, dir)
 	if err != nil {
-		left.add(filepath.Join(root.Name(), dir), err)
+		left.add(pathIn(root, dir), err)
 		return false
 	}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		full := filepath.Join(root.Name(), path)
+		full := pathIn(root, path)
 		if entry.IsDir() {
 			before := len(left.Paths)
 			if removeTree(root, path, keep, left) || keep.needs(full) {
@@ -575,7 +576,9 @@ func BackupDirExcept(dir, backup, container string) error {
 		return os.Rename(dir, backup)
 	}
 
-	parent, err := os.OpenRoot(filepath.Dir(dir))
+	// Not Dir: see pathIn.
+	above, _ := filepath.Split(dir)
+	parent, err := os.OpenRoot(cmp.Or(above, "."))
 	if err != nil {
 		return err
 	}
@@ -601,14 +604,14 @@ func moveTree(root *os.Root, from, to string, keep *containerPath, left *DataLef
 		err = root.Mkdir(to, 0700)
 	}
 	if err != nil {
-		left.add(filepath.Join(root.Name(), from), err)
+		left.add(pathIn(root, from), err)
 		return
 	}
-	ChownToCallingUser(filepath.Join(root.Name(), to))
+	ChownToCallingUser(pathIn(root, to))
 
 	for _, entry := range entries {
 		path, target := filepath.Join(from, entry.Name()), filepath.Join(to, entry.Name())
-		full := filepath.Join(root.Name(), path)
+		full := pathIn(root, path)
 		if entry.IsDir() {
 			inside, err := holdsContainer(full, keep)
 			if err != nil {
@@ -647,7 +650,7 @@ func treeHolds(root *os.Root, dir string, keep *containerPath) (bool, error) {
 	}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		if keep.needs(filepath.Join(root.Name(), path)) {
+		if keep.needs(pathIn(root, path)) {
 			return true, nil
 		}
 		if !entry.IsDir() {
@@ -658,6 +661,15 @@ func treeHolds(root *os.Root, dir string, keep *containerPath) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// pathIn returns the path of the entry path of root. Not Join: it would remove a
+// ".." in the name of root by text, which after a symlink is another directory.
+func pathIn(root *os.Root, path string) string {
+	if path == "." {
+		return root.Name()
+	}
+	return strings.TrimSuffix(root.Name(), string(filepath.Separator)) + string(filepath.Separator) + path
 }
 
 // readDir returns the entries of the directory dir of root in the order of their

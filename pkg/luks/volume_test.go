@@ -762,6 +762,31 @@ func TestBackupDirExcept_PathGoesThroughTheOldBackup(t *testing.T) {
 	}
 }
 
+// TestExcept_SourceBehindALinkAndDotDot names the directory by a path whose
+// meaning changes when its ".." is removed by text.
+func TestExcept_SourceBehindALinkAndDotDot(t *testing.T) {
+	for how, clean := range cleanUps {
+		t.Run(how, func(t *testing.T) {
+			dir, outside := exceptDir(t)
+			parent, work := filepath.Dir(dir), t.TempDir()
+			container := filepath.Join(dir, "box")
+			require.NoError(t, os.Rename(outside, container))
+			require.NoError(t, os.Mkdir(filepath.Join(parent, "sub"), 0700))
+			require.NoError(t, os.Symlink(filepath.Join(parent, "sub"), filepath.Join(work, "link")))
+			other := filepath.Join(work, "home", "secret.txt")
+			require.NoError(t, os.Mkdir(filepath.Dir(other), 0700))
+			require.NoError(t, os.WriteFile(other, nil, 0600))
+
+			require.NoError(t, clean(work+"/link/../home", container))
+			assert.Equal(t, []string{"box"}, pathsBelow(t, dir))
+			assert.FileExists(t, other)
+			if how == "backup" {
+				assert.Equal(t, []string{"secret.txt"}, pathsBelow(t, dir+"-backup"))
+			}
+		})
+	}
+}
+
 func TestExcept_UnknownContainerChangesNothing(t *testing.T) {
 	dir, container := exceptDir(t)
 	require.NoError(t, os.Remove(container))
