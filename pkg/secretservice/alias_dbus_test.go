@@ -306,8 +306,10 @@ func TestAliasObject_GoneWithItsCollection(t *testing.T) {
 	}
 	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
 
+	// The default collection is permanent, and so is its alias.
 	require.NoError(t, c.call(defaultPath, CollectionInterface+".Delete", nil, &prompt))
-	c.requireNoObject(t, defaultAlias)
+	assert.Equal(t, DefaultCollection, c.label(t, defaultPath))
+	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
 }
 
 // TestAliasObject_RestoredAfterRestart starts a second daemon on the store
