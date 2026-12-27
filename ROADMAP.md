@@ -51,10 +51,11 @@ None open.
 - **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes; the one embedded client and five test files remain — [#121](https://github.com/automate-the-things/go-xkey/issues/121), [go-xkms#4059](https://github.com/automate-the-things/go-xkms/issues/4059), [go-xkms#4060](https://github.com/automate-the-things/go-xkms/issues/4060), [go-xkms#4061](https://github.com/automate-the-things/go-xkms/issues/4061), [#2084](https://github.com/automate-the-things/go-xkms/issues/2084), [SPEC](docs/SPEC.md#features) — open
 - **phone-tcp-opt-in** — the TCP pairing transport and relay off by default; the policy fields and audit event remain — [#39](https://github.com/automate-the-things/go-xkey/issues/39), [#224](https://github.com/automate-the-things/go-xkey/issues/224), [SPEC](docs/SPEC.md#features) — open
 - **e2eprobe-usb** — `cmd/e2eprobe` over USB — [#226](https://github.com/automate-the-things/go-xkey/issues/226), [SPEC](docs/SPEC.md#features) — open; the USB transport waits for device choice and timeouts in go-xkms's USB transport (go-xkms#1775, go-xkms#3731)
+- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open; the licence allowlist and `make licence-inventory` exist, the SBOM and the pull request check remain
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — open; the desktop departs from xkey-android's pinned no-EK-certificate fixture until that fixture changes
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — open; the phone key waits for xkey-android #453
-- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with its own generator
+- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with go-xkms's generator, repairs remain
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open; the device path form of swtpm has no recorded pass
 - **live-pairing** — one runbook and one end-to-end test for daily use of xkmsd, the desktop and the phone together — [#70](https://github.com/automate-the-things/go-xkey/issues/70), [SPEC](docs/SPEC.md#features) — blocked: first release-signed xkey-android build (xkey-android #655), go-xkms row single-node-install
 
@@ -64,7 +65,6 @@ None open.
 
 ## Later
 
-- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
 - **continual-attestation** — a device is verified at a connection and at an operation that needs it, within an accepted age — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — with a server: go-xkms `identity-standing` and `attestation-verdict-api`
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
@@ -80,5 +80,5 @@ None open.
 
 ## Dependencies
 
-- Up: go-xkms `sdk/go` v0.67.0-alpha (and go-xkms v0.67.0-alpha through it).
+- Up: go-xkms `sdk/go` v0.70.25-alpha (and go-xkms v0.70.25-alpha through it).
 - Down: none.
