@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -2429,11 +2430,7 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 		return &WrappedError{Msg: "failed to create PID directory", Err: err}
 	}
 
-	// Check if already running
 	pidFile := getPIDFile(worker.tokenStore, worker.name)
-	if pid, running := isProcessRunning(pidFile); running {
-		return &MessageError{Msg: fmt.Sprintf("background refresh for '%s' is already running (PID %d)", worker.name, pid)}
-	}
 
 	// Open log file
 	logFileHandle, err := os.OpenFile(worker.logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -2476,6 +2473,12 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 	cmd.Stdout = logFileHandle
 	cmd.Stderr = logFileHandle
 
+	// The login that asked for this worker replaced the stored session, so a
+	// worker of the login before it has nothing left to refresh.
+	if err := stopPreviousWorker(out, pidFile, worker.name); err != nil {
+		return errors.Join(err, logFileHandle.Close())
+	}
+
 	// Start the process
 	if err := cmd.Start(); err != nil {
 		return &WrappedError{Msg: "failed to start background process", Err: errors.Join(err, logFileHandle.Close())}
@@ -2497,7 +2500,11 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 		if closeErr := logFileHandle.Close(); closeErr != nil {
 			slog.Warn("oidc login: failed to close background worker log file", "error", closeErr)
 		}
-		if rmErr := os.Remove(pidFile); rmErr != nil { // Clean up PID file when process exits
+		// A newer worker may have written its own PID by now.
+		if data, readErr := os.ReadFile(pidFile); readErr != nil || string(data) != strconv.Itoa(cmd.Process.Pid) {
+			return
+		}
+		if rmErr := os.Remove(pidFile); rmErr != nil {
 			slog.Warn("oidc login: failed to remove PID file", "error", rmErr)
 		}
 	}()
@@ -2576,6 +2583,50 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	return runAutoRefreshWithSecret(tokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
+}
+
+// previousWorkerStopTimeout bounds the wait for a replaced worker to exit.
+const previousWorkerStopTimeout = 2 * time.Second
+
+// stopPreviousWorker ends the background worker the PID file names, if there
+// is one. A PID can belong to an unrelated process by now, so only a process
+// whose arguments are those of the worker for this name is signaled. A worker
+// in the middle of a request exits after it; it cannot store the result over
+// the new login's session, so the new worker does not wait longer for it.
+func stopPreviousWorker(out io.Writer, pidFile, name string) error {
+	pid, running := isProcessRunning(pidFile)
+	if !running || !isBackgroundWorker(pid, name) {
+		return nil
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return &WrappedError{Msg: "failed to find the previous background worker", Err: err}
+	}
+	if err := process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return &WrappedError{Msg: "failed to stop the previous background worker", Err: err}
+	}
+	deadline := time.Now().Add(previousWorkerStopTimeout)
+	for isBackgroundWorker(pid, name) {
+		if time.Now().After(deadline) {
+			_, _ = fmt.Fprintf(out, "The worker of the previous login (PID %d) stops after its current refresh\n", pid)
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_, _ = fmt.Fprintf(out, "Stopped the worker of the previous login (PID %d)\n", pid)
+	return nil
+}
+
+// isBackgroundWorker reports whether the process runs with the arguments
+// startBackgroundRefresh gives the worker for this name.
+func isBackgroundWorker(pid int, name string) bool {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	if err != nil {
+		return false
+	}
+	args := strings.Split(string(data), "\x00")
+	named := slices.Index(args, "--provider-name")
+	return slices.Contains(args, "--background-worker") && named >= 0 && named+1 < len(args) && args[named+1] == name
 }
 
 // isProcessRunning checks if a process with the given PID file is running.
