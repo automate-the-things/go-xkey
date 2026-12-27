@@ -300,8 +300,8 @@ func TestBLETransport_Connect_LeavesTrustedDeviceAlone(t *testing.T) {
 	}
 }
 
-// Trust is revoked at Close only when BlueZ said the device was untrusted
-// before: anything else may be trust that is older than this transport.
+// A device whose earlier trust BlueZ does not state keeps the trust it has:
+// it is neither trusted at connect nor untrusted at Close.
 func TestBLETransport_Close_LeavesTrustOfUnknownOrigin(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -310,6 +310,8 @@ func TestBLETransport_Close_LeavesTrustOfUnknownOrigin(t *testing.T) {
 	}{
 		{name: "info fails", info: "Trusted: no", infoErr: errors.New("exit status 1")},
 		{name: "no Trusted line", info: "Paired: yes\nBonded: yes"},
+		{name: "Trusted only in the device name", info: "\tName: Trusted: no\n\tPaired: no"},
+		{name: "conflicting Trusted lines", info: "Trusted: no\nTrusted: yes"},
 		{name: "empty output"},
 	}
 	for _, tc := range tests {
@@ -323,10 +325,30 @@ func TestBLETransport_Close_LeavesTrustOfUnknownOrigin(t *testing.T) {
 			if err := tr.Close(); err != nil {
 				t.Fatalf("Close() error = %v", err)
 			}
-			if ctl.called("trust", phoneAddr) != 1 || ctl.called("untrust", phoneAddr) != 0 {
-				t.Fatalf("bluetoothctl calls = %v, want the device trusted and never untrusted", ctl.calls)
+			if ctl.called("trust", phoneAddr) != 0 || ctl.called("untrust", phoneAddr) != 0 {
+				t.Fatalf("bluetoothctl calls = %v, want the trust of the device left unchanged", ctl.calls)
 			}
 		})
+	}
+}
+
+// Trust this transport granted is revoked at Close also when the state of the
+// device can no longer be read on a later connect.
+func TestBLETransport_Close_RevokesRecordedTrustOfUnreadableDevice(t *testing.T) {
+	tr, _, ctl := connectedTransport(t)
+	if err := tr.Disconnect(); err != nil {
+		t.Fatalf("Disconnect() error = %v", err)
+	}
+	ctl.reply("info", "", errors.New("exit status 1"))
+	if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+
+	if err := tr.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if ctl.called("untrust", phoneAddr) != 1 {
+		t.Fatalf("bluetoothctl calls = %v, want the recorded grant revoked", ctl.calls)
 	}
 }
 
@@ -467,10 +489,14 @@ func TestBLETransport_Connect_RotatedAddressRefreshesBondedEntry(t *testing.T) {
 
 func TestBLETransport_Connect_TrustFailureIsNotFatal(t *testing.T) {
 	ctl := newFakeBluetoothctl().reply("trust", "Device not available", errors.New("exit status 1"))
+	ctl.reply("info", "Trusted: no", nil)
 	tr := newCentralTransport(t, &fakeCentral{device: newFakePhone().device}, ctl)
 
 	if err := tr.Connect(context.Background(), phoneAddr); err != nil {
 		t.Fatalf("Connect() error = %v", err)
+	}
+	if ctl.called("trust", phoneAddr) != 1 {
+		t.Fatalf("bluetoothctl calls = %v, want one refused trust", ctl.calls)
 	}
 }
 
@@ -521,7 +547,7 @@ func TestBLETransport_Connect_DBusStaleObject(t *testing.T) {
 
 func TestBLETransport_Connect_RetriesTransientFailure(t *testing.T) {
 	ctl := newFakeBluetoothctl().reply("disconnect", "", errors.New("exit status 1"))
-	ctl.reply("info", "Paired: yes", nil)
+	ctl.reply("info", "Paired: yes\nTrusted: no", nil)
 	central := &fakeCentral{
 		connectErrs: []error{errors.New("le-connection-abort-by-local")},
 		device:      newFakePhone().device,
@@ -544,6 +570,7 @@ func TestBLETransport_Connect_GivesUpAfterThreeAttempts(t *testing.T) {
 	failure := errors.New("le-connection-abort-by-local")
 	ctl := newFakeBluetoothctl().reply("trust", "", errors.New("exit status 1"))
 	ctl.reply("remove", "", errors.New("exit status 1"))
+	ctl.reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
 	central := &fakeCentral{
 		connectErrs: []error{failure, failure, failure},
 		device:      newFakePhone().device,
@@ -1033,6 +1060,56 @@ func TestBLETransport_CleanStaleBlueZEntry(t *testing.T) {
 
 			if removed := ctl.called("remove", phoneAddr) == 1; removed != tc.wantRemove {
 				t.Fatalf("removed = %v, want %v (bluetoothctl calls %v)", removed, tc.wantRemove, ctl.calls)
+			}
+		})
+	}
+}
+
+// The state of an entry is read from its property lines. Text in a device
+// name or alias is not one, and contradicting or missing lines state nothing.
+func TestBlueZProperty(t *testing.T) {
+	tests := []struct {
+		name string
+		info string
+		want string
+	}{
+		{name: "indented property line", info: "Device AA:BB:CC:DD:EE:01 (random)\n\tName: phone\n\tPaired: no\n", want: "no"},
+		{name: "affirmative", info: "\tPaired: yes\r\n", want: "yes"},
+		{name: "text in the name", info: "\tName: Paired: no\n\tAlias: Paired: no\n"},
+		{name: "name against the property", info: "\tName: Paired: no\n\tPaired: yes\n", want: "yes"},
+		{name: "longer property name", info: "\tNotPaired: no\n\tPaired By: no\n"},
+		{name: "repeated line", info: "\tPaired: no\n\tPaired: no\n", want: "no"},
+		{name: "line break in the name", info: "\tName: x\n\tPaired: no\n\tPaired: yes\n"},
+		{name: "no value", info: "\tPaired:\n"},
+		{name: "no property", info: "\tBonded: no\n"},
+		{name: "empty output"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := blueZProperty(tc.info, "Paired"); got != tc.want {
+				t.Fatalf("blueZProperty() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A device name that reads like the properties of an unpaired entry does not
+// cost a phone its entry.
+func TestBLETransport_DeviceNameDoesNotStateTheBond(t *testing.T) {
+	for name, info := range map[string]string{
+		"properties affirmative": "\tName: Paired: no Bonded: no\n\tPaired: yes\n\tBonded: yes\n\tUUID: Audio Sink\n",
+		"properties missing":     "\tAlias: Paired: no Bonded: no\n\tUUID: Audio Sink\n",
+		"properties conflicting": "\tName: x\n\tPaired: no\n\tBonded: no\n\tPaired: yes\n\tBonded: yes\n\tUUID: Audio Sink\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("info", info, nil)
+			tr := newCentralTransport(t, newFakeCentral(), ctl)
+
+			tr.CleanStaleBlueZEntry(phoneAddr)
+			tr.refreshBlueZDevice(phoneAddr)
+
+			if ctl.called("remove", phoneAddr) != 0 {
+				t.Fatalf("bluetoothctl calls = %v, want the entry kept", ctl.calls)
 			}
 		})
 	}
