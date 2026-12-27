@@ -1,11 +1,13 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import App from './App.svelte';
 import { setSetupComplete, setupComplete } from '$lib/stores/app';
 import { resetWizard, setResult, wizardOnboardingChoices, wizardState } from '$lib/stores/wizard';
 import { setAuthMode, setEnterpriseMode } from '$lib/stores/auth';
+import { clearTouchPending } from '$lib/stores/touch';
 
 /**
  * The backend sends setup:completed and setup:user_onboarded as soon as it is
@@ -119,5 +121,35 @@ describe('App with the setup wizard', { timeout: TEST_TIMEOUT }, () => {
     expect(await view.findByText('check the audit log', undefined, SLOW)).toBeInTheDocument();
     expect(get(setupComplete)).toBe(true);
     expect(view.getByRole('button', { name: 'Get Started' })).toBeInTheDocument();
+  });
+});
+
+describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
+  const send = (event: string, data: unknown) => (handlers[event] ?? []).forEach((h) => h(data));
+  const shown = { operation: 'register', rp_id: 'example.com', rp_name: 'Example', user_name: 'alice' };
+
+  afterEach(() => clearTouchPending());
+
+  it('answers with the name of the request that it shows', async () => {
+    const approve = vi.fn().mockResolvedValue(true);
+    installApp({ FIDO2DeviceService: { ApproveTouchRequestByName: approve } });
+    const view = render(App);
+    const button = await view.findByTestId('touch-button', undefined, SLOW);
+    await waitFor(() => expect(handlers['fido2:touch_request']).toBeDefined(), SLOW);
+
+    // A request that was settled before its prompt has no name to answer with.
+    send('fido2:touch_request', { ...shown, request: '' });
+    send('fido2:touch_required', shown);
+    await tick();
+    expect(button).toBeDisabled();
+
+    send('fido2:touch_request', { ...shown, request: 'request-a' });
+    send('fido2:touch_required', shown);
+    await waitFor(() => expect(button).toBeEnabled(), SLOW);
+    await fireEvent.click(button);
+    expect(approve.mock.calls).toEqual([['request-a']]);
+
+    send('fido2:touch_resolved', { approved: true });
+    await waitFor(() => expect(button).toBeDisabled(), SLOW);
   });
 });

@@ -5,6 +5,7 @@ import { addKey, removeKey } from './keys';
 import { addBridgeAuthentication, setBridgeStatus, setCredentials } from './fido2';
 import { addNotification } from './notifications';
 import { setTouchPending, clearTouchPending } from './touch';
+import type { TouchRequestInfo } from './touch';
 import { setSetupComplete } from './app';
 import { setProgress } from './wizard';
 import type { SetupProgressStep } from './wizard';
@@ -204,9 +205,14 @@ export async function setupEventListeners(): Promise<void> {
     addNotification('success', `New credential registered: ${rpName}`);
   });
 
+  on('fido2:touch_request', (data) => {
+    const payload = data as TouchRequestInfo;
+    // No name: the request was settled before its prompt could be shown.
+    if (payload.request) setTouchPending(payload);
+  });
+
   on('fido2:touch_required', (data) => {
     const payload = data as { operation: string; rp_id: string; rp_name: string; user_name: string };
-    setTouchPending(payload);
     addNotification('warning', `Touch required: ${payload.rp_name || payload.rp_id} (${payload.operation})`);
   });
 
