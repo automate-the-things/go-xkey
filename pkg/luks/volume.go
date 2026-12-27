@@ -502,7 +502,7 @@ func (c *containerPath) needs(path string) bool {
 // needs, and reports whether some of that is there. It adds what it cannot
 // remove to left.
 func removeTree(root *os.Root, dir string, keep *containerPath, left *DataLeftError) (kept bool) {
-	entries, err := fs.ReadDir(root.FS(), dir)
+	entries, err := readDir(root, dir)
 	if err != nil {
 		left.add(filepath.Join(root.Name(), dir), err)
 		return false
@@ -581,7 +581,7 @@ func BackupDirExcept(dir, backup, container string) error {
 // except what keep needs. Both are paths in root. It adds what it cannot move to
 // left.
 func moveTree(root *os.Root, from, to string, keep *containerPath, left *DataLeftError) {
-	entries, err := fs.ReadDir(root.FS(), from)
+	entries, err := readDir(root, from)
 	if err == nil {
 		err = root.Mkdir(to, 0700)
 	}
@@ -619,18 +619,42 @@ func holdsContainer(dir string, keep *containerPath) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	found := false
-	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if !entry.IsDir() && keep.needs(filepath.Join(dir, path)) {
-			found = true
-			return fs.SkipAll
-		}
-		return nil
-	})
+	found, err := treeHolds(root, ".", keep)
 	return found, errors.Join(err, root.Close())
+}
+
+// treeHolds reports whether something keep needs is below the directory dir of
+// root.
+func treeHolds(root *os.Root, dir string, keep *containerPath) (bool, error) {
+	entries, err := readDir(root, dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if !entry.IsDir() {
+			if keep.needs(filepath.Join(root.Name(), path)) {
+				return true, nil
+			}
+			continue
+		}
+		if found, err := treeHolds(root, path, keep); found || err != nil {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
+// readDir returns the entries of the directory dir of root in the order of their
+// names. A name can be any bytes: root.FS() refuses one that is not UTF-8.
+func readDir(root *os.Root, dir string) ([]os.DirEntry, error) {
+	file, err := root.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := file.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, errors.Join(err, file.Close())
 }
 
 // copyDir recursively copies a directory, except the file keep, which can be nil.
