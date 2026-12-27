@@ -540,7 +540,8 @@ describe('SetupWizard password confirmations', () => {
   it('Quick Setup empties the confirmation fields of the manual setup', async () => {
     const { view } = await quickSetupAfterManual();
     setQuickSetup(false);
-    wizardState.update((s) => ({ ...s, choices: { ...s.choices, ...luks } }));
+    // Quick Setup reset these too: without them the step shows neither field.
+    wizardState.update((s) => ({ ...s, choices: { ...s.choices, ...luks, use_user_pin_as_master: false } }));
     navigateStep(5);
     for (const id of ['wizard-storage-confirm', 'wizard-barrier-confirm']) {
       await waitFor(() => expect(view.container.querySelector(`#${id}`), id).toHaveValue(''));
