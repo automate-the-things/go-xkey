@@ -141,7 +141,8 @@ The key is the factor itself: no passphrase is needed. On a vault that
 already has a factor, open your session first (`xkey password unlock`).
 
 The barrier password comes from `--barrier-password-stdin`,
-`--barrier-password-file` or `XKEY_BARRIER_PASSWORD`.
+`--barrier-password-file` or `XKEY_BARRIER_PASSWORD`. With none of them, the
+command asks for it in the terminal.
 
 **From the web console.** The console's *Unlock with xKey* reaches the app
 through the xKey browser extension. The app shows *Unlock your password
@@ -155,7 +156,9 @@ refuses these requests; run the app.
 ## Back up the vault from the GUI
 
 **Passwords → Backup** writes either plain JSON or, with **Encrypt backup**
-checked, an encrypted `.enc` file under a password you choose. The password
+checked, an encrypted file under a password you choose. The save window
+suggests the name `xkey-passwords-backup.json`. Give an encrypted file a name
+that ends in `.enc`: **Restore** then checks **File is encrypted** for you. The password
 is stretched with Argon2id (64 MiB, random salt; PBKDF2-SHA256 under the Go
 FIPS 140 module), so a stolen backup file
 resists offline guessing. **Restore** needs the same password and the same

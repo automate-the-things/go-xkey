@@ -179,9 +179,8 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error)
 func (s *StaticPasswordService) OpenImportFileDialog() (string, error)
 func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPreviewResult, error)
 // ImportPasswords with OverwriteDuplicates replaces an existing entry in place;
-// when the write fails, the old entry stays. A read-only entry is deleted and
-// the new one added; when the add fails, the old entry is put back, and when
-// that fails too, the error of that entry says it is missing.
+// when the write fails, the old entry stays. A read-only entry is not replaced:
+// the new one counts as failed, with pwimport.ErrReadOnlyEntry.
 // SkipDuplicates comes before OverwriteDuplicates.
 //
 // It returns ErrStaticPWImportsShutDown when the app is closing, and
@@ -270,7 +269,8 @@ ciphertext (`pkg/gui/services/staticpw_backup.go`):
   then says how many were restored and how many were not, and names each
   refused entry with its cause.
 
-`StaticPasswordEntry` mirrors `StaticPassword` plus computed fields
+`StaticPasswordEntry` mirrors `StaticPassword` without `OwnerID`, `Shared` and
+`Attributes`, plus computed fields
 (`IsExpired`, `DaysUntilExpiry`) for the frontend
 (`staticpw_service.go`).
 
@@ -335,7 +335,9 @@ type constants shared with the extension protocol.
 `go-xkms/pkg/staticpw` (`go-xkms/sdk/go/staticpw.go`, re-exported as
 `xkms.StaticPassword*`): `ErrStaticPasswordEmpty`,
 `ErrStaticPasswordFolderEmpty`, `ErrStaticPasswordAliasNameEmpty`,
-`ErrStaticPasswordTeamNotFound`, `ErrStaticPasswordGenerateFailed`,
+`ErrStaticPasswordTeamNotFound`, `ErrStaticPasswordTeamExists`,
+`ErrStaticPasswordInvalidTenantID`, `ErrStaticPasswordInvalidUserID`,
+`ErrStaticPasswordGenerateFailed`,
 `ErrStaticPasswordInvalidCharset`, `ErrStaticPasswordInvalidLength`,
 `ErrStaticPasswordInvalidName`, `ErrStaticPasswordInvalid`,
 `ErrStaticPasswordMarshalFailed`, `ErrStaticPasswordMoveToSameFolder`,
@@ -383,23 +385,27 @@ tampered header/ciphertext is `ErrRestoreDecryptFailed`
 
 ## Tests
 
-The test files carry no build tags of their own; the Makefile runs them
+The unit test files carry no build tags of their own; the Makefile runs them
 under `TEST_TAGS` (`production codec_json tpm_simulator`, plus the PKCS#11,
 WebKit and object-store tags it detects).
 
 | File | Covers |
 |---|---|
 | `go-xkms/pkg/staticpw/*_test.go` (root module) | `StaticPassword` validation, `DAOStore`/scoped/team/tenant behavior, `TenantPasswordStoreManager` session-lock state |
-| `cmd/xkey/cmd/password_test.go`, `password_ssh_cert_test.go`, `password_render_test.go` | CLI verbs, `--source` resolution, IPC-vs-disk list/status behavior |
-| `cmd/xkey/cmd/password_vault_test.go`, `password_vault_passkey_test.go`, `password_vault_keyfactor_test.go` | `vault` verbs, passkey and key-factor flags |
+| `pkg/staticpw/lib_test.go` | `NewBackendStore` |
+| `cmd/xkey/cmd/password_test.go`, `password_ssh_cert_test.go`, `password_render_test.go`, `password_failures_test.go` | CLI verbs, `--source` resolution, IPC-vs-disk list/status behavior, failures of the verbs |
+| `cmd/xkey/cmd/password_vault_test.go`, `password_vault_passkey_test.go`, `password_vault_keyfactor_test.go`, `password_vault_failures_test.go` | `vault` verbs, passkey and key-factor flags, failures of the verbs |
 | `cmd/xkey/cmd/touch_test.go`, `touch_cov_test.go` | `xkey touch` IPC round-trip |
-| `pkg/gui/services/staticpw_service_test.go` | GUI CRUD, folders, backup/restore, import, session verbs |
+| `pkg/gui/services/staticpw_service_test.go`, `staticpw_service_coverage_test.go` | GUI CRUD, folders, backup/restore, import, session verbs |
+| `pkg/gui/services/staticpw_service_audit_test.go` | The audit records of the GUI's password verbs |
+| `pkg/gui/services/staticpw_import_test.go`, `staticpw_import_accounts_test.go` | GUI import: formats, preview, duplicates, the OATH accounts, the stop when the app closes |
+| `pkg/gui/services/barrier_staticpw_test.go` | The password store over the barrier |
 | `pkg/gui/services/staticpw_vault*_test.go` | GUI vault, passkey, key-factor and browser-unlock bridge |
 | `pkg/gui/services/staticpw_backup_test.go` | Encrypted backup: round trip per algorithm, salt and KDF parameters in the header, fresh salt/key/ciphertext per backup, wrong password, legacy unsalted file and version 1 envelope refused, tampering (salt, costs, version, algorithm, ciphertext, AAD) |
 | `pkg/pwimport/*_test.go` | KDBX/CSV/XML parsers |
 | `pkg/pwimport/importer_test.go` | The importer: format detection, duplicates, overwrite, preview, target folder |
 | `pkg/pwimport/importer_test.go` | The OATH accounts of an import: created and counted, invalid URL, existing account kept, store error not quoted, no account store |
-| `test/integration/password/` | The CLI end to end (`integration` tag) |
+| `test/integration/password/` | The CLI end to end (`integration` tag); the `vault_*_test.go` files also need the `passwordvault` tag |
 
 Run them through the Makefile:
 

@@ -156,7 +156,8 @@ remove the old one.
 `--key-factor piv|certificate|tpm` enrolls (or recovers with) a key held in
 one of xKey's key backends -- the same local key store the xkey app runs,
 opened with the barrier password (`--barrier-password-stdin`,
-`--barrier-password-file`, `XKEY_BARRIER_PASSWORD`):
+`--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, or a prompt in the
+terminal when none of them is set):
 
 | Flag | Meaning |
 |---|---|
