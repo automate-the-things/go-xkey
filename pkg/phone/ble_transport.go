@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1137,9 +1138,30 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 
 // blueZEntryUnpaired reports whether bluetoothctl info output states the
 // device is neither paired nor bonded. Both have to read "no": output that
-// lacks either line leaves the bond unknown, and an unknown bond is kept.
+// lacks either property leaves the bond unknown, and an unknown bond is kept.
 func blueZEntryUnpaired(info string) bool {
-	return contains(info, "Paired: no") && contains(info, "Bonded: no")
+	return blueZProperty(info, "Paired") == "no" && blueZProperty(info, "Bonded") == "no"
+}
+
+// blueZProperty returns the value of a property in bluetoothctl info output,
+// which prints one "Name: value" line per property. Only a line that starts
+// with the property name counts, so the text of a device name or alias is
+// never taken for one. The value is empty when no line states the property or
+// when lines contradict each other.
+func blueZProperty(info, property string) string {
+	value := ""
+	for line := range strings.Lines(info) {
+		name, stated, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || name != property {
+			continue
+		}
+		stated = strings.TrimSpace(stated)
+		if stated == "" || (value != "" && stated != value) {
+			return ""
+		}
+		value = stated
+	}
+	return value
 }
 
 // Close closes the transport and releases resources.
@@ -1205,8 +1227,8 @@ func (t *BLETransport) isDevicePaired(address string) bool {
 	if err != nil {
 		return false
 	}
-	outputStr := string(output)
-	return contains(outputStr, "Paired: yes") || contains(outputStr, "Bonded: yes")
+	info := string(output)
+	return blueZProperty(info, "Paired") == "yes" || blueZProperty(info, "Bonded") == "yes"
 }
 
 // disconnectBlueZDevice disconnects a device without removing bonding info.
@@ -1268,27 +1290,27 @@ func (t *BLETransport) trustBlueZDevice(address string) error {
 }
 
 // grantTrustLocked marks address trusted in BlueZ so the bond survives
-// reconnects. A device BlueZ reports as not trusted is recorded in
-// grantedTrust: the grant stays provisional until KeepTrust, and Close
-// restores the device to untrusted otherwise. A device BlueZ already
-// reports as trusted is left alone. A device whose trust cannot be read is
-// trusted for the connection but not recorded: the trust may be older than
-// this transport, so Close must not take it away. Caller holds t.mu.
+// reconnects. Only a device BlueZ reports as not trusted is trusted, and it is
+// recorded in grantedTrust: the grant stays provisional until KeepTrust, and
+// Close restores the device to untrusted otherwise. A device whose trust
+// cannot be read keeps the trust it has, because Close could not tell whether
+// to take the grant back. An address already recorded is trusted again
+// without reading its state, and stays recorded. Caller holds t.mu.
 func (t *BLETransport) grantTrustLocked(address string) error {
-	_, granted := t.grantedTrust[address]
-	if !granted {
+	if _, granted := t.grantedTrust[address]; !granted {
 		info, err := t.bluetoothctl("info", address)
-		if err == nil && contains(string(info), "Trusted: yes") {
+		if err != nil {
+			t.log.Debug("trust state of BlueZ device unreadable, leaving it unchanged", "address", address, "error", err)
 			return nil
 		}
-		granted = err == nil && contains(string(info), "Trusted: no")
+		if trusted := blueZProperty(string(info), "Trusted"); trusted != "no" {
+			t.log.Debug("BlueZ device is not reported as untrusted, leaving its trust unchanged",
+				"address", address, "trusted", trusted)
+			return nil
+		}
 	}
 	if err := t.trustBlueZDevice(address); err != nil {
 		return err
-	}
-	if !granted {
-		t.log.Debug("trust state of BlueZ device unknown, leaving its trust in place", "address", address)
-		return nil
 	}
 	if t.grantedTrust == nil {
 		t.grantedTrust = make(map[string]struct{})
