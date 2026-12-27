@@ -70,6 +70,6 @@ command does not read; see [`user.md`](user.md) and
 There is also no `xkey browser rebuild`
 verb — a forced resync happens automatically on trust-store mutation inside
 the GUI process (`SetOnMutate`), or implicitly on the next `launch` whose
-trust hash has changed; a CLI-only workflow that mutates the trust store
-without ever launching a browser through this command will not proactively
+trust hash has changed or whose `cert9.db` is missing; a CLI-only workflow
+that mutates the trust store without ever launching a browser through this command will not proactively
 resync a browser's certificate store until the next `launch`.

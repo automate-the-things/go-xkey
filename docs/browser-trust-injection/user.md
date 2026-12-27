@@ -88,7 +88,7 @@ If you're using the desktop GUI, adding, importing, or removing a certificate
 in the trust store view automatically resyncs every managed browser's certificate
 store, with no extra step. If you're driving everything from the CLI, a
 resync happens automatically the next time you run `xkey browser launch`
-against a family whose stored certificates have changed — there is no
+after the trust store has changed — there is no
 separate "resync now" verb.
 
 ## Troubleshooting
@@ -98,8 +98,9 @@ separate "resync now" verb.
   rather than the browser's normal shortcut — untouched browser launches get
   no certificate injection at all. If you recently flipped a family between
   isolated and shared mode, close the browser and launch it again through
-  xKey after changing the mode; every launch syncs the current mode's
-  store first.
+  xKey after changing the mode; every launch checks the current mode's
+  store first and syncs it when it is out of date or missing. Firefox in
+  shared mode has no such store and gets no certificates.
 - **Firefox specifically.** If a system-wide Firefox policy
   deployment reads `~/.xkey/browsers/firefox/policies.json`, note that the *launched* isolated-profile
   Firefox does not depend on that file at all — it reads its own profile's
