@@ -103,9 +103,10 @@ contract lives in the company documentation, not here.
 ```
 pair:    xkey device pair
            → discover (BLE)
-           → identity exchange; the phone's attestation fingerprint enters the prologue
+           → identity exchange; a new phone reports no fingerprint, so the prologue is empty
            → Noise XX handshake: both static keys exchanged and verified
-           → the phone's hardware attestation is verified
+           → the phone's hardware attestation is verified and its fingerprint recorded;
+             later connections bind it into the prologue
            → the pairing is persisted on both sides
 
 use:     xkey fido2 --backend phone
@@ -182,7 +183,9 @@ pairing command has no SO at the keyboard. The choice made is that
 the SO PIN is **supplied at the point of use, never demanded**: through
 one of two sources (`--so-pin-stdin` or the `XKEY_SO_PIN` environment
 variable), and a command run without one fails closed. It is the only source
-that exists in the product today, and it adds no secret at rest.
+that exists in the product today, and it adds no secret at rest. The check of
+the phone's attestation reads `XKEY_SO_PIN` only, because it also runs on
+unattended reconnects.
 
 Rejected, or rather deferred, because each creates a new secret whose custody
 is not decided (where a generated SO PIN may live):

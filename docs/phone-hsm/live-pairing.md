@@ -37,7 +37,9 @@ phone and `alice@example.com` for the account. Use your own values.
   android-hardware` for a root that is already there. See
   [`../platform-trust/user.md`](../platform-trust/user.md). Note that
   `xkey trust add` writes to xkmsd's trust-root store, not the local one,
-  when an xkmsd endpoint is configured.
+  when an xkmsd endpoint is configured. In that case `xkey trust classify`
+  accepts only the purpose `synced`: to give a root another purpose, remove it
+  and add it again with `--purpose`.
 - The SHA-256 digest of the xkey-android release signing certificate:
   `<MISSING: SHA-256 of the xkey-android release signing certificate>`.
 
@@ -80,7 +82,9 @@ Until then every pairing is refused with the unconfigured-policy error (see
 
 On a sealed enterprise machine, `lock_pairing_application_policy` in the
 `policy:` section replaces this list with `pairing_allowed_applications`, and
-pairing needs the SO PIN (`--so-pin-stdin`). See
+pairing needs the SO PIN in `XKEY_SO_PIN` (`--so-pin-stdin` alone is not
+enough). `sudo xkey fido2` in steps 4 and 6 needs it too: `sudo` must keep the
+variable. See
 [`user.md`](user.md#pairing) and
 [`../configuration/enterprise-mode.md`](../configuration/enterprise-mode.md#phone-pairing-and-sync).
 
@@ -124,6 +128,9 @@ it, xkey uses `default_device`, then the first paired phone. The daemon
 connects to the phone before it starts and fails at once if the phone is not
 reachable. Keep it running in its own terminal or service.
 
+If step 3 sealed the pairing key under a barrier, add
+`--barrier-password-file <file>` here too, whatever `--storage` is.
+
 ## 5. Register and log in with the phone
 
 In another terminal, as your own user:
@@ -135,7 +142,8 @@ xkey auth login --server https://xkms.example.com:8443 --email alice@example.com
 xkey auth status --server https://xkms.example.com:8443
 ```
 
-Use `--tls-ca <pem-file>` instead of `--spki-pin` if you have xkmsd's CA. If
+Use `--tls-ca <pem-file>` instead of `--spki-pin` if you have xkmsd's CA.
+`auth register` does not store the CA, so pass `--tls-ca` to `auth login` too. If
 the authenticator has a CTAP2 PIN, pass it with `--pin-stdin` or `--pin-file`,
 never on the command line.
 
@@ -150,7 +158,7 @@ Do these one at a time, and run `xkey auth login` (step 5) after each.
 
 | Restart | What to do | What you should see |
 |---|---|---|
-| **Desktop** (stop `xkey fido2`, or reboot) | Start step 4 again with the **same** `--storage` and `--storage-path`. With `barrier`, give the barrier password again. | The daemon connects to the phone again. If Android rotated the phone's BLE address, it logs `phone BLE address changed (Android RPA rotation), updating config` and writes the new address to `devices.yaml`. `auth login` succeeds with the credential you registered. |
+| **Desktop** (stop `xkey fido2`, or reboot) | Start step 4 again with the **same** `--storage` and `--storage-path`. With `barrier`, or with a sealed pairing key, give the barrier password again. | The daemon connects to the phone again. If Android rotated the phone's BLE address, it logs `phone BLE address changed (Android RPA rotation), updating config` and writes the new address to `devices.yaml`. `auth login` succeeds with the credential you registered. |
 | **Phone app** (force-stop and reopen xkey-android) | Nothing on the desktop. Open the app and keep it in the foreground. | The daemon reconnects when the next signature is asked for, if it has seen the session end. If the first `auth login` fails because the phone is not connected, run it again: a Noise session cannot resume mid-stream. The phone must prove the same hardware key it paired with; a fingerprint or key mismatch is a security event (see [`user.md`](user.md#troubleshooting)). |
 | **xkmsd** | Restart it the way the install procedure says (missing, see step 1). | The desktop needs no change. `auth login` succeeds if xkmsd kept the registered credential. |
 

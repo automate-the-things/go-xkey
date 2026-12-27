@@ -112,6 +112,7 @@ the session.
 | encrypt failed | `transport.ErrInvalidRequest` |
 | decrypt or decode failed | `transport.ErrInvalidResponse` |
 | phone returned a JSON-RPC error | `ErrRequestFailed` with `[code] message` |
+| phone refused a password vault request | `*VaultError` with the phone's code and message; it also matches `ErrRequestFailed` |
 | a server method not carried over USB | `ErrNotSupported` |
 
 A failed send disconnects rather than retrying: a Noise session cannot be
