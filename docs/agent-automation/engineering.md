@@ -1,6 +1,6 @@
 # Agent Automation — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -29,7 +29,7 @@ the presence handler an authenticator is constructed with.
 | `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password for `--storage barrier`: standard input, or else `XKEY_BARRIER_PASSWORD`, then the first line of the file. There is no terminal prompt: with none of them the daemon refuses with `ErrFIDO2BarrierPasswordRequired` |
 | `--backend` | `software` | key backend: `software`, `tpm2` or `phone` (`tpm2` binds credentials to the machine) |
 | `--tpm-device` | `/dev/tpmrm0` | TPM device for `--backend tpm2` |
-| `--pin-stdin` / `--pin-file` | `false` / `""` | Platform SRK user PIN for `--backend tpm2` (`resolveFIDO2PlatformSRKPIN`), then `XKEY_PIN`; `--pin-stdin` and `--set-pin-stdin` cannot both read stdin |
+| `--pin-stdin` / `--pin-file` | `false` / `""` | Platform SRK user PIN for `--backend tpm2` (`resolveFIDO2PlatformSRKPIN`), then `XKEY_PIN`, then a prompt when standard input is a terminal; `--pin-stdin` and `--set-pin-stdin` cannot both read stdin |
 | `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it | attestation format: `none`, `packed` or `tpm` |
 | `--phone-device` | `""` | phone name or address for `--backend phone` (empty: the default paired phone) |
 | `--name` / `--serial` | `xKey (go-xkms)` / `""` | device name visible to the OS; serial (auto-generated when empty) |
@@ -361,7 +361,7 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
 | ceremony with no PIN, `--require-touch=false` | presence is still requested; `xkey touch` answers it or it times out |
 | ceremony with no PIN against a policy requiring UV | refused by the authenticator or the relying party; nothing fabricates UV |
 | unlock with a wrong PIN | refused; the app lock's own budget decrements and the attempts left are reported; `unlock` exits non-zero carrying the daemon's reason |
-| unlock's attempt budget reaches zero | refused without evaluating the PIN; `ErrAppLockPINBlocked`; needs `xkey pin reset-lockout` / `xkey pin set-user` against the daemon's data directory |
+| unlock's attempt budget reaches zero | refused without evaluating the PIN; `ErrAppLockPINBlocked`; needs `xkey pin reset-lockout` against the daemon's data directory (`xkey pin set-user` also resets it, but a software PIN store refuses that command when a user PIN exists) |
 | unlock granted but the daemon is still locked | `ErrUnlockStillLocked`, non-zero; no success line is printed |
 | unlock released the app lock but not the barrier | `ErrUnlockIncomplete`, non-zero, naming what stayed locked |
 | unlock against a daemon with no app lock | success, plus an explicit note that the state could not be confirmed |
@@ -421,7 +421,9 @@ Nothing new. Credentials are the authenticator's; sessions are
 - **Presence and verification flags** — `go-xkms/pkg/fido2/authenticator` suites prove
   that a missing handler is refused, that auto-grant sets UP and not UV, and
   that UV follows a verified PIN or a verifying backend only.
-- **Browser automation** — Playwright specs through the CDP bridge.
+- **Browser automation** — Playwright specs in
+  `test/integration/webauthn/tests`. They drive Chrome's own virtual
+  authenticator over CDP, not the `--cdp` bridge.
 - **IPC** — `pkg/ipc` suites; `cmd/xkey/cmd/{unlock,touch}` paths.
 - **Agent lifecycle** — `cmd/xkey/cmd/agent_lifecycle_test.go`.
 - **Unlock-attempt budget** — `pkg/gui/services/app_lock_attempts_test.go`

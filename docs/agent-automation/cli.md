@@ -1,6 +1,6 @@
 # Agent Automation — CLI
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. This feature is a set of flags and two verbs rather than a
@@ -302,5 +302,5 @@ out because a touch was required and nobody supplied it.
 ## Parity coverage
 
 The `go-xkms` parity runner covers `xkmsctl`. This feature is covered by
-`go-xkms/test/integration/logins` — a suite that only runs at all because the
+this repository's `test/xkmsd/logins` — a suite that only runs at all because the
 automation works — plus the xkey IPC and agent-lifecycle unit suites.
