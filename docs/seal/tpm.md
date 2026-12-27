@@ -91,8 +91,9 @@ xkey tpm install
 ```
 
 `install` keeps an existing EK and creates the SSRK, IAK and IDevID that are
-missing. If all four keys are present it changes nothing, ignores its other
-flags and says `TPM is already fully installed with all xKey keys`.
+missing. If all four keys are present it changes nothing, does not set the
+`--auth` value and says `TPM is already fully installed with all xKey keys`. A
+wrong PCR flag is still an error.
 
 `--auth <value>` sets the owner, endorsement and lockout authorization of the
 TPM to that value. Without it, and without `--hierarchy-auth`, `install` leaves
@@ -170,7 +171,8 @@ Limits:
 - It does not create an IDevID, although the result says `IDevID Created: true`.
   Create one afterwards:
   `xkey tpm idevid create --model <model> --serial <serial>`. If you provisioned
-  with `--auth`, add `--hierarchy-auth` with that value.
+  with `--auth`, add `--hierarchy-auth` with that value. This step needs an EK
+  certificate in the TPM; without one it ends with an error.
 
 ## Clear
 
