@@ -762,16 +762,36 @@ integration-test-ble: stage-gomodauth
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd
+# $(xkmsd_prebuild) compiles xkmsd and xkmsctl from XKMS_SRC before a suite's
+# go test starts: -timeout counts from the start of the test program, so what
+# TestMain compiles is taken from the tests' time. The tags and flags are those
+# the suites pass to xkmsdtest.Build (go-xkms test/integration/xkmsdtest), so
+# TestMain's own build finds every package in the Go build cache and only
+# links; a different flag would miss it. Go keys the cache on the directory
+# too, and the suite's build sees the one without symlinks, so XKMS_SRC is
+# resolved and exported to the suite as that path.
+xkmsd_prebuild = if [ -z "$${XKMS_SRC:-}" ]; then \
+		echo "$@: XKMS_SRC is not set: set it to a go-xkms checkout at the version go.mod requires; xkmsd and xkmsctl are built from it" >&2; exit 1; fi; \
+	XKMS_SRC="$$(CDPATH= cd -P -- "$$XKMS_SRC" && pwd)" || exit 1; export XKMS_SRC; \
+	(cd -- "$$XKMS_SRC" && GOWORK=off $(GO) build -buildvcs=false -tags 'codec_cbor codec_json codec_msgpack' -o /dev/null ./cmd/xkmsd ./cmd/xkmsctl) || exit 1
+
 ## integration-test-xkmsd: Run the xkey-against-xkmsd api suite go-xkms #2982 handed over against an xkmsd it starts (test/xkmsd/api; needs XKMS_SRC)
 # The suites go-xkms ran against its own xkmsd (go-xkms #2982 moved them
 # here; docs/tests-from-go-xkms-2982.md). Each keeps its go-xkms build tags.
-# The suite's TestMain builds xkmsd and xkmsctl from the go-xkms checkout
-# XKMS_SRC names, starts xkmsd on every transport through xkmsdtest.Start,
-# and sets the KEYSTORE_* environment the harness reads. CI's xkmsd-suites
-# job runs this target.
+# The recipe compiles everything first: xkmsd and xkmsctl into the build cache
+# (xkmsd_prebuild), and xkey, which it names in XKEY_CLI_BIN unless the caller
+# set one. The suite's TestMain then builds xkmsd and xkmsctl from the go-xkms
+# checkout XKMS_SRC names, starts xkmsd on every transport through
+# xkmsdtest.Start, and sets the KEYSTORE_* environment the harness reads. CI's
+# xkmsd-suites job runs this target.
 integration-test-xkmsd:
 	@echo "$(CYAN)$(BOLD)Running xkey-against-xkmsd integration tests...$(RESET)"
-	@$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
+	@$(xkmsd_prebuild); \
+	if [ -z "$${XKEY_CLI_BIN:-}" ]; then \
+		mkdir -p $(BIN_DIR) && $(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-xkmsd-api ./cmd/xkey || exit 1; \
+		XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-xkmsd-api; export XKEY_CLI_BIN; \
+	fi; \
+	$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
 	@echo "$(GREEN)xkey-against-xkmsd integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd-logins
@@ -815,8 +835,12 @@ integration-test-xkmsd-logins:
 # xkmsd and xkmsctl from the go-xkms checkout XKMS_SRC names (go-xkms's
 # replace directives keep them from building from the module cache) and xkey
 # from this module, starts xkmsd on every transport, and needs softhsm2-util.
+# The recipe compiles all three into the build cache first, with the suite's
+# own tags and flags, as integration-test-xkmsd does.
 integration-test-xkmsd-oidc-credentials:
-	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
+	@$(xkmsd_prebuild); \
+	$(GO) build -buildvcs=false -tags 'codec_cbor codec_json codec_msgpack pkcs11' -o /dev/null ./cmd/xkey || exit 1; \
+	$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
 
 .PHONY: integration-test-xkmsd-live-pairing
 ## integration-test-xkmsd-live-pairing: Pair xkey with the software phone, sign in to an xkmsd the suite starts, restart the desktop, the phone and xkmsd, and sign in again (test/xkmsd/livepairing; needs XKMS_SRC, softhsm2-util and uhid, runs under sudo)
