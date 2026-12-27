@@ -185,8 +185,10 @@ redeclared in xkey — `PKCS11Service.SetManager` /
 | Environment | `XKEY_IPC_SOCKET` | `ipc.DefaultSocketPath` (`ipc.EnvSocketPath`), through `pkcs11.NewIPCTransport` — overrides the default socket path when the constructor argument is empty |
 | GUI settings | `local_app_access_enabled` (`$XDG_CONFIG_HOME/xkey/gui.json`, default off) | `xkey usb device start` — selects `IPCTransport` when on; when off it asks for `EmbeddedTransport`, which fails with `ErrServiceNotInitialized` because `start` never initializes the xkms service; the GUI opens its socket only when on |
 | Environment | `SOFTHSM2_CONF` | `PKCS11Service.ensureSoftHSM2Config` — if already set, xkey does not write a SoftHSM2 config of its own; nor does it when `/etc/softhsm2.conf`, `/etc/softhsm/softhsm2.conf` or `~/.config/softhsm2/softhsm2.conf` exists |
-| Config file | `backends.local[].category == "pkcs11"`, `backends.local[].pkcs11.library_path` | `PKCS11Service.persistModule` (write) / `App.restorePKCS11Modules` (read) — `pkg/config.LocalBackendConfig` / `PKCS11BackendConfig` |
+| Config file | `backends.local[].category == "pkcs11"`, `backends.local[].pkcs11.library_path`, `backends.local[].pkcs11.slot_id` | `PKCS11Service.persistModule` (write, without `slot_id`), `AdminService.ConfigureBackend` (write) / `App.restorePKCS11Modules` and the GUI's backend registry (`pkg/gui/app.go`) and `Config.KeyBackendConfigs` (`pkg/config/key_backends.go`) (read; the first does not use `slot_id`) — `pkg/config.LocalBackendConfig` / `PKCS11BackendConfig` |
 | CLI flags | `--pkcs11-library`, `--pkcs11-token`, `--pkcs11-pin-stdin`, `--pkcs11-so-pin-stdin` (on `xkey piv`) | `buildPIVConfig` (`cmd/xkey/cmd/piv.go`) — see [cli.md](cli.md) |
+| CLI flags | `--pkcs11-library`, `--pkcs11-token` (on `xkey password vault enroll`, `vault recover` and `password unlock`) | `vaultPKCS11Token` (`cmd/xkey/cmd/password_vault_keyfactor.go`) |
+| CLI flags | `--pkcs11-library`, `--pkcs11-token` (on `xkey barrier init`) | `initBarrierPKCS11` (`cmd/xkey/cmd/barrier_pkcs11.go`) |
 | Config file | `piv.pkcs11_library`, `piv.pkcs11_token` | `buildPIVConfig` — the fallback when the matching `xkey piv` flag is not set; also read by `xkey auth login --piv --backend pkcs11` |
 | Environment | `XKEY_PIV_PKCS11_PIN`, `XKEY_PIV_PKCS11_SO_PIN` | `resolvePIVPKCS11Secret` (`cmd/xkey/cmd/piv.go`) — the token's user and SO PIN when the matching `-stdin` flag is not given |
 | Config file | `barrier.pkcs11.library`, `barrier.pkcs11.token` | `xkey barrier init --strategy pkcs11` (write, `initBarrierPKCS11`) and the `pkcs11` barrier strategy (read) — `pkg/config.BarrierPKCS11Config`; the token PIN is never stored here |
@@ -262,6 +264,16 @@ None: every `PKCS11Transport` operation is complete on both transports.
   method's barrier-sealed rejection, nil-transport and nil-request
   rejection, and wrapping of embedded failures, plus the
   `ipc.PKCS11Handler` interface-compliance check.
+- `pkg/gui/services/pkcs11_ipc_xkeysigner_test.go` — the fixed PIV refusals
+  reach the client, and a TLS handshake with a PIV slot key over IPC.
+- `pkg/gui/services/pkcs11_service_slotregistry_test.go`,
+  `pkcs11_service_softhsm_test.go` — slot backends registered, updated when a
+  token is initialized and removed when the module is unregistered; an
+  invalid library.
+- `pkg/gui/services/pkcs11_slotmodel_test.go` — `GetSlotOccupancy`,
+  `HasSlotModel`, and `Close` unregistering each module.
+- `pkg/pkcs11/errors_test.go` — `DetailError` and `SentinelCauseError`
+  composition.
 
 ## See also
 

@@ -134,7 +134,10 @@ a format and without a `backend` with PEM.
 
 Response envelope (`pkg/ipc.Response`): `status` (`ok`/`error`),
 `error` (message, when `status == "error"`), and the action's result in
-`pkcs11`. Error text is sanitized: only fixed messages reach the client
+`pkcs11`. A request refused before dispatch gets `ipc: invalid message` with
+what is wrong, for example `ipc: invalid message: data is required for sign`,
+or `ipc: protocol error` with the decode error when it is not valid JSON. The
+error text of a handler is sanitized: only fixed messages reach the client
 (`publicErrors`, `pkg/ipc/server.go`). These are the invalid-message,
 sealed-barrier and autofill-disabled messages, and the refusals of a PIV request
 that names no backend:
