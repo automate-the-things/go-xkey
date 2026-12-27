@@ -25,6 +25,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -168,6 +169,9 @@ func resolveDeviceBarrier(password string, requireInitialized bool) (pairing.Noi
 	dataDir, dataDirErr := home.EnsureDataDir()
 	if dataDirErr != nil {
 		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: dataDirErr}
+	}
+	if restoreErr := xhome.RestoreLoginStore(dataDir); restoreErr != nil {
+		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: restoreErr}
 	}
 
 	if !barrierRootKeyExists(dataDir) {

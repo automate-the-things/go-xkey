@@ -188,9 +188,12 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	logger.Info("starting headless autofill IPC server",
 		slog.String("home", home.Root))
 
-	// 3. Ensure data directory exists.
+	// 3. Ensure data directory exists, with the login store in it.
 	dataDir, err := home.EnsureDataDir()
 	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
+	}
+	if err := xhome.RestoreLoginStore(dataDir); err != nil {
 		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
 	}
 

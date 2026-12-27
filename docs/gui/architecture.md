@@ -121,13 +121,19 @@ disable calls `stopIPCServer` (`app.go`): it closes the listener and
 removes the socket at once, but does not wait for in-flight handlers,
 because a lock transition can run underneath one (an IPC unlock request).
 The stopped server drains on a background goroutine counted by
-`ipcDrains`. Shutdown calls `closeIPCServer` (`app.go`) first, before
+`ipcDrains`. Shutdown first calls `services.StopPasswordImports`, so that no
+password import begins another write. It then calls `closeIPCServer`
+(`app.go`), before
 the barrier is sealed: it stops the live server, stops any later event from
 starting one, and waits on `ipcDrains`, so a handler from a server a lock or
 seal already stopped also finishes before the stores it uses close. That
 wait has no timeout, unlike the shutdown steps after it: key generation on
 hardware can take minutes and need not honour cancellation, and sealing
-under it would close its stores mid-operation.
+under it would close its stores mid-operation. After it,
+`services.ShutdownPasswordImports` waits up to one second for a write of a
+password import that is still in progress. When the write does not end in time,
+shutdown logs a warning and goes on with the steps that seal the barrier and lock
+the volume.
 
 Rejected alternative for the drain: keep the stopped server in a field for
 shutdown to close. A lock, an unlock and a second lock stop two servers

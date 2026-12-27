@@ -18,7 +18,7 @@ credentials, and static passwords.
 | `xkey backup from-device` | Restore a backup from a paired phone (`ble` builds) |
 
 `create` writes to `--output`/`-o`, by default
-`<xkey home>/backups/backup-{timestamp}.xkb` (`cmd/xkey/cmd/backup.go:334`).
+`<xkey home>/backups/backup-{timestamp}.xkb` (`cmd/xkey/cmd/backup.go:335`).
 `to-device` and `from-device` take `--device` and `--timeout` (default `1m0s`)
 as well as the store and credential flags below. Only the flags set these
 values: the commands read `backup.to_device.*` and `backup.from_device.*`
@@ -32,7 +32,7 @@ The backup password is read from standard input (`--password-stdin`) or the
 `XKEY_BACKUP_PASSWORD` environment variable, in that order. There is no
 `--password` value flag: a value on the command line is visible to every
 process on the host through `ps` (the same rule as `--pin`,
-`cmd/xkey/cmd/backup.go:1438`). The password bytes are wiped once the
+`cmd/xkey/cmd/backup.go:1447`). The password bytes are wiped once the
 key is derived.
 
 When `create` gets no password a random 256-bit key is generated and printed
@@ -67,7 +67,7 @@ read `XKEY_DATA_DIR`. The OATH store is
 barrier-aware: when a barrier is initialized, `create`, `restore` and the
 device verbs open the barrier-encrypted OATH store, unsealed with
 `--barrier-password-stdin`, `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD` (`cmd/xkey/cmd/backup.go:629`):
+`XKEY_BARRIER_PASSWORD` (`cmd/xkey/cmd/backup.go:630`):
 
 | Category | Default location | Override |
 |----------|------------------|----------|
@@ -95,7 +95,7 @@ destination store that does not exist yet is created normally.
 | Situation | Behavior |
 |-----------|----------|
 | Every store empty | Fails with `backup: no data available to back up`; no file is written |
-| Barrier initialized and `--trust-store` or `--password-store` not given (`create`, `restore`, `to-device`, `from-device`) | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path. Pass explicit paths for both (`cmd/xkey/cmd/backup.go:639`) |
+| Barrier initialized and `--trust-store` or `--password-store` not given (`create`, `restore`, `to-device`, `from-device`) | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path. Pass explicit paths for both (`cmd/xkey/cmd/backup.go:640`) |
 | Default source never written to (`create`/`to-device`) | Not an error: the category is listed under `Not included:` and left out, instead of being auto-created empty |
 | `--trust-store`/`--oath-store`/`--password-store` names a path that does not exist (`create`/`to-device`) | Fails with `backup: source does not exist`, naming the category and path |
 | Store cannot be opened | Fails with `backup: data store unavailable`, naming the category and path |
@@ -157,7 +157,7 @@ If you ran `xkey barrier init`, `create`, `restore`, `to-device` and
 `from-device` fail with `backup: xkey data directory is barrier-encrypted`
 unless you pass both `--trust-store` and `--password-store`: the trust and
 password stores have no barrier-backed CLI path, so the commands refuse to
-read or write their default locations (`cmd/xkey/cmd/backup.go:639`). With
+read or write their default locations (`cmd/xkey/cmd/backup.go:640`). With
 both paths given, the commands use those two stores and the barrier-encrypted
 OATH store. `contents` and `list` open no store and do not run this check.
 A `tpm2` barrier made by `xkey barrier init` opens for these commands only

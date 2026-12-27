@@ -112,15 +112,17 @@ of guessing.
 
 - **GUI** (`pkg/gui/app.go`, `App.initializeDataDir`): right after the
   already-initialized guard (`ErrDataDirAlreadyInit`), and whenever a
-  `storageService` is wired, it calls `a.storageService.RequireUnlocked()`. A non-nil error — always
-  `xkms.ErrLUKSVolumeLocked` when LUKS is the reason — aborts before any
-  store is opened. `dataDirInit` stays `false`, so nothing downstream (the
+  `storageService` is wired, it calls `a.storageService.RequireUnlocked()`. A
+  non-nil error — `xkms.ErrLUKSVolumeLocked` for a locked volume, another error
+  when the home or the state of the volume cannot be found out — aborts before
+  any store is opened. `dataDirInit` stays `false`, so nothing downstream (the
   Barrier, FIDO2/OATH/PIV/SSH stores, the embedded key store, the extension
   pairing verifier) constructs anything. This is a defense-in-depth
-  backstop: `App.startupReturningUser` already keeps `initializeDataDir`
+  backstop: `App.startupOnVolume` already keeps `initializeDataDir`
   from being called at all while locked, by checking
   `StorageService.GetStatus()` (`IsLUKS && !IsMounted`) and emitting
   `events.EventStorageLUKSLocked` for the frontend's unlock dialog instead.
+  A successful unlock there runs the rest of the startup.
   The gate inside `initializeDataDir` itself covers every caller of that
   function, present and future — the setup wizard's completion callback,
   `PostUnlockInitialize`, `PostBarrierUnseal` — without each one needing its

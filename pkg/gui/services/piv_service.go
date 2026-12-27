@@ -396,14 +396,6 @@ func (s *PIVService) isLocalEnabled() bool {
 	return s.localEnabled
 }
 
-// getLocalBackend returns the ID of the backend of this computer that is
-// chosen for PIV operations.
-func (s *PIVService) getLocalBackend() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.localBackend
-}
-
 // localXKMSBackend returns the name under which the xkms library knows the
 // backend of this computer that is chosen for PIV operations. It fails when
 // that is a PKCS#11 token and not the connected one.
@@ -484,7 +476,7 @@ func (s *PIVService) GetSlots() ([]PIVSlot, error) {
 	if s.isLocalEnabled() {
 		return s.getLocalSlots()
 	}
-	return s.emptySlots(), nil
+	return nil, &WrappedError{Msg: "piv_service: no PIV backend, the slots are unknown", Err: ErrPIVClientNotSet}
 }
 
 // GetCertificate returns the certificate details for a given slot.
@@ -872,12 +864,13 @@ func keyListingFailure(slot string, certNotFound bool, listErr error) error {
 // public-key or CSR output formats), the certificate deletion is a no-op
 // but the underlying key is still removed so the slot becomes fully empty.
 // On this computer pivslot chooses the key: a key that states another slot is
-// never deleted, and when several keys fit, nothing is.
+// never deleted, and when several keys fit, nothing is. An invalid slot is
+// refused before anything is listed or deleted.
 func (s *PIVService) DeleteCertificate(slot string) error {
-	if slot == "" {
-		return ErrPIVInvalidSlot
-	}
 	slot = strings.ToLower(slot)
+	if err := xkms.ValidatePIVSlot(xkms.PIVSlot(slot)); err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("pivcert: delete slot %q", slot), Err: ErrPIVInvalidSlot}
+	}
 
 	if client := s.remoteClient(); client != nil {
 		backend := s.GetBackend()
@@ -1046,20 +1039,17 @@ func (s *PIVService) generateRemoteKey(client transport.Client, slot, algorithm 
 
 // --- Local operation methods ---
 
-// getLocalSlots fetches slot status from the local PIV manager.
+// getLocalSlots fetches slot status from the local PIV manager. Slots that
+// cannot be read are an error and never empty slots: a key can be in use there.
 func (s *PIVService) getLocalSlots() ([]PIVSlot, error) {
 	backend, name, err := s.chosenXKMSBackend()
-	if errors.Is(err, ErrPIVTokenNotConnected) {
-		return s.emptySlots(), nil
-	}
 	if err != nil {
 		return nil, err
 	}
 	resp, err := xkms.ListPIVSlots(s.ctx, &transport.ListPIVSlotsRequest{Backend: name})
 	if err != nil {
-		slog.Debug("PIV getLocalSlots failed", "backend", backend, "error", err)
-		// Return empty slot metadata in degraded mode.
-		return s.emptySlots(), nil
+		slog.Error("PIV getLocalSlots failed", "backend", backend, "error", err)
+		return nil, &WrappedError{Msg: "piv_service: cannot read the PIV slots of " + backend, Err: err}
 	}
 	// Remap the backend field from xkms category name back to the
 	// frontend-facing local backend ID so filtering works correctly.
@@ -1120,23 +1110,6 @@ func (s *PIVService) generateLocalKey(slot, algorithm string) (*PIVGenerateKeyRe
 }
 
 // --- Shared helpers ---
-
-// emptySlots returns the primary PIV slot descriptors without certificate data.
-func (s *PIVService) emptySlots() []PIVSlot {
-	backend := s.getLocalBackend()
-	slots := make([]PIVSlot, 0, len(pivSlotMeta))
-	for _, meta := range pivSlotMeta {
-		slots = append(slots, PIVSlot{
-			Slot:               meta.Slot,
-			Name:               meta.Name,
-			Description:        meta.Description,
-			HasCert:            false,
-			Backend:            backend,
-			BackendDisplayName: s.resolveBackendDisplayName(backend),
-		})
-	}
-	return slots
-}
 
 // mapTransportSlots converts a ListPIVSlotsResponse into the GUI slot model,
 // merging certificate status from the response with static slot metadata.

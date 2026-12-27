@@ -808,7 +808,7 @@ func (s *PKCS11Service) ListConnections() []PKCS11ConnectionInfo {
 	return result
 }
 
-// slotBackendMetadataKey identifies the metadata field that marks a
+// SlotBackendMetadataKey identifies the metadata field that marks a
 // RegisteredBackend as a per-slot entry created by syncSlotBackends, as
 // opposed to the coarse, admin-configured module-level backend entry (see
 // App.populateBackendRegistry / AdminService.ConfigureBackend). Both kinds
@@ -817,7 +817,13 @@ func (s *PKCS11Service) ListConnections() []PKCS11ConnectionInfo {
 // let the UI show every token in a module -- including ones the user has
 // not yet chosen to connect -- with its own label, manufacturer, model,
 // and serial number.
-const slotBackendMetadataKey = "slot_id"
+//
+// App.populateBackendRegistry writes the same field on a module-level entry
+// whose configuration names a slot; that entry has no "module_id".
+const SlotBackendMetadataKey = "slot_id"
+
+// slotBackendMetadataKey is the name of SlotBackendMetadataKey in this package.
+const slotBackendMetadataKey = SlotBackendMetadataKey
 
 // slotBackendID generates a deterministic, per-slot backend ID that cannot
 // collide with a module-level ID (which is the bare module ID with no

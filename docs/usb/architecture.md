@@ -188,7 +188,7 @@ xkey binaries with a launcher script that auto-detects the host CPU; it is
 configuration encrypted at rest. The GPT partition table is created with
 `sgdisk`, the FAT32 partition with `mkfs.vfat`. The LUKS2 header is written
 by go-luks2 with its default format parameters (`luks2.FormatParams{}` in
-`formatAndInitLUKS`, `pkg/usb/image.go:351`); the ext4 filesystem inside it
+`formatAndInitLUKS`, `pkg/usb/image.go:355`); the ext4 filesystem inside it
 is labelled `xkey-data`. `ValidateBlockDevice` prevents accidental writes
 to system disks by checking `/proc/mounts`.
 

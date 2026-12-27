@@ -396,6 +396,12 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		result.SSHNote = "skipped: the local SSH store is barrier-encrypted once the barrier exists, and the CLI has no unlock flow of its own; " +
 			"generate one through the xkey app, or provision a fresh home"
 	} else {
+		// As in "xkey barrier init", before a step puts anything in the
+		// directory: the login store may be there already, nothing else.
+		if err := makeBarrierStorage(dataDir); err != nil {
+			return &ProvisionError{Step: "barrier", Err: err}
+		}
+
 		sshKey, err := provisionSSHKey(cmd, agent)
 		if err != nil {
 			return &ProvisionError{Step: "ssh", Err: err}

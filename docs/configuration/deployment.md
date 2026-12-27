@@ -78,13 +78,15 @@ The CLI does not read the file the desktop app reads
 | CLI | `--config <file>`; `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 | Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 
-One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
-keys in the desktop app's order, from `~/.config/xkey/xkey.yaml` of the user
-who runs them, else `/etc/xkey/xkey.yaml`, and from the `XKEY_FIDO2_*`
-variables (`buildFIDO2Config` in `cmd/xkey/cmd/fido2.go`,
-`initHeadlessAuthenticator` in `extension_serve.go`). A `fido2:`
-section in the `--config` file or the home's `config.yaml` has no effect on
-them.
+One exception: `xkey fido2`, `xkey provision` and `xkey extension serve` read
+their `fido2.*` keys from the `--config` file or, without that flag, in the
+desktop app's order: `~/.config/xkey/xkey.yaml` of the user who runs them, else
+`/etc/xkey/xkey.yaml` (`selectedConfig` in `cmd/xkey/cmd/fido2.go`). The
+`XKEY_FIDO2_*` variables override the file. A `fido2:` section in the home's
+`config.yaml` has no effect on them.
+
+A file that exists but cannot be loaded is an error, also when it is a symbolic
+link with a missing target. The next file in the order is not tried.
 
 The service names its file with `--config /etc/xkms/xkey.yaml`. With
 `--config`, the file must exist: a missing file is an error before the
@@ -139,11 +141,11 @@ ExecStart=/usr/bin/xkey --config /etc/xkms/xkey.yaml fido2 --storage file --noti
 ```
 
 The empty `ExecStart=` clears the shipped command before the new one is set.
-A `fido2:` section in `/etc/xkms/xkey.yaml` has no effect on this command,
-although it passes `--config`: set the FIDO2 daemon with its flags, as here,
-with `Environment=XKEY_FIDO2_...` lines in the drop-in, or with a `fido2:`
-section in `/etc/xkey/xkey.yaml`, which applies when the service user has no
-`~/.config/xkey/xkey.yaml`. Each line was checked against the code:
+The FIDO2 daemon reads the `fido2:` section of `/etc/xkms/xkey.yaml`, because
+it gets that file with `--config`. `Environment=XKEY_FIDO2_...` lines in the
+drop-in override the file, and flags, as here, override both. A `fido2:`
+section in `/etc/xkey/xkey.yaml` has no effect on this command. Each line was
+checked against the code:
 
 | Line | Code |
 |---|---|
