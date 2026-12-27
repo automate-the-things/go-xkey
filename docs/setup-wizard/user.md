@@ -112,6 +112,9 @@ refuses rather than falling back to software when that backend cannot be
 reached. `xkey pin set-so` changes this SO PIN, not the FIDO2
 authenticator's SO PIN, which is a separate credential.
 
+A TPM2 PIN store has no SO PIN: setup says so in a warning, and
+`xkey pin set-so` fails there. See [Strategies](cli.md#strategies).
+
 The command line cannot show you the SO PIN either: `xkey password list` and
 `xkey password get` read the password store, and the wizard never puts the
 SO PIN there.
@@ -135,10 +138,14 @@ If you hit the limit, the SO PIN clears it:
 xkey pin reset-lockout
 ```
 
-That puts the count back to 8. `xkey pin set-user` does not help here: on a
+That puts the count back to 8. On a TPM2 PIN store the command needs the
+lockout authorization of the TPM instead. That is the SO PIN only if you chose
+**Set TPM Hierarchy Authorization Passwords** in the wizard.
+
+`xkey pin set-user` does not help here: on a
 software PIN store it refuses when a User PIN already exists. No `xkey pin`
 verb resets a forgotten User PIN with the SO PIN. There is no way to clear the
-limit without the SO PIN — which is the point: see "If you lose the SO PIN"
+limit on a software PIN store without the SO PIN — which is the point: see "If you lose the SO PIN"
 below for what that means if you no longer have it.
 
 ## If you lose the SO PIN
