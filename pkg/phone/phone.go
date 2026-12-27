@@ -315,6 +315,10 @@ type liveSession struct {
 	// answered it. The session may be fine or dead; the next operation finds
 	// out before it relies on it.
 	unproven atomic.Bool
+
+	// readFailure is the transport error that ended the reads of the
+	// session's router, or nil.
+	readFailure atomic.Pointer[error]
 }
 
 func newLiveSession() *liveSession {
@@ -1173,6 +1177,11 @@ func (b *PhoneKeyBackend) EnableBidirectional(handler pairing.RequestHandler) er
 type routedTransport struct {
 	pairingproto.Transport
 	ctx context.Context
+
+	// failed is called with the error of a read that fails while ctx is
+	// live. The router stops at the first one, so it is called once. It runs
+	// on the router's receive loop and must not wait for the router.
+	failed func(cause error)
 }
 
 // Receive waits for the next message until the router's session is lost. A
@@ -1183,9 +1192,13 @@ func (t *routedTransport) Receive(context.Context) ([]byte, error) {
 	for {
 		message, err := t.Transport.Receive(t.ctx)
 		idle := errors.Is(err, ErrTimeout) && t.ctx.Err() == nil && canTell && link.IsConnected()
-		if !idle {
-			return message, err
+		if idle {
+			continue
 		}
+		if err != nil && t.ctx.Err() == nil {
+			t.failed(err)
+		}
+		return message, err
 	}
 }
 
@@ -1194,8 +1207,11 @@ func (t *routedTransport) Receive(context.Context) ([]byte, error) {
 func (b *PhoneKeyBackend) startRouterLocked(handler pairing.RequestHandler) {
 	live := b.live
 	b.routerHandler = handler
-	b.router = pairing.NewMessageRouter(&routedTransport{Transport: b.transport, ctx: live.ctx}, b.session, handler, b.log)
-	b.router.SetFailureHandler(func(cause error) { b.sessionLost(live, cause) })
+	transport := &routedTransport{Transport: b.transport, ctx: live.ctx, failed: func(cause error) {
+		live.readFailure.Store(&cause)
+		go b.sessionLost(live, cause)
+	}}
+	b.router = pairing.NewMessageRouter(transport, b.session, handler, b.log)
 	b.router.Start()
 }
 
@@ -1394,8 +1410,11 @@ func (b *PhoneKeyBackend) sendRouted(ctx context.Context, live *liveSession, rou
 	b.log.Error("routed request failed", "method", req.Method, "error", err)
 	b.sessionLost(live, err)
 	if errors.Is(err, ErrBackendClosed) && !b.closed.Load() {
-		// The router was stopped because another request lost the session;
-		// the backend itself is open and can reconnect.
+		// The router was stopped because the session was lost; the backend
+		// itself is open and can reconnect.
+		if cause := live.readFailure.Load(); cause != nil {
+			return nil, *cause
+		}
 		return nil, ErrNotConnected
 	}
 	return nil, err
