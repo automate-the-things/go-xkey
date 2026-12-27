@@ -15,10 +15,14 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -28,8 +32,8 @@ import (
 )
 
 // These tests cover the refusals that happen before a background refresh
-// worker is spawned. Each one must leave no worker behind, so none of them
-// reaches the spawn.
+// worker is spawned, and the replacement of a worker that already runs. A
+// refusal must leave no worker behind, so none of them reaches the spawn.
 
 // writeOwnPID records the test process as the running worker for pidFile.
 func writeOwnPID(t *testing.T, pidFile string) {
@@ -59,18 +63,119 @@ func startOIDCRefresh(tokenStore, logFile string) (string, error) {
 	return out.String(), err
 }
 
-func TestStartBackgroundRefresh_RefusesWhenAlreadyRunning(t *testing.T) {
+// startOldWorker starts a process that carries the arguments of the worker
+// named name, records it in pidFile and returns the channel its exit goes to.
+// setup is shell code the process runs first.
+func startOldWorker(t *testing.T, pidFile, name, setup string) (pid int, exited <-chan error) {
+	t.Helper()
+	old := exec.Command("sh", "-c", setup+"while :; do sleep 0.05; done", "xkey", "--background-worker", "--provider-name", name)
+	require.NoError(t, old.Start())
+	ended, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		ended <- old.Wait()
+	}()
+	t.Cleanup(func() {
+		if err := old.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("kill the old worker: %v", err)
+		}
+		<-done
+	})
+	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
+	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(old.Process.Pid)), 0600))
+	return old.Process.Pid, ended
+}
+
+// longStandInWorker makes a background login start a process that runs until
+// the test ends, and returns the PID of the last one started.
+func longStandInWorker(t *testing.T) func() int {
+	t.Helper()
+	var started *exec.Cmd
+	withWorkerCommand(t, func(...string) (*exec.Cmd, error) {
+		started = exec.Command("sleep", "60")
+		return started, nil
+	})
+	t.Cleanup(func() {
+		if started != nil && started.Process != nil {
+			if err := started.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Errorf("kill the new worker: %v", err)
+			}
+		}
+	})
+	return func() int {
+		require.NotNil(t, started, "a new worker must start")
+		return started.Process.Pid
+	}
+}
+
+// TestStartBackgroundRefresh_ReplacesTheRunningWorker proves that the worker
+// of a new login takes the place of the one that runs under its name: the old
+// one is stopped and the PID file names the new one.
+func TestStartBackgroundRefresh_ReplacesTheRunningWorker(t *testing.T) {
+	newPID := longStandInWorker(t)
 	dir := t.TempDir()
 	tokenStore := filepath.Join(dir, "tokens")
-	writeOwnPID(t, getPIDFile(tokenStore, "corp"))
+	pidFile := getPIDFile(tokenStore, "corp")
+	oldPID, exited := startOldWorker(t, pidFile, "corp", "")
 
 	out, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "logs", "refresh.log"))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(),
-		"background refresh for 'corp' is already running (PID "+strconv.Itoa(os.Getpid())+")")
-	assert.Empty(t, out)
-	assert.NoFileExists(t, filepath.Join(dir, "logs", "refresh.log"),
-		"a refused start must not open the log file")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+	assert.Contains(t, out, "Background refresh started for 'corp'")
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, <-exited, &exitErr)
+	status, ok := exitErr.Sys().(syscall.WaitStatus)
+	require.True(t, ok)
+	assert.Equal(t, syscall.SIGTERM, status.Signal())
+	pid, running := isProcessRunning(pidFile)
+	assert.True(t, running)
+	assert.Equal(t, newPID(), pid)
+}
+
+// A worker in the middle of a request does not exit at once. The new worker
+// starts all the same, and the output says that the old one still ends.
+func TestStartBackgroundRefresh_DoesNotWaitForABusyWorker(t *testing.T) {
+	newPID := longStandInWorker(t)
+	dir := t.TempDir()
+	tokenStore := filepath.Join(dir, "tokens")
+	pidFile := getPIDFile(tokenStore, "corp")
+	ready := filepath.Join(dir, "ready")
+	oldPID, _ := startOldWorker(t, pidFile, "corp", "trap '' TERM; : > '"+ready+"'; ")
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+
+	out, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "logs", "refresh.log"))
+	require.NoError(t, err)
+	assert.Contains(t, out, "The worker of the previous login (PID "+strconv.Itoa(oldPID)+") stops after its current refresh")
+	pid, running := isProcessRunning(pidFile)
+	assert.True(t, running)
+	assert.Equal(t, newPID(), pid)
+}
+
+// TestStartBackgroundRefresh_LeavesAnotherProcessAlone proves that a PID file
+// left behind, whose PID now belongs to a process that is not the worker of
+// that name, neither stops that process nor keeps a new worker from starting.
+func TestStartBackgroundRefresh_LeavesAnotherProcessAlone(t *testing.T) {
+	newPID := longStandInWorker(t)
+	dir := t.TempDir()
+	tokenStore := filepath.Join(dir, "tokens")
+	pidFile := getPIDFile(tokenStore, "corp")
+	_, exited := startOldWorker(t, pidFile, "another", "")
+
+	out, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "logs", "refresh.log"))
+	require.NoError(t, err)
+	assert.NotContains(t, out, "previous login")
+	select {
+	case err := <-exited:
+		t.Fatalf("the process was stopped: %v", err)
+	default:
+	}
+	pid, running := isProcessRunning(pidFile)
+	assert.True(t, running)
+	assert.Equal(t, newPID(), pid)
 }
 
 func TestStartBackgroundRefresh_ReportsUnusableDirectories(t *testing.T) {
