@@ -178,7 +178,11 @@ tamper detected), TPM, settings, audit, server connection, setup, storage,
 barrier, auth mode, app lock, tenant, autofill, agent, extension pairing and
 vault browser-unlock events (`pkg/gui/events/events.go`). Each domain service emits
 its own subset; there is no central event bus beyond the shared `EventType`
-vocabulary and the Wails runtime's own dispatch.
+vocabulary and the Wails runtime's own dispatch. Some names in `events.go` are
+defined but not sent yet, for example `key:created` and `tpm:provisioned`. Some
+events are sent under names that are not in `events.go`: `app:unlocked`,
+`app:shutting_down`, `password:expired`, `storage:auto_unseal_success`,
+`storage:auto_unseal_failed` and `tray:navigate` are examples.
 
 ## Configuration
 

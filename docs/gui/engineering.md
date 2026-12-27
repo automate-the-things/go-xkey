@@ -63,7 +63,7 @@ call — it blocks until the application exits.
 | `SetupWizardService` | `setupWizardService` | First-run setup, composing `StorageService`/`TPMService`/`PINService`/etc. |
 | `PINService` | `pinService` | Thin wrapper over the unified `qrdbsdk.PINService`, adding the Wails context and audit logging |
 | `BarrierService` | `barrierService` | Cross-platform encrypted storage, automatic strategy selection |
-| `AuthService` | `authService` | App-lock / SO-PIN gate |
+| `AuthService` | `authService` | Authentication state: a User PIN or SO PIN gate in enterprise mode, no gate in personal mode |
 | `BrowserService` | `browserService` | Optional; appended only if non-nil |
 | `SecureBrowserService` | `secureBrowserService` | Optional; browser profile configuration |
 | `APIExplorerService` | `apiExplorerService` | Optional; authenticated HTTP client via ServerRegistry/TrustStore |
@@ -728,7 +728,7 @@ The components are in `frontend/src/lib/components`.
 ```
 
 - `variant`: `primary` (default), `secondary`, `tertiary`, `outline`, `text` or `danger`.
-- `size`: `sm`, `md` (default) or `lg`: height 32, 40 or 48px, horizontal padding 16, 24 or 32px, font 12, 14 or 16px.
+- `size`: `sm`, `md` (default) or `lg`: height 32, 40 or 48px, horizontal padding 16, 24 or 32px, font 12, 14 or 16px. The `text` variant always has 12px horizontal padding.
 - `disabled`, `loading` (shows a spinner), `icon`, `type` and `fullWidth`.
 - Radius: `--radius-xl`. Font weight: 500. Disabled opacity: 0.38.
 
