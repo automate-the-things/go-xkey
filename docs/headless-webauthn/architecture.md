@@ -64,7 +64,7 @@ xkey product surface.
 ## Data flow
 
 ```
-xkey auth register --server https://kms.example.com:8443 --spki-pin …
+xkey auth register --server https://kms.example.com:8443 --spki-pin … --email …
    → SDK transport: BeginRegistration (/api/v1/webauthn/sdk/registration/begin)
      → HardwareAdapter.MakeCredential  (presence satisfied locally)
    → SDK transport: FinishRegistration (/api/v1/webauthn/sdk/registration/finish)

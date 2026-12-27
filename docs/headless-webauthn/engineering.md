@@ -165,15 +165,25 @@ token; a WebAuthn session fails with `ErrAuthRefreshTokenMissing`),
 ## Error semantics
 
 Failures surface as xkey's own typed errors (`cmd/xkey/cmd/auth.go`,
-`auth_session.go`, `webauthn_ceremony.go`): `ErrAuthServerRequired`, `ErrAuthEmailRequired`,
+`auth_session.go`, `auth_piv.go`, `webauthn_ceremony.go`): `ErrAuthServerRequired`, `ErrAuthEmailRequired`,
 `ErrAuthLoginKeyNotEmail`, `ErrAuthConnectFailed`,
 `ErrAuthBeginRegistrationFailed`, `ErrAuthFinishRegistrationFailed`,
 `ErrAuthRegistrationRejected`, `ErrAuthBeginAuthenticationFailed`,
 `ErrAuthFinishAuthenticationFailed`, `ErrAuthLoginRejected`,
 `ErrAuthNoToken`, `AuthServerChangedError`, `AuthServerUnknownError`,
+`ErrAuthClientCreationFailed`, `ErrAuthTLSCARead`, `ErrAuthTLSCAParse`,
+`ErrAuthTrustStoreRead`, `ErrAuthStorageCreationFailed`,
+`ErrAuthRegistryCreationFailed`, `ErrAuthTokenStoreCreationFailed`,
+`ErrAuthRegistrationFailed`, `ErrAuthServerLookupFailed`,
+`ErrAuthServerListFailed`, `ErrAuthTokenListFailed`, `ErrAuthTokenLoadFailed`,
+`ErrAuthTokenSaveFailed`, `ErrAuthSessionClientCreationFailed`,
+`ErrAuthRefreshTokenMissing`, `ErrAuthRefreshFailed`,
+`ErrAuthRefreshSaveFailed`, `ErrAuthLogoutFailed`,
+`ErrAuthLogoutDeleteFailed`, `ErrAuthPIVClientCreationFailed`,
+`ErrAuthPIVSignerCreationFailed`, `ErrAuthPIVLoginFailed`,
 `ErrWebAuthnAuthenticatorUnavailable`,
 `ErrWebAuthnRegistrationFailed`, `ErrWebAuthnAssertionFailed`,
-`ErrWebAuthnPINRequired`. The authenticator-adapter layer beneath
+`ErrWebAuthnPINRequired`, `ErrWebAuthnPINSealFailed`. The authenticator-adapter layer beneath
 `fido2Ceremony` reports through the driver's own sentinels
 (`webauthnclient.ErrAuthenticatorNotFound`, `ErrCTAPOperationFailed`,
 `ErrPINRequired`, `ErrInvalidServerResponse`), which `ceremonyFailure` and
@@ -213,7 +223,7 @@ Credentials live in the authenticator's store; session tokens in
   suite that actually covers this feature.
 - **Client unit** — `go-xkms/pkg/webauthn` client and `SoftwareAdapter` suites.
 - **CLI** — `cmd/xkey/cmd/auth_test.go`, `auth_piv_test.go`,
-  `auth_session_test.go`.
+  `auth_session_test.go`, `webauthn_ceremony_test.go`, `pin_input_test.go`.
 
 ## Observability
 

@@ -11,7 +11,8 @@ a file.
 
 ## Prerequisites
 
-- A running `xkey fido2` daemon — it holds the credential. See
+- An attached security key or a running `xkey fido2` daemon — it holds the
+  credential. See
   [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md).
 - The server's URL and its **SPKI pin**.
 - A server that accepts new accounts. `--setup-token` does not change that.
@@ -34,8 +35,8 @@ the pin you are creating a credential for whatever answered.
 
 **Pass `--email`.** It is the canonical login key the server resolves the
 account by, and it has no default: an OS account name (in a container usually
-`root` or a bare number) is a different identifier, and the ceremony would look
-it up as an email and miss.
+`root` or a bare number) is a different identifier, and the command refuses it
+before it connects.
 
 ## When your key has a PIN
 
@@ -54,8 +55,9 @@ read out of `ps` by anyone on the machine.
 
 If you leave the PIN out, the command tells you so by name rather than reporting
 a CTAP error. If you get it wrong, it tells you how many attempts remain. **Do
-not keep guessing**: a key that runs out locks itself, and getting it back means
-a power cycle or a factory reset that destroys the credentials on it.
+not keep guessing**: after too many wrong PINs in a row the key needs a power
+cycle, and a key that runs out of attempts needs a factory reset that destroys
+the credentials on it.
 
 A key with no PIN configured needs none of this and works as before.
 
