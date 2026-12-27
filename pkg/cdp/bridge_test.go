@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -319,6 +320,88 @@ func TestBridge_Close_DisableFails(t *testing.T) {
 	// firstErr should come from Disable since Remove succeeds.
 	assert.True(t, errors.Is(err, ErrCDPDisableFailed))
 	assert.False(t, bridge.started.Load())
+}
+
+// answerOnlyStart answers the two calls of Bridge.Start and nothing else, and
+// reports the method of every call it leaves unanswered.
+func answerOnlyStart(unanswered chan<- string) func(msg []byte) []byte {
+	answer := successHandler()
+	return func(msg []byte) []byte {
+		var req cdpRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return nil
+		}
+		if req.Method == "WebAuthn.enable" || req.Method == "WebAuthn.addVirtualAuthenticator" {
+			return answer(msg)
+		}
+		unanswered <- req.Method
+		return nil
+	}
+}
+
+// TestBridge_SilentServerTimesOut pins that a Chrome that never answers does
+// not block the bridge: neither the start, nor a sync of many credentials, nor
+// the teardown.
+func TestBridge_SilentServerTimesOut(t *testing.T) {
+	const limit = 50 * time.Millisecond
+
+	t.Run("start", func(t *testing.T) {
+		bridge, cleanup := newBridgeWithTestServer(t, func([]byte) []byte { return nil })
+		defer cleanup()
+		bridge.client.timeout = limit
+
+		start := time.Now()
+		err := bridge.Start(context.Background())
+
+		require.ErrorIs(t, err, ErrCDPRequestTimeout)
+		assert.Less(t, time.Since(start), callTimeout/2)
+	})
+
+	t.Run("sync and close", func(t *testing.T) {
+		unanswered := make(chan string, 100)
+		bridge, cleanup := newBridgeWithTestServer(t, answerOnlyStart(unanswered))
+		defer cleanup()
+		require.NoError(t, bridge.Start(context.Background()))
+		bridge.client.timeout = limit
+
+		start := time.Now()
+		err := bridge.SyncCredentials(context.Background(), make([]StoredCredential, 20))
+		require.ErrorIs(t, err, ErrCDPRequestTimeout)
+		assert.Contains(t, err.Error(), "20 of 20 credentials failed")
+		assert.Len(t, unanswered, 1, "the sync stops at the first call without an answer")
+
+		require.ErrorIs(t, bridge.Close(), ErrCDPRequestTimeout)
+		assert.False(t, bridge.started.Load())
+		assert.Less(t, time.Since(start), callTimeout/2)
+	})
+}
+
+// TestBridge_CloseEndsCallUnderWay pins that Close ends a call that waits for
+// its answer in another goroutine, long before the call's own limit.
+func TestBridge_CloseEndsCallUnderWay(t *testing.T) {
+	unanswered := make(chan string, 100)
+	silent := answerOnlyStart(unanswered)
+	answer := successHandler()
+	bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+		if strings.Contains(string(msg), "WebAuthn.addCredential") {
+			return silent(msg)
+		}
+		return answer(msg)
+	})
+	defer cleanup()
+	require.NoError(t, bridge.Start(context.Background()))
+
+	result := make(chan error, 1)
+	go func() { result <- bridge.SyncCredentials(context.Background(), make([]StoredCredential, 1)) }()
+	require.Equal(t, "WebAuthn.addCredential", <-unanswered)
+
+	start := time.Now()
+	require.NoError(t, bridge.Close())
+	require.ErrorIs(t, <-result, context.Canceled)
+	assert.Less(t, time.Since(start), callTimeout/2)
+
+	require.NoError(t, bridge.Start(context.Background()), "a closed bridge can be started again")
+	require.NoError(t, bridge.Close())
 }
 
 // --- AuthenticatorID tests ---

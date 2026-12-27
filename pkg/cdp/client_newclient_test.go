@@ -14,6 +14,7 @@
 package cdp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
@@ -53,7 +55,7 @@ func TestFindPageTarget_ReturnsFirstPageTarget(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	url, err := findPageTarget(srv.URL)
+	url, err := findPageTarget(context.Background(), srv.URL)
 
 	require.NoError(t, err)
 	assert.Equal(t, "ws://127.0.0.1:9222/devtools/page/2", url)
@@ -69,7 +71,7 @@ func TestFindPageTarget_NoPageTargets(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := findPageTarget(srv.URL)
+	_, err := findPageTarget(context.Background(), srv.URL)
 
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPWebSocketURLNotFound))
@@ -86,7 +88,7 @@ func TestCreateBlankTarget_MissingWebSocketURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := createBlankTarget(srv.URL)
+	_, err := createBlankTarget(context.Background(), srv.URL)
 
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPWebSocketURLNotFound))
@@ -157,4 +159,34 @@ func TestNewClient_DialFailure(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPConnectionFailed))
 	assert.Nil(t, client)
+}
+
+// TestNewClient_SilentServerTimesOut pins that a debugging port that accepts
+// connections and never answers does not block the constructor, neither while
+// it looks for a page nor in the WebSocket handshake.
+func TestNewClient_SilentServerTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer silent.Close()
+	listing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `[{"id":"1","type":"page","webSocketDebuggerUrl":%q}]`,
+			"ws"+strings.TrimPrefix(silent.URL, "http"))
+	}))
+	defer listing.Close()
+	defer close(release)
+
+	for name, server := range map[string]*httptest.Server{"discovery": silent, "handshake": listing} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			host, port := hostPort(t, server.URL)
+
+			start := time.Now()
+			client, err := newClient(ctx, host, port, testLogger())
+
+			require.Error(t, err)
+			assert.Nil(t, client)
+			assert.Less(t, time.Since(start), callTimeout/2)
+		})
+	}
 }

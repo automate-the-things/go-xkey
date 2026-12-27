@@ -17,8 +17,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -184,6 +186,17 @@ type Bridge struct {
 	logger          *slog.Logger
 	started         atomic.Bool
 	sink            CredentialSink
+
+	// opMu is held shared by an operation that calls Chrome for a started
+	// bridge, and exclusively by Start and by the teardown in Close.
+	opMu sync.RWMutex
+
+	// lifeMu guards life, which ends the calls of the operations under way,
+	// and endLife, by which Close ends it. Close replaces both once those
+	// operations are over, so that the bridge can be started again.
+	lifeMu  sync.Mutex
+	life    context.Context
+	endLife context.CancelFunc
 }
 
 // NewBridge creates a Bridge that will use the provided CDP client to manage
@@ -191,9 +204,27 @@ type Bridge struct {
 // sink, when non-nil, is called to persist credentials created inside the
 // Chrome virtual authenticator during the session.
 func NewBridge(client *Client, logger *slog.Logger) *Bridge {
-	return &Bridge{
+	b := &Bridge{
 		client: client,
 		logger: logger,
+	}
+	b.life, b.endLife = context.WithCancel(context.Background())
+	return b
+}
+
+// operationContext derives the context of one operation, which ends with ctx
+// and when the bridge closes. The caller holds opMu and calls the returned
+// function when the operation is over.
+func (b *Bridge) operationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	b.lifeMu.Lock()
+	life := b.life
+	b.lifeMu.Unlock()
+
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(life, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
 	}
 }
 
@@ -289,15 +320,22 @@ func (b *Bridge) persistCaptured(cred Credential) {
 
 // Start enables the WebAuthn domain and creates a virtual authenticator
 // configured for CTAP2/USB with resident keys, user verification, and
-// automatic presence simulation.
+// automatic presence simulation. Each call to Chrome is limited in time, and
+// Close ends the one under way.
 func (b *Bridge) Start(ctx context.Context) error {
 	if b.client == nil {
 		return ErrBridgeNilClient
 	}
 
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
 	if b.started.Load() {
 		return ErrBridgeAlreadyStarted
 	}
+
+	ctx, cancel := b.operationContext(ctx)
+	defer cancel()
 
 	// Register the event handler before enabling WebAuthn so credentialAdded
 	// events are captured for the entire session.
@@ -323,8 +361,9 @@ func (b *Bridge) Start(ctx context.Context) error {
 		// Best-effort disable on failure: the caller only learns about the
 		// AddVirtualAuthenticator failure (returned below), but a failed
 		// disable would otherwise leave WebAuthn enabled with no
-		// authenticator, silently, so it is at least logged.
-		if disableErr := b.client.Disable(ctx); disableErr != nil {
+		// authenticator, silently, so it is at least logged. It runs even
+		// when ctx is what ended the call; the client limits its time.
+		if disableErr := b.client.Disable(context.WithoutCancel(ctx)); disableErr != nil {
 			b.logger.Warn("CDP bridge: failed to disable WebAuthn after AddVirtualAuthenticator failure",
 				slog.String("error", disableErr.Error()))
 		}
@@ -342,11 +381,19 @@ func (b *Bridge) Start(ctx context.Context) error {
 
 // SyncCredentials bulk-loads the given credentials into the virtual
 // authenticator. Each credential is added independently; failures are
-// collected and returned as a single wrapped error.
+// collected and returned as a single wrapped error. When Chrome does not
+// answer, the connection is lost or the bridge closes, the credentials that
+// remain are not tried and count as failed.
 func (b *Bridge) SyncCredentials(ctx context.Context, credentials []StoredCredential) error {
+	b.opMu.RLock()
+	defer b.opMu.RUnlock()
+
 	if !b.started.Load() {
 		return ErrBridgeNotStarted
 	}
+
+	ctx, cancel := b.operationContext(ctx)
+	defer cancel()
 
 	var firstErr error
 	var failCount int
@@ -382,6 +429,10 @@ func (b *Bridge) SyncCredentials(ctx context.Context, credentials []StoredCreden
 			b.logger.Warn("failed to sync credential",
 				slog.String("credentialId", credentials[i].CredentialID),
 				slog.String("error", err.Error()))
+			if chromeUnreachable(err) {
+				failCount += len(credentials) - i - 1
+				break
+			}
 		}
 	}
 
@@ -397,6 +448,14 @@ func (b *Bridge) SyncCredentials(ctx context.Context, credentials []StoredCreden
 	return nil
 }
 
+// chromeUnreachable reports whether err means that further calls on the same
+// connection would fail or time out as well.
+func chromeUnreachable(err error) bool {
+	return errors.Is(err, ErrCDPRequestTimeout) ||
+		errors.Is(err, ErrCDPWriteFailed) ||
+		errors.Is(err, ErrCDPConnectionFailed)
+}
+
 // AuthenticatorID returns the CDP authenticator identifier, or an empty
 // string if the bridge has not been started.
 func (b *Bridge) AuthenticatorID() string {
@@ -409,9 +468,20 @@ func (b *Bridge) AuthenticatorID() string {
 // the unlikely loss of a credential event. Persistence on the event path
 // is what protects against process kill — this sweep only runs at shutdown.
 func (b *Bridge) CaptureAll(ctx context.Context) error {
+	b.opMu.RLock()
+	defer b.opMu.RUnlock()
+
 	if !b.started.Load() {
 		return ErrBridgeNotStarted
 	}
+
+	ctx, cancel := b.operationContext(ctx)
+	defer cancel()
+	return b.captureAll(ctx)
+}
+
+// captureAll is CaptureAll on a started bridge. The caller holds opMu.
+func (b *Bridge) captureAll(ctx context.Context) error {
 	if b.sink == nil {
 		return nil
 	}
@@ -434,13 +504,27 @@ func (b *Bridge) CaptureAll(ctx context.Context) error {
 }
 
 // Close removes the virtual authenticator and disables the WebAuthn domain.
-// It is safe to call Close on a bridge that was never started.
+// It is safe to call Close on a bridge that was never started. The calls under
+// way in other goroutines end first, with an error; the teardown as a whole
+// takes no longer than the limit of one call.
 func (b *Bridge) Close() error {
+	b.lifeMu.Lock()
+	b.endLife()
+	b.lifeMu.Unlock()
+
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+
+	b.lifeMu.Lock()
+	b.life, b.endLife = context.WithCancel(context.Background())
+	b.lifeMu.Unlock()
+
 	if !b.started.Load() {
 		return nil
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), b.client.limit())
+	defer cancel()
 
 	var firstErr error
 
@@ -448,7 +532,7 @@ func (b *Bridge) Close() error {
 	// missed before the authenticator is torn down. The primary durability
 	// guarantee is the credential event handler, not this sweep.
 	if b.sink != nil {
-		if err := b.CaptureAll(ctx); err != nil {
+		if err := b.captureAll(ctx); err != nil {
 			b.logger.Warn("CDP shutdown credential sweep failed",
 				slog.String("error", err.Error()))
 		}
