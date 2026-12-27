@@ -82,6 +82,8 @@ The `setup-hydra.sh` script creates three OAuth2 clients:
 | XKEY_TEST_OIDC_CLIENT_ID | xkey-test-oidc | OIDC test client ID; `setup-hydra.sh` exports the ID Hydra assigns |
 | XKEY_TEST_OIDC_CLIENT_SECRET | xkey-test-oidc-secret | OIDC test client secret; the default applies only when XKEY_TEST_OIDC_CLIENT_ID is unset |
 | XKEY_BINARY | (none: the tests build one) | Path of a pre-built `xkey` binary |
+| HYDRA_PUBLIC_URL | http://127.0.0.1:4444 | Hydra public API URL that `setup-hydra.sh` exports as XKEY_TEST_HYDRA_PUBLIC_URL; the compose file sets `http://hydra:4444` |
+| HYDRA_ADMIN_URL | http://127.0.0.1:4445 | Hydra admin API URL where `setup-hydra.sh` creates the clients; the compose file sets `http://hydra:4445` |
 
 ## Known Limitations
 
