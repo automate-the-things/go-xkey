@@ -244,6 +244,10 @@ func makeBarrierStorage(dataDir string) error {
 	return nil
 }
 
+// openBarrierStorage opens the file storage of a barrier or of its sealing
+// strategy. Tests replace it.
+var openBarrierStorage = xkms.NewFileStorageBackend
+
 // createBarrier creates a Barrier instance from the resolved data directory
 // and strategy preference. The dataDir is used directly as the storage root,
 // matching the GUI and extension serve barrier layout.
@@ -251,14 +255,21 @@ func makeBarrierStorage(dataDir string) error {
 // The returned io.Closer releases hardware resources held by the assembled
 // strategy (e.g. the TPM transport) and may be nil for software strategies.
 // Callers must close it after closing the barrier.
-func createBarrier(dataDir string) (*xkms.Barrier, io.Closer, error) {
-	backend, err := xkms.NewFileStorageBackend(dataDir)
+func createBarrier(dataDir string) (_ *xkms.Barrier, _ io.Closer, err error) {
+	backend, err := openBarrierStorage(dataDir)
 	if err != nil {
 		return nil, nil, &BarrierError{
 			Operation: "create_storage",
 			Err:       err,
 		}
 	}
+	// The barrier owns the backend once it is built; until then a failure
+	// closes it here.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, backend.Close())
+		}
+	}()
 
 	stratID, err := resolveBarrierStrategyID(dataDir)
 	if err != nil {
