@@ -39,6 +39,8 @@ type failingDevIDTPM struct {
 	iakAttrsErr   error
 	createErr     error
 	deleteCertErr error
+	// request is the certificate request the last CreateIDevID returned.
+	request *xkms.TCG_CSR_IDEVID
 }
 
 func (f *failingDevIDTPM) IAKAttributes() (*xkms.KeyAttributes, error) {
@@ -59,7 +61,9 @@ func (f *failingDevIDTPM) CreateIDevID(akAttrs *xkms.KeyAttributes, ekCert *x509
 	if f.createErr != nil {
 		return nil, nil, f.createErr
 	}
-	return f.sharedTPM.CreateIDevID(akAttrs, ekCert, qualifyingData)
+	attrs, request, err := f.sharedTPM.CreateIDevID(akAttrs, ekCert, qualifyingData)
+	f.request = request
+	return attrs, request, err
 }
 
 func (f *failingDevIDTPM) DeleteIAKCertificate(hierarchyAuth []byte) error {

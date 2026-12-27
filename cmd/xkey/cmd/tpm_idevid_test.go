@@ -16,9 +16,11 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,4 +64,45 @@ func TestTPMIDevIDCreate_CSRSubject(t *testing.T) {
 	_, _, err := runTPMSubcommand(runIDevIDCSR)
 	assert.ErrorIs(t, err, ErrCSRSubjectUnsupported)
 	assert.NoFileExists(t, output)
+}
+
+// requireRequestIdentity checks the product model and serial of a request.
+func requireRequestIdentity(t *testing.T, request *xkms.TCG_CSR_IDEVID, model, serial string) {
+	t.Helper()
+	require.NotNil(t, request)
+	unpacked, err := xkms.UnpackIDevIDCSR(request)
+	require.NoError(t, err)
+	assert.Equal(t, model, string(unpacked.CsrContents.ProdModel))
+	assert.Equal(t, serial, string(unpacked.CsrContents.ProdSerial))
+}
+
+// TestTPMIDevIDCreate_ModelAndSerial: the request made with the key and the
+// one 'tpm idevid csr' writes both hold the model and serial given.
+func TestTPMIDevIDCreate_ModelAndSerial(t *testing.T) {
+	sim := withProvisionedSimulatorTPM(t)
+	tpm := withFailingDevIDTPM(t, sim)
+	setVar(t, &idevidModel, "device-01")
+	setVar(t, &idevidSerial, "ABC123")
+	sim.withIDevID(t)
+	requireRequestIdentity(t, tpm.request, "device-01", "ABC123")
+
+	output := filepath.Join(t.TempDir(), "idevid.csr")
+	setVar(t, &idevidCSROutput, output)
+	setVar(t, &idevidCSRModel, "device-02")
+	setVar(t, &idevidCSRSerial, "DEF456")
+	_, _, err := runTPMSubcommand(runIDevIDCSR)
+	require.NoError(t, err)
+	data, err := os.ReadFile(output)
+	require.NoError(t, err)
+	request, err := xkms.UnmarshalIDevIDCSR(data)
+	require.NoError(t, err)
+	requireRequestIdentity(t, request, "device-02", "DEF456")
+}
+
+func TestApplyIDevIDIdentity_KeepsWhatIsNotGiven(t *testing.T) {
+	config := &xkms.IDevIDConfig{Model: "xkey", Serial: "001"}
+	applyIDevIDIdentity(config, "", "")
+	assert.Equal(t, "xkey", config.Model)
+	assert.Equal(t, "001", config.Serial)
+	assert.NotPanics(t, func() { applyIDevIDIdentity(nil, "device-01", "ABC123") })
 }

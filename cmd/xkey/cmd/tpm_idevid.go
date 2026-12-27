@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/spf13/cobra"
 )
@@ -47,6 +48,8 @@ var (
 	idevidSerial         string
 	idevidCSROutput      string
 	idevidCSRSubject     string
+	idevidCSRModel       string
+	idevidCSRSerial      string
 )
 
 // tpmIDevIDCmd represents the tpm idevid command group
@@ -105,8 +108,9 @@ var tpmIDevIDCreateCmd = &cobra.Command{
 This will create a non-restricted signing key suitable for device identity.
 The key will be persisted at the IDevID handle (default: 0x81020000).
 
-The --model and --serial flags identify the device and are included
-in the IDevID certificate subject.
+The --model and --serial flags identify the device in the certificate request
+made with the key. That request is not kept: give the same values to
+'xkey tpm idevid csr', which writes the request for your CA.
 
 Examples:
   # Create IDevID with default settings
@@ -150,7 +154,10 @@ The CSR follows TCG-CSR-IDEVID format and includes:
 
 Examples:
   # Generate IDevID CSR
-  xkey tpm idevid csr --output idevid.csr`,
+  xkey tpm idevid csr --output idevid.csr
+
+  # Name the device in the request
+  xkey tpm idevid csr --output idevid.csr --model "device-01" --serial "ABC123"`,
 	RunE: runIDevIDCSR,
 }
 
@@ -183,6 +190,10 @@ func init() {
 		"Output file path for CSR")
 	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSRSubject, "subject", "",
 		"Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused")
+	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSRModel, "model", "",
+		"Device model name in the request (default: the configured model)")
+	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSRSerial, "serial", "",
+		"Device serial number in the request (default: the configured serial)")
 	_ = tpmIDevIDCSRCmd.MarkFlagRequired("output")
 }
 
@@ -314,6 +325,8 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 		template.applyIDevID(tpm.Config().IDevID)
 	}
 
+	applyIDevIDIdentity(tpm.Config().IDevID, idevidModel, idevidSerial)
+
 	// Create IDevID
 	_, _ = fmt.Fprintf(out, "Creating IDevID for %s (serial: %s)...\n", idevidModel, idevidSerial)
 	_, _, err = tpm.CreateIDevID(iakAttrs, ekCert, nil)
@@ -336,6 +349,20 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 
 	_, _ = fmt.Fprintln(out, "IDevID created successfully")
 	return nil
+}
+
+// applyIDevIDIdentity sets the product model and serial a TCG-CSR-IDEVID
+// carries. An empty value keeps the configured one.
+func applyIDevIDIdentity(config *xkms.IDevIDConfig, model, serial string) {
+	if config == nil {
+		return
+	}
+	if model != "" {
+		config.Model = model
+	}
+	if serial != "" {
+		config.Serial = serial
+	}
 }
 
 func runIDevIDExport(cmd *cobra.Command, args []string) (err error) {
@@ -410,6 +437,8 @@ func runIDevIDCSR(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &WrappedError{Msg: "IDevID not found - create with 'tpm idevid create' first", Err: err}
 	}
+
+	applyIDevIDIdentity(tpm.Config().IDevID, idevidCSRModel, idevidCSRSerial)
 
 	// Create TCG-CSR-IDEVID for IDevID
 	_, _ = fmt.Fprintln(out, "Generating IDevID CSR...")
