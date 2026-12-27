@@ -55,9 +55,11 @@ on your first sign-in attempt. Requires a build with `-tags ble`.
 
 ## 3. Use the phone from the desktop GUI
 
-Open the **Pairing** view. Paired phones show connection state; use the
-**Attest** action to re-run the attestation check, and the security-factor
-policy screen to require attestation for a specific device going forward.
+Open the **Pairing** view. Paired phones show connection state. Choose
+**Connect** in a phone's menu first, then **Attest** to re-run the attestation
+check. To require attestation on every later connection, open the phone's
+**Details**, choose **Attest Now**, and after a verified result choose **Set as
+Connection Policy**. **Clear Policy** removes the requirement.
 The GUI keeps your phone's local session key (the desktop-side Noise
 private key) sealed behind your barrier when one is set up, the same way
 `xkey barrier` protects everything else.
