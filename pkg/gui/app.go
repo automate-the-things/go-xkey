@@ -758,7 +758,7 @@ func (a *App) populateBackendRegistry() {
 		if lb.PKCS11 != nil && lb.PKCS11.LibraryPath != "" {
 			backend.Metadata["library_path"] = lb.PKCS11.LibraryPath
 			if lb.PKCS11.SlotID != 0 {
-				backend.Metadata["slot_id"] = strconv.Itoa(lb.PKCS11.SlotID)
+				backend.Metadata[services.SlotBackendMetadataKey] = strconv.Itoa(lb.PKCS11.SlotID)
 			}
 		}
 
