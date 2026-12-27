@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -35,6 +36,13 @@ func loggedInDataDir(t *testing.T) string {
 	t.Helper()
 	dir := isolateBarrier(t)
 	t.Setenv("XKEY_DATA_DIR", dir)
+	storeKeptLogin(t)
+	return dir
+}
+
+// storeKeptLogin stores the login that requireLoginKept looks for.
+func storeKeptLogin(t *testing.T) {
+	t.Helper()
 	store, closeStore, err := openTokenStore(slog.Default())
 	require.NoError(t, err)
 	defer closeStore()
@@ -42,7 +50,6 @@ func loggedInDataDir(t *testing.T) string {
 	require.NoError(t, store.Save(t.Context(), &tokenstore.TokenEntry{
 		ServerURL: keptLoginServer, Token: "kept-login", IssuedAt: now, ExpiresAt: now.Add(time.Hour),
 	}))
-	return dir
 }
 
 // requireLoginKept opens the login store as the auth commands do.
@@ -136,5 +143,68 @@ func TestResolveDataDir_RestoresLoginStore(t *testing.T) {
 			assert.DirExists(t, filepath.Join(dir, xhome.AuthDirName))
 			assert.NoDirExists(t, dir+".login-store")
 		})
+	}
+}
+
+// The commands that find the data directory in their own way put the login
+// store back too, and never over one that is there.
+func TestOwnDataDirResolution_RestoresLoginStore(t *testing.T) {
+	for name, use := range map[string]func(t *testing.T, dir string){
+		"fido2": func(t *testing.T, dir string) {
+			got, err := fido2BarrierDataDir()
+			require.NoError(t, err)
+			assert.Equal(t, dir, got)
+		},
+		"device": func(t *testing.T, _ string) {
+			_, closeBarrier, err := openDeviceBarrier(deviceBarrierCommand(t))
+			require.NoError(t, err)
+			closeBarrier()
+		},
+		"device with password": func(t *testing.T, _ string) {
+			_, _, err := openDeviceBarrierWithPassword("correct-horse")
+			require.ErrorIs(t, err, ErrDeviceBarrierNotInitialized)
+		},
+		"ssh": func(t *testing.T, dir string) {
+			withCLIHome(t)
+			home, err := xhome.Resolve()
+			require.NoError(t, err)
+			resolvedHome = home
+			got, err := resolveXKeySSHDataDir()
+			require.NoError(t, err)
+			assert.Equal(t, dir, got)
+		},
+		"extension serve": func(t *testing.T, _ string) {
+			enableLocalAppAccessForTest(t)
+			socketPath := filepath.Join(privateTempDir(t), "serve.sock")
+			_, stop := startServe(t, serveRunCmd(t, socketPath, true), socketPath)
+			stop()
+		},
+	} {
+		for _, present := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/login store present %t", name, present), func(t *testing.T) {
+				dir := filepath.Join(isolateDeviceBarrierHome(t), "data")
+				store, aside := filepath.Join(dir, xhome.AuthDirName), dir+".login-store"
+				require.NoError(t, os.Mkdir(dir, 0700))
+				require.NoError(t, os.Mkdir(aside, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(aside, "entry"), []byte("aside"), 0600))
+				want := "aside"
+				if present {
+					want = "present"
+					require.NoError(t, os.Mkdir(store, 0700))
+					require.NoError(t, os.WriteFile(filepath.Join(store, "entry"), []byte(want), 0600))
+				}
+
+				use(t, dir)
+
+				data, err := os.ReadFile(filepath.Join(store, "entry"))
+				require.NoError(t, err)
+				assert.Equal(t, want, string(data))
+				if present {
+					assert.FileExists(t, filepath.Join(aside, "entry"))
+				} else {
+					assert.NoDirExists(t, aside)
+				}
+			})
+		}
 	}
 }
