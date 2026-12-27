@@ -1,6 +1,6 @@
 # xkeysigner — User Guide
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 xkeysigner isn't something you run directly — it's the piece that lets a
@@ -33,7 +33,8 @@ other one:
 - After the app starts, the backend is `software` until you choose another one on
   the PIV page. Opening the page does not change the choice.
 - The backend can be the software store, the TPM or a hardware token of this
-  computer. A backend on a server is not used, and the PIV page does not list it.
+  computer. A backend on a server is not used. The PIV page lists one only while
+  the app is connected to that server.
 - While the app is connected to a server, it refuses these requests. If you chose
   a backend during the connection, choose one again after you disconnect.
 - A hardware token must be connected, and it must be the one you chose. The app
@@ -67,13 +68,14 @@ From that point on:
    operation with the key in that slot and sends back only the signature. The
    key must still be the one of the certificate from step 2.
 
-If your xKey barrier is sealed, this fails the same way any other
-PIV/PKCS#11 operation through the app would — unseal it first.
+If xKey is locked or its barrier is sealed, the app closes its socket and the
+tool cannot connect. Unlock or unseal xKey first.
 
 ## If it isn't working
 
-- **"socket not found"** — the xKey app isn't running, local app access
-  is off, or the build does not start its IPC listener. Run
+- **"socket not found"** — the xKey app isn't running, it is locked or
+  sealed, local app access is off, or the build does not start its IPC
+  listener. Run
   `xkey app-access enable`, then open and unlock xKey. If the app is
   running and you still see this, the tool may be looking for the socket
   in a different place than the app opened it (this happens when
@@ -90,6 +92,8 @@ PIV/PKCS#11 operation through the app would — unseal it first.
 
 The app answers a refused request with one of these messages. xkeysigner does
 not pass the message on: a tool that uses it shows one of the two errors above.
+A tool that uses `xkms.WithXKeyAuth` shows only "xkey IPC authentication failed"
+for any failure before it connects to the server.
 The app's log has the message. A program that talks to the socket itself reads
 it in the response.
 

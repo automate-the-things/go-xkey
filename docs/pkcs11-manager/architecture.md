@@ -1,6 +1,6 @@
 # PKCS#11 Module/Token Manager — Architecture
 
-> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `pkcs11-manager` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -8,7 +8,7 @@
 xkey needs to load PKCS#11 libraries (SoftHSM2, a YubiKey's `libykcs11`, or any
 other PKCS#11 v2.40 module), enumerate the slots and tokens they expose, and
 let the user pick one to connect to before doing anything with it. The GUI's
-setup wizard and admin area both need to show every present token — its
+admin area needs to show every present token — its
 label, manufacturer, model, and serial number — as soon as a module is
 registered, not only after the user has connected to a specific slot.
 
@@ -17,8 +17,8 @@ The module/token lifecycle itself (`RegisterModule`, `RefreshSlots`,
 consumes hardware crypto exclusively through `go-xkms/sdk/go` per the
 project's ownership-and-SDK-boundary rules.
 What xkey does own is bridging that manager's view of the world into its own
-backend registry (`pkg/backendregistry`), which is what every other part
-of the GUI and CLI reads to discover available backends.
+backend registry (`pkg/backendregistry`), which is what the other parts
+of the GUI read to discover available backends.
 `PKCS11Service` registers each present slot as a backend, on the manager from
 `go-xkms/pkg/pkcs11/manager` reached through `go-xkms/sdk/go`.
 
@@ -38,8 +38,8 @@ of the GUI and CLI reads to discover available backends.
                │                   backendregistry in sync with the manager's
                ▼                   slot table
 ┌──────────────────────────────┐
-│ pkg/backendregistry          │  what the rest of xkey (admin UI, setup
-└──────────────────────────────┘  wizard, key operations) reads
+│ pkg/backendregistry          │  what the rest of the GUI (admin UI, key
+└──────────────────────────────┘  operations) reads
 ```
 
 `PKCS11Service` is built entirely on the manager `go-xkms/sdk/go` exposes
@@ -64,11 +64,10 @@ cannot collide with a module-level ID (module IDs never contain `-slot-N`),
 so the two coexist without conflict. A per-slot entry only exists while its
 slot currently reports a token present, and it carries that token's label,
 manufacturer, model, serial number, and hardware/firmware version --
-metadata a coarse, admin-configured entry never has, because the admin UI
-lets the user pick one slot without first enumerating what's physically
-there.
+metadata a coarse, admin-configured entry lacks, except that a connect
+through `PKCS11Service` adds the connected slot and the token's label to it.
 
-The per-slot entries are what let the setup wizard and admin area show "here
+The per-slot entries are what let the admin area show "here
 are the three tokens plugged in right now, pick one" before the user commits
 to a slot. The module-level entry is what the user's saved configuration
 resolves to across restarts.
