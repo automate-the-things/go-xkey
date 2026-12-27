@@ -1,7 +1,10 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
+import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import Seal from './Seal.svelte';
+import { appLocked } from '$lib/stores/events';
 
 /**
  * The Seal view seals under a TPM policy chosen with SealPolicyPicker, and
@@ -41,6 +44,7 @@ function installMock() {
 
 afterEach(() => {
   cleanup();
+  appLocked.set(false);
   delete (window as any).go;
   vi.restoreAllMocks();
 });
@@ -80,5 +84,446 @@ describe('Seal view', () => {
     await fireEvent.input(password, { target: { value: 'fallback' } });
     await fireEvent.click(within(dialog).getByText('Unseal'));
     await waitFor(() => expect(seal.UnsealData).toHaveBeenCalledWith('b1', 'fallback'));
+  });
+
+  /** The queries of a rendered view that submitSeal needs. */
+  interface SealFormQueries {
+    getByText(text: string): HTMLElement;
+    getByRole(role: string): HTMLElement;
+  }
+
+  async function submitSeal(view: SealFormQueries): Promise<void> {
+    await waitFor(() => expect(view.getByText('Seal New Data')).not.toBeDisabled());
+    await fireEvent.click(view.getByText('Seal New Data'));
+    const dialog = view.getByRole('dialog');
+    await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    await fireEvent.click(within(dialog).getByText('Seal'));
+  }
+
+  it('shows why sealing failed and reads the list again', async () => {
+    clearAllNotifications();
+    const seal = installMock();
+    seal.SealData.mockRejectedValue(new Error('object may remain on the TPM: xkey-seal-b3'));
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('api-token')).toBeInTheDocument());
+    seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b3', label: 'stored-anyway' }]);
+    await submitSeal(view);
+
+    await waitFor(() => expect(view.getByText('stored-anyway')).toBeInTheDocument());
+    expect(get(notifications).map((n) => n.message)).toContain(
+      'Failed to seal data: object may remain on the TPM: xkey-seal-b3',
+    );
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('keeps the list when it cannot be read again after a failed seal', async () => {
+    clearAllNotifications();
+    const seal = installMock();
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('api-token')).toBeInTheDocument());
+    seal.ListBlobs.mockRejectedValue(new Error('list fault'));
+    await submitSeal(view);
+
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toEqual([
+      'Failed to seal data: seal fault',
+      'Failed to read the sealed data again: list fault',
+    ]));
+    expect(view.getByText('api-token')).toBeInTheDocument();
+  });
+
+  /**
+   * Selects three blobs and deletes them. The first deletion succeeds, the
+   * second removes the record but reports an error, the third fails. After
+   * them the list is read with listBlobs.
+   */
+  async function deleteThreeBlobs(listBlobs: () => Promise<unknown>) {
+    clearAllNotifications();
+    const seal = installMock();
+    seal.ListBlobs.mockResolvedValue([
+      { ...blob, id: 'b1', label: 'deleted' },
+      { ...blob, id: 'b2', label: 'object-left' },
+      { ...blob, id: 'b3', label: 'refused' },
+    ]);
+    seal.DeleteBlob.mockImplementation((id: string) => {
+      if (id === 'b2') return Promise.reject(new Error('object fault'));
+      if (id === 'b3') return Promise.reject(new Error('storage fault'));
+      return Promise.resolve();
+    });
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('refused')).toBeInTheDocument());
+    await fireEvent.click(within(view.getByRole('table')).getAllByRole('checkbox')[0]);
+    const button = await waitFor(() => view.getByText('Delete (3)'));
+    seal.ListBlobs.mockImplementation(listBlobs);
+    await fireEvent.click(button);
+    await waitFor(() => expect(view.getByText('Delete (0)')).toBeInTheDocument());
+    expect(seal.DeleteBlob.mock.calls.map(([id]) => id)).toEqual(['b1', 'b2', 'b3']);
+    return view;
+  }
+
+  const mixedDeleteError = 'Deleting sealed data reported an error: '
+    + '"object-left" (b2): object fault; "refused" (b3): storage fault';
+
+  it('shows the blobs that are left after a bulk delete with a mixed result', async () => {
+    const view = await deleteThreeBlobs(() => Promise.resolve([{ ...blob, id: 'b3', label: 'refused' }]));
+
+    expect(view.queryByText('deleted')).not.toBeInTheDocument();
+    // The list does not have it, but its removal is not confirmed.
+    expect(view.getByText('object-left')).toBeInTheDocument();
+    expect(view.getByText('refused')).toBeInTheDocument();
+    const messages = get(notifications).map((n) => n.message);
+    expect(messages).toHaveLength(2);
+    expect(messages).toContain(mixedDeleteError);
+    expect(messages).toContain('Deleted 1 sealed blob(s)');
+  });
+
+  it('hides only the deleted blobs when the list cannot be read after a bulk delete', async () => {
+    const view = await deleteThreeBlobs(() => Promise.reject(new Error('list fault')));
+
+    expect(view.queryByText('deleted')).not.toBeInTheDocument();
+    expect(view.getByText('object-left')).toBeInTheDocument();
+    expect(view.getByText('refused')).toBeInTheDocument();
+    const messages = get(notifications).map((n) => n.message);
+    expect(messages).toHaveLength(3);
+    expect(messages).toContain(mixedDeleteError);
+    expect(messages).toContain('Failed to read the sealed data again: list fault');
+    expect(messages).toContain('Deleted 1 sealed blob(s)');
+  });
+
+  /**
+   * Shows two blobs, and deletes the first of them. Its record cannot be read,
+   * so the deletion fails and the new list skips it.
+   */
+  async function deleteUnreadableBlob() {
+    clearAllNotifications();
+    const seal = installMock();
+    const other = { ...blob, id: 'b2', label: 'other' };
+    seal.ListBlobs.mockResolvedValue([{ ...blob, label: 'unreadable' }, other]);
+    const view = render(Seal);
+    await waitFor(() => expect(view.getByText('unreadable')).toBeInTheDocument());
+    seal.ListBlobs.mockClear();
+    seal.ListBlobs.mockResolvedValue([other]);
+    seal.DeleteBlob.mockRejectedValue(new Error('read fault'));
+
+    const deleteRow = async (listReads: number): Promise<void> => {
+      const row = view.getByText('unreadable').closest('tr') as HTMLElement;
+      await fireEvent.click(within(row).getByTitle('Delete'));
+      const dialog = await waitFor(() => view.getByRole('dialog'));
+      await fireEvent.click(within(dialog).getByText('Delete'));
+      await waitFor(() => expect(seal.ListBlobs).toHaveBeenCalledTimes(listReads));
+    };
+    await deleteRow(1);
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toEqual([
+      'Deleting sealed data reported an error: "unreadable" (b1): read fault',
+    ]));
+    return { view, seal, deleteRow };
+  }
+
+  it('keeps the row of a blob that could not be deleted and is not in the list', async () => {
+    const { view, seal, deleteRow } = await deleteUnreadableBlob();
+    expect(view.getByText('unreadable')).toBeInTheDocument();
+    expect(view.getByText('other')).toBeInTheDocument();
+
+    seal.DeleteBlob.mockResolvedValue(undefined);
+    await deleteRow(2);
+    await waitFor(() => expect(view.queryByText('unreadable')).not.toBeInTheDocument());
+    expect(seal.DeleteBlob.mock.calls).toEqual([['b1'], ['b1']]);
+    expect(view.getByText('other')).toBeInTheDocument();
+  });
+
+  it('removes the row once there is nothing left to delete', async () => {
+    const { view, seal, deleteRow } = await deleteUnreadableBlob();
+    seal.DeleteBlob.mockRejectedValue(new Error('seal_service: sealed blob not found'));
+    await deleteRow(2);
+    await waitFor(() => expect(view.queryByText('unreadable')).not.toBeInTheDocument());
+    expect(view.getByText('other')).toBeInTheDocument();
+  });
+
+  it('keeps the row of an unconfirmed deletion after a failed seal', async () => {
+    const { view, seal } = await deleteUnreadableBlob();
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    await submitSeal(view);
+    await waitFor(() => expect(seal.ListBlobs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toContain('Failed to seal data: seal fault'));
+    expect(view.getByText('unreadable')).toBeInTheDocument();
+    expect(view.getByText('other')).toBeInTheDocument();
+  });
+});
+
+describe('Seal view load', () => {
+  const listFailure = 'Failed to load sealed data: storage is not readable';
+
+  it('lists the sealed data without an error', async () => {
+    installMock();
+    const view = render(Seal);
+    expect(await view.findByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText('No sealed data')).toBeNull();
+  });
+
+  it.each([[[]], [null]])('shows the empty state when there are no records (%j)', async (records) => {
+    const seal = installMock();
+    seal.ListBlobs.mockResolvedValue(records);
+    const view = render(Seal);
+    expect(await view.findByText('No sealed data')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText('Try again')).toBeNull();
+  });
+
+  it('shows a list failure as an error, not as an empty list', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    const view = render(Seal);
+    expect(await view.findByText(listFailure)).toBeInTheDocument();
+    expect(view.getByText('Try again')).toBeInTheDocument();
+    expect(view.queryByText('No sealed data')).toBeNull();
+    expect(view.queryByText('No matching sealed data')).toBeNull();
+  });
+
+  it('loads the list again with "Try again"', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    const view = render(Seal);
+    const retry = await view.findByText('Try again');
+    seal.ListBlobs.mockResolvedValue([blob]);
+    await fireEvent.click(retry);
+    expect(await view.findByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows the error in place of the list when a reload fails', async () => {
+    const seal = installMock();
+    const view = render(Seal);
+    await fireEvent.click(await view.findByText('api-token'));
+    await waitFor(() => expect(view.getByText('Delete (1)')).toBeInTheDocument());
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    appLocked.set(true);
+    appLocked.set(false);
+    expect(await view.findByText(listFailure)).toBeInTheDocument();
+    expect(view.queryByText('api-token')).toBeNull();
+    expect(view.queryByText('No sealed data')).toBeNull();
+    expect(view.getByText('Delete (0)')).toBeInTheDocument();
+  });
+
+  it('ignores a load that ends after a newer one', async () => {
+    const seal = installMock();
+    const view = render(Seal);
+    await view.findByText('api-token');
+    let failOld: (err: Error) => void = () => {};
+    seal.ListBlobs.mockReturnValueOnce(new Promise((_, reject) => { failOld = reject; }));
+    appLocked.set(true);
+    appLocked.set(false);
+    appLocked.set(true);
+    appLocked.set(false);
+    await view.findByText('api-token');
+    failOld(new Error('storage is not readable'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.getByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the new blob when a load that began before the seal ends after it', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockRejectedValue(new Error('storage is not readable'));
+    const view = render(Seal);
+    const retry = await view.findByText('Try again');
+
+    // "Try again" reads the old list at once, but its capability answer is late.
+    seal.ListBlobs.mockResolvedValue([blob]);
+    let answerOld: (canSeal: boolean) => void = () => {};
+    seal.CanSeal.mockReturnValueOnce(new Promise((resolve) => { answerOld = resolve; }));
+    await fireEvent.click(retry);
+
+    await fireEvent.click(view.getByText('Seal New Data'));
+    const dialog = view.getByRole('dialog');
+    await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    seal.ListBlobs.mockResolvedValue([{ ...blob, id: 'b2', label: 'db-password' }, blob]);
+    await fireEvent.click(within(dialog).getByText('Seal'));
+    expect(await view.findByText('db-password')).toBeInTheDocument();
+
+    answerOld(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.getByText('db-password')).toBeInTheDocument();
+    expect(view.getByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['bulk', 'single'])('keeps a deleted row away when an older load ends later (%s)', async (kind) => {
+    const seal = installMock();
+    const other = { ...blob, id: 'b2', label: 'db-password' };
+    seal.ListBlobs.mockResolvedValue([blob, other]);
+    const view = render(Seal);
+    const row = await view.findByText('api-token');
+    if (kind === 'bulk') {
+      await fireEvent.click(row);
+      await view.findByText('Delete (1)');
+    } else {
+      await fireEvent.click(view.getAllByTitle('Delete')[0]);
+    }
+
+    // The reload reads the list before the deletion; its capability answer is late.
+    let answerOld: (canSeal: boolean) => void = () => {};
+    seal.CanSeal.mockReturnValueOnce(new Promise((resolve) => { answerOld = resolve; }));
+    appLocked.set(true);
+    appLocked.set(false);
+    await waitFor(() => expect(seal.ListBlobs).toHaveBeenCalledTimes(3));
+
+    seal.DeleteBlob.mockImplementation(async () => { seal.ListBlobs.mockResolvedValue([other]); });
+    const button = kind === 'bulk'
+      ? view.getByText('Delete (1)')
+      : within(view.getByRole('dialog')).getByText('Delete');
+    await fireEvent.click(button);
+    await waitFor(() => expect(seal.DeleteBlob).toHaveBeenCalledWith('b1'));
+
+    answerOld(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await view.findByText('db-password')).toBeInTheDocument();
+    expect(view.queryByText('api-token')).toBeNull();
+  });
+
+  it('keeps a row whose deletion failed', async () => {
+    const seal = installMock();
+    seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b2', label: 'db-password' }]);
+    seal.DeleteBlob.mockImplementation(async (id: string) => {
+      if (id === 'b1') throw new Error('storage is not writable');
+      seal.ListBlobs.mockResolvedValue([blob]);
+    });
+    const view = render(Seal);
+    await fireEvent.click(await view.findByText('api-token'));
+    await fireEvent.click(view.getByText('db-password'));
+    await fireEvent.click(await view.findByText('Delete (2)'));
+    await waitFor(() => expect(view.queryByText('db-password')).toBeNull());
+    expect(view.getByText('api-token')).toBeInTheDocument();
+  });
+
+  it('starts no second deletion while one runs', async () => {
+    const seal = installMock();
+    const other = { ...blob, id: 'b2', label: 'db-password' };
+    seal.ListBlobs.mockResolvedValue([blob, other]);
+    let endDelete: () => void = () => {};
+    seal.DeleteBlob.mockReturnValueOnce(new Promise<void>((resolve) => { endDelete = resolve; }));
+    const view = render(Seal);
+    await fireEvent.click(await view.findByText('api-token'));
+    const bulk = await view.findByRole('button', { name: 'Delete (1)' });
+    // Both clicks come before the view can disable the button.
+    bulk.click();
+    bulk.click();
+    await waitFor(() => expect(bulk).toBeDisabled());
+
+    await fireEvent.click(view.getAllByTitle('Delete')[1]);
+    const confirm = within(view.getByRole('dialog')).getByRole('button', { name: 'Delete' });
+    expect(confirm).toBeDisabled();
+    expect(seal.DeleteBlob.mock.calls).toEqual([['b1']]);
+
+    seal.ListBlobs.mockResolvedValue([other]);
+    endDelete();
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    await fireEvent.click(confirm);
+    await waitFor(() => expect(seal.DeleteBlob.mock.calls).toEqual([['b1'], ['b2']]));
+  });
+
+  it('keeps the list and the new blob when the list cannot be read after a seal', async () => {
+    clearAllNotifications();
+    const seal = installMock();
+    const view = render(Seal);
+    await view.findByText('api-token');
+    await fireEvent.click(view.getByText('Seal New Data'));
+    const dialog = view.getByRole('dialog');
+    await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    seal.ListBlobs.mockRejectedValue(new Error('list fault'));
+    await fireEvent.click(within(dialog).getByText('Seal'));
+
+    await waitFor(() => expect(get(notifications).map((n) => n.message)).toContain(
+      'Failed to read the sealed data again: list fault',
+    ));
+    expect(view.getByText('db-password')).toBeInTheDocument();
+    expect(view.getByText('api-token')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['CanSeal', 'Failed to check whether sealing is available: no connection'],
+    ['AvailableSealers', 'Failed to load the sealing backends: no connection'],
+  ] as const)('shows a failed %s beside the list', async (method, message) => {
+    const seal = installMock();
+    seal[method].mockRejectedValue(new Error('no connection'));
+    const view = render(Seal);
+    expect(await view.findByText(message)).toBeInTheDocument();
+    expect(view.getByText('api-token')).toBeInTheDocument();
+    expect(view.getAllByRole('alert')).toHaveLength(1);
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    expect(view.queryByText('Try again')).toBeNull();
+  });
+
+  it('keeps the TPM choice when the check of the software backend failed', async () => {
+    const seal = installMock();
+    const [tpm] = await seal.AvailableSealers();
+    seal.AvailableSealers.mockResolvedValue([
+      { ...tpm, id: 'software', label: 'Software', available: false, is_default: false, error: 'no connection' },
+      tpm,
+    ]);
+    const view = render(Seal);
+    expect(await view.findByText('Failed to check the sealing backend Software: no connection')).toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Software' })).toBeNull();
+
+    await fireEvent.click(view.getByText('Seal New Data'));
+    const dialog = view.getByRole('dialog');
+    const backend = within(dialog).getByLabelText('Backend') as HTMLSelectElement;
+    expect([...backend.options].map((o) => o.value)).toEqual(['tpm2']);
+    const policy = within(dialog).getByLabelText('TPM policy') as HTMLSelectElement;
+    await waitFor(() => expect(policy.options.length).toBe(3));
+    await fireEvent.change(policy, { target: { value: 'boot' } });
+    await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    await fireEvent.click(within(dialog).getByText('Seal'));
+    await waitFor(() => expect(seal.SealData).toHaveBeenCalled());
+    expect(seal.SealData.mock.calls[0][0]).toMatchObject({ backend: 'tpm2', tpm_policy: 'boot' });
+  });
+
+  it('does not say that there is no backend when the discovery failed or found one', async () => {
+    const seal = installMock();
+    const [tpm] = await seal.AvailableSealers();
+    seal.CanSeal.mockResolvedValue(false);
+    const software = { ...tpm, id: 'software', label: 'Software', is_default: false };
+
+    // The default backend is not registered and the check of the other failed.
+    seal.AvailableSealers.mockResolvedValue([{ ...software, available: false, error: 'no connection' }]);
+    let view = render(Seal);
+    expect(await view.findByText('Failed to check the sealing backend Software: no connection')).toBeInTheDocument();
+    expect(view.getByText('Default Sealing Backend Not Available')).toBeInTheDocument();
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    cleanup();
+
+    seal.AvailableSealers.mockRejectedValue(new Error('no connection'));
+    view = render(Seal);
+    expect(await view.findByText('Failed to load the sealing backends: no connection')).toBeInTheDocument();
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    cleanup();
+
+    seal.AvailableSealers.mockResolvedValue([software]);
+    view = render(Seal);
+    expect(await view.findByText('Default Sealing Backend Not Available')).toBeInTheDocument();
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    expect(view.queryByRole('alert')).toBeNull();
+  });
+
+  it('does not offer to seal while no backend is known', async () => {
+    const seal = installMock();
+    seal.AvailableSealers.mockRejectedValue(new Error('no connection'));
+    const view = render(Seal);
+    await view.findByText('Failed to load the sealing backends: no connection');
+    expect(view.getByRole('button', { name: 'Seal New Data' })).toBeDisabled();
+  });
+
+  it.each([[[]], [null]])('reports no backend without an error when the check finds none (%j)', async (sealers) => {
+    const seal = installMock();
+    seal.CanSeal.mockResolvedValue(false);
+    seal.AvailableSealers.mockResolvedValue(sealers);
+    const view = render(Seal);
+    expect(await view.findByText('No Sealing Backends Available')).toBeInTheDocument();
+    expect(view.queryByRole('alert')).toBeNull();
   });
 });

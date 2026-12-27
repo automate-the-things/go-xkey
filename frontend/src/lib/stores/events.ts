@@ -25,6 +25,9 @@ export const extensionPairingChanged = writable<number>(0);
 /** Whether the application is locked (global app lock). */
 export const appLocked = writable<boolean>(false);
 
+/** What stopped the backend services from starting; empty when they run. */
+export const startupError = writable<string>('');
+
 /**
  * Counter incremented whenever the barrier is unsealed or the data directory
  * is (re-)initialized. Views that display barrier-gated data subscribe to this
@@ -303,6 +306,13 @@ export async function setupEventListeners(): Promise<void> {
     removeExtensionDevices(payload.payload?.origin || payload.origin || '');
     extensionPairingChanged.update((n) => n + 1);
     addNotification('info', 'Extension unpaired');
+  });
+
+  // The Go side emits events.Event: { type, payload: { error }, time }.
+  // An empty error says that the services started after all.
+  on('error', (data) => {
+    const event = data as { payload?: { error?: string } } | null;
+    startupError.set(event?.payload?.error ?? '');
   });
 
   on('barrier:unlocked', () => {

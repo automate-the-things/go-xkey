@@ -17,6 +17,7 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
@@ -151,6 +153,59 @@ func TestGUIIPCHandler_HandleTouch_NoService(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ipc.StatusOK, resp.Status)
 	require.Equal(t, ipc.ActionNoPending, resp.Action)
+}
+
+// failingPresenceAudit fails every user presence record.
+type failingPresenceAudit struct {
+	audit.Logger
+	err error
+}
+
+func (l *failingPresenceAudit) LogUserPresenceEvent(audit.OperationType, string, bool, map[string]any) error {
+	return l.err
+}
+
+// TestGUIIPCHandler_HandleTouch_FailedAuditWrite answers the touch with the
+// failure when the approval could not be recorded.
+func TestGUIIPCHandler_HandleTouch_FailedAuditWrite(t *testing.T) {
+	config := authenticator.DefaultConfig()
+	config.Storage = authenticator.NewMemoryStorage()
+	config.UserPresenceHandler = authenticator.NewAutoGrantHandler()
+	auth, err := authenticator.NewAuthenticator(config)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auth.Close() })
+
+	svc := services.NewFIDO2DeviceService(slog.New(slog.DiscardHandler))
+	notifier := &promptNotifier{prompts: make(chan struct{}, 1)}
+	svc.SetAuthenticator(auth)
+	svc.AttachPresenceHandler(notifier)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := auth.UserPresenceHandler().RequestUserPresence(t.Context(), &authenticator.UserPresenceRequest{
+			Operation: "register",
+			RPID:      "example.com",
+			Timeout:   time.Hour,
+		})
+		done <- err
+	}()
+	select {
+	case <-notifier.prompts:
+	case <-time.After(touchTestLimit):
+		t.Fatal("the presence request raised no touch prompt")
+	}
+
+	errWrite := errors.New("audit store full")
+	svc.SetAuditLogger(&failingPresenceAudit{err: errWrite})
+	resp, err := (&guiIPCHandler{app: &App{fido2DeviceService: svc}}).HandleTouch()
+	require.ErrorIs(t, err, errWrite)
+	require.Nil(t, resp)
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, errWrite)
+	case <-time.After(touchTestLimit):
+		t.Fatal("the presence request did not complete")
+	}
 }
 
 // TestGUIIPCHandler_HandleTouch_ClaimsOnce proves the touch answers for the one

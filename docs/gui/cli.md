@@ -34,7 +34,9 @@ xkey oath list        # CLI — a subcommand always means CLI intent
 A binary built without one of Wails' required tags (`production`, `dev`, or
 `bindings`) cannot start the GUI. Attempting to (via `--gui` or GUI-environment
 auto-detection) prints build guidance and exits with status 2 rather than
-Wails' own opaque build-tag error (`printGUIBuildHelp`):
+Wails' own opaque build-tag error (`printGUIBuildHelp`). Of the release
+binaries, `xkey-cli` is built this way; the others hold the GUI
+([../release.md](../release.md#the-binaries)):
 
 ```
 xkey: this binary was built without GUI support.

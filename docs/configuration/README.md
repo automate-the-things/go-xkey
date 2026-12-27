@@ -7,8 +7,8 @@ xkey takes its settings from three places, highest precedence first:
 
 1. **Command-line flags.** A flag that names a config key overrides it, such
    as `--log-level` → `log.level` and `--log-file` → `log.file`
-   (`initLogging`, `cmd/xkey/cmd/root.go:297-320`), or `xkey fido2 --storage`
-   → `fido2.storage` (`cmd/xkey/cmd/fido2.go:457`).
+   (`initLogging`, `cmd/xkey/cmd/root.go:298-321`), or `xkey fido2 --storage`
+   → `fido2.storage` (bound in `init`, `cmd/xkey/cmd/fido2.go`).
 2. **`XKEY_` environment variables**, one per scalar or list-of-scalars
    config key; a variable for `backends.local`, `backends.remote`,
    `backends.defaults` or `fido2.extensions` fails the load. A variable has an
@@ -17,10 +17,10 @@ xkey takes its settings from three places, highest precedence first:
 3. **The config file**, merged key by key over the built-in defaults. The
    CLI reads `$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), the desktop
    app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`.
-   `--config` names a different file (`root.go:221`). The exception is
-   `fido2.*` for `xkey fido2` and `xkey extension serve`: they read it from
-   the desktop app's file (else `/etc/xkey/xkey.yaml`) and `XKEY_FIDO2_*`,
-   never from `--config` or the home's `config.yaml`. `xkey config init` and
+   `--config` names a different file (`root.go:222`). The exception is
+   `fido2.*` for `xkey fido2`, `xkey provision` and `xkey extension serve`:
+   without `--config` they read it from the desktop app's file (else
+   `/etc/xkey/xkey.yaml`), never from the home's `config.yaml`. `xkey config init` and
    `path` work on the desktop app's file unless `--config` is given (`init`
    then writes the `--config` file, and `path` lists it first); `xkey config show` prints the values
    the CLI loaded, and only its header names the desktop app's file when no
@@ -32,12 +32,12 @@ The file schema, defaults, environment mapping and validation rules are in
 
 ## Global Flags
 
-Every command accepts these (`cmd/xkey/cmd/root.go:221-243`):
+Every command accepts these (`cmd/xkey/cmd/root.go:222-244`):
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--config` | `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml` | Config file path (the help text names `~/.config/xkey/xkey.yaml`, the desktop app's file) |
-| `--log-level` | `info` | `debug`, `info`, `warn`, `error` |
+| `--log-level` | `info` | `debug`, `info`, `warn`, `error`; user presence audit records are written at every level |
 | `--log-file` | stderr | Log output file |
 | `--xkmsd-url` | | xkmsd server URL; enables server mode for all commands |
 | `--backend` | | xkmsd backend to use (`software`, `tpm2`, `pkcs11`) |
@@ -87,7 +87,7 @@ The URL resolves in this order (`resolveXKMSdURL`,
 
 The chain also reads the `xkmsd_url` key of the CLI's global viper
 (`xkmsd_client.go:330`), but that key is bound only to `--xkmsd-url`
-(`cmd/xkey/cmd/root.go:250`), so a config file cannot set it: `xkmsd_url` in
+(`cmd/xkey/cmd/root.go:251`), so a config file cannot set it: `xkmsd_url` in
 `config.yaml` has no effect. Name the server in a config file with
 `xkmsd.address`.
 
@@ -128,13 +128,13 @@ no xkmsd-backed key mode ([virtual-authenticator/cli.md](../virtual-authenticato
 ## FIDO2 Credential Storage
 
 `xkey fido2 --storage` selects where the PIN and the credential records live
-(`cmd/xkey/cmd/fido2.go:392-395`):
+(the `--storage` flag in `cmd/xkey/cmd/fido2.go`):
 
 | Value | Description |
 |-------|-------------|
-| `memory` | Default (`fido2.go:197`); credentials are lost on exit |
+| `memory` | Default (`defaultFIDO2StorageType` in `fido2.go`); credentials are lost on exit |
 | `file` | Keeps the PIN and the credential records, but not the signing keys of the `software` and `tpm2` backends; `--storage-path` overrides the directory (default `<data dir>/fido2`) |
-| `barrier` | Persistent and barrier-encrypted; keeps the signing keys with `--backend software`, not with `tpm2` |
+| `barrier` | Persistent and barrier-encrypted; keeps the signing keys of the `software` and `tpm2` backends |
 
 ```bash
 sudo HOME="$HOME" xkey fido2 --storage file
@@ -148,6 +148,6 @@ bare `sudo xkey fido2 --storage file` keeps the store under root's home
 `--storage-path`.
 
 The LUKS2 commands are registered under `xkey luks2`
-(`seal.go:89`, `unseal.go:66`, `lock.go:58`, `migrate.go:102`, `wipe.go:89`,
-`import_data.go:83`); their flags and defaults are in
+(`seal.go:90`, `unseal.go:66`, `lock.go:58`, `migrate.go:102`, `wipe.go:89`,
+`import_data.go:85`); their flags and defaults are in
 [luks/cli.md](../luks/cli.md).

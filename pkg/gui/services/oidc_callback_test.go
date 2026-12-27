@@ -119,6 +119,7 @@ func TestOIDCService_Login_BindsTheConfiguredCallbackHost(t *testing.T) {
 	port := taken.Addr().(*net.TCPAddr).Port
 
 	svc := NewOIDCService(nil)
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.browserOpen = func(string) error { return nil }
 	svc.SetCallback("127.0.0.1", port)
 	require.NoError(t, svc.AddProvider(&OIDCProviderEntry{Name: "p", Issuer: discoveryIssuer(t).URL, ClientID: "cid", Scopes: []string{"openid"}}))
@@ -134,6 +135,7 @@ func TestOIDCService_Login_BindsTheConfiguredCallbackHost(t *testing.T) {
 // URL fails the login before any browser opens, with the typed reason.
 func TestOIDCService_Login_RefusesAHostThatCannotServeTheRedirect(t *testing.T) {
 	svc := NewOIDCService(nil)
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	opened := false
 	svc.browserOpen = func(string) error { opened = true; return nil }
 	svc.SetCallback("10.0.0.5", 8085)
@@ -161,6 +163,7 @@ func TestOIDCService_Login_AnswersOnTheRedirectURLPath(t *testing.T) {
 	redirect := "http://127.0.0.1:" + port + "/oauth/callback"
 
 	svc := NewOIDCService(nil)
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	var authURL atomic.Value
 	svc.browserOpen = func(u string) error { authURL.Store(u); return nil }
 	svc.SetCallback("127.0.0.1", 8085)
@@ -218,6 +221,7 @@ func TestOIDCService_Login_CallbackErrorPageIsInertUnderInjection(t *testing.T) 
 	redirect := "http://127.0.0.1:" + port + "/callback"
 
 	svc := NewOIDCService(nil)
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	var authURL atomic.Value
 	svc.browserOpen = func(u string) error { authURL.Store(u); return nil }
 	svc.SetCallback("127.0.0.1", 8085)
@@ -274,6 +278,7 @@ func TestOIDCService_Login_CallbackErrorPageIsInertUnderInjection(t *testing.T) 
 // any browser, and a later SetCallback clears the refusal.
 func TestOIDCService_Login_FailsClosedWhenTheCallbackConfigIsUnavailable(t *testing.T) {
 	svc := NewOIDCService(nil)
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	opened := false
 	svc.browserOpen = func(string) error { opened = true; return nil }
 	require.NoError(t, svc.AddProvider(&OIDCProviderEntry{Name: "p", Issuer: "https://issuer.invalid", ClientID: "cid", Scopes: []string{"openid"}}))
@@ -308,6 +313,7 @@ func TestOIDCService_Login_CallbackErrorIsTerminalInert(t *testing.T) {
 
 	var logs bytes.Buffer
 	svc := NewOIDCService(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	var authURL atomic.Value
 	svc.browserOpen = func(u string) error { authURL.Store(u); return nil }
 	svc.SetCallback("127.0.0.1", 8085)

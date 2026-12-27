@@ -56,13 +56,13 @@ printf '%s\n' "$PKCS11_PIN" | xkey piv --backend pkcs11 \
 # PIV-over-mTLS login
 xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend pkcs11
 
-# SSH keys (only against an xkmsd: --server or a configured server)
+# SSH keys (on an xkmsd's token; without a server, on this machine's token)
 xkey ssh keys generate --server https://xkms.example.com:8443 \
   --name yubikey-ssh --type ecdsa-p256 --backend pkcs11
 ```
 
-Barrier sealing saves the module and token to `~/.config/xkey/xkey.yaml`
-(the CLI reads `~/.xkey/config.yaml`, see the note below). It asks for the
+Barrier sealing saves the module and token to `~/.xkey/config.yaml`, the file
+the CLI reads (see the note below). It asks for the
 token PIN, then the barrier password twice, in the terminal, so run it on
 its own:
 
@@ -82,10 +82,10 @@ sudo HOME="$HOME" XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" \
 
 Except for `usb device start`, none of these needs the GUI running to
 reach the token, as long as the token itself is plugged in and the PIN is
-correct. `ssh keys generate --backend pkcs11` works only against an xkmsd
-(`--server` or a configured one): the local SSH store has no backend
-provider and rejects any `--backend` value with `BackendUnavailableError`,
-and with an initialized barrier the local SSH store is refused altogether.
+correct. `ssh keys generate --backend pkcs11` uses the token of the xkmsd
+(`--server` or a configured one). Without an xkmsd it uses the token named by
+`piv.pkcs11_token` in the config file, with the PIN from
+`XKEY_PIV_PKCS11_PIN`; that needs an initialized barrier and its password.
 `xkey app-access enable` only writes the settings file: an xKey app that is
 already open reads it at startup, so restart the app afterwards, or turn
 the setting on in the app's Settings, which applies at once. `usb device start` uses the keys of the open, unlocked xKey app
@@ -96,10 +96,9 @@ config keys `piv.pkcs11_library` and `piv.pkcs11_token`, which `auth login`
 also reads), and the PIN from `--pkcs11-pin-stdin` or the
 `XKEY_PIV_PKCS11_PIN` environment variable — never as a flag value. `barrier
 init` prompts for the token PIN once and seals it to this host's TPM. It
-saves the module and token label to `~/.config/xkey/xkey.yaml`, the desktop
-app's file, while `xkey barrier unseal` reads the CLI's file
-(`~/.xkey/config.yaml`): give the unseal `--config ~/.config/xkey/xkey.yaml`
-or copy the `barrier.pkcs11` settings across. See
+saves the module and token label to the file the CLI reads
+(`~/.xkey/config.yaml`, or the `--config` file), so `xkey barrier unseal` finds
+them. See
 [CLI](cli.md) for every flag.
 
 ## When to use the GUI vs. the CLI

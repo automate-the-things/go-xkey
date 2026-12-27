@@ -27,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -298,7 +299,15 @@ func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) er
 	if err != nil {
 		return &SealError{Operation: "create_temp", Err: err}
 	}
-	if err := copyDirContents(dataDir, tmpDir); err != nil {
+	// From before the copy until the source is removed nothing may save to it.
+	// The password imports of the running app hold the shared lock for each
+	// write.
+	source, err := datadir.Exclusive(dataDir)
+	if err == nil {
+		defer func() { _ = source.Close() }()
+		err = copyDirContents(dataDir, tmpDir)
+	}
+	if err != nil {
 		if rmErr := removeAllFn(tmpDir); rmErr != nil {
 			return &SealError{
 				Operation: "copy_to_temp",

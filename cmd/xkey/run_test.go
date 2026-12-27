@@ -17,13 +17,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
 	"github.com/automate-the-things/go-xkey/pkg/gui"
@@ -101,6 +105,127 @@ func TestRun_PlatformSRKAuthRejectedExitCode(t *testing.T) {
 	if code := run([]string{"xkey", "fido2"}, &stderr); code != cmd.ExitCodePlatformSRKAuthRejected {
 		t.Fatalf("exit code = %d, want %d", code, cmd.ExitCodePlatformSRKAuthRejected)
 	}
+}
+
+// closedStderrChildEnv marks the subprocess of the tests below.
+const closedStderrChildEnv = "XKEY_TEST_CLOSED_STDERR_CHILD"
+
+// TestRun_ClosedStderrKeepsTheExitCode runs the real fido2 command, by each of its
+// two names, in a subprocess whose standard error nobody reads. The command fails,
+// and printing its error must not end the process with SIGPIPE before it returns
+// its exit code. The error is made the one of a rejected Platform SRK PIN, which
+// needs a TPM to occur by itself.
+func TestRun_ClosedStderrKeepsTheExitCode(t *testing.T) {
+	for _, command := range []string{"fido2", "fido2 start"} {
+		t.Run(command, func(t *testing.T) {
+			if os.Getenv(closedStderrChildEnv) != "" {
+				cliExecute = func() error {
+					return errors.Join(cmd.Execute(), cmd.ErrFIDO2TPMPlatformSRKAuthRejected)
+				}
+				args := append([]string{"xkey"}, strings.Fields(command)...)
+				os.Exit(run(append(args, "--storage", "floppy"), os.Stderr))
+			}
+			headless(t)
+			assertExitWithClosedStderr(t, cmd.ExitCodePlatformSRKAuthRejected)
+		})
+	}
+}
+
+// TestRun_ClosedStderrKeepsTheExitCodeOfAnEarlyFailure is the same for a fault
+// that ends the dispatch before the fido2 command itself runs: a log file that
+// cannot be opened.
+func TestRun_ClosedStderrKeepsTheExitCodeOfAnEarlyFailure(t *testing.T) {
+	if os.Getenv(closedStderrChildEnv) != "" {
+		logFile := filepath.Join(os.Getenv("HOME"), "missing", "xkey.log")
+		os.Exit(run([]string{"xkey", "--log-file", logFile, "fido2"}, os.Stderr))
+	}
+	headless(t)
+	assertExitWithClosedStderr(t, 1)
+}
+
+// TestMain_ClosedStderrKeepsTheExitCodeOfFailedHardening: main reports that the
+// process could not be hardened to a standard error that nobody reads.
+func TestMain_ClosedStderrKeepsTheExitCodeOfFailedHardening(t *testing.T) {
+	if os.Getenv(closedStderrChildEnv) != "" {
+		hardenProcess = func() error { return errors.New("not permitted") }
+		cliExecute = func() error { return cmd.ErrFIDO2TPMPlatformSRKAuthRejected }
+		os.Args = []string{"xkey", "fido2"}
+		main()
+		return
+	}
+	headless(t)
+	assertExitWithClosedStderr(t, 1)
+}
+
+// TestRun_ClosedStderrEndsAnotherCommand: only the fido2 command is protected.
+// Another command ends with SIGPIPE, as usual in a pipeline.
+func TestRun_ClosedStderrEndsAnotherCommand(t *testing.T) {
+	if os.Getenv(closedStderrChildEnv) != "" {
+		os.Exit(run([]string{"xkey", "no-such-command"}, os.Stderr))
+	}
+	if runtime.GOOS == "windows" {
+		return // no SIGPIPE
+	}
+	headless(t)
+	if state, out := runWithClosedStderr(t); state != "signal: broken pipe" {
+		t.Fatalf("the process ended with %q, want SIGPIPE\n%s", state, out)
+	}
+}
+
+func TestSelectsFIDO2(t *testing.T) {
+	for _, tt := range []struct {
+		args string
+		want bool
+	}{
+		{args: "fido2 --storage memory", want: true},
+		{args: "--log-level debug fido2", want: true},
+		{args: "fido2 start", want: true},
+		{args: "--log-level debug fido2 start --storage memory", want: true},
+		{args: "fido2 status", want: false},
+		{args: "start", want: false},
+		{args: "version", want: false},
+		{args: "--log-file fido2 version", want: false},
+		{args: "no-such-command", want: false},
+		{args: "", want: false},
+	} {
+		if got := selectsFIDO2(strings.Fields(tt.args)); got != tt.want {
+			t.Errorf("selectsFIDO2(%q) = %v, want %v", tt.args, got, tt.want)
+		}
+	}
+}
+
+// assertExitWithClosedStderr checks the exit status of runWithClosedStderr.
+func assertExitWithClosedStderr(t *testing.T, want int) {
+	t.Helper()
+	if state, out := runWithClosedStderr(t); state != fmt.Sprintf("exit status %d", want) {
+		t.Fatalf("the process ended with %q, want exit status %d\n%s", state, want, out)
+	}
+}
+
+// runWithClosedStderr runs the calling test again in a subprocess whose standard
+// error nobody reads. It returns how that process ended and its output.
+func runWithClosedStderr(t *testing.T) (state string, out []byte) {
+	t.Helper()
+	logReader, logWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logWriter.Close() }()
+	if err := logReader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+strings.ReplaceAll(t.Name(), "/", "$/^")+"$", "-test.count=1")
+	home := t.TempDir()
+	child.Env = append(os.Environ(), closedStderrChildEnv+"=1", "XKEY_HOME=",
+		"HOME="+home, "XDG_CONFIG_HOME="+home, "XDG_DATA_HOME="+home, "XKEY_DATA_DIR="+home)
+	child.Stderr = logWriter
+	out, err = child.Output()
+	if child.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return child.ProcessState.String(), out
 }
 
 func TestRun_ReportsCLIErrorWithExitCodeOne(t *testing.T) {

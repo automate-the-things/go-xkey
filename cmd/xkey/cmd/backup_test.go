@@ -38,6 +38,14 @@ func TestBackupCmd_Structure(t *testing.T) {
 	assert.NotEmpty(t, backupCmd.Long)
 }
 
+// TestBackupTrustStoreFlag_Help: the help names the places the trust store
+// comes from, in the order they are read.
+func TestBackupTrustStoreFlag_Help(t *testing.T) {
+	for _, cmd := range []*cobra.Command{backupCreateCmd, backupRestoreCmd} {
+		assert.Regexp(t, `trust\.store_path.*\{xkey-home\}/data/trust`, cmd.Flags().Lookup("trust-store").Usage, cmd.Name())
+	}
+}
+
 // --- Create command structure ---
 
 func TestBackupCreateCmd_Structure(t *testing.T) {

@@ -39,7 +39,7 @@ dismissed — the daemon still runs and still reports every collection
 |---|---|---|
 | `org.freedesktop.Secret.Service` | `/org/freedesktop/secrets` | `Daemon` itself |
 | `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<name>` or `/org/freedesktop/secrets/collection/_/_<encoded>` | one per `pkg/staticpw` folder, see "Collection paths" below |
-| `org.freedesktop.Secret.Collection` (alias) | `/org/freedesktop/secrets/aliases/<alias>` | the collection the alias names; an alias that is no valid path element has no object, but `ReadAlias` answers it |
+| `org.freedesktop.Secret.Collection` (alias) | `/org/freedesktop/secrets/aliases/<alias>` | the collection the alias points at, with the item paths of its own path; only for an alias of ASCII letters, digits and `_`, but `ReadAlias` answers any other alias too |
 | `org.freedesktop.Secret.Item` | `<collection path>/<hex password ID>` | one `StaticPassword` |
 | `org.freedesktop.Secret.Session` | `/org/freedesktop/secrets/session/<n>` | `SessionInfo` |
 | `org.freedesktop.Secret.Prompt` | `/org/freedesktop/secrets/prompt/<n>` | `PromptInfo` |
@@ -48,8 +48,9 @@ Collection and item objects are exported lazily: `Start` always exports the
 default collection, and everything else (existing folders/items on an
 already-unsealed barrier, or newly created ones) via `exportCollection` /
 `exportItem`, which are idempotent (safe to call more than once for the same
-path — godbus replaces the handler rather than erroring). The export of
-existing folders and items logs a failure and goes on with the next one.
+path — godbus replaces the handler rather than erroring). An existing folder
+or item that cannot be exported is logged and skipped; the others are still
+exported.
 
 ### Collection paths
 
@@ -59,7 +60,7 @@ path. The first rule that fits applies:
 | Folder | Path below `/org/freedesktop/secrets/collection/` |
 |---|---|
 | the default folder (`DefaultCollectionFolder`; the root folder unless configured) | `default` |
-| a folder that a `CollectionFolderMap` name stands for | that name |
+| a folder that a `CollectionFolderMap` name stands for (`ssh` and `wifi` unless configured) | that name |
 | a name of only ASCII letters, digits and `_` that is not `default`, `login` or a `CollectionFolderMap` name | the folder name |
 | every other folder | `_/_<encoded>` |
 
@@ -183,8 +184,9 @@ Implemented by `staticpw.DAOStore` (the canonical store, which xkey always
 opens over its barrier backend); a `Store` implementation that lacks it
 (in-memory test doubles, or the scoped store) simply cannot
 persist an alias — `SetAlias` still succeeds (it is not an error to lack
-optional persistence) and the alias works until the daemon stops, but it does
-not survive a restart.
+optional persistence) and the alias holds until the daemon stops. For a name
+with no alias, `ReadAlias` answers the folder that `default`, `login` or a
+`CollectionFolderMap` name stands for, if it exists, else `/`.
 
 ## Errors
 
@@ -213,6 +215,12 @@ specific names to decide whether to retry after a prompt:
   of its items' own `CreatedAt`/`UpdatedAt` (0 for an empty folder).
   `pkg/staticpw`'s folder marker carries no timestamp of its own.
 - **No per-collection lock** — see architecture.md.
+- **An alias stored by an earlier version may have no object at first.** The
+  store cannot list the one-record-per-alias form, so the daemon looks up only
+  `default`, `login`, the `CollectionFolderMap` names and the names of the
+  folders. Any other alias of that form has no
+  `/org/freedesktop/secrets/aliases/<alias>` object until a client reads it
+  with `ReadAlias` or sets it again.
 
 ## Tests
 

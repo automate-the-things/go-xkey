@@ -20,7 +20,7 @@ Binary: `xkey`, command `fido2` (`cmd/xkey/cmd/fido2.go`).
 | `--phone-device` | `""` (default paired device) | Device name or address from `devices.yaml`; falls back to the config's default device, then the first paired device |
 
 The flags bind to the keys `fido2.backend` and `fido2.phone_device` of the
-CLI's global viper (`cmd/xkey/cmd/fido2.go:470`, `:473`). Only the flags set
+CLI's global viper (`cmd/xkey/cmd/fido2.go`). Only the flags set
 them: a config file or `XKEY_*` variable with these keys has no effect, so
 pass `--backend phone` on the command line.
 

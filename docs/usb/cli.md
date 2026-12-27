@@ -35,6 +35,10 @@ partition.
 The target must not exist yet: for an image file that already exists,
 `create` fails with `ErrImageExists`.
 
+When the FAT32 partition cannot be unmounted, `create` and `update` fail with
+`ErrUnmountFailed`, name the mount directory and delete nothing: the image and
+its files are kept. See [Troubleshooting](#troubleshooting).
+
 Each binary is copied under its own file name, and the `xkey.sh` launcher
 runs only `xkey-linux-amd64`, `xkey-linux-arm64` or `xkey-linux-arm`
 (`pkg/usb/launcher.go`). Without `--binary`, the running program is copied
@@ -49,6 +53,13 @@ sudo xkey usb create /tmp/xkey.img --size 4G \
   --binary ./xkey-linux-amd64 --binary ./xkey-linux-arm64
 sudo xkey usb create /dev/sdb --binary ./xkey-linux-amd64   # writes the whole device; --size ignored
 ```
+
+`xkey-<version>-linux-<arch>` and its `-fips` file contain the desktop app,
+and need GTK 3 and WebKitGTK 4.1 on each computer the drive is used on, also
+for the command line. `xkey-cli-<version>-linux-<arch>` and its `-fips` file
+are command line only and need no installed libraries. `xkey.sh` passes its
+arguments on, so with a command-line file give it a command:
+`./xkey.sh <command>`.
 
 ### `xkey usb status` — show image or device status
 
@@ -185,3 +196,7 @@ sudo kill -TERM $(pgrep -f "xkey usb device start")
 - **`usb create`/`usb update` fail on a real device** — `ValidateBlockDevice`
   refuses a target that looks like a mounted system disk
   (`ErrSystemDisk`); double-check the device path.
+- **`usb: unmount failed`** — the FAT32 partition is still mounted on the
+  directory in the message (`xkey-fat32-*` for `create`, `xkey-update-*` for
+  `update`). Unmount it with `umount`, then remove the empty directory. Do not
+  delete it while it is mounted.

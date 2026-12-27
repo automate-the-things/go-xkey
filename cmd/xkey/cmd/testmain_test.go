@@ -12,7 +12,18 @@ import (
 
 // TestMain keeps t.TempDir() short so unix socket paths fit in sun_path on
 // runners with a deep TMPDIR (#2248).
-func TestMain(m *testing.M) { os.Exit(shortTMPDIR(m.Run)) }
+func TestMain(m *testing.M) {
+	code := shortTMPDIR(m.Run)
+	if code == 0 {
+		code = childExitCode
+	}
+	os.Exit(code)
+}
+
+// childExitCode is the exit status of a test process that a test started as its
+// subprocess, if that status is what the test checks. It is used when the tests
+// of the subprocess pass.
+var childExitCode int
 
 // shortTMPDIR is internal/testtmp.Short for this module, which requires a
 // go-xkms release without that package. It makes one short directory

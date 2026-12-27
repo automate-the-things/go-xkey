@@ -6,7 +6,8 @@ import path from 'path';
 // Node 20 rejects it and every worker exits.
 const webstorageOff = process.allowedNodeEnvironmentFlags.has('--experimental-webstorage') ? ['--no-experimental-webstorage'] : [];
 
-// Mirrors vite.config.ts's resolve.alias for $lib. Kept standalone (rather
+// Mirrors vite.config.ts's resolve.alias for $lib and the vendored SSH console
+// client, which App.svelte loads through SSHConsole. Kept standalone (rather
 // than merging vite.config.ts's plugin list) so the Svelte plugin is
 // instantiated exactly once, with vitest-appropriate options (hot: false).
 export default defineConfig({
@@ -14,6 +15,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '$lib': path.resolve('./src/lib'),
+      '@go-xkms/sdk/ssh-console': path.resolve('./src/lib/vendor/go-xkms-sdk/ssh-console.ts'),
     },
     conditions: ['browser'],
   },

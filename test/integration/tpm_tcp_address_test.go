@@ -84,6 +84,39 @@ func TestTPMCLI_TCPAddress(t *testing.T) {
 
 // runXKeyWithEnv runs the xkey binary with env added to the test's
 // environment and returns its combined output and exit code.
+// TestTPMTCPAddress_EarlyExit requires that a process that ends before it
+// listens is reported at once, and that its exit can be waited for again, as
+// startTCPSwtpm does before it picks new ports.
+func TestTPMTCPAddress_EarlyExit(t *testing.T) {
+	cmd := exec.Command("false")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := waitInBackground(cmd)
+	// The exit is in the channel before the wait starts, so the wait is
+	// what takes it.
+	for deadline := time.Now().Add(10 * time.Second); len(exited) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the process did not end")
+		}
+	}
+
+	start := time.Now()
+	err := waitForSwtpmPorts(cmd.Process.Pid, freeAdjacentLoopbackPorts(t), exited)
+	if err == nil || !strings.Contains(err.Error(), "exited before it listened: exit status 1") {
+		t.Errorf("an early exit is not reported as one: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("an early exit was reported only after %v", elapsed)
+	}
+
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second read of the exit blocks")
+	}
+}
+
 func runXKeyWithEnv(t *testing.T, binary string, env []string, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command(binary, args...)
@@ -135,8 +168,7 @@ func startTCPSwtpm(t *testing.T) string {
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start swtpm: %v", err)
 		}
-		exited := make(chan error, 1)
-		go func() { exited <- cmd.Wait() }()
+		exited := waitInBackground(cmd)
 
 		lastErr = waitForSwtpmPorts(cmd.Process.Pid, port, exited)
 		if lastErr != nil {
@@ -166,6 +198,18 @@ func startTCPSwtpm(t *testing.T) string {
 // freeAdjacentLoopbackPorts returns a loopback TCP port the kernel picked
 // that, with the port one above it (the platform port the TCP TPM transport
 // dials), was free a moment ago.
+// waitInBackground waits for the started cmd and returns a channel that
+// gives its exit error once and is then closed, so any number of reads
+// return after the process has ended.
+func waitInBackground(cmd *exec.Cmd) <-chan error {
+	exited := make(chan error, 1)
+	go func() {
+		exited <- cmd.Wait()
+		close(exited)
+	}()
+	return exited
+}
+
 func freeAdjacentLoopbackPorts(t *testing.T) int {
 	t.Helper()
 	loopback := net.IPv4(127, 0, 0, 1)

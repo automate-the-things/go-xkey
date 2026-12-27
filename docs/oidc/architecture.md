@@ -50,6 +50,15 @@ persistence, background-refresh process management and terminal output on
 top; the GUI layers its own `OIDCLoginResult`/auto-refresh-goroutine wiring.
 Neither reimplements the OAuth exchange itself.
 
+In the GUI, a refresh loop belongs to one provider with the settings it had at
+the start. A saved change of its name or of any refresh setting, also the
+interval or the script, ends the loop; so do its deletion, a logout and a
+completed new login. A login starts the loop again when an interval is set and
+the provider issued a refresh token. For a standard provider the user can also
+start it without a login. For an AWS provider only a login can start it, because
+the refresh token is held by the loop and not in the token store. See
+[engineering.md](engineering.md#gui-token-store) for the rules.
+
 ## The problem
 
 The CLI keeps its active OIDC session — an OAuth2 access token, refresh
@@ -178,6 +187,12 @@ child's argv when the parent had it set, and `XKEY_BARRIER_PASSWORD` reaches
 the child through ordinary environment inheritance (`exec.Command` with no
 `Env` override inherits the parent's environment) rather than an explicit
 argument.
+
+`xkey oidc aws` has its own loop, `runAWSAutoRefreshSaving` (`oidc_aws.go`).
+The background worker (`runAWSBackgroundWorker`) also saves each new refresh
+token to the AWS session store, unless the stored session was removed or no
+longer holds the token that the worker put there. A failed save is logged as a
+warning and does not stop the refresh.
 
 ## Rejected alternatives
 

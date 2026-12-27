@@ -29,10 +29,12 @@ import (
 // missing when read, yet it is there now, or cannot be looked up.
 var errHomeChangedDuringLoad = errors.New("xkey home changed while its configuration was read")
 
-// Test hooks: the lookup of the home's LUKS container, its mount state,
-// and the configuration load, so a test can drive a locked home, a failed
-// lookup and a controlled system configuration, and count loads.
+// Test hooks: the resolution of the home, the lookup of its LUKS container,
+// its mount state, and the configuration load, so a test can drive a locked
+// home, a failed lookup and a controlled system configuration, and count
+// resolutions and loads.
 var (
+	resolveProbeHome   = xhome.ResolvePlanned
 	probeVolumeLookup  = (*luks.Volume).Lookup
 	probeVolumeMounted = (*luks.Volume).IsMounted
 	loadProbeConfig    = xkeyconfig.LoadFromHomeGuarded
@@ -46,7 +48,7 @@ var (
 // through to the system configuration, then to the defaults and the
 // environment, as on a first run.
 func probeHome() (*xhome.Home, error) {
-	return xhome.ResolvePlanned()
+	return resolveProbeHome()
 }
 
 // requireHomeUnlocked refuses a home whose LUKS volume exists but is not
@@ -106,6 +108,11 @@ func activeTCPOptIn() (bool, error) {
 	cfg, err := loadProbeConfig(home, homeUnchangedBeforeFallback(home))
 	if err != nil {
 		return false, &SetupError{Step: "load xkey config", Err: err}
+	}
+	// The read can succeed while the home goes away: what it returned is
+	// the active home's configuration only if the home is still unlocked.
+	if err := requireHomeUnlocked(home); err != nil {
+		return false, &SetupError{Step: "check xkey home", Err: err}
 	}
 	return cfg.Phone.TCPTransportEnabled, nil
 }

@@ -20,7 +20,7 @@ barrier/SO-PIN flags shared across them) is documented once, in
 |---|---|
 | `device list` | — |
 | `device unpair <device-name>` | `--force` (skip confirmation) |
-| `device status` | `--device` (name filter); prints the stored pairing record and does not contact the phone |
+| `device status` | `--device` (name filter; a name none of the paired devices has fails with `ErrDeviceNotFound`); prints the stored pairing record and does not contact the phone |
 | `device relay` | `--listen` (host:port; default `phone.relay_listen_address`, `127.0.0.1:8444`), `--device` (which paired device to serve), `--name` (accepted, but `relay` never reads it: no effect), `--timeout`, `--attestation-mode`, `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, SO-PIN and barrier-password flags — the same set `device listen` registers — plus `--enable-tcp` (turn TCP on for this run; see below) |
 | `device enroll` | `--server` (required, `host:port`), `--code` (rejected — see below), `--name` (default: hostname), `--cert-profile` (default `client`), `--validity-days` (default `0`, the CA's default) |
 | `device connect <address>` | `--tls-cert`, `--tls-key`, `--tls-ca` |

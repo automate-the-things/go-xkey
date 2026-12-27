@@ -60,6 +60,18 @@ const uhidReadTimeout = 10 * time.Millisecond
 // This distinguishes UHID failures from authenticator configuration failures.
 const uhidReasonPrefix = "UHID not available"
 
+// uhidDevice is the part of uhid.Device the service uses.
+type uhidDevice interface {
+	SetReadTimeout(timeout time.Duration)
+	Create(cfg *uhid.CreateConfig) error
+	ReadOutput() ([]byte, error)
+	WriteInput(data []byte) error
+	Close() error
+}
+
+// openUHID opens the UHID kernel interface, replaceable in tests.
+var openUHID = func() (uhidDevice, error) { return uhid.Open() }
+
 // FIDO2DeviceStatus describes the current state of the virtual FIDO2 HID device.
 type FIDO2DeviceStatus struct {
 	Running                bool   `json:"running"`
@@ -82,10 +94,11 @@ type FIDO2DeviceService struct {
 	ctx           context.Context
 	log           *slog.Logger
 	device        *virtualdevice.NativeVirtualDevice
-	uhidDev       *uhid.Device
+	uhidDev       uhidDevice
 	socketHandler atomic.Pointer[presence.SocketHandler]
 	emitFunc      func(eventType string, data any)
-	auditLogger   audit.Logger
+	auditMu       sync.Mutex   // guards auditLogger and the creation of socketHandler
+	auditLogger   audit.Logger // guarded by auditMu
 	externalAuth  *authenticator.Authenticator
 	elevator      Elevator
 
@@ -133,9 +146,27 @@ func (s *FIDO2DeviceService) SetLastError(reason string) {
 	s.lastError.Store(reason)
 }
 
-// SetAuditLogger sets the audit logger for device lifecycle events.
+// SetAuditLogger sets the audit logger for device lifecycle events and for the
+// touch prompt, also if the prompt exists already.
 func (s *FIDO2DeviceService) SetAuditLogger(l audit.Logger) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
 	s.auditLogger = l
+	if handler := s.presenceHandler(); handler != nil {
+		handler.SetAuditLogger(l)
+	}
+}
+
+// logServiceEvent records a lifecycle event of the device, if an audit logger
+// is set.
+func (s *FIDO2DeviceService) logServiceEvent(op audit.OperationType, details map[string]any) error {
+	s.auditMu.Lock()
+	logger := s.auditLogger
+	s.auditMu.Unlock()
+	if logger == nil {
+		return nil
+	}
+	return logger.LogServiceEvent(op, details)
 }
 
 // SetAuthenticator sets an external authenticator instance to be used by the
@@ -225,7 +256,19 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 		return handler
 	}
 
-	candidate := presence.NewSocketHandler(notifier, s.log)
+	// Under the lock SetAuditLogger takes, so a logger set meanwhile reaches
+	// either the field read here or the stored handler.
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	if handler := s.socketHandler.Load(); handler != nil {
+		return handler
+	}
+
+	// The only error is the function's own, and this one returns none.
+	candidate, _ := presence.NewSocketHandlerWith(func(h *presence.SocketHandler) (notify.Notifier, error) {
+		return &touchNameNotifier{next: notifier, handler: h, emit: s.emit}, nil
+	}, s.log)
+	candidate.SetAuditLogger(s.auditLogger)
 
 	// Emit fido2:touch_resolved on every resolution (approve, deny, timeout)
 	// so the frontend clears the pending TouchButton state. Without this,
@@ -237,10 +280,34 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 		// will regain focus naturally once the FIDO2 ceremony completes.
 	})
 
-	if !s.socketHandler.CompareAndSwap(nil, candidate) {
-		return s.socketHandler.Load()
-	}
+	s.socketHandler.Store(candidate)
 	return candidate
+}
+
+// touchNameNotifier tells the frontend the name of the request behind each
+// touch prompt, just before the prompt itself, so that the dialog's answer can
+// name the request it was shown for.
+type touchNameNotifier struct {
+	next    notify.Notifier // may be nil
+	handler *presence.SocketHandler
+	emit    func(eventType string, data any)
+}
+
+// NotifyTouchRequired emits fido2:touch_request and passes the prompt on.
+func (n *touchNameNotifier) NotifyTouchRequired(req *notify.TouchRequest) error {
+	n.emit("fido2:touch_request", map[string]string{"request": n.handler.RequestFor(req)})
+	if n.next == nil {
+		return nil
+	}
+	return n.next.NotifyTouchRequired(req)
+}
+
+// Close closes the wrapped notifier.
+func (n *touchNameNotifier) Close() error {
+	if n.next == nil {
+		return nil
+	}
+	return n.next.Close()
 }
 
 // presenceHandler returns the GUI touch prompt, or nil when none has been
@@ -334,7 +401,7 @@ func (s *FIDO2DeviceService) Start(storage authenticator.StatefulCredentialStora
 			slog.String("user", cred.UserName))
 	})
 	// Open the UHID kernel interface.
-	uhidDev, err := uhid.Open()
+	uhidDev, err := openUHID()
 	if err != nil {
 		s.running.Store(false)
 		closeErr := s.device.Close()
@@ -368,19 +435,17 @@ func (s *FIDO2DeviceService) Start(storage authenticator.StatefulCredentialStora
 	s.stopCh = make(chan struct{})
 	s.lastError.Store("")
 
-	go s.bridgeLoop()
+	s.startBridge()
 
 	s.log.Info("FIDO2 virtual device started",
 		slog.String("device", uhid.AuthenticatorDeviceName),
 		slog.String("serial", "XKEY001"))
 
-	if s.auditLogger != nil {
-		if err := s.auditLogger.LogServiceEvent(audit.OpServiceStarted, map[string]any{
-			"service": "fido2_virtual_device",
-			"device":  uhid.AuthenticatorDeviceName,
-		}); err != nil {
-			return err
-		}
+	if err := s.logServiceEvent(audit.OpServiceStarted, map[string]any{
+		"service": "fido2_virtual_device",
+		"device":  uhid.AuthenticatorDeviceName,
+	}); err != nil {
+		return err
 	}
 
 	return nil
@@ -412,20 +477,20 @@ func (s *FIDO2DeviceService) Stop() error {
 	// closes respChan, unblocking the read and allowing the goroutine to exit.
 	// Without this, bridgeWg.Wait() deadlocks against cleanup(). The close
 	// error, if any, is reported once the rest of teardown has run rather
-	// than dropped. The field is cleared immediately after closing so
-	// cleanup(), which nil-checks before it closes, never closes the same
-	// device a second time.
+	// than dropped.
 	var deviceCloseErr error
 	if s.device != nil {
 		deviceCloseErr = s.device.Close()
 		if deviceCloseErr != nil {
 			s.log.Warn("failed to close virtual FIDO2 device", "error", deviceCloseErr)
 		}
-		s.device = nil
 	}
 
 	s.bridgeWg.Wait()
 
+	// Drop the device only now that no bridge goroutine uses it, and before
+	// cleanup(), which nil-checks, so the device is never closed twice.
+	s.device = nil
 	s.cleanup()
 
 	// Put back the handler the shared authenticator had before Start, so the
@@ -444,12 +509,10 @@ func (s *FIDO2DeviceService) Stop() error {
 
 	s.log.Info("FIDO2 virtual device stopped")
 
-	if s.auditLogger != nil {
-		if err := s.auditLogger.LogServiceEvent(audit.OpServiceStopped, map[string]any{
-			"service": "fido2_virtual_device",
-		}); err != nil {
-			return errors.Join(deviceCloseErr, err)
-		}
+	if err := s.logServiceEvent(audit.OpServiceStopped, map[string]any{
+		"service": "fido2_virtual_device",
+	}); err != nil {
+		return errors.Join(deviceCloseErr, err)
 	}
 
 	return deviceCloseErr
@@ -533,23 +596,47 @@ func (s *FIDO2DeviceService) FixUHIDPermissions() error {
 // if a pending request was claimed and approved, false otherwise. The
 // onResolved callback on the SocketHandler emits fido2:touch_resolved and
 // hides the window --- no manual emit here.
+//
+// A caller that answers a prompt should use approveTouchRequestByName instead,
+// so that a prompt left open cannot approve a later request.
 func (s *FIDO2DeviceService) ApproveTouchRequest() bool {
+	approved, err := ApprovePendingTouch(s)
+	if err != nil {
+		s.log.Error("touch approval failed", slog.String("error", err.Error()))
+	}
+	return approved
+}
+
+// ApprovePendingTouch is ApproveTouchRequest for callers that report why an
+// approval failed: the error is set when it could not be recorded. It is a
+// function because Wails binds every exported method of the service.
+func ApprovePendingTouch(s *FIDO2DeviceService) (bool, error) {
 	handler := s.presenceHandler()
 	if handler == nil {
 		s.log.Debug("ApproveTouchRequest: no presence handler attached")
-		return false
+		return false, nil
 	}
-
 	// Approve the request seen here, not whichever one is pending later.
-	pending := handler.Pending()
-	s.log.Debug("ApproveTouchRequest: attempting approval",
-		slog.Bool("has_pending", pending != nil))
+	return s.approveTouchRequestByName(handler.PendingRequest())
+}
 
-	approved := pending != nil && pending.Approve()
+// approveTouchRequestByName approves the request with the name that
+// fido2:touch_request carried, and no other. Returns false if that request was
+// answered, expired or replaced, and an error if the approval could not be
+// recorded, in which case the request fails. It stays unexported, and so out of
+// the GUI bindings, until the dialog calls it.
+func (s *FIDO2DeviceService) approveTouchRequestByName(request string) (bool, error) {
+	handler := s.presenceHandler()
+	if handler == nil {
+		return false, nil
+	}
+	s.log.Debug("ApproveTouchRequest: attempting approval",
+		slog.Bool("has_pending", request != ""))
+
+	approved, err := handler.ApproveRequest(request)
 	s.log.Debug("ApproveTouchRequest: result",
 		slog.Bool("approved", approved))
-
-	return approved
+	return approved, err
 }
 
 // DenyTouchRequest denies a pending user presence request. Returns true if a
@@ -563,6 +650,17 @@ func (s *FIDO2DeviceService) DenyTouchRequest() bool {
 	return handler.Deny()
 }
 
+// denyTouchRequestByName denies the named request, with the same rules as
+// approveTouchRequestByName. It stays unexported, and so out of the GUI
+// bindings, until the dialog calls it.
+func (s *FIDO2DeviceService) denyTouchRequestByName(request string) (bool, error) {
+	handler := s.presenceHandler()
+	if handler == nil {
+		return false, nil
+	}
+	return handler.DenyRequest(request)
+}
+
 // HasPendingTouch reports whether a user presence request is currently
 // awaiting approval or denial.
 func (s *FIDO2DeviceService) HasPendingTouch() bool {
@@ -573,7 +671,7 @@ func (s *FIDO2DeviceService) HasPendingTouch() bool {
 	return handler.HasPending()
 }
 
-// bridgeLoop runs two goroutines that shuttle HID packets between the UHID
+// startBridge starts two goroutines that shuttle HID packets between the UHID
 // kernel device and the native virtual authenticator. The first goroutine
 // reads host-to-device output reports from UHID and writes them into the
 // authenticator. The second reads device-to-host responses from the
@@ -581,7 +679,11 @@ func (s *FIDO2DeviceService) HasPendingTouch() bool {
 //
 // Both goroutines use polling with timeouts so they periodically check the
 // stop channel and exit cleanly when Stop is called.
-func (s *FIDO2DeviceService) bridgeLoop() {
+//
+// startBridge itself must run on the goroutine of Start, not on one of its
+// own: bridgeWg counts both goroutines before Start returns, so a Stop that
+// follows at once waits for them.
+func (s *FIDO2DeviceService) startBridge() {
 	s.bridgeWg.Add(2)
 
 	// Goroutine 1: UHID -> Authenticator (host sends HID commands)

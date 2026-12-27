@@ -212,6 +212,25 @@ DAO factory for every database (`xkms.NewStoreDAOFactory`) and opens
   still round-trips through `oidc-providers.json` in the same data
   directory either way; only the token content is memory-only.
 
+A login needs a store: without one it is refused before the browser opens. A
+login or a refresh succeeds only when its tokens were saved. It fails when the
+store refuses the save, or is removed or replaced meanwhile; the tokens may then
+still be in the previous store. A failed login starts neither its script nor
+the auto-refresh.
+
+`tokenUse` ties all work to the login it uses:
+
+- A logout ends the logins, refreshes and refresh loops of the provider and the
+  scripts that have not started. After it, only a new login works.
+- A deleted or renamed provider ends them too, once the changed list is saved.
+- A completed login ends the older work on the same tokens.
+- Sealing the barrier removes the store, so no waiting script starts;
+  unsealing sets it again.
+
+Providers with one issuer share their stored tokens, so these events apply to
+all of them. The exceptions are deletion and renaming, which end only the work
+of that provider. AWS logins do not use the store.
+
 `DAOStore` (go-qrdb DAO, barrier-encrypted when the factory's store is adapted
 from a barrier backend) is the only `TokenStore` implementation.
 
@@ -283,6 +302,7 @@ The GUI token store's barrier-first decision is covered by:
 | `go-xkms/pkg/oidc/dao_store_test.go` | `DAOStore`'s CRUD, closed-store, duplicate-issuer (upsert), concurrency, and pagination behavior on a real in-process DAO factory; tokens persisting through the factory into the `oidc` database; a nil factory and an unserved `oidc` database refused with `ErrDAOCreation` |
 | `go-xkms/sdk/go/oidc/oidc_test.go` | `NewDAOStore`/`DatabaseName` through the `go-xkms/sdk/go/oidc` re-export, with the nil-factory error reaching `go-xkms/pkg/oidc.ErrDAOCreation` across the alias |
 | `pkg/gui/services/oidc_token_store_security_test.go` | No barrier: no file named `tokens*` is ever written to the data directory, `svc.tokenStore` is an `*oidc.DAOStore`, a token round-trips within the session, and the warning logs exactly once naming the exposure; with a barrier: `SetBackend` still round-trips through the storage backend under the `oidc/tokens/` key prefix |
+| `pkg/gui/services/oidc_token_save_test.go` | Refused saves, a store that is missing, removed or replaced, and what a logout, a deletion, a newer login and a stop end |
 | `pkg/gui/oidc_token_store_warning_test.go` | The same behavior end to end through `App.initializeDataDir()`, mirroring `fido2_passkey_store_warning_test.go`'s pattern for the FIDO2 passkey store: the warning fires without a barrier and does not fire with one, and the `oidc/` data directory carries no token file |
 
 The AWS credentials writer is covered in `pkg/oidc/handlers`:
