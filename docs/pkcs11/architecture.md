@@ -128,8 +128,9 @@ management-key handling, SoftHSM2 auto-configuration — that the CLI's
 headless PIV verbs do not need. The CLI instead takes a token's library
 path and label as flags or config keys and its PIN from standard input or
 an environment variable (`xkey piv --backend pkcs11 --pkcs11-library ...
---pkcs11-token ... --pkcs11-pin-stdin`, or `XKEY_PIV_PKCS11_PIN`) and lets
-`xkms.AutoInitialize` open the session non-interactively; see
+--pkcs11-token ... --pkcs11-pin-stdin`, or `XKEY_PIV_PKCS11_PIN`).
+`xkms.AutoInitialize` creates the backend, and the CLI then logs in to the
+token without a prompt (`ensurePKCS11Backend`, `cmd/xkey/cmd/piv_pkcs11.go`); see
 [cli.md](cli.md).
 
 `PKCS11Service` does not duplicate the manager's slot-enumeration or
