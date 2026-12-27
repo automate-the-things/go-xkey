@@ -18,10 +18,12 @@ if [ ! -d node_modules ]; then
   npm install --silent
 fi
 
-# compile_ts runs the TypeScript compiler once into dist/.
+# compile_ts empties the given output directory and runs the TypeScript
+# compiler into it.
 compile_ts() {
-  rm -rf dist
-  node node_modules/typescript/lib/tsc.js
+  local out="$1"
+  rm -rf "${out:?}"
+  node node_modules/typescript/lib/tsc.js --outDir "$out"
 }
 
 # copy_static copies popup.html and icons into the given output directory.
@@ -37,7 +39,7 @@ copy_static() {
 # build_chrome produces the Chrome build in dist/.
 build_chrome() {
   echo "Building xKey extension for Chrome..."
-  compile_ts
+  compile_ts dist
   cp manifest.json dist/
   copy_static dist
   echo "Chrome build complete → dist/"
@@ -48,17 +50,9 @@ build_chrome() {
 build_firefox() {
   echo "Building xKey extension for Firefox..."
 
-  # Compile TS if dist/ doesn't exist yet (shared JS output).
-  if [ ! -d dist ]; then
-    compile_ts
-  fi
-
-  rm -rf dist-firefox
-  mkdir -p dist-firefox
-
-  # Copy compiled JS and source maps.
-  cp dist/*.js dist-firefox/
-  cp dist/*.js.map dist-firefox/ 2>/dev/null || true
+  # Compile every time, and not through dist/: it is tracked in git, so it is
+  # always there and can hold older code.
+  compile_ts dist-firefox
 
   # Generate Firefox-compatible manifest:
   #   - Remove Chrome-specific "key" field
