@@ -1,6 +1,6 @@
 # Browser Trust Injection — User Guide
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Launch a browser that trusts your xkey CA
@@ -17,7 +17,10 @@ syncs the certificates in your xkey trust store into that browser's certificate
 database, and opens the URL. A certificate that cannot be added is logged as a
 warning and the launch continues. Firefox with a shared profile gets no
 certificates. The URL must be an `http` or `https` URL with a host, and the
-trust store must hold at least one certificate.
+trust store must hold at least one certificate. `xkey browser launch` reads
+only the local trust store. When an xkmsd server is configured, `xkey trust
+add` writes to the server's store instead, and the launch does not see that
+certificate.
 
 Auto-detection checks fixed paths in this order: on Linux
 `/usr/bin/firefox`, `/usr/bin/chromium`, `/usr/bin/chromium-browser`,
@@ -81,8 +84,8 @@ combination fails with
 
 ## Certificates go stale — when do they resync?
 
-If you're using the desktop GUI, adding, removing, or updating a certificate
-in the trust store automatically resyncs every managed browser's certificate
+If you're using the desktop GUI, adding, importing, or removing a certificate
+in the trust store view automatically resyncs every managed browser's certificate
 store, with no extra step. If you're driving everything from the CLI, a
 resync happens automatically the next time you run `xkey browser launch`
 against a family whose stored certificates have changed — there is no

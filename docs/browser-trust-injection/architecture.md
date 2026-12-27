@@ -1,6 +1,6 @@
 # Browser Trust Injection — Architecture
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -18,8 +18,9 @@ to trust.
 
 The whole feature lives in this repository, under `pkg/gui/services/` and
 `pkg/nssdb/`, with a CLI entry point at `cmd/xkey/cmd/browser.go`. From
-go-xkms it uses only the trust store (`go-xkms/sdk/go/truststore`) and the
-launch-URL check (`go-xkms/sdk/go/urlsafety`) — this is an xKey product
+go-xkms it uses only the trust store (`go-xkms/sdk/go/truststore`), the
+launch-URL check (`go-xkms/sdk/go/urlsafety`) and atomic file writes
+(`go-xkms/sdk/go/fsutil`) — this is an xKey product
 surface, not shared library code, so its documentation is this folder (see
 [`../README.md`](../README.md)).
 
@@ -66,8 +67,8 @@ gate:
   hash was recorded still gets resynced rather than silently skipped.
 - **Automatic rebuild on trust-store mutation**: the GUI wires
   `trustSvc.SetOnMutate(func() { secureBrowserSvc.Rebuild() })`
-  (`pkg/gui/app.go`), so adding, removing, or updating a CA
-  certificate in the xkey trust store triggers `Rebuild()`
+  (`pkg/gui/app.go`), so adding, importing, or removing a CA
+  certificate through `TrustService` triggers `Rebuild()`
   (`secure_browser_service.go:300-328`), which resyncs both families
   unconditionally rather than waiting for the hash check on next launch.
 

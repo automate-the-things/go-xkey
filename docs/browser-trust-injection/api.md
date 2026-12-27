@@ -1,6 +1,6 @@
 # Browser Trust Injection — API
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 **No REST, gRPC, QUIC, or MCP surface.** This feature is reachable only
@@ -66,9 +66,10 @@ service rebuilt with defaults), then
 so `BrowserService.OpenURL`'s optional trust-bundle sync
 (`IncludeTrustBundle`) reaches the browser certificate stores rather than
 only `SSL_CERT_FILE`, and registers `trustSvc.SetOnMutate(func() {
-secureBrowserSvc.Rebuild() })` so every trust-store mutation the GUI
-performs (add/remove/update a CA certificate) resyncs both browser families
-immediately.
+secureBrowserSvc.Rebuild() })` so every certificate that `TrustService` adds,
+imports or removes resyncs both browser families immediately. A manufacturer
+CA imported with `TPMService.ImportManufacturerCA` does not start a resync;
+the next launch syncs it.
 
 ## Embedded Go usage
 

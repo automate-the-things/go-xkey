@@ -1,6 +1,6 @@
 # Browser Trust Injection — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `pkg/gui/services`
@@ -17,7 +17,8 @@
   `firefox_profile_mode`, `include_extensions`).
 - `BrowserService.OpenURL(url string) error`, `GetConfig()`/`SetConfig()`,
   `DetectBrowsers() []BrowserInfo`, `SetTrustSyncer(TrustSyncer)`,
-  `SetTrustBundlePath(path string)`/`GetTrustBundlePath()`.
+  `SetTrustBundlePath(path string)`/`GetTrustBundlePath()`,
+  `SetContext(ctx context.Context)`.
 - `TrustSyncer` interface: `Rebuild() error` — `*SecureBrowserService`
   satisfies it (`browser_service.go:44-48`).
 - `NewSecureBrowserService(baseDir string, browserSvc *BrowserService,
@@ -40,6 +41,8 @@
   (`secure_browser_service.go:285-298`).
 - `SecureBrowserService.Rebuild() error` — force-resyncs both families
   regardless of the trust hash (`secure_browser_service.go:303-328`).
+- `SecureBrowserService.SetContext(ctx context.Context)` — the Wails startup
+  hook (`secure_browser_service.go:151-153`).
 
 ## Exported surface — `pkg/nssdb`
 
@@ -92,7 +95,8 @@ certificate whose current trust object is valid (`nssdb.go:283-403`).
   (`nssdb.go:227-228`, `:284-285`, `:406-423`).
 - **Extension import only fires for Chrome in isolated mode.** Any other
   combination (Firefox, or Chrome in shared mode) returns
-  `ErrSecureBrowserExtImportUnsupported` before any file is touched
+  `ErrSecureBrowserExtImportUnsupported` before any extension file is
+  copied; the certificate sync has already run by then
   (`secure_browser_service.go:232-235`).
 
 ## Errors
@@ -119,9 +123,10 @@ certificate whose current trust object is valid (`nssdb.go:283-403`).
 `ErrInsertTrust`, `ErrRemoveCertificate`, `ErrRemoveTrust`,
 `ErrEmptyPrefix`, `ErrBeginTx`, `ErrCommitTx`, `ErrSerialEncode`,
 `ErrPasswordInit`, `ErrSignatureInsert`, `ErrASN1Marshal`, `ErrEncrypt`,
-`ErrInitDir`, `ErrWritePKCS11Txt`, `ErrFIPSUnsupported`. All typed sentinels; `DetailError`,
-`MessageError`, `WrappedError` in the same file provide `Unwrap()`-preserving
-wrapping without inline `fmt.Errorf`.
+`ErrInitDir`, `ErrWritePKCS11Txt`, `ErrFIPSUnsupported`. All typed sentinels; `DetailError`
+and `WrappedError` in the same file provide `Unwrap()`-preserving
+wrapping without inline `fmt.Errorf`, and `MessageError` carries a message
+with no cause.
 
 ## Configuration
 
