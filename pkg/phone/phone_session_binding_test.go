@@ -274,38 +274,47 @@ func TestPhoneKeyBackend_RouterReceiveFailure_EndsTheSession(t *testing.T) {
 }
 
 // TestRoutedTransport_ReportsAFailedReadOnce proves the read that ends the
-// router of a live session is reported once with its cause, and the read a
-// stop of the session ends is not reported.
+// router of a live session is reported once with its cause.
 func TestRoutedTransport_ReportsAFailedReadOnce(t *testing.T) {
 	t.Parallel()
-	for name, lost := range map[string]bool{"failed read": false, "session ended": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			desktop, _ := newPipeTransports()
-			failing := &failingReceive{
-				droppableTransport: &droppableTransport{ctxPipeTransport: &ctxPipeTransport{desktop}},
-				fail:               make(chan error, 2),
-			}
-			ctx, end := context.WithCancel(context.Background())
-			defer end()
-			reported := make(chan error, 2)
-			router := pairing.NewMessageRouter(&routedTransport{
-				Transport: failing, ctx: ctx, failed: func(cause error) { reported <- cause },
-			}, nil, nil, slog.New(slog.DiscardHandler))
-			router.Start()
+	routed, fail, reported := newFailingRoutedTransport(context.Background())
+	router := pairing.NewMessageRouter(routed, nil, nil, slog.New(slog.DiscardHandler))
+	router.Start()
 
-			if lost {
-				router.Stop()
-				end()
-			} else {
-				failing.fail <- errMockRecv
-				failing.fail <- errMockRecv
-				require.ErrorIs(t, waitFor(t, reported, "the failure report"), errMockRecv)
-			}
-			require.True(t, router.StopAndJoin(5*time.Second))
-			assert.Empty(t, reported)
-		})
+	fail <- errMockRecv
+	fail <- errMockRecv
+	require.ErrorIs(t, waitFor(t, reported, "the failure report"), errMockRecv)
+
+	require.True(t, router.StopAndJoin(5*time.Second))
+	assert.Empty(t, reported, "the failure must be reported once")
+}
+
+// TestRoutedTransport_EndOfTheSessionIsNotAFailure proves the read that ends
+// with its session is not reported.
+func TestRoutedTransport_EndOfTheSessionIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	ctx, end := context.WithCancel(context.Background())
+	routed, _, reported := newFailingRoutedTransport(ctx)
+	end()
+
+	_, err := routed.Receive(context.Background())
+	require.ErrorIs(t, err, ErrTimeout)
+	assert.Empty(t, reported)
+}
+
+// newFailingRoutedTransport returns the router's view of a transport for a
+// session that lives as long as ctx, the channel that fails its reads, and
+// the failures it reports.
+func newFailingRoutedTransport(ctx context.Context) (*routedTransport, chan<- error, <-chan error) {
+	desktop, _ := newPipeTransports()
+	failing := &failingReceive{
+		droppableTransport: &droppableTransport{ctxPipeTransport: &ctxPipeTransport{desktop}},
+		fail:               make(chan error, 2),
 	}
+	reported := make(chan error, 2)
+	return &routedTransport{
+		Transport: failing, ctx: ctx, failed: func(cause error) { reported <- cause },
+	}, failing.fail, reported
 }
 
 // TestPhoneKeyBackend_SendRouted_ReturnsTheReadErrorOfALostSession proves a
