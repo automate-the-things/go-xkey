@@ -1,6 +1,6 @@
 # Server Registry
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `serverregistry` package API; server trust and pinning are owned by the [platform-trust](../platform-trust/) feature folder.
 
 Tracks registered xkms server connections and the pin each one is trusted by.
@@ -73,8 +73,9 @@ registry, err := serverregistry.NewBackendServerRegistry(barrierBackend, "server
 | `ErrNilEntry` | Nil server entry provided |
 | `ErrServerExists` | URL already registered |
 | `ErrDAOCreation` | `NewDAOStore` could not build the DAO |
+| `CorruptEntryError` | `BackendServerRegistry.Lookup` could not decode a stored entry; wraps the cause |
 
-Errors are declared in `pkg/serverregistry/errors.go:25-59`.
+Errors are declared in `pkg/serverregistry/errors.go:25-59`, and `CorruptEntryError` in `backend_store.go`.
 
 ## Cross-References
 
