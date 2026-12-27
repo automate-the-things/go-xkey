@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — Architecture
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -89,9 +89,13 @@ Step 1 failing for any reason **other** than "no policy carries the mark"
 is always a logged `Warn` naming the cause before falling through. The
 important one is `services.ErrBarrierAutoUnsealRefused`: the TPM refused the
 policy session because the PCRs no longer hold the approved values (the
-platform's measured boot state changed) or the policy was revoked. The
-operator re-approves an intended change with `xkey tpm policy update
-<name>`; no re-seal is needed. `ErrBarrierAutoUnsealNotEnrolled` and
+platform's measured boot state changed) or the policy was revoked. An
+intended change is approved before it happens, from a signed CoRIM on an
+xkmsd with a reference signer: `xkey tpm policy update <name> --branch
+<branch> --reference-values <file>`; no re-seal is needed. The local TPM has
+no reference signer and refuses the update. Without an approved branch, the
+operator unseals with the password, creates a new policy and enables
+auto-unseal under it (see [cli.md](cli.md#examples)). `ErrBarrierAutoUnsealNotEnrolled` and
 `ErrBarrierAutoUnsealPolicyMoved` report a mark with no password sealed
 under it (the mark was set on the server API or moved); auto-unseal fails
 closed until it is enabled again. See [engineering.md](engineering.md) for
