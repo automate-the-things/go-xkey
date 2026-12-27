@@ -39,16 +39,20 @@ TypeScript bindings under `frontend/wailsjs/go/services/`:
 
 `LaunchResult` carries explicit `json` tags — `browser`, `family`, `mode`,
 `cert_count`, `pid`, `extensions_imported`
-(`secure_browser_service.go:61-72`) — so the frontend sees exactly those
-snake_case keys. `LaunchOptions` (`secure_browser_service.go:77-95`) has no
+(`secure_browser_service.go:65-76`) — so the frontend sees exactly those
+snake_case keys. `cert_count` is the number of trust-store certificates in
+the browser's certificate database after the sync: a certificate that could
+not be added is not counted, and Firefox in shared mode reports `0`.
+`LaunchOptions` (`secure_browser_service.go:81-99`) has no
 `json` tags of its own, so Wails marshals its fields under their Go names:
 the generated `frontend/wailsjs/go/models.ts` declares `IncludeExtensions`,
 `ExtensionIDs` and `SourceProfile`.
 
-Both launch methods require an `http`/`https` URL with a host (checked by
-`urlsafety.ValidateLaunchURL`; `ErrSecureBrowserInvalidURL` otherwise) and a
-non-empty trust store (`ErrSecureBrowserNoCerts`). The Browser panel sends
-`about:blank` when its URL field is empty, which that check refuses.
+Both launch methods require either exactly `about:blank` or an
+`http`/`https` URL with a host (checked by `urlsafety.ValidateLaunchURL`;
+`ErrSecureBrowserInvalidURL` otherwise), and a non-empty trust store
+(`ErrSecureBrowserNoCerts`). The Browser panel sends `about:blank` when its
+URL field is empty, which opens a blank page.
 
 The frontend calls these through the `callBackend` / `callBackendWithError`
 helpers from `$lib/api/backend` (`frontend/src/views/Browser.svelte:95-176`:
@@ -59,9 +63,10 @@ frontend implementation detail, not part of this feature's contract.
 
 ## GUI wiring
 
-`pkg/gui/app.go` constructs `BrowserService` from
-`<config-dir>/browser.json` (a config that fails to load is deleted and the
-service rebuilt with defaults), then
+`pkg/gui/app.go` constructs `BrowserService` from the `browser.json` that the
+app shares with the CLI (`openBrowserService`; a config that fails to load is
+deleted and the service rebuilt with defaults; see
+[`engineering.md`](engineering.md#configuration)), then
 `SecureBrowserService`, wires `browserSvc.SetTrustSyncer(secureBrowserSvc)`
 so `BrowserService.OpenURL`'s optional trust-bundle sync
 (`IncludeTrustBundle`) reaches the browser certificate stores rather than

@@ -14,9 +14,11 @@ xkey browser launch https://internal.example.com
 
 `xkey` auto-detects the first available Chrome- or Firefox-family browser,
 syncs the certificates in your xkey trust store into that browser's certificate
-database, and opens the URL. A certificate that cannot be added is logged as a
-warning and the launch continues. Firefox with a shared profile gets no
-certificates. The URL must be an `http` or `https` URL with a host, and the
+database, and opens the URL. Without a URL it opens a blank page. A certificate
+that cannot be added is logged as a warning and the launch continues; the next
+launch tries again. The certificate count that the launch prints leaves it out.
+Firefox with a shared profile gets no
+certificates. A URL must be an `http` or `https` URL with a host, and the
 trust store must hold at least one certificate. `xkey browser launch` reads
 only the local trust store. When an xkmsd server is configured, `xkey trust
 add` writes to the server's store instead, and the launch does not see that
@@ -45,11 +47,12 @@ recommended mode for anything security-sensitive.
 
 Switch a family to **shared mode** (your existing default browser profile,
 with xkey's CA certificates injected into it) from the GUI's Browser panel,
-per-family. The GUI keeps this in `~/.config/xkey/browser.json` (the OS
-config directory), while `xkey browser launch` reads
-`~/.xkey/config/browser.json` (`$XKEY_HOME/config/browser.json` when set):
-a mode chosen in the GUI does not apply to the CLI. For the CLI, set
-`chrome_profile_mode` / `firefox_profile_mode` to `shared` in its file.
+per-family. The GUI and `xkey browser launch` both keep this in
+`~/.xkey/config/browser.json` (`$XKEY_HOME/config/browser.json` when set), so
+a mode chosen in the GUI also applies to the CLI. Until that file exists, both
+read the file of earlier versions, `~/.config/xkey/browser.json` (the OS config
+directory). Without the GUI, set
+`chrome_profile_mode` / `firefox_profile_mode` to `shared` in the file.
 There is no CLI flag for this — see [`cli.md`](cli.md).
 
 Shared-mode Chrome injects certificates into your real
