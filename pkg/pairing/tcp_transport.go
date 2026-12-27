@@ -90,6 +90,10 @@ type TCPTransport struct {
 	mu   sync.Mutex
 	conn net.Conn
 
+	// dialSlot is held by the Connect call that dials, so that concurrent
+	// calls share its connection instead of replacing it.
+	dialSlot chan struct{}
+
 	connected atomic.Bool
 	closed    atomic.Bool
 }
@@ -119,13 +123,28 @@ func NewTCPTransport(cfg *TCPTransportConfig) (*TCPTransport, error) {
 	}
 
 	return &TCPTransport{
-		cfg: cfg,
-		log: cfg.Logger.With("component", "tcp_transport"),
+		cfg:      cfg,
+		log:      cfg.Logger.With("component", "tcp_transport"),
+		dialSlot: make(chan struct{}, 1),
 	}, nil
 }
 
 // Connect establishes a TCP connection to the phone.
 func (t *TCPTransport) Connect(ctx context.Context) error {
+	if t.closed.Load() {
+		return pairingproto.ErrBackendClosed
+	}
+	if t.connected.Load() {
+		return nil
+	}
+
+	select {
+	case t.dialSlot <- struct{}{}:
+		defer func() { <-t.dialSlot }()
+	case <-ctx.Done():
+		return errors.Join(pairingproto.ErrConnectionFailed, ctx.Err())
+	}
+	// Another call may have connected, or Close may have run, during the wait.
 	if t.closed.Load() {
 		return pairingproto.ErrBackendClosed
 	}

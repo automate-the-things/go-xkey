@@ -15,6 +15,7 @@ package pairing
 import (
 	"context"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -66,6 +67,70 @@ func TestTCPTransport_LateErrorOfAReplacedConnection(t *testing.T) {
 	transport.handleWriteError(old, net.ErrClosed)
 
 	assert.True(t, transport.IsConnected())
+}
+
+// TestTCPTransport_ConcurrentConnectsShareOneConnection proves that callers
+// that connect together dial once: a second dial would close the connection
+// the first caller already uses.
+func TestTCPTransport_ConcurrentConnectsShareOneConnection(t *testing.T) {
+	t.Parallel()
+	transport, listener, _ := dialTestTransport(t, 5*time.Second)
+	const callers = 8
+	for range 20 {
+		require.NoError(t, transport.Disconnect())
+
+		start := make(chan struct{})
+		results := make(chan error, callers)
+		for range callers {
+			go func() {
+				<-start
+				results <- transport.Connect(context.Background())
+			}()
+		}
+		close(start)
+		for range callers {
+			require.NoError(t, <-results)
+		}
+
+		peer := acceptTest(t, listener)
+		// Every finished dial is already in the queue of the listener.
+		tcpListener, ok := listener.(*net.TCPListener)
+		require.True(t, ok)
+		require.NoError(t, tcpListener.SetDeadline(time.Now().Add(5*time.Millisecond)))
+		extra, err := listener.Accept()
+		if err == nil {
+			_ = extra.Close()
+		}
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded, "a second connection was dialled")
+		require.NoError(t, tcpListener.SetDeadline(time.Time{}))
+
+		_, err = peer.Write([]byte{0, 1, 'a'})
+		require.NoError(t, err)
+		message, err := transport.Receive(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, []byte("a"), message)
+	}
+}
+
+// TestTCPTransport_ConnectWaitEndsWithItsContext proves a caller that waits
+// for the dial of another one can give up, and that Close ends the attempt.
+func TestTCPTransport_ConnectWaitEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	transport, _, _ := dialTestTransport(t, 5*time.Second)
+	require.NoError(t, transport.Disconnect())
+	transport.dialSlot <- struct{}{}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	err := transport.Connect(ctx)
+	require.ErrorIs(t, err, pairingproto.ErrConnectionFailed)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	waiting := make(chan error, 1)
+	go func() { waiting <- transport.Connect(context.Background()) }()
+	require.NoError(t, transport.Close())
+	<-transport.dialSlot
+	require.ErrorIs(t, <-waiting, pairingproto.ErrBackendClosed)
 }
 
 // TestTCPTransport_DisconnectReleasesAFailedConnection proves a connection
