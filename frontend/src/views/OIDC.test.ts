@@ -274,6 +274,25 @@ describe('OIDC view', () => {
     expect(view.getByRole('button', { name: 'Open Script Runner' })).toBeDisabled();
   });
 
+  it.each([
+    ['failed exec shows an error', () => Promise.reject('no stored tokens'), 'no stored tokens'],
+    ['exec without a result shows an error', () => Promise.resolve(null), 'The script did not run.'],
+  ])('%s', async (_name, execute, message) => {
+    const oidc = { ...installMock(), ExecuteScript: vi.fn().mockImplementation(execute) };
+    (window as any).go.services.OIDCService = oidc;
+    oidc.ListProviders.mockResolvedValue([{ ...provider, exec: 'echo hello' }]);
+    oidc.ListTokens.mockResolvedValue([token]);
+    const view = render(OIDC);
+    await loaded(oidc);
+    await fireEvent.click(await view.findByTitle('Actions'));
+    await fireEvent.click(await view.findByText('Run Exec'));
+    const dialog = within(await view.findByRole('dialog'));
+    await fireEvent.click(dialog.getByRole('button', { name: 'Run' }));
+    expect(await dialog.findByText(message)).toBeVisible();
+    expect(oidc.ExecuteScript).toHaveBeenCalledWith('example-idp', 'echo hello');
+    expect(dialog.getByRole('button', { name: 'Run' })).toBeEnabled();
+  });
+
   it('adds a provider with the values of the dialog', async () => {
     const oidc = installMock();
     const view = render(OIDC);
