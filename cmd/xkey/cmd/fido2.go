@@ -1972,7 +1972,8 @@ func (c *FIDO2Config) resolveBarrierPassword() (string, error) {
 }
 
 // fido2BarrierDataDir returns the directory of the barrier openFIDO2Barrier
-// opens, and creates it when it is missing.
+// opens, and creates it when it is missing. Like resolveDataDir, it puts a
+// login store back that a stopped setup left beside the directory.
 func fido2BarrierDataDir() (string, error) {
 	home, err := xhome.Resolve()
 	if err != nil {
@@ -1980,6 +1981,9 @@ func fido2BarrierDataDir() (string, error) {
 	}
 	dataDir, err := home.EnsureDataDir()
 	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
+	}
+	if err := xhome.RestoreLoginStore(dataDir); err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierUnsealFailed, Cause: err}
 	}
 	return dataDir, nil

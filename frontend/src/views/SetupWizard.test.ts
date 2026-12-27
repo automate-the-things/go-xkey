@@ -498,10 +498,50 @@ describe('SetupWizard password confirmations', () => {
     });
   });
 
+  it.each<{ name: string; manual: Partial<SetupChoices>; probe: Partial<EnvironmentProbe>; sent: Partial<SetupChoices> }>([
+    {
+      name: 'resets the server and the hierarchy authorization when its summary leaves them out',
+      manual: { mode: 'standalone', password_store_mode: 'none', tpm_seal_passwords: false },
+      probe: { ...noHardware, server_address: 'probed.example.test:9443' },
+      sent: {
+        mode: 'standalone', server_address: 'probed.example.test:9443', server_protocol: 'grpc',
+        set_hierarchy_auth: false, password_store_mode: 'none', tpm_seal_passwords: false,
+      },
+    },
+    {
+      name: 'keeps the server and the hierarchy authorization that its summary shows',
+      manual: { mode: 'both', password_store_mode: 'aes_software', tpm_seal_passwords: false },
+      probe: {},
+      sent: {
+        mode: 'both', server_address: 'typed.example.test:9443', server_protocol: 'rest',
+        set_hierarchy_auth: true, password_store_mode: 'aes_software', tpm_seal_passwords: false,
+      },
+    },
+  ])('Quick Setup $name', async ({ manual, probe, sent }) => {
+    const { wizard, view } = await openStep('personal', 5, {
+      ...pins, ...manual, server_address: 'typed.example.test:9443', server_protocol: 'rest',
+      set_hierarchy_auth: true, enable_auto_unseal: true, use_user_pin_as_master: false, save_pins_to_store: true,
+    }, probe);
+    for (const step of [4, 3, 2, 1]) {
+      await fireEvent.click(view.getByRole('button', { name: 'Back' }));
+      await waitFor(() => expect(get(wizardStep)).toBe(step));
+    }
+    await fireEvent.click(await view.findByRole('button', { name: 'Quick Setup' }));
+    await waitFor(() => expect(get(wizardStep)).toBe(4));
+    await fireEvent.click(await view.findByTestId('wizard-so-pin-recorded'));
+    navigateStep(6);
+    await fireEvent.click(await view.findByRole('button', { name: 'Apply Setup' }));
+    await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySetup.mock.calls[0][0]).toMatchObject({
+      quick_setup: true, enable_auto_unseal: false, use_user_pin_as_master: true, save_pins_to_store: false, ...sent,
+    });
+  });
+
   it('Quick Setup empties the confirmation fields of the manual setup', async () => {
     const { view } = await quickSetupAfterManual();
     setQuickSetup(false);
-    wizardState.update((s) => ({ ...s, choices: { ...s.choices, ...luks } }));
+    // Quick Setup reset these too: without them the step shows neither field.
+    wizardState.update((s) => ({ ...s, choices: { ...s.choices, ...luks, use_user_pin_as_master: false } }));
     navigateStep(5);
     for (const id of ['wizard-storage-confirm', 'wizard-barrier-confirm']) {
       await waitFor(() => expect(view.container.querySelector(`#${id}`), id).toHaveValue(''));

@@ -41,6 +41,7 @@ const defaultChoices: SetupChoices = {
   save_pins_to_store: false,
   so_pin_recorded: false,
   set_hierarchy_auth: false,
+  enable_auto_unseal: false,
   storage_type: 'barrier',
   barrier_password: '',
   sealer_backend: '',
@@ -114,18 +115,29 @@ export function setChoice<K extends keyof SetupChoices>(key: K, value: SetupChoi
   }));
 }
 
-/** Drop the storage choice and the passwords of the manual setup: Quick Setup
- *  shows none of their fields. */
-export function resetStorageAndPasswords(): void {
+/** Drop the choices of the manual setup that Quick Setup does not show: the
+ *  storage choice, the passwords, auto-unseal, "use User PIN", saving the PIN,
+ *  and what its summary leaves out: the server without a server mode, and the
+ *  hierarchy authorization without a TPM. What the summary shows stays. */
+export function resetHiddenChoices(): void {
   const { enable_storage, storage_type, storage_size_gb, storage_passphrase,
-    enable_master_password, master_password, barrier_password } = defaultChoices;
-  wizardState.update((s) => ({
-    ...s,
-    choices: {
+    enable_master_password, master_password, barrier_password,
+    enable_auto_unseal, use_user_pin_as_master, save_pins_to_store } = defaultChoices;
+  wizardState.update((s) => {
+    const choices: SetupChoices = {
       ...s.choices, enable_storage, storage_type, storage_size_gb, storage_passphrase,
       enable_master_password, master_password, barrier_password,
-    },
-  }));
+      enable_auto_unseal, use_user_pin_as_master, save_pins_to_store,
+    };
+    if (choices.mode === 'standalone') {
+      choices.server_address = s.probe?.server_address || defaultChoices.server_address;
+      choices.server_protocol = defaultChoices.server_protocol;
+    }
+    if (!s.probe?.tpm_available && !s.probe?.tpm_device_exists) {
+      choices.set_hierarchy_auth = defaultChoices.set_hierarchy_auth;
+    }
+    return { ...s, choices };
+  });
 }
 
 export function setOnboardingChoice<K extends keyof UserOnboardingChoices>(key: K, value: UserOnboardingChoices[K]): void {
