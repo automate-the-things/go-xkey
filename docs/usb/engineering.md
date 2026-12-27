@@ -17,7 +17,7 @@
 | `ccid.PKCS11Bridge` | type | implements `APDUHandler` |
 | `ccid.NewPKCS11Bridge(t PKCS11Transport, logger)` | func | — |
 | `(*PKCS11Bridge).SetDefaultBackend(backend)` / `SessionCount()` / `CloseAllSessions()` | methods | backend selection and card-session bookkeeping |
-| `ccid.SessionState` | type | per-session login and applet state |
+| `ccid.SessionState` | type | per-session login, key and backend state |
 | `ccid.CommandAPDU` / `ccid.ResponseAPDU` | type | ISO 7816 command and response (`apdu.go`) |
 | `ccid.ParseCommandAPDU`, `NewSuccessResponse`, `NewErrorResponse` | func | parse a command, build a response (`apdu.go`) |
 | `ccid.AppletID` | type | `AppletNone`, `AppletPIV`, `AppletOpenPGP` |
@@ -125,9 +125,12 @@ flags or `ImageConfig` fields, with no config keys.
 | `pkg/ccid` | `ccid_test.go` | CCID message framing, event loop, `handleIccPowerOn`/`handleXfrBlock`/etc. |
 | `pkg/ccid` | `bridge_test.go` | APDU dispatch, applet selection, PSO sub-operations, PKCS#11 delegation and error mapping |
 | `pkg/ccid` | `apdu_test.go` | `CommandAPDU`/`ResponseAPDU` wire encode/decode |
-| `pkg/gadget` | `*_test.go` (per file: `configfs`, `functionfs`, `gadget`, `hid_gadget`, `uhid_transport`, `descriptor`, `filesystem`) | ConfigFS tree construction against a fake `FileSystem`, descriptor byte layout, transport `Read`/`Write`/`Close` |
-| `pkg/usb` | `image_test.go` | partition/format/populate pipeline against fake command execution; `Status`/`UpdateBinaries` |
-| `pkg/usb` | `device_test.go`, `size_test.go`, `launcher_test.go`, `hooks_test.go`, `errors_test.go` | block-device detection/validation, size parsing/formatting, launcher/README generation, command-hook error wrapping |
+| `pkg/ccid` | `descriptor_test.go`, `errors_test.go` | CCID and HID report descriptor bytes, ATR, device constants, error sentinels |
+| `pkg/ccid` | `coverage_boost_test.go` | more APDU parsing, bridge and device cases |
+| `pkg/gadget` | `*_test.go` (per file: `configfs`, `functionfs`, `gadget`, `hid_gadget`, `uhid_transport`, `descriptor`, `filesystem`, plus `functionfs_coverage` and `coverage_boost`) | ConfigFS tree construction against a fake `FileSystem`, descriptor byte layout, transport `Read`/`Write`/`Close` |
+| `pkg/usb` | `image_test.go`, `image_failure_test.go` | partition/format/populate pipeline against fake command execution; `Status`/`UpdateBinaries`; mount, unmount and write failures |
+| `pkg/usb` | `image_budget_test.go` | the passphrase copy and its memory budget |
+| `pkg/usb` | `device_test.go`, `device_sysfs_test.go`, `size_test.go`, `launcher_test.go`, `hooks_test.go`, `hooks_wrappers_test.go`, `errors_test.go` | block-device detection/validation, size parsing/formatting, launcher/README generation, command-hook error wrapping |
 | `test/integration/gadget` | `gadget_integration_test.go` | real ConfigFS/FunctionFS gadget bring-up in a privileged container |
 
 `make test-ccid` and `make test-gadget` run the `pkg/ccid` and

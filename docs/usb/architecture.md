@@ -123,9 +123,10 @@ works only with local app access on.
 
 `VERIFY` maps to C_Login (PIN authentication, creates the session),
 and `GENERATE ASYMMETRIC KEY PAIR` to C_GenerateKeyPair. `READ BINARY` and
-`GET DATA` do not reach the backend: `READ BINARY` always answers "file not
-found", and `GET DATA` answers only tag `0x004F`, with the AID of the
-selected applet.
+`GET DATA` do not reach the backend. Before an applet is selected, both
+answer "conditions not satisfied". After that, `READ BINARY` always answers
+"file not found", and `GET DATA` answers only tag `0x004F`, with the AID of
+the selected applet.
 
 ### CCID message protocol
 
@@ -142,7 +143,8 @@ Offset  Field           Size    Description
 ```
 
 Supported PC_to_RDR (host to reader) messages: IccPowerOn, IccPowerOff,
-GetSlotStatus, XfrBlock, GetParameters, Escape, Abort.
+GetSlotStatus, XfrBlock, GetParameters, Abort. Escape is recognized, but
+always answered with a failed command status.
 
 ### Requirements
 
@@ -151,8 +153,9 @@ GetSlotStatus, XfrBlock, GetParameters, Escape, Abort.
 - Local app access on (`xkey app-access enable`); with it off, the start
   fails with `xkey/pkcs11: xkms service not initialized`
 - An open and unlocked xKey; otherwise the start fails with
-  `ErrUSBDeviceGUINotListening`. Under `sudo`, the caller's own `HOME`,
-  `XDG_CONFIG_HOME` and `XKEY_IPC_SOCKET` must reach the process
+  `ErrUSBDeviceGUINotListening`. Under `sudo`, the caller's own `HOME` and
+  `XDG_CONFIG_HOME` must reach the process, and `XKEY_IPC_SOCKET` or
+  `XKEY_HOME` if the caller's xKey uses one
 
 ### CLI wiring and the LUKS-exempt group
 

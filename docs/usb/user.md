@@ -97,7 +97,7 @@ smartcard messages, and an application must know this format to use it.
 The device uses the keys of the
 open, unlocked xKey app, so turn on local app access first, open and
 unlock xKey, then start the device. Under `sudo`, pass your own `HOME`
-and `XDG_CONFIG_HOME` (and `XKEY_IPC_SOCKET`, if you set one) so the
+and `XDG_CONFIG_HOME` (and `XKEY_IPC_SOCKET` or `XKEY_HOME`, if you set one) so the
 device finds your settings and your xKey's socket:
 
 ```bash

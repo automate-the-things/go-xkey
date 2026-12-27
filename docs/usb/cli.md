@@ -133,10 +133,13 @@ Local app access must be on (`usbDevicePKCS11Transport`,
 unlocked xKey over its socket, and fails with `ErrUSBDeviceGUINotListening`
 if none answers. With it off, which is the default, `start` fails with
 `xkey/pkcs11: xkms service not initialized`: the command does not open the
-keys itself. Under `sudo`, both the settings file
-(`$XDG_CONFIG_HOME/xkey/gui.json`) and the socket path come from the
-environment `sudo` passes on, which is usually root's, so pass your own
-`HOME`, `XDG_CONFIG_HOME` and `XKEY_IPC_SOCKET`. See
+keys itself. Under `sudo`, the settings file
+(`$XDG_CONFIG_HOME/xkey/gui.json`) comes from the environment `sudo` passes
+on, which is usually root's, so pass your own `HOME` and `XDG_CONFIG_HOME`.
+The socket is normally looked up in your own runtime directory
+(`/run/user/<your uid>`). Pass `XKEY_IPC_SOCKET` too if you set one (an
+empty value counts as unset), or `XKEY_HOME` if your xKey runs with one:
+its socket is then found from that home. See
 [../pkcs11/cli.md](../pkcs11/cli.md).
 
 ```bash
@@ -187,7 +190,7 @@ sudo kill -TERM $(pgrep -f "xkey usb device start")
   distribution grants `/dev/uhid` access to).
 - **"no unlocked xKey is listening"** — the device needs the open xKey's
   keys. Open and unlock xKey; under `sudo`, check that `XKEY_IPC_SOCKET`
-  names your GUI's socket.
+  or `XKEY_HOME`, if you use one, reaches the command.
 - **`xkey/pkcs11: xkms service not initialized`** — local app access is
   off. Run `xkey app-access enable`, open and unlock xKey, then start the
   device again.
@@ -195,7 +198,7 @@ sudo kill -TERM $(pgrep -f "xkey usb device start")
   `gadget: UDC not found`) — needs ConfigFS and real OTG hardware with a
   UDC; `--udc` lets you pick one explicitly when auto-detection picks the
   wrong controller or more than one is present.
-- **`usb create`/`usb update` fail on a real device** — `ValidateBlockDevice`
+- **`usb create` fails on a real device** — `ValidateBlockDevice`
   refuses a target that looks like a mounted system disk
   (`ErrSystemDisk`); double-check the device path.
 - **`usb: unmount failed`** — the FAT32 partition is still mounted on the
