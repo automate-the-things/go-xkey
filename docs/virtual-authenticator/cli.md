@@ -12,6 +12,7 @@ policy) and `uhid` (device setup). Sources: `cmd/xkey/cmd/fido2.go`,
 
 Starting it creates a UHID device that the OS presents as a USB security key.
 Browsers and every other WebAuthn consumer then see it as hardware.
+`xkey fido2 start` does the same and takes the same flags.
 
 ```
 xkey fido2 --storage barrier --pin --require-touch
@@ -142,7 +143,7 @@ empty precisely so an unconfigured `xkey fido2` keeps behaving as this page's
 |---|---|---|
 | `--pin` | `true` | enable PIN support |
 | `--set-pin-stdin` | `false` | read the initial PIN to establish from standard input (needs `--pin`; refused if a PIN is already set) |
-| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN` |
+| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN`, then a prompt when standard input is a terminal (an empty answer means no PIN) |
 | `--pin-file` | `""` | read that PIN from a file's first line |
 | `--require-touch` | `true` | **require a touch even after a verified PIN** |
 | `--unified-pin` | `true` | accepted and stored, but not passed to the authenticator: it has no effect in this daemon, whose CTAP2 PIN is its own. For the GUI's shared PIN see [the setup-wizard doc on the one governing PIN backend](../setup-wizard/engineering.md#shared-governing-pin-strategy) |
@@ -185,7 +186,7 @@ it only via the `XKEY_OPERATION`/`XKEY_RP_ID`/`XKEY_RP_NAME`/`XKEY_USER_NAME`
 environment variables, since RP name and user name come from the calling web
 page: `--notify-command 'sh -c "notify-send xkey \"$XKEY_RP_ID\""'`.
 
-**`--notify none` with `--require-touch true` is the configuration that looks
+**`--notify none` with `--require-touch=true` is the configuration that looks
 broken**: the authenticator waits for a touch nobody was prompted for, and the
 browser hangs until the timeout.
 
@@ -350,6 +351,11 @@ unset keeps the stored value; an explicit zero (`--blocked=false`, `--uv ""`)
 takes effect. Blocking a relying party therefore survives later writes that
 do not mention `--blocked`.
 
+The `policy` commands have no `--storage` flag: they open the store that
+`fido2.storage` and `fido2.storage_path` name. With the default, `memory`, a
+policy is gone when the command ends. Set `XKEY_FIDO2_STORAGE=file` first (and
+`XKEY_FIDO2_STORAGE_PATH` if you use one) to keep it.
+
 ```
 xkey fido2 policy list
 xkey fido2 policy set --rpid example.com --uv required --enterprise
@@ -391,7 +397,8 @@ there, which is the point.
 
 `0` on clean shutdown. Non-zero if the UHID device cannot be created (usually
 permissions on `/dev/uhid`), the backend is unavailable, or storage cannot be
-opened.
+opened: `78` when the TPM rejects the Platform SRK PIN, `1` for every other
+error.
 
 ## Parity coverage
 

@@ -227,6 +227,9 @@ xkey fido2 policy set …
 xkey fido2 profile show
 ```
 
+Set `XKEY_FIDO2_STORAGE=file` first, or the policy is gone when the command
+ends — see [`cli.md`](cli.md#xkey-fido2-policy--xkey-fido2-profile--per-relying-party-policy).
+
 ## Testing in a browser without the device
 
 ```
