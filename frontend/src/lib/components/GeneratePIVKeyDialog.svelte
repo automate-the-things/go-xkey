@@ -11,7 +11,13 @@
   export let slotLabel: string = '';
   export let backend: string = 'software';
   export let onClose: () => void = () => {};
+  /** Called as soon as the key is in the slot, also while its PEM is still shown. */
   export let onGenerated: () => void = () => {};
+  /**
+   * True while a generation runs or its PEM is shown. The PEM is shown nowhere
+   * else, so the owner keeps the dialog and its slot until this is false.
+   */
+  export let busy: boolean = false;
 
   const allAlgorithms = [
     { value: 'ECCP256', label: 'ECDSA P-256' },
@@ -54,6 +60,7 @@
   $: showValidity = selectedOutputFormat === 'self-signed' || selectedOutputFormat === 'ca-signed';
   $: showCASource = selectedOutputFormat === 'ca-signed';
   $: showPEMResult = generationResult !== null && (selectedOutputFormat === 'public-key' || selectedOutputFormat === 'csr');
+  $: busy = generating || showPEMResult;
   $: pemOutput = generationResult?.public_key_pem || generationResult?.csr_pem || '';
 
   $: if (selectedOutputFormat === 'self-signed') {
@@ -65,7 +72,10 @@
   let prevOpen = false;
   $: if (open !== prevOpen) {
     prevOpen = open;
-    if (open) {
+    if (!open) {
+      generationResult = null;
+    } else if (!generating && generationResult === null) {
+      // A generation that still runs, or has just ended, keeps its form.
       // Defer to a microtask so dependent reactives (showCASource, etc.)
       // re-run after resetForm mutates state. Without this, Svelte batches
       // the write and dependent reactives see stale values.
@@ -143,11 +153,12 @@
       addNotification('success', result.message);
       if (selectedOutputFormat === 'public-key' || selectedOutputFormat === 'csr') {
         generationResult = result;
-        // Stay open to show the PEM output
+        // Show the PEM output, also if the dialog was closed in the meantime
+        open = true;
       } else {
         open = false;
-        onGenerated();
       }
+      onGenerated();
     } else {
       addNotification('error', error || `Failed to generate key in slot ${slotId}`);
     }
@@ -176,11 +187,7 @@
 
   function handleDone(): void {
     open = false;
-    if (generationResult) {
-      onGenerated();
-    } else {
-      onClose();
-    }
+    onClose();
   }
 
   function handleCancel(): void {
@@ -265,7 +272,7 @@
         class="form-select"
         data-testid="piv-output-format-select"
         bind:value={selectedOutputFormat}
-        disabled={generating}
+        disabled={busy}
       >
         {#each outputFormats as fmt}
           <option value={fmt.value}>{fmt.label}</option>
