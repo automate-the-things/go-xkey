@@ -1,6 +1,6 @@
 # PKCS#11 — User Guide
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this is
@@ -21,7 +21,8 @@ Available in personal mode. In enterprise mode the Admin view is hidden.
    `libykcs11.so` on common install paths automatically and probes its
    slots; for **PKCS#11 / HSM** you enter the library path and its slots
    are probed. A SoftHSM2 library (`libsofthsm2.so`) gets its token
-   directory auto-configured if `SOFTHSM2_CONF` is not already set.
+   directory auto-configured if `SOFTHSM2_CONF` is not already set and no
+   SoftHSM2 config exists in `/etc` or `~/.config/softhsm2`.
 3. **Test Connection** validates the library and PIN against the chosen
    slot before you commit to it. A **PKCS#11 / HSM** slot can instead be
    initialized here (**Initialize token**, with an SO PIN and a user PIN).

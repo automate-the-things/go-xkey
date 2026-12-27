@@ -1,11 +1,11 @@
 # PKCS#11 — CLI
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. **There is no `xkey pkcs11` command.** PKCS#11 is a backend
-choice accepted by several otherwise-unrelated commands. Every flag below
-is copied verbatim from its `cobra.Command` definition.
+choice accepted by several otherwise-unrelated commands. Every flag name
+and default below is from its `cobra.Command` definition.
 
 `--backend pkcs11` needs a binary built with `-tags pkcs11`. `make build`
 includes that tag unless you pass `WITH_PKCS11=0`.
@@ -44,9 +44,11 @@ xkey piv --backend pkcs11 --pkcs11-library /usr/lib/libykcs11.so \
   --pkcs11-token "YubiKey PIV" --pkcs11-pin-stdin csr 9a --cn "user@example.com" <<< "123456"
 ```
 
-With `--backend pkcs11`, every `piv` subcommand needs both
-`--pkcs11-library` and `--pkcs11-token` (or their config keys); without a
-token label it fails with `ErrPIVPKCS11TokenRequired`.
+With `--backend pkcs11` and no `--piv-storage` override, every `piv`
+subcommand except the phone subcommands needs a token label
+(`--pkcs11-token` or its config key) for the library `--pkcs11-library`
+names; without one it fails with `ErrPIVPKCS11TokenRequired`. `status` does
+not fail: it prints the error as the storage status.
 
 An explicit flag beats the xkey config file, which beats the default:
 `--backend`, `--piv-storage`, `--storage-path`, `--tpm-device`,
