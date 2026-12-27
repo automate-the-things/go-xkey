@@ -62,6 +62,7 @@ func probeHomes(t *testing.T, activeYAML, xdgYAML string) {
 	// An empty value is unset to the config loader.
 	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "")
 	t.Setenv("XKEY_PROBE_STATIC_KEY", "")
+	t.Setenv(soPINEnvVar, "")
 }
 
 const (
@@ -93,7 +94,7 @@ func setupForTest(t *testing.T, argv ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	tr, _, key, err := setupProbe(ctx, argv, &out)
+	tr, _, key, err := setupProbe(ctx, argv, &out, slog.New(slog.DiscardHandler))
 	if err == nil {
 		require.NoError(t, tr.Close())
 		key.Destroy()
@@ -144,7 +145,7 @@ func TestSetupProbe_ReportWriteFailureFailsTheSetup(t *testing.T) {
 	for _, ok := range []int{0, 1} {
 		probeHomes(t, tcpOn, "")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		tr, kind, key, err := setupProbe(ctx, []string{acceptingListener(t)}, &failingWriter{ok: ok})
+		tr, kind, key, err := setupProbe(ctx, []string{acceptingListener(t)}, &failingWriter{ok: ok}, slog.New(slog.DiscardHandler))
 		cancel()
 		require.Nil(t, tr)
 		require.Empty(t, kind)
