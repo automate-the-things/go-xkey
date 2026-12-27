@@ -20,8 +20,9 @@ one capability list, not two:
 | Remove an agent (revokes, then deletes) | `RemoveAgent(id)` | `agent remove <id>` |
 | Bind the xkmsd CA client | `SetClient(client)` | per command, from `--xkmsd-url` and the xkmsd settings |
 
-`SetContext`, `SetEventEmitter`, `SetEnrollmentService` and
-`SetEnrollmentStore` wire the GUI service before use; a method called
+`SetContext`, `SetEventEmitter` and `SetEnrollmentStore` wire the GUI
+service before use. The CLI sets its enrollment service with
+`SetEnrollmentService`; in the GUI `SetClient` builds it. A method called
 before the service and store are set returns `ErrAgentServiceNotReady` or
 `ErrAgentNilStore`. The GUI binds the server's transport client with
 `SetClient` on `EventServerConnected`. Each `SetClient` call stops a running
@@ -36,9 +37,10 @@ them base64-encoded.
 
 The GUI calls these methods in the same process that hosts the agent
 server it is managing. The CLI's `agent start` runs as its own long-lived
-process; every other verb (`code`, `pending`, `approve`, `reject`,
-`remove`) builds a separate, short-lived instance of the same service
-layer, backed by the same on-disk `EnrollmentStore` `agent start` uses.
+process; `code`, `pending`, `approve`, `reject` and `remove` each build a
+separate, short-lived instance of the same service layer, backed by the
+same on-disk `EnrollmentStore` `agent start` uses. `status` reads that
+store directly, and `stop` uses only the run-state file.
 Agent records, one-time codes (by hash), and pending requests (with their
 CSR) are all persisted through that store, so every verb sees the same
 state regardless of which process — the running daemon, the GUI, or a
