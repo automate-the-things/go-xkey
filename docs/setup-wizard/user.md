@@ -1,6 +1,6 @@
 # Setup Wizard — User Guide
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The wizard runs the first time you open xKey. It sets up two PINs and the
@@ -84,9 +84,10 @@ configuration. You have two ways on:
 A computer with no TPM at all does not stop here: setup goes on and warns
 that TPM provisioning was skipped, unless you asked for the TPM.
 
-Setup is complete only when every step succeeded and the configuration was
-saved. If a later step fails, xKey lists the errors and shows the wizard
-again at the next start. The PINs and the encrypted storage that the run
+Setup is complete only when no step reported an error and the configuration
+was saved. If a later step reports an error, xKey lists the errors and shows
+the wizard again at the next start. A step that setup can go on without, such
+as auto-unseal, gives only a warning when it fails. The PINs and the encrypted storage that the run
 already made stay, and the next run uses them:
 
 - Choose manual setup and enter the User PIN, or the master password, of the
@@ -148,7 +149,7 @@ lockout or factory reset from the app. Treat that
 as the moment to move your credentials off the device while you still
 can. If both PINs are lost, the device has to be re-initialised by removing
 its data directory (`~/.xkey/data/`, or `data/` under `$XKEY_HOME` when that
-is set) and re-running the wizard (below), and everything stored on it is
+is set, or `$XKEY_DATA_DIR` when that is set) and re-running the wizard (below), and everything stored on it is
 lost.
 
 ## Re-running the wizard
@@ -157,5 +158,4 @@ Set `"setup_complete": false` in `gui.json` in the `xkey` folder of your
 user configuration directory (`~/.config/xkey/gui.json` on Linux) and
 restart xKey.
 Existing data is not touched. Use the PINs and passwords that are already set
-(see "When setup stops"); the wizard offers to override the choices it
-knows about.
+(see "When setup stops").
