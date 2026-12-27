@@ -31,7 +31,8 @@ issuer and account, here `GitHub (user@example.com)`. `generate` and
 list` to see the exact name. They also accept the credential's ID, which
 `list` does not print: the name in lower case for a credential added with
 `--name` and a secret, and `issuer:account` in lower case for one added from
-a QR code or URI, even with `--name`.
+a QR code or URI, even with `--name` (or just the issuer or account when the
+other is empty).
 
 `add` and `scan` take `--backend`. Without it, a credential goes to
 `backends.defaults.oath` in the config, else `software`. `list`, `generate`

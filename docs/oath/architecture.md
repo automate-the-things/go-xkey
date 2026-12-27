@@ -68,7 +68,7 @@ Three implementations of the `Store` interface (`Add`, `Get`, `List`,
 - `BackendStore` — wraps any `xkms.StorageBackend` (the barrier, when one is
   unsealed) with the `oath/` key prefix; every credential is opaque
   ciphertext on disk once the barrier wraps it.
-- `CompositeStore` — routes `Add`/`Get`/`Update`/`Delete` to one of several
+- `CompositeStore` — routes `Add`/`Update`/`UseCounter` to one of several
   registered per-backend `Store`s by `Credential.BackendID`, and merges
   `List` across all of them. `Add` refuses an unregistered backend with a
   `*BackendError` naming it (`ErrStoreNotFound`) and refuses an ID or name
