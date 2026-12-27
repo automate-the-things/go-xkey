@@ -1,6 +1,6 @@
 # Token Store
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `tokenstore` package API for login tokens; cross-cutting, no feature folder.
 
 Unified JWT token storage for xkey. All tokens obtained from OIDC, FIDO2, PIV and bootstrap logins are persisted through a single interface, keyed by normalized server URL.
