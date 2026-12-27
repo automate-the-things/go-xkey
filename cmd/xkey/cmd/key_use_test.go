@@ -103,7 +103,10 @@ func TestSoftwarePIV_KeyUsesAreInTheAuditStoreAfterTheCommand(t *testing.T) {
 	newPIVProcess()
 	assert.Empty(t, storedKeyUses(t, testPIVBarrierPassword, dataDir), "a key made for its public key signs nothing")
 
-	generatePIVSlotForTest(t, "csr")
+	generate, _ := newPIVGenerateTestCmd(t)
+	require.NoError(t, setFlagForTest(t, generate.Flags(), "output-format", "csr"))
+	require.NoError(t, setFlagForTest(t, generate.Flags(), "force", "true"))
+	require.NoError(t, runPivGenerate(generate, []string{string(xkms.PIVSlotAuthentication)}))
 	backend, err := xkms.GetBackend(string(PIVBackendSoftware))
 	require.NoError(t, err)
 	keys, err := backend.ListKeys(t.Context())
