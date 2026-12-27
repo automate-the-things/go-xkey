@@ -1,6 +1,6 @@
 # OIDC — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Log in to a standard OIDC provider
@@ -56,7 +56,8 @@ xkey oidc refresh             # rotate the access token using the stored refresh
 
 A session established with `--provider <name>` (a provider that skips
 `.well-known` discovery) must be refreshed with `--provider <name>` too, so
-`refresh` knows which manual endpoints to use.
+`refresh` knows which manual endpoints to use. The same is true for a client
+that has a secret: `refresh` reads the secret from the saved provider.
 
 ## Keep the session fresh automatically
 
