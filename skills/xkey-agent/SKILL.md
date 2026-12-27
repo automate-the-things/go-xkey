@@ -9,9 +9,9 @@ xKey is a hardware-backed identity and credential vault. It is a virtual FIDO2 s
 
 Mechanics that apply everywhere:
 
-- Home is `~/.xkey`. `XKEY_HOME` overrides it, and is what makes an xKey instance yours: every path — data, config, barrier, and the IPC socket a bare command connects to — resolves relative to it. Data lives in `<home>/data`, which `XKEY_DATA_DIR` overrides (as does `--data-dir` on `barrier`, `pin`, `secret-service`, `acme enroll` and `acme endorse`). The config file is the one you pass with `--config`, else `<home>/config.yaml` (`$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`), else `/etc/xkey/xkey.yaml`. You can set any scalar or list-of-scalars config key as an `XKEY_`-prefixed environment variable (`tpm.platform-pcrs` is `XKEY_TPM_PLATFORM_PCRS`); a variable for `backends.local`, `backends.remote`, `backends.defaults` or `fido2.extensions` fails the load, and a variable has an effect only if some code reads its key (docs/configuration/app-configuration.md names the keys no code reads). The exception is `fido2.*`: `xkey fido2` and `xkey extension serve` read those keys from `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from `XKEY_FIDO2_*` variables, never from `--config` or `<home>/config.yaml`.
+- Home is `~/.xkey`. `XKEY_HOME` overrides it, and is what makes an xKey instance yours: every path — data, config, barrier, and the IPC socket a bare command connects to — resolves relative to it. Data lives in `<home>/data`, which `XKEY_DATA_DIR` overrides (as does `--data-dir` on `barrier`, `pin`, `secret-service`, `acme enroll` and `acme endorse`). The config file is the one you pass with `--config`, else `<home>/config.yaml` (`$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml`), else `/etc/xkey/xkey.yaml`. You can set any scalar or list-of-scalars config key as an `XKEY_`-prefixed environment variable (`tpm.platform-pcrs` is `XKEY_TPM_PLATFORM_PCRS`); a variable for `backends.local`, `backends.remote`, `backends.defaults` or `fido2.extensions` fails the load, and a variable has an effect only if some code reads its key (docs/configuration/app-configuration.md names the keys no code reads). The exception is `fido2.*`: `xkey fido2` and `xkey extension serve` read those keys from the `--config` file, else `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from `XKEY_FIDO2_*` variables, never from `<home>/config.yaml`.
 - Every command accepts these global flags: `--xkmsd-url` (unix://, grpc://, grpcs://, https://, quic://, or `XKMSD_URL`), `--backend software|tpm2|pkcs11`, `--log-level`, `--log-file`, and `--socket` (or `XKEY_IPC_SOCKET`) to name the IPC socket explicitly instead of deriving it from `XKEY_HOME`. `XKMSD_TOKEN` supplies a bearer token and `XKMSD_TLS_CA` the CA bundle for TLS transports.
-- `ps` shows argv to every process on the host, so no `xkey` command accepts a secret as a flag value: no `--password`, `--pin`, `--secret`, `--value`, `--key` or `--barrier-password`. Every secret-bearing flag instead has a `-stdin` boolean form that reads the value from standard input (e.g. `--pin-stdin`/`XKEY_PIN`, `--so-pin-stdin`/`XKEY_SO_PIN`, `--password-stdin`/`XKEY_STATIC_PASSWORD`, `--secret-stdin`/`XKEY_OATH_SECRET`, `--value-stdin`/`XKEY_PLATFORM_STORE_VALUE`, `--key-stdin`/`XKEY_BACKUP_KEY`, `--barrier-password-stdin`/`XKEY_BARRIER_PASSWORD`), plus a `--barrier-password-file` where a file path applies. Standard input is one stream, so only one secret per invocation may come from it — supply any others via environment variable or file.
+- `ps` shows argv to every process on the host, so no flag takes the value of a PIN, a stored password, a TOTP secret, a platform-store value, a backup key or the barrier password. Each has a `-stdin` boolean flag that reads the value from standard input (e.g. `--pin-stdin`/`XKEY_PIN`, `--so-pin-stdin`/`XKEY_SO_PIN`, `--password-stdin`/`XKEY_STATIC_PASSWORD`, `--secret-stdin`/`XKEY_OATH_SECRET`, `--value-stdin`/`XKEY_PLATFORM_STORE_VALUE`, `--key-stdin`/`XKEY_BACKUP_KEY`, `--barrier-password-stdin`/`XKEY_BARRIER_PASSWORD`), plus a `--barrier-password-file` where a file path applies. Standard input is one stream, so only one secret per invocation may come from it — supply any others via environment variable or file.
 - Daemons (`fido2`, `extension serve`, `agent start`, `device listen`, `usb device start`) run in the foreground. Start them in the background and check them with their `status` verb.
 - `/dev/uhid`, LUKS, USB-image and TPM-clear operations need root. Run them with `sudo`.
 
@@ -110,9 +110,8 @@ other two via file or environment variable.
 
 Re-running against an already-provisioned home refuses unless you pass
 `--force`, in which case it completes whatever it still can (PIN, FIDO2,
-PIV) and reports the SSH step as skipped, since the SSH store refuses every
-operation once a barrier exists and the CLI has no barrier-unlock flow of
-its own.
+PIV) and reports the SSH step as skipped. Make an SSH key there with
+`xkey ssh keys generate` and the barrier password.
 
 Add `--chrome-profile-dir <dir>` to also pair a Chrome profile with this
 instance in the same call, and `--json` for a machine-readable report. The
@@ -127,7 +126,8 @@ xkey config show                    # effective config as YAML; config path list
 ```
 
 First time only, in a block of its own, since it asks for the password in the
-terminal (strategies `software`, `tpm2`, `pkcs11`; the default auto-detects;
+terminal (strategies `software`, `tpm2`, `pkcs11`, `aws_kms`, `gcp_kms`,
+`azure_kv`, `vault`; the default auto-detects;
 for `pkcs11` add `--pkcs11-library <module> --pkcs11-token <label>`, and the
 token PIN is the first stdin line, sealed to the TPM):
 
@@ -249,7 +249,7 @@ xkey auth refresh --server https://kms.example.com:8443   # only PIV sessions ca
 xkey auth logout --server https://kms.example.com:8443
 ```
 
-WebAuthn login needs a CTAP2 authenticator, and a running `xkey fido2` counts as one. PIV login uses the slot key over mTLS. PIV keys made with `--backend software` exist only in the process that generated them, so use `pkcs11` for a persistent key.
+WebAuthn login needs a CTAP2 authenticator, and a running `xkey fido2` counts as one. PIV login uses the slot key over mTLS. PIV keys made with `--backend software` are kept in xKey's encrypted key store, so run `xkey barrier init` first.
 
 ## Passwords
 
@@ -331,7 +331,7 @@ xkey ssh sessions list              # persisted console sessions
 
 ## PIV smartcard and client certificates
 
-Slots are 9a (authentication), 9c (signature), 9d (key management) and 9e (card authentication). Group flags: `--backend software|tpm2|pkcs11`, `--pkcs11-library`, `--pkcs11-token`, `--pkcs11-pin` and `--storage-path`.
+Slots are 9a (authentication), 9c (signature), 9d (key management) and 9e (card authentication). Group flags: `--backend software|tpm2|pkcs11`, `--pkcs11-library`, `--pkcs11-token`, `--pkcs11-pin-stdin` (or `XKEY_PIV_PKCS11_PIN`) and `--storage-path`.
 
 ```bash
 xkey piv generate <slot> --algorithm ECCP256 --pin-policy once --touch-policy never --output-format csr -o slot.csr
@@ -454,13 +454,13 @@ xkey oath sync --device "<name>"                      # also oath pull and oath 
 xkey device unpair <device-name> --force
 ```
 
-For remote agents, a master machine runs the agent server. It proxies PKCS#11, FIDO2, PIV, crypto and SSH requests from enrolled machines, and key material stays on the master. The xkmsd CA issues the agent certificates.
+For remote agents, a master machine runs the agent server, which keeps the enrollment records. It proxies no PKCS#11, FIDO2, PIV, crypto or SSH operation yet, so an enrolled machine cannot use the master's keys. The xkmsd CA issues the agent certificates. A one-time code cannot be redeemed from another machine: `device enroll` refuses `--code` and enrolls against the xkmsd CA.
 
 ```bash
 xkey agent start --xkmsd-url <url> --listen :9443 --tls-cert server.pem --tls-key server-key.pem &
 xkey agent status
 xkey agent stop
-xkey agent code                                        # one-time enrollment code for a new machine
+xkey agent code                                        # one-time enrollment code, which no command redeems yet
 xkey agent pending                                     # enrollment requests awaiting a decision
 xkey agent approve <request-id>                        # or: xkey agent reject <request-id>
 xkey agent remove <agent-id>                           # revoke an enrolled agent
