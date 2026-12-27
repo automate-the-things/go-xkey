@@ -232,7 +232,7 @@ func (n *CommandNotifier) run(sanitized *TouchRequest) {
 	cmd.Env = append(os.Environ(), TouchRequestEnv(sanitized)...)
 	cmd.WaitDelay = commandWaitDelay
 
-	err := cmd.Run()
+	err := runCommand(cmd)
 	if err == nil {
 		return
 	}
@@ -252,6 +252,15 @@ func (n *CommandNotifier) run(sanitized *TouchRequest) {
 // Close stops the commands that are still running and waits for them to end.
 // Subsequent calls to NotifyTouchRequired return ErrNotifierClosed and start
 // no command. Close is idempotent.
+//
+// When Close returns, the process of every command has ended. On Linux the
+// programs that a stopped command had started were sent SIGKILL before that,
+// so they run no more of their own code, but a system call they were in can
+// still finish: they are not children of this process, and Close cannot wait
+// for them. Close does not reach a program that left the command's process
+// group (setsid, a shell with job control) or that this process may not
+// signal (sudo), nor what a command that ended by itself left running. On
+// other platforms Close stops only the command's own process.
 func (n *CommandNotifier) Close() error {
 	n.mu.Lock()
 	n.closed.Store(true)

@@ -290,11 +290,13 @@ func TestCommandNotifier_CloseKillsCommand(t *testing.T) {
 }
 
 // TestCommandNotifier_NoStartAfterClose pins that a notification racing with
-// Close either ran before Close returned or never starts its command.
+// Close either ran before Close returned or never starts its command. The
+// shell makes the file itself, without another program: Close waits for the
+// shell, so a file that appears later comes from a command started later.
 func TestCommandNotifier_NoStartAfterClose(t *testing.T) {
 	for range 20 {
 		dir := t.TempDir()
-		n, err := NewCommandNotifier(`sh -c 'mktemp "$0/run.XXXXXX"' `+dir, slog.New(slog.DiscardHandler))
+		n, err := NewCommandNotifier(`sh -c ': > "$0/run.$$"' `+dir, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)
 
 		var callers sync.WaitGroup
@@ -306,10 +308,10 @@ func TestCommandNotifier_NoStartAfterClose(t *testing.T) {
 			})
 		}
 		require.NoError(t, n.Close())
-		callers.Wait()
-
 		before, err := os.ReadDir(dir)
 		require.NoError(t, err)
+
+		callers.Wait()
 		time.Sleep(20 * time.Millisecond)
 		after, err := os.ReadDir(dir)
 		require.NoError(t, err)
