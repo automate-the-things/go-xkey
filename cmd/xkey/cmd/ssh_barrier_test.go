@@ -380,6 +380,50 @@ func TestSSHBarrier_TPM2BarrierAsksForNoPassword(t *testing.T) {
 	assert.Zero(t, password.reads)
 }
 
+// TestSSHBarrier_TPM2BarrierOpensWithTheTPM opens the SSH store of a tpm2
+// barrier the TPM unseals: a password is read only when the barrier was made
+// with one, and once for all opens of a command.
+func TestSSHBarrier_TPM2BarrierOpensWithTheTPM(t *testing.T) {
+	for _, tc := range []struct {
+		name, password string
+		reads          int
+	}{
+		{"without a password", "", 0},
+		{"with a password", testSSHBarrierPassword, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := withEmbeddedSSHStore(t)
+			dataDir := filepath.Join(home, ".xkey-store")
+			require.NoError(t, os.MkdirAll(dataDir, 0o700))
+			tpm := withTPM2Barrier(t, home, dataDir, tc.password)
+
+			cmd, _ := sshTestCmd(t)
+			password := countBarrierPasswordReads(t, cmd)
+			for range 2 {
+				backend, err := xkeySSHBackend(cmd)
+				require.NoError(t, err)
+				require.NoError(t, backend.Close())
+			}
+			assert.Equal(t, tc.reads, password.reads)
+			assert.Equal(t, []string{tc.password, tc.password}, tpm.unseals)
+		})
+	}
+
+	t.Run("wrong password", func(t *testing.T) {
+		home := withEmbeddedSSHStore(t)
+		dataDir := filepath.Join(home, ".xkey-store")
+		require.NoError(t, os.MkdirAll(dataDir, 0o700))
+		withTPM2Barrier(t, home, dataDir, testSSHBarrierPassword)
+		t.Setenv("XKEY_BARRIER_PASSWORD", "not-the-password")
+
+		cmd, _ := sshTestCmd(t)
+		backend, err := xkeySSHBackend(cmd)
+		require.ErrorIs(t, err, ErrBarrierStoreOpenFailed)
+		require.ErrorIs(t, err, errFakeTPMAuth)
+		assert.Nil(t, backend)
+	})
+}
+
 // sshBarrierKinds prepares the SSH store of a temp HOME for each kind of
 // barrier, and without one.
 var sshBarrierKinds = map[string]func(t *testing.T){

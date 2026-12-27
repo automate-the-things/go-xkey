@@ -148,7 +148,8 @@ Both transports expose the same operations, so scripts written
 against one work unchanged against the other.
 
 When the xkey barrier is initialized the local store is encrypted. Every
-command that needs it opens it with the barrier password, taken from
+command that needs it opens it with the TPM alone, when a tpm2 barrier has no
+password, or with the barrier password, taken from
 --barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD or a
 prompt on the terminal, in that order. A command that takes standard input for
 itself (connect, console, and import of an encrypted key off a terminal)
@@ -587,8 +588,8 @@ func xkeySSHStorageEngineKind() xkmssdk.StorageEngineKind {
 // When the barrier has been initialized the store is opened inside it with
 // the operator's barrier password (see sshBarrierPassword), so the CLI reads
 // the entries the xkey app wrote; a missing or wrong password is
-// ErrBarrierStoreOpenFailed, never a plain store. A tpm2 barrier is unsealed by
-// the TPM and asks for no password. When the barrier has never been
+// ErrBarrierStoreOpenFailed, never a plain store. A tpm2 barrier that
+// the TPM unseals alone asks for no password. When the barrier has never been
 // initialized, this opens the plain (unencrypted) engine store and asks for no
 // password either.
 func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
@@ -604,13 +605,7 @@ func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
 		return &sshBackend{StorageBackend: backend}, nil
 	}
 
-	var password string
-	if barrierNeedsPassword(dataDir) {
-		if password, err = sshBarrierPassword(cmd); err != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
-		}
-	}
-	barrier, err := openBarrierBackend(password, dataDir, "")
+	barrier, err := openBarrier(barrierPasswordOf(cmd, sshBarrierPassword), dataDir, "")
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
 	}
