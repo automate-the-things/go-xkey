@@ -291,6 +291,75 @@ func TestImportData_DirectoryLinkInTheSourceChangesNothing(t *testing.T) {
 	}
 }
 
+// TestImportData_SourceBehindALinkAndDotDot has a "data" directory on each side
+// of work/link, which points to archive/sub. A ".." after the link leads to
+// archive, as it does for every program that opens the path.
+func TestImportData_SourceBehindALinkAndDotDot(t *testing.T) {
+	for name, spell := range map[string]func(t *testing.T, work string) string{
+		"absolute":       func(_ *testing.T, work string) string { return work + "/link/../data" },
+		"trailing slash": func(_ *testing.T, work string) string { return work + "/link/../data/" },
+		"home": func(t *testing.T, work string) string {
+			t.Setenv("HOME", work)
+			return "~/link/../data"
+		},
+		"relative": func(t *testing.T, work string) string {
+			t.Chdir(work)
+			return "link/../data"
+		},
+		"working directory is the link": func(t *testing.T, work string) string {
+			t.Chdir(filepath.Join(work, "link"))
+			return "../data"
+		},
+	} {
+		for _, backup := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/backup %t", name, backup), func(t *testing.T) {
+				_, _, files := mountingHome(t)
+				work, archive := t.TempDir(), t.TempDir()
+				require.NoError(t, os.Mkdir(filepath.Join(archive, "sub"), 0o700))
+				require.NoError(t, os.Symlink(filepath.Join(archive, "sub"), filepath.Join(work, "link")))
+				for dir, content := range map[string]string{work: "other", archive: "meant"} {
+					require.NoError(t, os.Mkdir(filepath.Join(dir, "data"), 0o700))
+					writeTestFile(t, filepath.Join(dir, "data", content), content)
+				}
+				importDataPath = filepath.Join(t.TempDir(), "box")
+				writeTestFile(t, importDataPath, "existing container")
+				importDataSource, importDataBackup = spell(t, work), backup
+				pipeStdin(t, "pw\n")
+
+				_, err := runLUKSCmd(t, runImportData)
+				require.NoError(t, err)
+				meant := map[string]string{"meant": "meant"}
+				assert.Equal(t, meant, filesBelow(t, files), "the volume has the files of the source")
+				assert.Equal(t, map[string]string{"other": "other"}, filesBelow(t, filepath.Join(work, "data")))
+				assert.Empty(t, filesBelow(t, filepath.Join(archive, "data")))
+				assert.NoDirExists(t, filepath.Join(work, "data-backup"))
+				if backup {
+					assert.Equal(t, meant, filesBelow(t, filepath.Join(archive, "data-backup")))
+				}
+			})
+		}
+	}
+}
+
+// TestImportData_SourceThatCannotBeResolved has a directory that is not there
+// before the "..". Without it the path would name the source.
+func TestImportData_SourceThatCannotBeResolved(t *testing.T) {
+	root, host, files := mountingHome(t)
+	importDataPath = filepath.Join(t.TempDir(), "box")
+	writeTestFile(t, importDataPath, "existing container")
+	importDataSource = root + "/gone/../"
+	pipeStdin(t, "pw\n")
+
+	_, err := runLUKSCmd(t, runImportData)
+	var importErr *ImportDataError
+	require.ErrorAs(t, err, &importErr)
+	assert.Equal(t, "resolve_source", importErr.Operation)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.Empty(t, host.mounted)
+	assert.Empty(t, filesBelow(t, files))
+	assert.Equal(t, plaintextFiles, filesBelow(t, root))
+}
+
 func TestImportData_NamesThePlaintextItCannotRemove(t *testing.T) {
 	for _, tt := range []struct {
 		name, op string

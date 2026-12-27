@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -117,9 +118,7 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 	} else {
 		sourceDir = luks.ExpandPath(sourceDir)
 	}
-	// The backup path is the source path with a suffix: that needs the name of
-	// the directory at the end, not a slash or a dot.
-	sourceDir, err = filepath.Abs(sourceDir)
+	sourceDir, err = resolveSourceDir(sourceDir)
 	if err != nil {
 		return &ImportDataError{Operation: "resolve_source", Err: err}
 	}
@@ -290,6 +289,31 @@ func removeTempMount(out io.Writer, vol importDataVolume, tmpMount string) {
 	if err := os.Remove(tmpMount); err != nil {
 		_, _ = fmt.Fprintf(out, "Warning: failed to remove temporary mount point %s: %v\n", tmpMount, err)
 	}
+}
+
+// resolveSourceDir returns the absolute path of the source directory, which ends
+// in the name of a directory: the backup path is that path with a suffix. In a
+// path with a "..", it follows the symlinks first. Removed by text, a ".."
+// after a symlink would lead to another directory.
+func resolveSourceDir(path string) (string, error) {
+	if !slices.Contains(strings.Split(path, string(filepath.Separator)), "..") {
+		return filepath.Abs(path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.IsAbs(resolved) {
+		return resolved, err
+	}
+	// The result can still begin with "..", and the working directory can be
+	// known by a path with a symlink.
+	workDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	workDir, err = filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(workDir, resolved), nil
 }
 
 // cleanupSourceDir removes plaintext data from the source directory after

@@ -16,6 +16,7 @@ package luks
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	sdkluks "github.com/jeremyhahn/go-xkms/sdk/go/luks"
@@ -64,12 +65,16 @@ func NewVolumeFromHome(h *xhome.Home) *Volume {
 	}
 }
 
-// ExpandPath expands ~ to home directory.
+// ExpandPath expands ~ to home directory. A ".." in the path stays: after a
+// symlink it leads to the parent of the link's target, not of the link.
 func ExpandPath(path string) string {
 	if strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return path
+		}
+		if slices.Contains(strings.Split(path, string(filepath.Separator)), "..") {
+			return home + string(filepath.Separator) + path[2:]
 		}
 		return filepath.Join(home, path[2:])
 	}
