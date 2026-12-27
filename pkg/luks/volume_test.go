@@ -558,10 +558,7 @@ func TestExcept_ContainerOutsideMovesTheWholeDirectory(t *testing.T) {
 }
 
 func TestExcept_SymlinkToTheContainerStays(t *testing.T) {
-	for name, clean := range map[string]func(dir, container string) error{
-		"remove": RemoveDirExcept,
-		"backup": func(dir, container string) error { return BackupDirExcept(dir, dir+"-backup", container) },
-	} {
+	for name, clean := range cleanUps {
 		t.Run(name, func(t *testing.T) {
 			dir, container := exceptDir(t)
 			link := filepath.Join(dir, "xkey.luks")
@@ -577,6 +574,81 @@ func TestExcept_SymlinkToTheContainerStays(t *testing.T) {
 			assert.Len(t, entries, 1)
 		})
 	}
+}
+
+// cleanUps are the two ways to clean up a directory, with the container kept.
+var cleanUps = map[string]func(dir, container string) error{
+	"remove": RemoveDirExcept,
+	"backup": func(dir, container string) error { return BackupDirExcept(dir, dir+"-backup", container) },
+}
+
+// TestExcept_DirectoryLinkInTheContainerPathStays has a container outside the
+// directory. Its path goes through symlinks in the directory.
+func TestExcept_DirectoryLinkInTheContainerPathStays(t *testing.T) {
+	for name, tt := range map[string]struct {
+		links     map[string]string // target by path, both below the parent of dir
+		container string
+		left      []string // in dir
+	}{
+		"one link":       {map[string]string{"home/cfg": "../out"}, "home/cfg/box", []string{"cfg"}},
+		"in a subdir":    {map[string]string{"home/deep/cfg": "../../out"}, "home/deep/cfg/box", []string{"deep", "deep/cfg"}},
+		"chain":          {map[string]string{"home/a": "b", "home/b": "../out"}, "home/a/box", []string{"a", "b"}},
+		"file link":      {map[string]string{"home/x": "cfg/box", "home/cfg": "../out"}, "home/x", []string{"cfg", "x"}},
+		"from outside":   {map[string]string{"link": "home/cfg", "home/cfg": "../out"}, "link/box", []string{"cfg"}},
+		"parent of link": {map[string]string{"home/cfg": "../out/sub"}, "home/cfg/../box", []string{"cfg"}},
+		"double slash":   {map[string]string{"home/cfg": "..//out/"}, "home//cfg//box", []string{"cfg"}},
+	} {
+		for how, clean := range cleanUps {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				dir, outside := exceptDir(t)
+				parent := filepath.Dir(dir)
+				require.NoError(t, os.MkdirAll(filepath.Join(parent, "out", "sub"), 0700))
+				require.NoError(t, os.Mkdir(filepath.Join(dir, "deep"), 0700))
+				require.NoError(t, os.Rename(outside, filepath.Join(parent, "out", "box")))
+				for path, target := range tt.links {
+					require.NoError(t, os.Symlink(target, filepath.Join(parent, path)))
+				}
+				require.NoError(t, os.Symlink("../out", filepath.Join(dir, "unused")))
+				container := parent + "/" + tt.container // Join would drop the ".."
+
+				require.NoError(t, clean(dir, container))
+				content, err := os.ReadFile(container)
+				require.NoError(t, err, "the container is still at its path")
+				assert.Equal(t, "container", string(content))
+				assert.Equal(t, tt.left, pathsBelow(t, dir))
+				if how == "backup" {
+					assert.Subset(t, pathsBelow(t, dir+"-backup"), []string{"secret.txt", "unused"})
+				}
+			})
+		}
+	}
+}
+
+// pathsBelow returns the relative path of each entry below dir, in order.
+func pathsBelow(t *testing.T, dir string) []string {
+	t.Helper()
+	var paths []string
+	require.NoError(t, filepath.WalkDir(dir, func(path string, _ os.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		paths = append(paths, rel)
+		return err
+	}))
+	return paths
+}
+
+func TestBackupDirExcept_DirectoryLinkInTheOldBackup(t *testing.T) {
+	dir, outside := exceptDir(t)
+	backup := dir + "-backup"
+	require.NoError(t, os.Mkdir(backup, 0700))
+	require.NoError(t, os.Symlink("..", filepath.Join(backup, "cfg")))
+	container := filepath.Join(backup, "cfg", filepath.Base(outside))
+
+	require.ErrorIs(t, BackupDirExcept(dir, backup, container), ErrContainerInBackup)
+	assert.FileExists(t, container)
+	assert.FileExists(t, filepath.Join(dir, "secret.txt"))
 }
 
 func TestExcept_UnknownContainerChangesNothing(t *testing.T) {
