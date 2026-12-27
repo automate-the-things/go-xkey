@@ -36,15 +36,11 @@ function installMock() {
   return svc;
 }
 
-/** A promise the test settles by hand. */
+/** A promise the test resolves by hand. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
 }
 
 const messages = () => get(notifications).map((n) => n.message);
