@@ -6,8 +6,8 @@ the unit / mocked-UI tests cannot catch: Wails RPC wiring, native
 dialogs, real file I/O, real TLS handshakes, and real bootstrap wire
 format.
 
-Unlike `tests/e2e/*.spec.ts`, which stub `window.go` via `addInitScript`
-and run against `vite dev`, the tests here assume:
+Unlike `tests/e2e/*.spec.ts`, which run against `vite dev` unless `BASE_URL`
+is set (some stub `window.go` via `addInitScript`), the tests here assume:
 
 1. An **xkms-server** is reachable at the URL in `LIVE_XKMS_REST_URL`.
 2. An **xkey Wails dev server** is reachable at `http://localhost:34115`.
@@ -40,7 +40,8 @@ runs `make e2e-softhsm-setup`, which provisions a sandboxed SoftHSM2 token
 under `/tmp/xkey-e2e-softhsm` and points `SOFTHSM2_CONF` at it. Override the
 directories with `E2E_HOME`, `E2E_CONFIG` and `E2E_SOFTHSM_DIR`.
 
-Use `make dev-browser-e2e-clean` to wipe the sandbox before a run that needs
+Use `make dev-browser-e2e-clean` to remove `E2E_HOME` and xkey's directory in
+`E2E_CONFIG` (it keeps the SoftHSM token) before a run that needs
 the first-run wizard (e.g. global-setup initialisation tests).
 
 ### Steps
