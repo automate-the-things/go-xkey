@@ -70,7 +70,8 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
 ## Invariants
 
 1. **The SO PIN value is never written to the device.** `ApplySetup`
-   persists it only through `PINService.SetSOPIN` (the backend's verifier).
+   persists it only through `PINService` (the backend's verifier), and with
+   `SetHierarchyAuth` gives it to the TPM as the hierarchy password.
    No `StaticPasswordService` entry, no config field, no event payload
    carries the value. `SetupCompletedPayload.SOPINSet` is a boolean.
 2. **Quick setup requires the acknowledgement.** `ApplySetup` returns
@@ -111,20 +112,23 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
    are unaffected and still persist the requested strategy for retry. At
    runtime, re-unsealing in place is guarded by `BarrierService.Unseal`
    through `assembleStrategy`.
-8. **The wizard does not touch the app lock's unlock-attempt budget.**
+8. **The wizard does not manage the app lock's unlock-attempt budget.**
    That budget (`AppLockPINMaxAttempts`,
    `pkg/gui/services/app_lock_attempts.go`) is a property of
    `AppLockService`, not of the PIN the wizard establishes, and starts at
    its full value for a fresh data directory with no wizard involvement
-   needed. `ApplySetup` neither reads nor resets it; only a Security
-   Officer, after setup, clears an exhausted one
-   (`PINService.ResetLockout` / `PINService.SetUserPIN`, both of which
-   reset it as a side effect when an `AppLockService` is wired — see
+   needed. `ApplySetup` does not read it. `PINService.ResetLockout` and
+   `PINService.SetUserPIN` reset it as a side effect when an
+   `AppLockService` is wired, so it is also reset when the wizard sets the
+   User PIN. After setup, only a Security Officer clears an exhausted one with
+   `PINService.ResetLockout` (see
    [`../agent-automation/engineering.md`](../agent-automation/engineering.md)).
 
 ## Errors
 
-All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
+Declared in `errors.go` and prefixed `setup_wizard:`, except
+`*xhome.ForeignEntriesError` (`pkg/xhome/login_store.go`) and the config load
+error.
 
 | Error | When |
 |---|---|
@@ -163,7 +167,9 @@ the method still returns the result. A User PIN that differs from the one that
 is set ends the run at once. The pre-flight checks above, storage of an
 earlier run that cannot be opened, a TPM provisioning failure
 (`*SetupTPMProvisionError`, steps 1 and 2), and at step 3 `errSetupStorageInUse`
-or a new volume that is not open after it was created return an error.
+or a new volume that is not open after it was created return an error. So does
+a failed creation at step 3 when a volume exists after it, or when it is not
+known whether one exists.
 
 ## Configuration
 
@@ -175,7 +181,8 @@ the wizard; `true` bypasses it. Nothing about PINs is written there.
 
 The wizard sets `SOPin`/`UserPin` through whichever `qrdbsdk.PINBackend`
 `App.initPINService` wires into the `PINService` setter — software, or TPM2
-when a Platform SRK is enrolled. On a first run that happens inside
+when a Platform SRK is enrolled and its PIN was confirmed in the same session.
+On a first run that happens inside
 `ApplySetup`, at step 6 (below); for a returning user it happens at
 startup. That backend
 choice is what governs, and it must be the *same* choice `xkey pin` and the
