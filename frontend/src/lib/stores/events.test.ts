@@ -1,0 +1,102 @@
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { get } from 'svelte/store';
+import { setupEventListeners } from './events';
+import { authMode } from './auth';
+import { bridgeStatus } from './fido2';
+import { notificationsState } from './notifications';
+import { pairingState, setDisconnected } from './pairing';
+import { clearTouchPending, touchRequest } from './touch';
+
+type Handler = (data: unknown) => void;
+
+let handlers: Record<string, Handler>;
+
+/** Sends fields the way App.EmitEvent does: as the payload of an event. */
+function emit(type: string, payload: unknown): void {
+  handlers[type]({ type, payload, time: '2026-01-01T00:00:00Z' });
+}
+
+function messages(): string[] {
+  return get(notificationsState).items.map((n) => n.message);
+}
+
+beforeEach(() => {
+  handlers = {};
+  notificationsState.set({ items: [] });
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  delete (window as any).runtime;
+  notificationsState.set({ items: [] });
+  setDisconnected();
+  clearTouchPending();
+  vi.restoreAllMocks();
+});
+
+describe('event payloads', () => {
+  beforeEach(async () => {
+    (window as any).runtime = {
+      EventsOn: (event: string, cb: Handler) => { handlers[event] = cb; },
+    };
+    await setupEventListeners();
+  });
+
+  it('server events unwrap the payload', () => {
+    emit('server:connected', { protocol: 'grpc', address: 'kms.example.com:443', version: '1' });
+    emit('server:error', { message: 'refused', operation: 'health' });
+    expect(messages()).toEqual([
+      'Connected to kms.example.com:443 via grpc',
+      'Server error: refused',
+    ]);
+  });
+
+  it.each([null, undefined, { type: 'x', payload: null }])('an event without fields shows no undefined (%o)', (data) => {
+    handlers['server:connected'](data);
+    handlers['server:error'](data);
+    handlers['phone:connected'](data);
+    handlers['policy:tamper_detected'](data);
+    expect(messages()).toEqual([
+      'Connected to server via unknown protocol',
+      'Server error: unknown error',
+      'Connected to Unknown device',
+      'Policy tamper detected: unknown fields',
+    ]);
+  });
+
+  it('phone events name the device', () => {
+    emit('phone:connected', { device_name: 'Pixel', address: 'aa:bb' });
+    expect(get(pairingState)).toMatchObject({ connected: true, deviceName: 'Pixel', deviceAddress: 'aa:bb' });
+    emit('phone:disconnected', { device_name: 'Pixel', reason: 'closed' });
+    expect(messages()).toEqual(['Connected to Pixel', 'Disconnected from Pixel']);
+  });
+
+  it('key events unwrap the payload', () => {
+    emit('key:created', { id: 'k1', alias: 'signer' });
+    emit('key:used', { keyAlias: 'signer', operation: 'sign' });
+    emit('key:deleted', { id: 'k1', alias: 'signer' });
+    expect(messages()).toEqual(['Key created: signer', 'Key used: signer (sign)', 'Key deleted: signer']);
+  });
+
+  it('bridge, mode and policy events unwrap the payload', () => {
+    emit('fido2:bridge_started', { running: true, deviceName: 'Pixel', connectionType: 'ble', uptime: 1, recentAuthentications: [] });
+    expect(get(bridgeStatus).deviceName).toBe('Pixel');
+    emit('fido2:authentication', { success: true, relyingParty: 'example.com' });
+    emit('auth:mode_changed', { mode: 'so_admin' });
+    expect(get(authMode)).toBe('so_admin');
+    emit('policy:tamper_detected', { changed_fields: ['pin', 'mode'] });
+    expect(messages()).toEqual([
+      'FIDO2 phone bridge started',
+      'Authentication successful: example.com',
+      'Policy tamper detected: pin, mode',
+    ]);
+  });
+
+  it('FIDO2 device events carry their fields at the top level', async () => {
+    const request = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
+    handlers['fido2:touch_required'](request);
+    expect(get(touchRequest)).toEqual(request);
+    await handlers['fido2:credential_created']({ relying_party: 'Example' });
+    expect(messages()).toEqual(['Touch required: Example (login)', 'New credential registered: Example']);
+  });
+});
