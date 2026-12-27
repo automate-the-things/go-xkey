@@ -111,7 +111,7 @@ agent / CI                      xkey fido2 (--require-touch=false --notify none)
    │                                     │      └─► relying party (unmodified)
    ├─ xkey touch ───────────────────────►│  presence for a ceremony that carried no PIN
    │                                     │
-   └─ xkey auth token ──────────────────►│
+   └─ xkey auth token   (reads the local token store, not the daemon)
         └─► xkmsctl --token …, or SDK via XKEY_IPC_SOCKET
 ```
 

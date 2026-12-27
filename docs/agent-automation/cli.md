@@ -253,9 +253,16 @@ secret.
 ## A complete CI setup
 
 ```
-# 1. the authenticator, unattended: a PIN-verified ceremony asks for no touch
-xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
-           --backend tpm2 --require-touch=false --notify none &
+# Once per host: sudo xkey uhid setup, and xkey tpm install for --backend tpm2.
+# 1. the authenticator, unattended: a PIN-verified ceremony asks for no touch.
+#    The first start on a new store sets the authenticator's PIN from stdin.
+printf '%s' "$XKEY_PIN" | xkey fido2 --storage file --storage-path "$XDG_DATA_HOME/xkey" \
+           --backend tpm2 --set-pin-stdin --require-touch=false --notify none &
+tries=0
+until xkey fido2 status >/dev/null 2>&1; do
+    tries=$((tries + 1)); [ "$tries" -ge 30 ] && exit 1
+    sleep 1
+done
 
 # 2. trust the server's CA once, then enrol and sign in, sending the PIN each time
 xkey trust add ca-chain.crt --purpose user-ca --source "file:ca-chain.crt"
@@ -269,7 +276,11 @@ export XKEY_IPC_SOCKET="$XDG_RUNTIME_DIR/xkey/xkey.sock"
 xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 ```
 
-Step 1's flags are the automation. Step 2 sends the authenticator PIN with each
+Step 1's flags are the automation. `--set-pin-stdin` sets the first PIN only: on
+a store that already holds one, `xkey fido2` refuses to start, so drop the flag
+after the first run. If `XKEY_PIN` is exported, the daemon also takes it as the
+Platform SRK PIN of `--backend tpm2`, so it must be the PIN you enrolled with
+`xkey tpm srk enroll`. Step 2 sends the authenticator PIN with each
 ceremony; the daemon verifies it, sets UV because it did, and asks for no touch
 because `--require-touch` is off. Step 2's `trust add` is what lets `auth`
 verify the server by its CA. With no CA bundle, pass `--spki-pin` to

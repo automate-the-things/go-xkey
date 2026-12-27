@@ -23,7 +23,7 @@ the PIN was verified, and a ceremony with no PIN carries no UV.
 | Path | `--socket` / `XKEY_IPC_SOCKET` if set; else `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set (a hashed runtime-dir path if that would exceed the `sun_path` limit); else `<runtime dir>/xkey/xkey.sock`, where the runtime dir is `$XDG_RUNTIME_DIR`, or under `sudo` `/run/user/$SUDO_UID` when that directory is the invoking user's own and mode `0700`, or on macOS `$TMPDIR` then `~/Library/Caches`, or elsewhere `~/.xkey/run` (`pkg/ipc/socket.go` `DefaultSocketPath`, `runtimeDirFor`). Never a shared directory such as `/tmp` |
 | Transport | Unix domain socket |
 | Access control | filesystem permissions, enforced on both ends: the socket directory must be yours, not a symlink, mode exactly `0700` (`pkg/ipc/socketdir.go` `validateSocketDir`); the client also checks the listener's kernel-reported uid (`pkg/ipc/peercred.go` `verifyPeer`) |
-| Clients | `xkey unlock`, `xkey touch`, `xkey fido2 status`, `xkey auth`, the browser extension's native-messaging host, `go-xkms/sdk/go` |
+| Clients | `xkey unlock`, `xkey touch`, `xkey fido2 status`, `xkey password type`, the live-state queries (`xkey pin status`, `xkey barrier status`, `xkey password list` and `status`), the check for a running daemon in `xkey fido2 init-token`, `change-so-pin` and `provision-attestation`, the PKCS#11 module, the browser extension's native-messaging host, `go-xkms/sdk/go`. `xkey auth` is not one: it reaches the authenticator as a FIDO2 device |
 | Implementation | `pkg/ipc` |
 
 There is no authentication on the socket itself. Anything that can open it while

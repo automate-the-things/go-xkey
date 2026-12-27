@@ -111,7 +111,7 @@ vault entry — useful where the thing asking for a password is not a browser.
 ## A complete CI job
 
 ```
-# Once per host: sudo xkey uhid setup (see "The flags").
+# Once per host: sudo xkey uhid setup (see "The flags"), and xkey tpm install.
 # The first start on a new store sets the authenticator's PIN from stdin.
 printf '%s' "$XKEY_PIN" | xkey fido2 --storage file --backend tpm2 \
     --set-pin-stdin --require-touch=false --notify none &
@@ -141,6 +141,9 @@ first PIN only: on a store that already holds one, `xkey fido2` refuses to
 start, so a job that keeps its store between runs drops `--set-pin-stdin` after
 the first. With `--storage file` and `--backend tpm2`, as here, a kept store
 holds the PIN but no usable signing key, so each run registers again.
+
+If `XKEY_PIN` is exported, the daemon also takes it as the Platform SRK PIN of
+`--backend tpm2`, so it must be the PIN you enrolled with `xkey tpm srk enroll`.
 
 `XKEY_IPC_SOCKET` is how the SDK finds the running xkey rather than wanting a
 key file.
