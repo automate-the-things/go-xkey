@@ -77,8 +77,9 @@ import (
 // Ordering is deliberate, not the order the steps are listed in the issue.
 // SSH key generation runs BEFORE the barrier is initialized, so on a new home
 // that step opens the SSH store without unsealing anything. Once a barrier
-// root key exists, xkeySSHBackend (ssh.go) opens the store inside the barrier,
-// with the barrier password or, for a tpm2 barrier, with the TPM.
+// root key exists, xkeySSHBackend (ssh.go) opens the store inside the barrier:
+// with the barrier password, or with the TPM alone when a tpm2 barrier was made
+// without one.
 //
 // FIDO2 token initialization normally waits on an interactive user-presence
 // prompt (see pkg/authenticator/token.go, requestUserPresence). It uses
@@ -251,6 +252,12 @@ func resolveProvisionHome() (string, error) {
 	return abs, nil
 }
 
+// The scope and the name of the SSH key provisioning makes for the agent.
+const (
+	provisionSSHKeyScope = "service"
+	provisionSSHKeyName  = "default"
+)
+
 // AgentProvisionResult is the shape of "xkey provision"'s report, in both its
 // human-readable and --json forms. No field ever carries a secret.
 type AgentProvisionResult struct {
@@ -364,7 +371,8 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 	if alreadyInitialized {
 		result.BarrierStrategy = "already initialized (--force)"
 		result.SSHNote = "skipped: --force makes no SSH key on a home that already has a barrier; " +
-			"to make one, run \"xkey ssh keys generate\" with the barrier password (a tpm2 barrier needs none)"
+			"to make one, run this command, which takes the barrier password if the barrier has one: " +
+			sshKeyRecoveryCommand(home.Root, agent)
 	} else {
 		sshKey, err := provisionSSHKey(cmd, agent)
 		if err != nil {
@@ -439,9 +447,9 @@ func provisionSSHKey(cmd *cobra.Command, agent string) (*AgentProvisionSSHKey, e
 	// plain string precisely so callers like this one never need to import
 	// that package themselves (see sdk/go/client/ssh/console.go).
 	key, err := client.Keys().Generate(cmd.Context(), sshsdk.GenerateRequest{
-		Scope:     "service",
+		Scope:     provisionSSHKeyScope,
 		Owner:     agent,
-		Name:      "default",
+		Name:      provisionSSHKeyName,
 		Algorithm: "ed25519",
 		Comment:   fmt.Sprintf("xkey-agent:%s", agent),
 	})
@@ -457,6 +465,28 @@ func provisionSSHKey(cmd *cobra.Command, agent string) (*AgentProvisionSSHKey, e
 		Fingerprint: key.Fingerprint,
 		PublicKey:   key.PublicKey,
 	}, nil
+}
+
+// sshKeyRecoveryCommand is the shell command that makes the SSH key
+// provisionSSHKey makes for agent, in the store of the xkey home at root.
+func sshKeyRecoveryCommand(root, agent string) string {
+	return xhome.EnvHome + "=" + shellQuote(root) +
+		" xkey ssh keys generate --local --scope " + provisionSSHKeyScope +
+		" --owner " + shellQuote(agent) + " --name " + provisionSSHKeyName
+}
+
+// shellQuote returns value as one word of a POSIX shell command: unchanged
+// when the shell takes every character of it literally, otherwise in single
+// quotes.
+func shellQuote(value string) string {
+	special := func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') &&
+			!strings.ContainsRune("_-./:@%+,", r)
+	}
+	if value != "" && !strings.ContainsFunc(value, special) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // provisionBarrier initializes the barrier from the operator's barrier
