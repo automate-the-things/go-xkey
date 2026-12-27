@@ -250,8 +250,9 @@ func TestCreateCollection_ReturnsTheAliasError(t *testing.T) {
 	}
 }
 
-// TestDelete_ReturnsTheAliasError lets the removal of an alias fail: the
-// collection and its item stay, and a second call removes everything.
+// TestDelete_ReturnsTheAliasError lets the removal of an alias fail: every
+// path of the collection still serves it, and a second call, through one of
+// its aliases, removes everything.
 func TestDelete_ReturnsTheAliasError(t *testing.T) {
 	store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
 	c := newBusClient(t, store)
@@ -262,15 +263,22 @@ func TestDelete_ReturnsTheAliasError(t *testing.T) {
 	c.setAlias(t, "second", work)
 
 	store.onSet = failWrites
-	require.ErrorContains(t, c.deleteCollection(work), errStoreUnavailable.Error())
 	require.ErrorContains(t, c.call(ServicePath, ServiceInterface+".SetAlias",
 		[]any{"mine", dbus.ObjectPath("/")}), errStoreUnavailable.Error())
-	store.onSet = nil
 	c.requireAlias(t, store, "mine", "Work")
 	c.requireAlias(t, store, "second", "Work")
 	assert.Equal(t, "s3cret", c.secret(t, item))
 
-	require.NoError(t, c.deleteCollection(work))
+	require.ErrorContains(t, c.deleteCollection(work), errStoreUnavailable.Error())
+	for _, path := range []dbus.ObjectPath{work, mineAlias, AliasPathPrefix + "second"} {
+		assert.Equal(t, "Work", c.label(t, path))
+	}
+	read, dbusErr := c.ReadAlias("mine")
+	require.Nil(t, dbusErr)
+	assert.Equal(t, work, read)
+
+	store.onSet = nil
+	require.NoError(t, c.deleteCollection(mineAlias))
 	c.requireNoObject(t, work)
 	c.requireNoAlias(t, store, "mine")
 	c.requireNoAlias(t, store, "second")
@@ -333,14 +341,13 @@ func TestAliasStore_ReadsOldRecords(t *testing.T) {
 			return nil
 		}
 		require.ErrorContains(t, c.deleteCollection(work), errStoreUnavailable.Error())
+		// Whichever record is gone by now, no alias has moved.
+		assert.Equal(t, 2, writes)
 		for _, name := range []string{DefaultCollection, "Home"} {
-			_, stored, err := store.GetAlias(name)
-			require.NoError(t, err)
-			_, served := c.aliases[name]
-			if name == DefaultCollection {
-				served = c.label(t, defaultAlias) == "Work"
-			}
-			assert.Equal(t, stored, served, name)
+			assert.Equal(t, "Work", c.label(t, dbus.ObjectPath(AliasPathPrefix+name)))
+			read, dbusErr := c.ReadAlias(name)
+			require.Nil(t, dbusErr)
+			assert.Equal(t, work, read)
 		}
 
 		store.onSet = nil

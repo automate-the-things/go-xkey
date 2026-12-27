@@ -159,9 +159,15 @@ func (d *Daemon) exportStoredCollections() error {
 	return nil
 }
 
-// Delete removes the collection; see deleteCollection. It never returns a
-// prompt: deleting an already-unlocked collection needs no further
-// confirmation from this daemon's client.
+// Delete removes the collection. It never returns a prompt: deleting an
+// already-unlocked collection needs no further confirmation from this
+// daemon's client.
+//
+// A client may repeat a call that failed, on the same path. So as long as
+// Delete can fail, that path keeps serving this collection: the aliases move
+// or go away last, after the audit record is written, and all at once. The
+// root folder and the default folder are permanent (see permanentFolder):
+// they lose their items and stay served, with their aliases.
 func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	d := c.daemon
 	if d.barrier.IsSealed() {
@@ -171,7 +177,18 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		return "/", dbusIsLockedError(ErrCollectionLocked)
 	}
 
-	itemPaths, err := c.deleteCollection()
+	d.aliasMu.Lock()
+	defer d.aliasMu.Unlock()
+
+	itemCount, err := c.deleteContents()
+	if err == nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": itemCount}); auditErr != nil {
+			return "/", dbus.MakeFailedError(auditErr)
+		}
+		if !d.permanentFolder(c.folder) {
+			err = d.dropAliasesOfLocked(c.folder)
+		}
+	}
 	if err != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, err, map[string]any{"folder": c.folder}); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
@@ -179,50 +196,45 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		return "/", dbus.MakeFailedError(err)
 	}
 
-	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+".CollectionDeleted", c.path); emitErr != nil {
-		d.logger.Warn("failed to emit CollectionDeleted signal", slog.String("error", emitErr.Error()))
+	signal := ".CollectionChanged"
+	if !d.permanentFolder(c.folder) {
+		signal = ".CollectionDeleted"
+		d.unexportCollection(c.path, nil)
 	}
-
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": len(itemPaths)}); auditErr != nil {
-		return "/", dbus.MakeFailedError(auditErr)
+	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+signal, c.path); emitErr != nil {
+		d.logger.Warn("failed to emit collection signal",
+			slog.String("signal", signal), slog.String("error", emitErr.Error()))
 	}
 	return "/", nil
 }
 
-// deleteCollection removes the aliases of the collection, every item directly
-// in its folder, the folder itself (the root folder has none to remove) and
-// the exported objects, and returns the paths of the items. The aliases go
-// first: when one cannot be removed nothing else is, and the collection is
-// still served, so after any error the client can call Delete again.
-func (c *collectionObject) deleteCollection() ([]dbus.ObjectPath, error) {
+// deleteContents removes the stored folder (the root folder has no record to
+// remove) and every item directly in it, with the item objects, and returns
+// the number of items removed. The folder goes first: it does not hold the
+// items, so when it cannot be removed nothing is lost. An item that cannot be
+// deleted, such as a read-only one, is logged and kept.
+func (c *collectionObject) deleteContents() (int, error) {
 	d := c.daemon
-	d.aliasMu.Lock()
-	defer d.aliasMu.Unlock()
-
 	passwords, err := d.store.ListByFolderDirect(c.folder)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	if err := d.dropAliasesOfLocked(c.folder); err != nil {
-		return nil, err
+	if c.folder != "" {
+		if err := d.store.RemoveFolder(c.folder); err != nil {
+			return 0, err
+		}
 	}
-
-	itemPaths := make([]dbus.ObjectPath, 0, len(passwords))
+	removed := 0
 	for _, pw := range passwords {
 		if err := d.store.Delete(pw.ID); err != nil {
 			d.logger.Warn("collection delete: failed to delete item",
 				slog.String("folder", c.folder), slog.String("id", pw.ID), slog.String("error", err.Error()))
 			continue
 		}
-		itemPaths = append(itemPaths, d.mapper.ItemPathFromPassword(c.path, pw.ID))
+		removed++
+		d.unexportItem(d.mapper.ItemPathFromPassword(c.path, pw.ID))
 	}
-	if c.folder != "" {
-		if err := d.store.RemoveFolder(c.folder); err != nil {
-			return nil, err
-		}
-	}
-	d.unexportCollection(c.path, itemPaths)
-	return itemPaths, nil
+	return removed, nil
 }
 
 // SearchItems searches only within this collection's folder.

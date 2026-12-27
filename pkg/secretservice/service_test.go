@@ -615,6 +615,11 @@ func TestDaemon_ReadWriteAlias(t *testing.T) {
 	t.Run("read_ssh_alias", func(t *testing.T) {
 		collectionPath, dbusErr := daemon.ReadAlias("ssh")
 		assert.Nil(t, dbusErr)
+		assert.Equal(t, dbus.ObjectPath("/"), collectionPath, "the configured folder does not exist yet")
+
+		require.NoError(t, store.CreateFolder("ssh"))
+		collectionPath, dbusErr = daemon.ReadAlias("ssh")
+		assert.Nil(t, dbusErr)
 		assert.Equal(t, daemon.mapper.CollectionPathFromFolder("ssh"), collectionPath)
 	})
 
