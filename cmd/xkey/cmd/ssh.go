@@ -150,7 +150,9 @@ against one work unchanged against the other.
 When the xkey barrier is initialized the local store is encrypted. Every
 command that needs it opens it with the barrier password, taken from
 --barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD or a
-prompt on the terminal, in that order.
+prompt on the terminal, in that order. A command that takes standard input for
+itself (connect, console, and import of an encrypted key off a terminal)
+refuses --barrier-password-stdin.
 
 Examples:
   # Generate an ed25519 key (embedded transport)
@@ -670,20 +672,13 @@ func sshBarrierPassword(cmd *cobra.Command) (string, error) {
 }
 
 // refuseSSHStdinConflict refuses --barrier-password-stdin in a command where
-// reader also takes standard input: the password would swallow its input.
-// Without a barrier, or with one the TPM unseals, no password is read, so there
-// is nothing to refuse.
+// reader also takes standard input. This holds for every barrier and without
+// one: a password that is read swallows the input of reader, and one that is
+// not read (no barrier, or one the TPM unseals) would go to reader as input.
 func refuseSSHStdinConflict(cmd *cobra.Command, reader string) error {
 	fromStdin, err := commandFlagBool(cmd, barrierPasswordSource.stdinFlag)
 	if err != nil || !fromStdin {
 		return err
-	}
-	dataDir, err := resolveXKeySSHDataDir()
-	if err != nil {
-		return err
-	}
-	if !barrierRootKeyExists(dataDir) || !barrierNeedsPassword(dataDir) {
-		return nil
 	}
 	return &SSHStdinConflictError{Reader: reader}
 }
@@ -812,8 +807,8 @@ func runSSHKeysImport(cmd *cobra.Command, args []string) error {
 		return &SSHConfigError{Op: "read_pem", Err: err}
 	}
 	// Off a terminal the passphrase of an encrypted key is read from
-	// standard input. A server import opens no local store.
-	if sshKeyNeedsPassphrase(pemBytes) && !isStdinTTY() && !sshTargetsServer(cmd) {
+	// standard input, for a server import too.
+	if sshKeyNeedsPassphrase(pemBytes) && !isStdinTTY() {
 		if err := refuseSSHStdinConflict(cmd, "a key passphrase from standard input"); err != nil {
 			return err
 		}
