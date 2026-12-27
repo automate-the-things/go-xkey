@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — CLI
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every flag below is verified against `xkey <group> <verb> --help` built from
@@ -451,9 +451,12 @@ xKey home was resolved.
 | `initialized` | Whether the data directory's storage engine holds a sealed root key |
 | `sealed` | Whether the barrier is currently sealed |
 | `strategy` | Which sealing strategy protects the root key: `software` for a passphrase barrier, otherwise the raw ID (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`); the cloud KMS IDs differ from the `--strategy` names `aws_kms`, `gcp_kms`, `azure_kv` |
-| `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware |
-| `data_dir` | Path to the data directory (the go-qrdb file engine's root) |
-| `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir` |
+| `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware or an external key-management service; true for `tpm2`, `pkcs11` and the cloud KMS strategies |
+| `data_dir` | Path to the data directory (the go-qrdb file engine's root); only set when the state is read from disk |
+| `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir`; only set when the state is read from disk |
+| `source` | What answered: `daemon` or `data directory` |
+| `source_location` | The daemon's socket path, or the data directory |
+| `source_reason` | Why the data directory was read, for example `no daemon running`; omitted when empty |
 
 On a fresh data directory run `xkey barrier init` before `xkey tpm` or
 `xkey pin`: the file engine only claims an empty directory.
