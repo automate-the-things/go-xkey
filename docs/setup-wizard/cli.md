@@ -1,6 +1,6 @@
 # Host PINs — CLI
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Guide: [user.md](user.md). Design: [architecture.md](architecture.md). Code and tests: [engineering.md](engineering.md).
 
@@ -57,7 +57,7 @@ unset CURRENT NEW
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--data-dir` | `XKEY_DATA_DIR`, else `data_dir` from the config, else `data` in the xKey home (`XKEY_HOME`, else `~/.xkey`) | Data directory; the PIN state is in its `pin` folder |
+| `--data-dir` | `XKEY_DATA_DIR`, else `data_dir` from the config, else `data` in the xKey home (`XKEY_HOME`, else the folder of the `xkey` binary when it holds a `.xkey-home` file, else `~/.xkey`, else `/etc/xkey`) | Data directory; the PIN state is in its `pin` folder |
 | `--tpm-device` | `TPM_DEVICE_PATH`, else `/dev/tpmrm0` | The TPM for a `tpm2` store: a device path, a software TPM's `.sock` path, or `tcp://host:port` |
 
 `status` also takes:

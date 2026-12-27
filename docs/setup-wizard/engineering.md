@@ -1,6 +1,6 @@
 # Setup Wizard — Engineering
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Package: `pkg/gui/services`, file `setup_wizard_service.go`. Errors in
@@ -17,7 +17,7 @@ Package: `pkg/gui/services`, file `setup_wizard_service.go`. Errors in
 | `ApplySOProvisioning(*SetupChoices)` | Enterprise phase one, seven steps; leaves setup incomplete |
 | `ApplyUserOnboarding(*UserOnboardingChoices)` | Enterprise phase two, four steps; completes setup |
 | `GetStartupState()` | Which view the frontend shows first |
-| `SkipSetup()` | Plain data directory, `setup_complete = true`, nothing else |
+| `SkipSetup()` | Plain data directory, `setup_complete = true`, and `storage_type = barrier` when it is empty |
 | `IsSetupComplete()` | Reads the flag from config |
 | `GetPolicy()` | The written enterprise policy as a map |
 | `FactoryReset(soPin)` | Full wipe, SO-PIN-authorized |
@@ -28,6 +28,11 @@ a test double), `SetSealService`, `SetTPMPolicyService`,
 `SetBarrierAutoUnsealService`, `SetAutoUnsealService`, `SetBarrierService`, `SetStaticPasswordService`,
 `SetAdminService`, `SetTPMStatusFunc`, `SetConfigFunc`, `SetConfigSaveFunc`,
 `SetEventEmitter`, `SetInitDataDirFunc`, `SetConfigDir`.
+
+`SetOnboardingPreparer(svc *SetupWizardService, fn func() error)` is a function,
+not a method, because Wails binds every exported method to the window. `fn`
+runs in user onboarding before the SO PIN is verified; an error stops the
+onboarding.
 
 ### Required vs. optional collaborators
 
@@ -126,15 +131,15 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupWizardPINServiceRequired` | `NewSetupWizardService` called with a nil `pinSvc` |
 | `ErrSetupAlreadyComplete` | `setup_complete` already true, in `ApplySetup` and in user onboarding |
 | `ErrSetupInvalidMode` | mode not `standalone`, `server`, `both` |
-| `ErrSetupStorageFailed` | config functions missing, or config nil |
+| `ErrSetupStorageFailed` | config functions missing, or config nil; also `SkipSetup` when the data directory cannot be initialized or the config cannot be saved |
 | `ErrSetupSOPINRequired` | empty SO PIN |
 | `ErrSetupUserPINRequired` | empty User PIN |
 | `ErrSetupSOPINNotRecorded` | quick setup without `so_pin_recorded` |
 | `*xhome.ForeignEntriesError` | the data directory holds entries that are neither the storage of the go-qrdb file engine nor the login store `auth`; the message names them. `ApplySetup` and `ApplySOProvisioning` stop with it in `Errors` before the TPM is used; with an encrypted volume `ApplySetup` stops at step 4. A directory with only `auth` is accepted: `xhome.MakeStorage` renames `auth` to `<data directory>.login-store`, has the engine make its storage, and renames it back. `xhome.RestoreLoginStore` repairs a stop in between when the data directory is next resolved |
 | `ErrSetupPINGenerationFailed` | the PIN generator of the go-xkms SDK failed in `GenerateSetupPINs` |
 | `ErrSetupInvalidDeploymentMode` | enterprise flow with an unknown mode |
-| `ErrSetupSOPINVerifyFailed` | user onboarding presented the wrong SO PIN |
-| `ErrSetupPINServiceUnavailable` | an SO-PIN-authorized operation reached without a PIN service; refused, never assumed |
+| `ErrSetupSOPINVerifyFailed` | user onboarding or `FactoryReset` presented the wrong SO PIN |
+| `ErrSetupPINServiceUnavailable` | `FactoryReset` reached without a PIN service; refused, never assumed |
 | `ErrSetupNotSOProvisioned` | user onboarding before SO provisioning |
 | a config load error | the unified config exists but cannot be loaded. SO provisioning stops with it in `Errors`; user onboarding is not marked complete. Repair the file and run the step again |
 | `ErrSetupPasswordFailed` | declared, but no code path returns it |
@@ -156,8 +161,9 @@ Step failures inside `ApplySetup` after TPM provisioning land in
 `SetupResult.Warnings`, or in `SetupResult.Errors` with `Success` false, and
 the method still returns the result. A User PIN that differs from the one that
 is set ends the run at once. The pre-flight checks above, storage of an
-earlier run that cannot be opened, and a TPM provisioning failure
-(`*SetupTPMProvisionError`, steps 1 and 2) return an error.
+earlier run that cannot be opened, a TPM provisioning failure
+(`*SetupTPMProvisionError`, steps 1 and 2), and at step 3 `errSetupStorageInUse`
+or a new volume that is not open after it was created return an error.
 
 ## Configuration
 
@@ -183,14 +189,12 @@ serve` all resolve it the same way (`pinselect.Resolve`,
 `services.ResolvePINBackend` on the GUI side, called by
 `App.initPINService`). The GUI config has no PIN strategy field.
 
-A consequence for this package: `ApplySetup`'s TPM2 path (`SetTPMService`,
-`ApplySOProvisioning`'s hierarchy-auth step) must run after
-`initPINService` has resolved and persisted a strategy, or the wizard would
-enroll a PIN against a backend that has not yet been recorded as
-governing. On a first run, `initPINService` runs inside
+On a first run, the TPM is provisioned at steps 1 and 2, before a strategy is
+recorded. `initPINService` runs inside
 `App.initializeDataDir`, which `ApplySetup` reaches at step 6 (data
 directory); a returning user's startup calls it earlier
-(`startupReturningUser`). The PIN calls of step 4 therefore run before the
+(`startupReturningUser`), and so does the startup of an installation whose user
+onboarding is not finished (`startupUnfinishedOnboarding`). The PIN calls of step 4 therefore run before the
 PIN manager exists on a first run and fail; `ApplySetup` retries them after
 step 6, against the PIN manager `initializeDataDir` has just created and
 the strategy it has resolved (see item 6 above).
@@ -240,6 +244,4 @@ Mutation checks: reinstating the `SO PIN` store
 write fails the first two tests at the name, value and lookup assertions;
 deleting the gate fails the third.
 
-The frontend type-checks with `npm run check` in `frontend/`. The
-pre-existing `pin_max_attempts` errors there are unrelated to this feature
-and present on `main`.
+The frontend type-checks with `npm run check` in `frontend/`.

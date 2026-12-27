@@ -1,6 +1,6 @@
 # Setup Wizard — Architecture
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -39,7 +39,7 @@ Go, and the Go side is the one that refuses.
 | Personal, manual | `ApplySetup` | Operator-chosen PINs, plus storage, sealing, policy and auto-unseal choices |
 | Enterprise, SO provisioning | `ApplySOProvisioning` | SO PIN, barrier, TPM keys, signed security policy; setup left incomplete |
 | Enterprise, user onboarding | `ApplyUserOnboarding` | Verifies the SO PIN, sets the User PIN, completes setup |
-| Skip | `SkipSetup` | Marks setup complete with a plain data directory and nothing else |
+| Skip | `SkipSetup` | Marks setup complete with a plain data directory; sets `storage_type` to `barrier` when it is empty |
 
 `GetStartupState` tells the frontend which of these to show.
 
@@ -82,11 +82,14 @@ already there:
 
 - **Encrypted volume.** `openExistingStorage` opens the volume of an earlier
   run with the storage passphrase before step 1. It never creates, formats or
-  overwrites one. If the volume does not open, or another file system is
-  mounted at the home, setup stops with an error. Onboarding has no storage
+  overwrites one. If the volume does not open, setup stops with an error. It
+  also stops when another file system is mounted at the home and a volume
+  exists or was chosen. Onboarding has no storage
   passphrase, so it stops while the volume is locked.
 - **Barrier.** An existing barrier is unsealed with the strategy it was made
-  with. One that does not open is kept, and steps 6 and 7 are left out. The
+  with. The exception is a passphrase barrier when the run asks for another
+  strategy: it is opened with the passphrase only when setup itself fell back to
+  it, or when this process already holds it. One that does not open is kept, and steps 6 and 7 are left out. The
   fallback from a hardware strategy to the passphrase applies only to a new
   barrier.
 - **PINs.** A User PIN equal to the one that is set is accepted; another one
