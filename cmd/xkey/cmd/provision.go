@@ -541,6 +541,7 @@ func provisionPIN(soPIN, userPIN string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer svc.Close()
 
 	if svc.SOPINSet() {
 		return "already set", nil
