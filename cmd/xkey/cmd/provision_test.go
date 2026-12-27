@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -275,6 +276,57 @@ func TestRunProvision_ForceSkipsSSHOnAlreadyInitializedHome(t *testing.T) {
 	assert.True(t, strings.HasPrefix(result.SSHNote, "skipped:"), "got: %s", result.SSHNote)
 	assert.Contains(t, result.SSHNote, "xkey ssh keys generate")
 	assert.Contains(t, result.SSHNote, "barrier password")
+	assert.Contains(t, result.SSHNote, "--local --scope service --owner test-agent --name default")
+}
+
+// TestRunProvision_ForceReportsAWorkingSSHKeyCommand has a shell split the
+// command of the report into its arguments, for a home and an agent that need
+// quotes, and runs it: it makes the key provisioning would have made.
+func TestRunProvision_ForceReportsAWorkingSSHKeyCommand(t *testing.T) {
+	home := filepath.Join(isolateProvisionEnv(t), "agent's $HOME")
+	const agent = `Bob's "test" agent; echo $(id)`
+
+	_, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "first-agent")
+	require.NoError(t, err)
+	out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", agent, "--force", "--json")
+	require.NoError(t, err, "output: %s", out)
+	var result AgentProvisionResult
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+
+	start := strings.Index(result.SSHNote, xhome.EnvHome+"=")
+	require.GreaterOrEqual(t, start, 0, "got: %s", result.SSHNote)
+	script := `xkey() { printf '%s\n' "$XKEY_HOME" "$@"; }; ` + result.SSHNote[start:]
+	split, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
+	require.NoError(t, err)
+	words := strings.Split(strings.TrimSuffix(string(split), "\n"), "\n")
+	require.Equal(t, []string{
+		result.Home, "ssh", "keys", "generate",
+		"--local", "--scope", "service", "--owner", agent, "--name", "default",
+	}, words)
+
+	resetCommandFlagsForTest(t, RootCmd)
+	resetProvisionFlags()
+	t.Setenv(xhome.EnvHome, words[0])
+	t.Setenv("XKEY_BARRIER_PASSWORD", provisionTestBarrierPassword)
+	var buf bytes.Buffer
+	RootCmd.SetOut(&buf)
+	RootCmd.SetErr(&buf)
+	RootCmd.SetArgs(words[1:])
+	require.NoError(t, RootCmd.Execute(), "output: %s", buf.String())
+	assert.Contains(t, buf.String(), "service/"+agent+"/default")
+}
+
+func TestShellQuote(t *testing.T) {
+	for value, want := range map[string]string{
+		"/home/agent-1/.xkey": "/home/agent-1/.xkey",
+		"":                    "''",
+		"two words":           "'two words'",
+		"it's":                `'it'\''s'`,
+		"~root":               "'~root'",
+		"$HOME":               "'$HOME'",
+	} {
+		assert.Equal(t, want, shellQuote(value))
+	}
 }
 
 // TestRunProvision_BadUserPINInput proves a user PIN source that carries
