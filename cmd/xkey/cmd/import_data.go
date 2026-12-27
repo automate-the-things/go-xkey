@@ -117,6 +117,12 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 	} else {
 		sourceDir = luks.ExpandPath(sourceDir)
 	}
+	// The backup path is the source path with a suffix: that needs the name of
+	// the directory at the end, not a slash or a dot.
+	sourceDir, err = filepath.Abs(sourceDir)
+	if err != nil {
+		return &ImportDataError{Operation: "resolve_source", Err: err}
+	}
 
 	mountPoint := importDataMountPoint
 	if mountPoint == "" {
