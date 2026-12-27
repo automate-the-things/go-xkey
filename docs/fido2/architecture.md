@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — Architecture
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Overview
@@ -132,10 +132,11 @@ ceremony) — see the presence-handler invariant in
 ## Trust boundaries
 
 - **The IPC socket is a local Unix socket, not a network API.** Its access
-  control is filesystem permissions on the socket
+  control is filesystem permissions on the socket and a peer user-ID check
   (`$XDG_RUNTIME_DIR/xkey/xkey.sock` by default, or wherever `--socket`
-  points; its directory must be mode 0700 and owned by the user). Anything that can open the socket file
-  can call `touch` and `unlock`.
+  points; its directory must be mode 0700 and owned by the user). A process of the same user,
+  of root, or of the user who ran `sudo` can call `touch` and `unlock`; the
+  server drops any other client.
 - **`xkey unlock` spends a retry budget independent of the PIN backend's
   own counter.** A wrong PIN over this verb is counted against 8 attempts;
   exhausting it refuses outright until a Security Officer resets it. See

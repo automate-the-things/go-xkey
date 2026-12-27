@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — User Guide
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This page covers running `xkey fido2` day to day: approving touches from a
@@ -80,6 +80,8 @@ flag, its environment variable and its config-file key are in
 `--require-touch` defaults to `true`, so every ceremony waits for presence.
 Presence is answered in the terminal with `--interactive`, or through a
 desktop notification (`--notify`, default `dialog`) followed by `xkey touch`.
+Under `sudo` the default `dialog` opens a zenity dialog; approving there
+answers the request without `xkey touch`.
 A script can approve with `xkey touch` against the daemon's IPC socket
 ([below](#approving-a-touch-without-touching-anything)).
 

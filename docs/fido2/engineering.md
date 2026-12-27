@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This file has two halves. The first documents the exported surface this
@@ -176,8 +176,8 @@ advertises `pinUvAuthProtocols: [2, 1]` — the client picks per request.
 
 Every command that consumes a `pinUvAuthToken` checks, in order: the token's
 lifetime timers, the authenticity of `pinUvAuthParam`, the permission bit the
-command needs (`mc`, `ga`, `cm`, `acfg`), and — if the token is RP-bound — that
-the request's RP ID matches. Any failure returns the same
+command needs (`mc`, `ga`, `cm`, `acfg`, `lbw`), that
+the request's RP ID matches if the token is RP-bound, and the token's `userVerified` flag. Any failure returns the same
 `CTAP2_ERR_PIN_AUTH_INVALID`, so a caller cannot distinguish which check
 refused it (`cmd_clientpin.go`).
 
@@ -194,36 +194,42 @@ the platform must obtain a fresh token for the next one. A silent assertion
 (`up=false`) spends nothing, which is what lets conditional UI keep
 discovering credentials on one token.
 
-### Minting a pinUvAuthToken: PIN only
+<a id="minting-a-pinuvauthtoken-pin-only"></a>
 
-A token comes from exactly one place, `getPinUvAuthTokenUsingPinWithPermissions`
-(subcommand `0x09`, `cmd_clientpin.go`), and every mint goes through
-`beginUsingPinUvAuthTokenLocked` (`cmd_clientpin.go`), which sets the
-token's `userVerified` flag.
+### Minting a pinUvAuthToken
 
-`getPinUvAuthTokenUsingUvWithPermissions` (subcommand `0x06`) is refused with
-`CTAP2_ERR_INVALID_SUBCOMMAND` for every backend (`cmd_clientpin.go`). It
-must not treat a backend's `HandlesUserVerification` capability as an implicit
-successful verification: the phone backend reports that capability
-(`pkg/phone/phone.go`), so any local HID client could then mint a `cm`, `acfg`
-or `lbw` token without anyone being verified, then enumerate or delete
-resident credentials or change configuration. The capability means the backend
-verifies the user *inside its own key operation*: the phone's biometric gates
-`Sign` and `GenerateCredentialKey`. It is not a verification that can be run
-on demand (`go-xkms/pkg/fido2/authenticator/keybackend/keybackend.go`), and the pairing protocol has no
-biometric-gated "verify user" call whose result the authenticator could check.
-Until one exists, the capability sets the UV flag on the `makeCredential` or
-`getAssertion` whose signature the phone produced and nothing else; see the
-next section for how that is decided per credential.
+Three clientPIN subcommands mint a token: `getPinToken` (`0x05`) and
+`getPinUvAuthTokenUsingPinWithPermissions` (`0x09`) after a correct PIN, and
+`getPinUvAuthTokenUsingUvWithPermissions` (`0x06`) after a built-in user
+verification. Every mint goes through `beginUsingPinUvAuthTokenLocked`
+(`cmd_clientpin.go`), which sets the token's `userVerified` flag.
+
+Subcommand `0x06` works only when the key backend implements
+`keybackend.UserVerifier`
+(`go-xkms/pkg/fido2/authenticator/keybackend/keybackend.go`). The token is
+minted only after `VerifyUser` returned nil for that request. Any other
+backend is refused with `CTAP2_ERR_INVALID_SUBCOMMAND`. The phone backend
+implements it (`pkg/phone/phone.go`): it asks the phone for a biometric match
+of its own, outside any key operation; see
+[`phone-hsm/engineering.md`](../phone-hsm/engineering.md#on-demand-user-verification). A
+`CompositeBackend` does not implement it.
+
+The `HandlesUserVerification` capability is a different thing and never mints
+a token. It means the backend verifies the user *inside its own key
+operation*: the phone's biometric gates `Sign` and `GenerateCredentialKey`.
+It sets the UV flag on the `makeCredential` or `getAssertion` whose signature
+the phone produced and nothing else; see the next section for how that is
+decided per credential.
 
 `getInfo` keeps the two consistent. `supportsPinUvAuthToken`
-(`cmd_getinfo.go`) gates `FIDO_2_1`, `credMgmt` and `pinUvAuthToken` on the
-PIN alone. `uv=true` is advertised for a verifying backend only when there is no
-`pinUvAuthToken` surface (`cmd_getinfo.go`), because CTAP 2.1 §6.4 reads
-`uv=true` next to `pinUvAuthToken=true` as a promise that subcommand `0x06`
-works. `xkey fido2` always enables credential management, which forces the PIN
-on (`go-xkms/pkg/fido2/authenticator/config.go`), so the phone daemon reports `uv=false`,
-`pinUvAuthToken=true`: the browser collects the PIN, and the phone still asks
+(`cmd_getinfo.go`) gates `FIDO_2_1`, `credMgmt` and `pinUvAuthToken` on
+credential management and the PIN being enabled. `uv=true` is advertised when
+the backend is a `UserVerifier`, or when it verifies only inside its key
+operations and there is no `pinUvAuthToken` surface (`cmd_getinfo.go`), because
+CTAP 2.1 §6.4 reads `uv=true` next to `pinUvAuthToken=true` as a promise that
+subcommand `0x06` works. `xkey fido2` always enables credential management,
+which forces the PIN on (`go-xkms/pkg/fido2/authenticator/config.go`), so the
+phone daemon reports `uv=true` and `pinUvAuthToken=true`; the phone still asks
 for the biometric on every signature.
 
 ### Backend UP and UV are per credential
