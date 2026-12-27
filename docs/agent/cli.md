@@ -1,6 +1,6 @@
 # Network Agent — CLI
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey agent` (server-side, master-only —
@@ -31,8 +31,10 @@ start` against the same data directory fails with an already-running
 error.
 
 ```
-xkey agent start --xkmsd-url unix:///var/run/xkmsd.sock
-xkey agent start --xkmsd-url grpcs://xkms.example.com:8443 --listen :9443
+xkey agent start --xkmsd-url unix:///var/run/xkmsd.sock \
+    --tls-cert server.pem --tls-key server-key.pem --tls-ca ca.pem
+xkey agent start --xkmsd-url grpcs://xkms.example.com:8443 --listen :9443 \
+    --tls-cert server.pem --tls-key server-key.pem --tls-ca ca.pem
 xkey agent start --tls-cert server.pem --tls-key server-key.pem --tls-ca ca.pem
 ```
 

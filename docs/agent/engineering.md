@@ -1,6 +1,6 @@
 # Network Agent — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -30,7 +30,8 @@ Package `pkg/agent`:
   enrollment codes, and pending admin-approval requests.
   `FileStore` (JSON files under `agents/`, `codes/`, `pending/`
   subdirectories, `0600`), `MemoryStore` (tests), `DAOStore`
-  (go-qrdb-backed, matching DAO namespaces).
+  (go-qrdb-backed, matching DAO namespaces). Nothing outside the tests
+  constructs a `DAOStore`.
 - `AgentInfo` — the enrolled-agent domain type.
 - `Config` / `ClientConfig` — server- and client-side configuration.
 
@@ -212,7 +213,9 @@ returns `ErrRequestNotFound`.
 `EnrollmentService.RemoveAgent`, so the certificate is revoked before the
 store record is deleted. It requires both `SetEnrollmentService` and
 `SetEnrollmentStore` to have been called (`ErrAgentServiceNotReady` /
-`ErrAgentNilStore` otherwise), matching every other method on this type.
+`ErrAgentNilStore` otherwise). `ListAgents` needs only the store.
+`StartServer` and the code, pending, approve and reject methods need only the
+enrollment service.
 
 Two methods support certificate delivery and configurable code validity,
 both used by the `xkey agent` verbs and available to the GUI:
@@ -263,6 +266,8 @@ are tabled in [user.md](user.md#server-configuration).
 
 `Server.ConnectedAgents()` (`pkg/agent/server.go`) returns copies
 of the tracked entries, so later activity never changes a returned value.
+Only an RPC creates an entry. The server registers no gRPC services, so today
+the table stays empty.
 
 Invariants:
 

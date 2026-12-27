@@ -1,6 +1,6 @@
 # Network Agent — Architecture
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -144,8 +144,9 @@ gets the same guarantee from its own mutex, sufficient since a `MemoryStore`
 is never shared across processes by construction. `DAOStore.ConsumeCode` is
 Get-then-Delete rather than a true compare-and-delete, since the underlying
 go-qrdb `GenericDAO` exposes no atomic primitive for it yet — `DAOStore` is
-the clustered/embedded backend, not the default CLI/GUI path, so this is a
-documented gap rather than a blocking one.
+the clustered/embedded backend, not the default CLI/GUI path, and nothing
+outside the tests constructs one, so this is a documented gap rather than a
+blocking one.
 
 Why hash the code rather than store it in plaintext? A one-time code
 carries enough entropy (`generateSecureCode`) that hashing needs no salt to
@@ -156,7 +157,8 @@ with read access to the store could redeem directly.
 
 ## Shape chosen: the connected-agent table is keyed on identity and bounded
 
-`Server.ConnectedAgents` reports the agents currently talking to the master.
+`Server.ConnectedAgents` reports the connected agents that have made an RPC.
+The server registers no gRPC services, so today the table stays empty.
 The table behind it is bounded three ways, so no network peer can grow it by
 reconnecting (`pkg/agent/server.go`):
 
@@ -184,7 +186,7 @@ fail (or was skipped by an operational error) would keep connecting forever,
 because nothing else in that model ever re-checks enrollment. Requiring the
 independent store lookup means a removed record — the state that unarguably
 should have been revoked — is rejected even if the revocation side of the
-bookkeeping is somehow wrong. Defense in depth here costs one map lookup per
+bookkeeping is somehow wrong. Defense in depth here costs one store lookup per
 connection.
 
 ## See also
