@@ -691,6 +691,45 @@ func TestExcept_NamesThatAreNotUTF8(t *testing.T) {
 	}
 }
 
+// TestExcept_DirectoryBeforeDotDotStays has directories that the path of the
+// container only goes through: it leaves them again with a "..".
+func TestExcept_DirectoryBeforeDotDotStays(t *testing.T) {
+	for name, tt := range map[string]struct {
+		link, container string // the target of home/cfg, and the path
+		left            []string
+	}{
+		"in a link":     {"scratch/../../out", "home/cfg/box", []string{"cfg", "scratch"}},
+		"in the path":   {"unused", "home/scratch/../../out/box", []string{"scratch"}},
+		"below another": {"unused", "home/deep/er/../../../out/box", []string{"deep", "deep/er"}},
+		"the directory": {"unused", "home/../out/box", nil},
+	} {
+		for how, clean := range cleanUps {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				dir, outside := exceptDir(t)
+				parent := filepath.Dir(dir)
+				for _, sub := range []string{"out", "home/scratch", "home/deep/er"} {
+					require.NoError(t, os.MkdirAll(filepath.Join(parent, sub), 0700))
+				}
+				for _, sub := range []string{"scratch", "deep/er"} {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, sub, "key"), []byte("payload"), 0600))
+				}
+				require.NoError(t, os.Rename(outside, filepath.Join(parent, "out", "box")))
+				require.NoError(t, os.Symlink(tt.link, filepath.Join(dir, "cfg")))
+				container := parent + "/" + tt.container // Join would drop the ".."
+
+				require.NoError(t, clean(dir, container))
+				content, err := os.ReadFile(container)
+				require.NoError(t, err, "the container is still at its path")
+				assert.Equal(t, "container", string(content))
+				assert.Equal(t, tt.left, pathsBelow(t, dir), "the other contents are gone")
+				if how == "backup" {
+					assert.Subset(t, pathsBelow(t, dir+"-backup"), []string{"secret.txt", "scratch/key", "deep/er/key"})
+				}
+			})
+		}
+	}
+}
+
 func TestExcept_UnknownContainerChangesNothing(t *testing.T) {
 	dir, container := exceptDir(t)
 	require.NoError(t, os.Remove(container))
