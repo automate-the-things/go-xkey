@@ -31,6 +31,8 @@ Or, from a go-xkms SDK client, without touching `xkeysigner` directly:
 
 ```go
 client, err := xkms.NewWithOptions(
+    xkms.WithProtocol(xkms.ProtocolGRPC), // the default is a local Unix socket of xkmsd
+    xkms.WithAddress("xkms.example.com:9443"),
     xkms.WithXKeyAuth(""), // empty: resolves $XKEY_IPC_SOCKET or the platform default
 )
 ```
