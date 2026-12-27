@@ -269,8 +269,7 @@ func makeBarrierStorage(dataDir string) error {
 	return nil
 }
 
-// openBarrierStorage opens the file storage of a barrier or of its sealing
-// strategy. Tests replace it.
+// openBarrierStorage opens the file storage of a barrier. Tests replace it.
 var openBarrierStorage = xkms.NewFileStorageBackend
 
 // createBarrier creates a Barrier instance from the resolved data directory
@@ -517,7 +516,7 @@ func probeBarrierRootKey(dataDir string) (bool, error) {
 // loadBarrierRootKey reads the sealed root key blob from the barrier's storage
 // under dataDir.
 func loadBarrierRootKey(dataDir string) ([]byte, error) {
-	backend, err := xkms.NewFileStorageBackend(dataDir)
+	backend, err := openBarrierStorage(dataDir)
 	if err != nil {
 		return nil, err
 	}
