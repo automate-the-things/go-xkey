@@ -47,10 +47,10 @@ type DiscoveredDevice struct {
 | `timeoutSeconds` outside `1..120` | `ErrPhoneInvalidTimeout` |
 | adapter unavailable / not built with `-tags ble` | `ErrPhoneBLEUnavailable` |
 | scan started but failed | `ErrPhoneScanFailed` |
-| empty `address`, key generation, connect or handshake failed | `ErrPhonePairFailed` |
+| empty `address`, or key generation, connect, handshake, the pairing confirmation exchange or saving the record failed | `ErrPhonePairFailed` |
 | a barrier is initialized on this host but not open | `ErrPhoneBarrierRequired` |
 | the phone declined the pairing confirmation | `phone.ErrPairingRejected` |
-| the phone's advertised device name is invalid | `ErrPhoneInvalidDeviceName` |
+| the device name in the phone's pairing confirmation is invalid | `ErrPhoneInvalidDeviceName` |
 | pairing-time attestation could not be verified | `ErrPhonePairAttestationRefused` |
 | the name is already used by a different paired device | `ErrPhoneDeviceNameCollision` (in a `DetailError`) |
 

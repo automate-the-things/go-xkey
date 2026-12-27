@@ -1,6 +1,6 @@
 # BLE Transport — User Guide
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This page covers pairing over Bluetooth specifically. For what pairing
@@ -127,10 +127,11 @@ xkey device listen --timeout 5m       # give up after 5 minutes instead of waiti
 - **Nothing found when scanning**: make sure the app is open and actively
   advertising on the phone, Bluetooth is on on both ends, and you're
   within range.
-- **Connects, then drops, then works on retry**: this usually resolves
-  itself — xKey automatically works around a couple of known BlueZ
-  quirks around Android's rotating Bluetooth address (see
-  [architecture.md](architecture.md#bluez-integration-quirks) if you're curious about the mechanics). If it never
+- **Connects, then drops, then works on retry**: this usually comes from
+  known BlueZ quirks around Android's rotating Bluetooth address (see
+  [architecture.md](architecture.md#bluez-integration-quirks) if you're curious about the mechanics).
+  `xkey fido2 --backend phone` scans again and retries by itself. If
+  `xkey device pair` stops with a connection error, run it again. If it never
   recovers, `bluetoothctl remove <address>` (find the address with
   `xkey device scan` or `bluetoothctl devices`) clears a stuck cache entry.
 - **"BLE unavailable"**: either this build wasn't made with Bluetooth
