@@ -116,7 +116,7 @@ func TestCopyDirContents_PreservesTreeAndMode(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "nested", "mid.txt"), []byte("mid"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "nested", "deeper", "leaf.txt"), []byte("leaf"), 0600))
 
-	require.NoError(t, copyDirContents(src, dst))
+	require.NoError(t, copyDirContents(src, dst, nil))
 
 	top, err := os.ReadFile(filepath.Join(dst, "top.txt"))
 	require.NoError(t, err)
@@ -132,7 +132,7 @@ func TestCopyDirContents_PreservesTreeAndMode(t *testing.T) {
 }
 
 func TestCopyDirContents_MissingSource(t *testing.T) {
-	err := copyDirContents(filepath.Join(t.TempDir(), "absent"), t.TempDir())
+	err := copyDirContents(filepath.Join(t.TempDir(), "absent"), t.TempDir(), nil)
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
@@ -192,7 +192,7 @@ func TestCopyDirContents_RefusesSymlink(t *testing.T) {
 	require.NoError(t, os.WriteFile(target, []byte("secret"), 0600))
 	require.NoError(t, os.Symlink(target, filepath.Join(src, "link.txt")))
 
-	err := copyDirContents(src, dst)
+	err := copyDirContents(src, dst, nil)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrSealSymlinkRefused)
 }

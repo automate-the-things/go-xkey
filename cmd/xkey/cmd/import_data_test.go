@@ -354,7 +354,7 @@ func TestCleanupSourceDir_WithoutBackup(t *testing.T) {
 	require.DirExists(t, subDir)
 
 	out := new(bytes.Buffer)
-	err := cleanupSourceDir(out, srcDir, false)
+	err := cleanupSourceDir(out, srcDir, outsideContainer(t), false)
 	require.NoError(t, err)
 
 	// Source directory must exist (recreated empty)
@@ -383,7 +383,7 @@ func TestCleanupSourceDir_WithBackup(t *testing.T) {
 	require.NoError(t, os.WriteFile(testFile, []byte("important data"), 0600))
 
 	out := new(bytes.Buffer)
-	err := cleanupSourceDir(out, srcDir, true)
+	err := cleanupSourceDir(out, srcDir, outsideContainer(t), true)
 	require.NoError(t, err)
 
 	// Backup directory must exist with the data
@@ -414,7 +414,7 @@ func TestCleanupSourceDir_WithBackup_StaleBackupRemoved(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "new.txt"), []byte("new"), 0600))
 
 	out := new(bytes.Buffer)
-	err := cleanupSourceDir(out, srcDir, true)
+	err := cleanupSourceDir(out, srcDir, outsideContainer(t), true)
 	require.NoError(t, err)
 
 	// Backup should contain only new data
@@ -430,7 +430,7 @@ func TestCleanupSourceDir_NonExistentSource(t *testing.T) {
 	srcDir := filepath.Join(parentDir, "nonexistent")
 
 	out := new(bytes.Buffer)
-	err := cleanupSourceDir(out, srcDir, false)
+	err := cleanupSourceDir(out, srcDir, outsideContainer(t), false)
 	// os.RemoveAll on non-existent returns nil, so this should succeed
 	// and recreate the empty directory
 	require.NoError(t, err)
@@ -444,7 +444,7 @@ func TestCleanupSourceDir_BackupNonExistentSource(t *testing.T) {
 	srcDir := filepath.Join(parentDir, "nonexistent")
 
 	out := new(bytes.Buffer)
-	err := cleanupSourceDir(out, srcDir, true)
+	err := cleanupSourceDir(out, srcDir, outsideContainer(t), true)
 	// os.Rename fails if source doesn't exist
 	require.Error(t, err)
 
@@ -463,7 +463,7 @@ func TestCleanupSourceDir_OutputMessages(t *testing.T) {
 		// Recreate for this subtest
 		require.NoError(t, os.MkdirAll(srcDir, 0700))
 		out := new(bytes.Buffer)
-		_ = cleanupSourceDir(out, srcDir, true)
+		_ = cleanupSourceDir(out, srcDir, outsideContainer(t), true)
 		assert.Contains(t, out.String(), "backup")
 	})
 
@@ -471,7 +471,7 @@ func TestCleanupSourceDir_OutputMessages(t *testing.T) {
 		// Recreate for this subtest
 		require.NoError(t, os.MkdirAll(srcDir, 0700))
 		out := new(bytes.Buffer)
-		_ = cleanupSourceDir(out, srcDir, false)
+		_ = cleanupSourceDir(out, srcDir, outsideContainer(t), false)
 		assert.Contains(t, out.String(), "Removing")
 	})
 }
