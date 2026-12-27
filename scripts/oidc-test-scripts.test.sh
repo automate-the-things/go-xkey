@@ -68,5 +68,41 @@ run test-oidc-full-flow.sh
 check "full flow: a login that works passes" [ "$rc" -eq 0 ]
 check "full flow: a login that works says so" shows "PASSED"
 
+# test-aws-oidc-login.sh: the script it tests is the real one, but for the
+# special email address its aws or its tr can be a stand-in that misbehaves.
+mkdir "$work/fails" "$work/keeps"
+cat >"${work:?}/fails/aws" <<'EOF'
+#!/bin/sh
+echo "fake aws error" >&2
+exit 1
+EOF
+cat >"${work:?}/keeps/tr" <<'EOF'
+#!/bin/sh
+exec cat
+EOF
+cat >"${work:?}/scripts/aws-oidc-login.sh" <<EOF
+#!/bin/sh
+case \${OIDC_EMAIL:-} in
+*+*) PATH="\$FAKE_SPECIAL:\$PATH" ;;
+esac
+exec "$root/scripts/aws-oidc-login.sh"
+EOF
+chmod +x "$work/fails/aws" "$work/keeps/tr" "$work/scripts/aws-oidc-login.sh"
+
+export FAKE_SPECIAL="$work/fails"
+run test-aws-oidc-login.sh
+check "aws login: an aws that exits 1 fails the script" [ "$rc" -ne 0 ]
+check "aws login: an aws that exits 1 shows its error" shows "fake aws error"
+check "aws login: an aws that exits 1 is not reported as passed" not shows "PASSED"
+
+export FAKE_SPECIAL="$work/keeps"
+run test-aws-oidc-login.sh
+check "aws login: a session name that keeps the + fails the script" [ "$rc" -ne 0 ]
+
+export FAKE_SPECIAL="$bin"
+run test-aws-oidc-login.sh
+check "aws login: the real script passes" [ "$rc" -eq 0 ]
+check "aws login: the real script says so" shows "PASSED"
+
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo "all checks passed"
