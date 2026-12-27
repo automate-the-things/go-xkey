@@ -80,7 +80,7 @@ simpler than inventing a third process to own it.
 | CLI daemon composition | `cmd/xkey/cmd/fido2.go` (`fido2Device`) | Owns the UHID device, IPC server, keyboard, password store, notifier and CDP bridge for one foreground process |
 | IPC transport | `pkg/ipc` | Unix socket serving `touch`, `type_password`, `unlock`, `status`, `autofill`, `pkcs11`, `pairing`, `state`, `vault` messages; this folder covers the FIDO2-relevant subset |
 | Notifications | `pkg/notify` | Tells a human a touch is pending: D-Bus, a custom command, a log line, or the GUI's own event bus |
-| Virtual keyboard | `pkg/keyboard` | Types a stored password into whatever has focus, on `xkey touch --password` |
+| Virtual keyboard | `pkg/keyboard` | Types a stored password into whatever has focus, on `xkey touch --password`, `xkey password type`, or a bare `xkey touch` with a default password |
 | GUI device host | `pkg/gui/services` (`FIDO2DeviceService`, `FIDO2Service`) | Runs the authenticator inside the Wails app; manages credentials and RP policy for the GUI |
 | GUI virtual device | `go-xkms/pkg/fido2/virtualdevice` | `NativeVirtualDevice`: the GUI's equivalent of the daemon's `auth` + `hidHandler` pair; `FIDO2DeviceService` owns the UHID device |
 | CTAP2 authenticator | `go-xkms/pkg/fido2/authenticator`, `go-xkms/pkg/fido2/uhid` | Owned by [`virtual-authenticator`](../virtual-authenticator/architecture.md) |

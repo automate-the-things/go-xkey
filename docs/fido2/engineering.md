@@ -21,17 +21,23 @@ same package; neither repeats the other's tables.
 
 | Field | Type | Role |
 |---|---|---|
+| `cfg` | `*FIDO2Config` | The resolved daemon configuration |
+| `logger` | `*slog.Logger` | The daemon's log |
 | `uhidDevice` | `*uhid.Device` | The virtual USB HID device |
 | `auth` | `*authenticator.Authenticator` | The CTAP2 engine (virtual-authenticator) |
 | `hidHandler` | `*authenticator.CTAPHIDHandler` | CTAPHID framing on the UHID device |
 | `storage` | `authenticator.StatefulCredentialStorage` | Credential persistence |
 | `keyBackend` | `keybackend.FIDO2KeyBackend` | Where private keys live |
+| `running` | `bool` | Whether the daemon is running |
 | `keyboard` | `*keyboard.Keyboard` | Types stored passwords |
 | `ipcServer` | `*ipc.Server` | The daemon's IPC socket |
-| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password` and the default password on a bare touch |
+| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password`, `xkey password type` and the default password on a bare touch |
 | `socketHandler` | `*presence.SocketHandler` | Turns an IPC `touch` into a CTAP2 presence answer |
 | `notifier` | `notify.Notifier` | Tells a human a touch is pending |
+| `defaultPassword` | `string` | Name of the stored password a bare touch types |
 | `cdpBridge` | `*cdp.Bridge` | Alternative to UHID under `--cdp` |
+| `captureMu` | `sync.Mutex` | Serializes saving credentials captured over CDP |
+| `storeLock` | `*fido2StoreLock` | Makes this the only daemon on its store; nil for `memory` storage |
 
 CLI verbs this folder owns (see [`cli.md`](cli.md) for flags):
 
@@ -81,8 +87,8 @@ which fans out to several without one failure blocking the rest. Selected by
 
 `Keyboard` (`keyboard.go`), constructed by `New` (real `/dev/uhid`
 device) or `NewWithDevice` (an injected `DeviceWriter`, for tests). Used by
-the daemon to type stored passwords via `xkey touch --password`
-and default-password-on-bare-touch.
+the daemon to type stored passwords via `xkey touch --password`,
+`xkey password type` and default-password-on-bare-touch.
 
 ### `pkg/gui/services` (GUI device host)
 
@@ -96,6 +102,8 @@ inside the GUI process:
 | `ApproveTouchRequest` / `DenyTouchRequest` / `HasPendingTouch` | Answer a pending presence request from the GUI |
 | `GetStatus() *FIDO2DeviceStatus` | `Running`, `DeviceName`, `VendorID`, `ProductID`, `HasPending`, `Reason`, `RawReason`, `AuthenticatorAvailable` |
 | `GetRequireUserPresence` / `SetRequireUserPresence`, `GetUserIntentCheck` / `SetUserIntentCheck` | The GUI's equivalent of `--require-touch` and the user-intent policy |
+| `IsRunning`, `IsAuthenticatorPINSet` | Whether the UHID bridge runs, and whether its authenticator has a PIN |
+| `SetContext`, `SetEmitFunc`, `SetLastError`, `SetAuditLogger`, `SetAuthenticator`, `SetElevator` | Wiring the GUI calls |
 | `FixUHIDPermissions()` | Best-effort remediation for a `/dev/uhid` permission failure |
 
 `FIDO2Service` (`fido2_service.go`) is the management plane behind the
@@ -108,6 +116,7 @@ GUI's FIDO2 settings screen — no UHID involvement:
 | `ListKeyBackends`, `SetDefaultBackend`, `DefaultBackend` | Selects among `keybackend.CompositeBackend` members |
 | `StartPhoneBridge`, `StopPhoneBridge`, `GetBridgeStatus`, `HandleBridgeRequest` | The phone pairing bridge — [`phone-hsm`](../phone-hsm/engineering.md) owns this, not `fido2` |
 | `StoreAuthResponse`, `GetAuthResponses`, `GetLatestToken` | Records completed WebAuthn ceremonies for the GUI's own history view |
+| `SetContext`, `SetStorage`, `SetRPPolicyStore`, `SetClientFunc`, `SetTPMEnrollment`, `SetAuditLogger`, `SetTokenStore`, `SetKeyBackend` | Wiring the GUI calls |
 
 ### `go-xkms/pkg/fido2/virtualdevice`
 
@@ -143,8 +152,8 @@ wire the GUI's authenticator instance to it.
   is generated, so an unreachable CA is reported as
   `ErrAttestProvisionCAUnreachable` with the device left untouched, not as a
   half-provisioned identity.
-- **`provision-attestation` refuses on volatile storage.** `--storage
-  memory` would discard a provisioned identity the moment the daemon exits,
+- **`provision-attestation` refuses on volatile storage.** `memory`
+  storage would discard a provisioned identity the moment the daemon exits,
   so the command refuses up front with
   `ErrAttestProvisionVolatileStorage` rather than provisioning something
   that cannot survive a restart.
@@ -494,7 +503,8 @@ CTAP2 status codes returned by the authenticator itself are
 
 ## Test strategy
 
-- **CLI**: `fido2_test.go`, `fido2_backend_selection_test.go`,
+- **CLI**: the `fido2*_test.go`, `touch*_test.go` and `unlock*_test.go` files,
+  among them `fido2_test.go`, `fido2_backend_selection_test.go`,
   `fido2_cdp_test.go`, `fido2_device_fingerprint_test.go`,
   `fido2_init_token_test.go`, `fido2_passkey_store_warning_test.go`,
   `fido2_phone_bridge_test.go`, `fido2_policy_test.go`,
@@ -503,7 +513,7 @@ CTAP2 status codes returned by the authenticator itself are
   `fido2_touch_pending_test.go`, `touch_test.go`, `unlock_test.go` — all in `cmd/xkey/cmd`.
 - **GUI**: `fido2_device_service_test.go`,
   `fido2_device_service_presence_test.go`, `fido2_service_test.go`,
-  `fido2_service_enrollment_test.go` in `pkg/gui/services`.
+  `fido2_service_enrollment_test.go`, `fido2_touch_request_test.go` in `pkg/gui/services`.
 - **Cross-module**: `go-xkms/test/integration/webauthn-browser` and this
   repository's `test/xkmsd/logins` exercise the daemon end to end; see
   [`virtual-authenticator/engineering.md`](../virtual-authenticator/engineering.md#test-strategy).
