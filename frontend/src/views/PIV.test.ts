@@ -375,6 +375,90 @@ describe('PIV view slots that the selected backend did not report', () => {
     expect(view.getByTestId('piv-slot-import-F9')).toBeInTheDocument();
     expect(view.getByTestId('action-menu-kebab')).toBeInTheDocument();
   });
+
+  /** The slots of the page are shown, and none of them offers a write. */
+  async function expectNoWrite(view: Awaited<ReturnType<typeof openPage>>) {
+    await waitFor(() => expect(view.getByTestId('piv-slot-unknown-9A')).toBeInTheDocument());
+    expect(view.queryByText('Generate Key')).not.toBeInTheDocument();
+    expect(view.queryByText('Import Certificate')).not.toBeInTheDocument();
+    expect(view.queryByText('Empty slot')).not.toBeInTheDocument();
+    expect(view.queryByTestId('action-menu-kebab')).not.toBeInTheDocument();
+  }
+
+  /** The empty slot 9A offers a key generation. */
+  const expectWrite = (view: Awaited<ReturnType<typeof openPage>>) =>
+    waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toHaveTextContent('Generate Key'));
+
+  it.each([
+    ['an error', new Error('no answer')],
+    ['an error that has no text', ''],
+  ])('offers no write for a kept choice when the newest lookup fails with %s', async (_name, reason) => {
+    const { piv } = installMock('software', ['software']);
+    setPIVBackend('software');
+    piv.GetBackend.mockRejectedValueOnce(reason);
+    piv.GetSlots.mockResolvedValue([slot('9a', false), slot('9c', true), slot('f9', false)]);
+    let view = await openPage(piv, 'software');
+    await expectNoWrite(view);
+    expect(view.getByRole('button', { name: 'software' })).not.toHaveClass('active');
+    view.unmount();
+
+    // The lookup of the page that is opened next works.
+    view = await openPage(piv, 'software');
+    await expectWrite(view);
+    expect(view.getByTestId('piv-slot-import-F9')).toBeInTheDocument();
+    expect(view.getByTestId('action-menu-kebab')).toBeInTheDocument();
+    expect(piv.SetBackend).not.toHaveBeenCalled();
+  });
+
+  it('offers a write again when the user chooses after a lookup that failed', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    setPIVBackend('software');
+    piv.GetBackend.mockRejectedValue(new Error('no answer'));
+    const view = await openPage(piv, 'token-a');
+    await expectNoWrite(view);
+
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await expectWrite(view);
+    expect(view.getByRole('button', { name: 'token-a' })).toHaveClass('active');
+  });
+
+  it('offers no write when a choice fails and the lookup after it fails too', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    const view = await openPage(piv, 'token-a');
+    await expectWrite(view);
+
+    piv.SetBackend.mockRejectedValueOnce(new Error('no answer'));
+    piv.GetBackend.mockRejectedValueOnce(new Error('no answer'));
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await expectNoWrite(view);
+    expect(get(pivBackend)).toBe('');
+
+    await fireEvent.click(view.getByRole('button', { name: 'token-a' }));
+    await expectWrite(view);
+  });
+
+  it.each([
+    ['works after the newest one failed', true],
+    ['fails after the newest one worked', false],
+  ])('changes nothing when an older lookup %s', async (_name, olderWorks) => {
+    const { piv } = installMock('software', ['software']);
+    setPIVBackend('software');
+    const older = deferred<string>();
+    piv.GetBackend.mockImplementationOnce(() => older.promise);
+    const first = render(PIV);
+    await waitFor(() => expect(piv.GetBackend).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    if (olderWorks) piv.GetBackend.mockRejectedValueOnce(new Error('no answer'));
+    const view = await openPage(piv, 'software');
+    await (olderWorks ? expectNoWrite(view) : expectWrite(view));
+
+    if (olderWorks) older.resolve('software');
+    else older.reject(new Error('no answer'));
+    await settle();
+    await (olderWorks ? expectNoWrite(view) : expectWrite(view));
+    expect(get(pivBackend)).toBe(olderWorks ? '' : 'software');
+  });
 });
 
 describe('PIV view dialogs over a new load of the slots', () => {
