@@ -168,28 +168,62 @@ func writeFakeRunuserScript(t *testing.T, dir string) string {
 	return dir
 }
 
-// waitForCalls polls dumpFile until it contains at least want recorded
-// calls (see writeFakeRunuserScript) and returns each call's argv.
+// readCalls returns the argv of each finished call recorded in dumpFile (see
+// writeFakeRunuserScript). The stand-in writes a record line by line, so what
+// follows the last marker line is still being written and is not a call yet. A
+// file that cannot be read has no calls.
+func readCalls(dumpFile string) [][]string {
+	data, err := os.ReadFile(dumpFile)
+	if err != nil {
+		return nil
+	}
+	blocks := strings.Split(string(data), "---CALL---\n")
+	var calls [][]string
+	for _, b := range blocks[:len(blocks)-1] {
+		b = strings.TrimSuffix(b, "\n")
+		if b == "" {
+			continue
+		}
+		calls = append(calls, strings.Split(b, "\n"))
+	}
+	return calls
+}
+
+// TestReadCalls_OnlyFinishedRecords reads dump files the stand-in is still
+// writing: a record counts only once its marker line is complete.
+func TestReadCalls_OnlyFinishedRecords(t *testing.T) {
+	finished := []string{"-u", "alice", "--", "env"}
+	tests := []struct {
+		name string
+		dump string
+		want [][]string
+	}{
+		{"empty file", "", nil},
+		{"unfinished record", "-u\nalice\n", nil},
+		{"unfinished marker line", "-u\nalice\n---CALL---", nil},
+		{"finished record", "-u\nalice\n--\nenv\n---CALL---\n", [][]string{finished}},
+		{"finished and unfinished record", "-u\nalice\n--\nenv\n---CALL---\n-u\nbob\n", [][]string{finished}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dumpFile := filepath.Join(t.TempDir(), "dump.txt")
+			require.NoError(t, os.WriteFile(dumpFile, []byte(tt.dump), 0o600))
+			assert.Equal(t, tt.want, readCalls(dumpFile))
+		})
+	}
+}
+
+// waitForCalls polls dumpFile until it contains at least want finished calls
+// (see readCalls) and returns each call's argv.
 func waitForCalls(t *testing.T, dumpFile string, want int) [][]string {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Second)
 	var calls [][]string
 	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(dumpFile)
-		if err == nil {
-			blocks := strings.Split(string(data), "---CALL---\n")
-			calls = nil
-			for _, b := range blocks {
-				b = strings.TrimSuffix(b, "\n")
-				if b == "" {
-					continue
-				}
-				calls = append(calls, strings.Split(b, "\n"))
-			}
-			if len(calls) >= want {
-				return calls
-			}
+		calls = readCalls(dumpFile)
+		if len(calls) >= want {
+			return calls
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -279,6 +313,7 @@ func TestSudoDialogNotifier_ApprovedAnswersItsRequest(t *testing.T) {
 	// itself goes straight to the handler.
 	calls := waitForCalls(t, dumpFile, 1)
 	require.Len(t, calls, 1)
+	require.GreaterOrEqual(t, len(calls[0]), 6, "argv: %q", calls[0])
 	assert.Equal(t, []string{"-u", "alice", "--", "env", "DISPLAY=:0", "zenity"}, calls[0][:6])
 }
 
@@ -352,6 +387,7 @@ func TestSudoPassiveNotifier_RunsNotifySend(t *testing.T) {
 	require.NoError(t, n.NotifyTouchRequired(req))
 
 	calls := waitForCalls(t, dumpFile, 1)
+	require.GreaterOrEqual(t, len(calls[0]), 6, "argv: %q", calls[0])
 	assert.Equal(t, []string{"-u", "alice", "--", "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus", "notify-send"}, calls[0][:6])
 }
 
