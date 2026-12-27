@@ -144,6 +144,30 @@ func TestSSHConsole_OpenProfileConsole_NotFound(t *testing.T) {
 	}
 }
 
+// failingProfileStore is a profile store whose reads fail.
+type failingProfileStore struct {
+	sshclient.ProfileStore
+	err error
+}
+
+func (f failingProfileStore) Get(string) (*sshclient.Profile, error) { return nil, f.err }
+
+// TestConnect_StoreErrorIsNotNotFound proves a profile store that cannot be
+// read is reported as such, not as a missing profile.
+func TestConnect_StoreErrorIsNotNotFound(t *testing.T) {
+	svc := NewSSHConsoleService()
+	errStore := errors.New("test: store unavailable")
+	svc.SetProfileService(NewSSHProfileService(failingProfileStore{err: errStore}))
+
+	_, err := svc.OpenProfileConsole("prod-web")
+	if !errors.Is(err, errStore) {
+		t.Fatalf("expected the store error, got %v", err)
+	}
+	if errors.Is(err, ErrSSHConsoleProfileNotFound) {
+		t.Fatalf("a store error must not match ErrSSHConsoleProfileNotFound: %v", err)
+	}
+}
+
 func TestSSHConsole_OpenProfileConsole_ManagedKey(t *testing.T) {
 	svc := setupConsole(t)
 	defer svc.Shutdown()
