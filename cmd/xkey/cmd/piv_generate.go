@@ -29,10 +29,10 @@ import (
 	"strings"
 	"time"
 
-	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
+	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 	"github.com/spf13/cobra"
 )
 
