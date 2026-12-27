@@ -1,19 +1,19 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { pairingState, updateDeviceAttestation, updateDeviceConnection, upsertDevice, removeExtensionDevices } from './pairing';
 import type { DeviceAttestation } from './pairing';
 import { addKey, removeKey } from './keys';
-import { addBridgeAuthentication, setBridgeStatus, setCredentials } from './fido2';
+import { addBridgeAuthentication, bridgeStatus, setBridgeStatus, setCredentials } from './fido2';
 import { addNotification } from './notifications';
 import { setTouchPending, clearTouchPending } from './touch';
 import type { TouchRequestInfo } from './touch';
 import { setSetupComplete } from './app';
 import { setProgress } from './wizard';
 import type { SetupProgressStep } from './wizard';
-import type { BridgeStatus, BridgeAuthentication, FIDO2Credential } from './fido2';
+import type { BridgeAuthentication, FIDO2Credential } from './fido2';
 import type { KeyEntry } from './keys';
 import { isWailsAvailable, callBackend } from '$lib/api/backend';
 import * as wailsRuntimeModule from '../../wailsjs/runtime/runtime';
-import type { BackendFIDO2Credential } from '$lib/api/backend';
+import type { BackendBridgeStatus, BackendFIDO2Credential } from '$lib/api/backend';
 import { setAuthMode, setPolicyVerified, setTamperDetected } from './auth';
 import type { AuthMode } from '$lib/types/setup';
 
@@ -58,6 +58,15 @@ function on(event: string, callback: EventCallback): void {
   } else {
     console.warn(`[events] Cannot register listener for "${event}": Wails runtime not available`);
   }
+}
+
+/** Shows the bridge state that the backend reported. */
+export function applyBridgeStatus(status: BackendBridgeStatus): void {
+  setBridgeStatus({
+    ...get(bridgeStatus),
+    running: status.running,
+    uptime: status.running ? Math.max(0, Date.now() - Date.parse(status.started_at)) : 0,
+  });
 }
 
 export async function setupEventListeners(): Promise<void> {
@@ -121,22 +130,9 @@ export async function setupEventListeners(): Promise<void> {
     addNotification('info', `Key used: ${payload.keyAlias} (${payload.operation})`);
   });
 
-  on('fido2:bridge_started', (data) => {
-    const status = data as BridgeStatus;
-    setBridgeStatus(status);
-    addNotification('success', 'FIDO2 phone bridge started');
-  });
-
-  on('fido2:bridge_stopped', (_data) => {
-    setBridgeStatus({
-      running: false,
-      deviceName: null,
-      connectionType: null,
-      uptime: 0,
-      recentAuthentications: [],
-    });
-    addNotification('info', 'FIDO2 phone bridge stopped');
-  });
+  // No notification here: the Bridge tab reports the start or stop it asked for.
+  on('fido2:bridge_started', (data) => applyBridgeStatus(data as BackendBridgeStatus));
+  on('fido2:bridge_stopped', (data) => applyBridgeStatus(data as BackendBridgeStatus));
 
   on('fido2:authentication', (data) => {
     const auth = data as BridgeAuthentication;
