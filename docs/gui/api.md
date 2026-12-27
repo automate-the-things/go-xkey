@@ -76,13 +76,13 @@ full method-by-method detail instead of repeating it.
 | `TeamService` | Team CRUD, member add/remove — [methods](#teamservice) | `team_service.go` |
 | `CertificateService` | `ListCertificates`, `ListAllCertificates` | `certificate_service.go` |
 | `SecurityFactorService` | Factor list/add/remove/rotate/relabel; MFA policy; mTLS/FIDO2/PIV login flows; PIV card enumeration — proxies a connected platform server's REST API — [methods](#securityfactorservice) | `security_factor_service.go` |
-| `FIDO2Service` | Credential list/get/delete; key backend listing (`ListKeyBackends`, `DefaultBackend`); relying-party listing; relying-party policy CRUD; phone-bridge start/stop/status/request handling; stored auth-response retrieval | `fido2_service.go` |
+| `FIDO2Service` | Credential list/get/delete; key backend listing and default (`ListKeyBackends`, `DefaultBackend`, `SetDefaultBackend`); relying-party listing; relying-party policy CRUD; phone-bridge start/stop/status/request handling; stored auth-response retrieval | `fido2_service.go` |
 | `FIDO2DeviceService` | Daemon start/stop/status; touch approve/deny/pending; user-presence/intent policy get/set; authenticator PIN check (`IsAuthenticatorPINSet`); `FixUHIDPermissions` | `fido2_device_service.go` |
 | `PIVService` | Slot listing and certificate get/import/export/delete; key generation (`GenerateKey`, `GenerateKeyAdvanced`), CSR, self-sign of an existing key, public-key export; CA availability; backend get/set | `piv_service.go` |
 
 ## Method signatures
 
-The frontend-facing methods of the services above whose table cell names groups, one per line. The Go-side line names the wiring setters and other methods only Go code calls; Wails binds them too, but no view calls them.
+The frontend-facing methods of the services above whose table cell names groups, one per line. The Go-side line names the wiring setters and other methods only Go code calls; Wails binds them too, but no view calls them. Not every listed method has a caller in a view today: for example, no view calls `ReadPCRs`, and `App` calls `AutoUnlock`.
 
 ### `TPMService`
 
