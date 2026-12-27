@@ -266,6 +266,31 @@ func TestImportData_SourceSpelledAnotherWay(t *testing.T) {
 	}
 }
 
+// TestImportData_DirectoryLinkInTheSourceChangesNothing has a symlink to a
+// directory in the source. The copy ends there, before the clean-up.
+func TestImportData_DirectoryLinkInTheSourceChangesNothing(t *testing.T) {
+	for name, backup := range map[string]bool{"remove": false, "backup": true} {
+		t.Run(name, func(t *testing.T) {
+			root, _, _ := mountingHome(t)
+			outside, link := t.TempDir(), filepath.Join(root, "cfg")
+			require.NoError(t, os.Symlink(outside, link))
+			importDataPath, importDataBackup = filepath.Join(link, "box"), backup
+			writeTestFile(t, importDataPath, "existing container")
+			before := filesBelow(t, root)
+			pipeStdin(t, "pw\n")
+
+			_, err := runLUKSCmd(t, runImportData)
+			var importErr *ImportDataError
+			require.ErrorAs(t, err, &importErr)
+			assert.Equal(t, "copy_data", importErr.Operation)
+			require.ErrorContains(t, err, "/cfg: ", "the error has the name of the link")
+			assert.Equal(t, before, filesBelow(t, root))
+			assert.FileExists(t, importDataPath)
+			assert.NoDirExists(t, root+"-backup")
+		})
+	}
+}
+
 func TestImportData_NamesThePlaintextItCannotRemove(t *testing.T) {
 	for _, tt := range []struct {
 		name, op string
