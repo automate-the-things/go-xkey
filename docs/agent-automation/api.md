@@ -49,7 +49,9 @@ clients then see a listener running as uid 0 (`pkg/ipc/socketdir.go`
 
 Handler failures reach the client as fixed text: `ipc: handler returned error`,
 or the bare sentinel for the few user-actionable classes (invalid message,
-barrier sealed, browser extension disabled). The detail is logged by the
+barrier sealed, browser extension disabled, and the PIV selection errors
+`ErrPIVNoBackend`, `ErrPIVKeyNotListed`, `ErrPIVTokenNotChosen`,
+`ErrPIVTPMNotChosen`, `ErrPIVSelectionOnServer` and `ErrPIVKeyChanged`). The detail is logged by the
 server, never echoed (`pkg/ipc/server.go` `clientErrorMessage`).
 
 Several instances can run side by side under one UID, one per `XKEY_HOME`. Each
@@ -105,7 +107,8 @@ credentials.
 
 The bridge registers a Chrome virtual authenticator with automatic presence
 simulation and user verification simulated by Chrome: a test device, by
-Chrome's definition. Anything that can reach that port can drive it. Bind it
+Chrome's definition. xkey connects to the port as a client; Chrome opens it.
+Anything that can reach that port can drive the authenticator. Bind it
 to loopback and leave it off outside test runs.
 
 ## What the relying party sees
@@ -131,7 +134,7 @@ Local, so these are process errors rather than status codes:
 | wrong PIN on a ceremony or on unlock | refused; retries counted |
 | presence timeout | a touch was required (no PIN on the ceremony, or `--require-touch` on) and nobody supplied it |
 | authenticator built without a handler | `ErrUserPresenceHandlerRequired` |
-| CDP port unreachable | the bridge is off or bound elsewhere |
+| CDP port unreachable | Chrome is not listening at `--cdp-host`/`--cdp-port`; the daemon logs a warning and runs without the bridge |
 
 ## Versioning
 

@@ -163,8 +163,8 @@ Three consequences worth being clear-eyed about:
   verification; one that did not, does not, and a policy that requires it will
   refuse that credential. Nothing here fakes the flag.
 
-`--cdp` deserves its own line: it opens a Chrome debugging port (default `9222`)
-that anything reachable can use to drive a Chrome virtual authenticator whose
+`--cdp` deserves its own line: it connects to Chrome's debugging port (default `9222`),
+which anything that reaches it can use to drive a Chrome virtual authenticator whose
 presence and verification are simulated by Chrome. Loopback only, and off
 outside tests.
 
@@ -251,10 +251,11 @@ await client.close();
 
 This is a *different* mechanism from xkey's own `--cdp` bridge
 ([`../virtual-authenticator/user.md`](../virtual-authenticator/user.md#testing-in-a-browser-without-the-device)).
-`--cdp` connects xkey's real authenticator — real backend, real PIN, real
-`getInfo` — into Chrome's virtual-authenticator slot so a browser test can
-exercise xkey's own credential logic without a physical device on the bus;
-it inherits xkey's real UV rules and needs a real PIN, same as the USB path.
+`--cdp` adds the same kind of Chrome virtual authenticator, copies xkey's
+stored credentials into it, and saves the credentials Chrome creates to xkey's
+`--storage`. Chrome answers the ceremony and simulates presence and
+verification, so xkey asks for no PIN and no touch; xkey creates no virtual USB
+device in this mode.
 `WebAuthn.addVirtualAuthenticator` on its own needs no xkey instance at all —
 Chrome supplies the authenticator entirely — which is the right tool when a
 test only needs *a* working WebAuthn credential (exercising a relying
