@@ -14,10 +14,7 @@
 package handlers
 
 import (
-	"bufio"
 	"context"
-	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,7 +35,8 @@ const (
 	awsCredentialsFileMode os.FileMode = 0600
 )
 
-// awsKeyOrder is the order known keys are written in within a profile.
+// awsKeyOrder lists the keys the handler manages, in the order it adds them
+// to a profile. A login replaces or removes these keys and no others.
 var awsKeyOrder = []string{
 	"aws_access_key_id",
 	"aws_secret_access_key",
@@ -136,10 +134,10 @@ func NewAWSCredentialsHandler(profile string) *AWSCredentialsHandler {
 	}
 }
 
-// Handle writes AWS credentials to the credentials file. It replaces the
-// handler's profile section and preserves every other profile. Every value
-// written is validated first; an invalid value is refused with a typed error
-// and the file is left untouched.
+// Handle writes AWS credentials to the credentials file. It changes
+// only the keys of awsKeyOrder in the handler's profile and keeps every other
+// byte of the file. Every value written is validated first; an invalid value
+// is refused with a typed error and the file is left untouched.
 func (h *AWSCredentialsHandler) Handle(ctx context.Context, data *TokenData) error {
 	if err := ValidateTokenData(data); err != nil {
 		return err
@@ -179,16 +177,14 @@ func (h *AWSCredentialsHandler) Handle(ctx context.Context, data *TokenData) err
 	}
 
 	// Read existing credentials file
-	sections, err := h.readCredentialsFile(credPath)
+	content, err := os.ReadFile(credPath)
 	if err != nil && !os.IsNotExist(err) {
 		return &SentinelCauseError{Sentinel: ErrAWSCredentialsRead, Cause: err}
 	}
 
-	// Update or add the profile
-	sections[profile] = h.buildProfileSection(creds)
-
-	// Write back the credentials file
-	if err := h.writeCredentialsFile(credPath, sections); err != nil {
+	// Write it back with the profile updated or added
+	content = setCredentialsProfile(content, profile, h.buildProfileSection(creds))
+	if err := h.writeCredentialsFile(credPath, content); err != nil {
 		return &SentinelCauseError{Sentinel: ErrAWSCredentialsWrite, Cause: err}
 	}
 
@@ -233,7 +229,8 @@ func (h *AWSCredentialsHandler) region(creds *AWSCredentials) string {
 	return creds.Region
 }
 
-// buildProfileSection creates the profile section content.
+// buildProfileSection returns the managed keys the profile must hold. A key of
+// awsKeyOrder that is absent here is removed from the profile.
 func (h *AWSCredentialsHandler) buildProfileSection(creds *AWSCredentials) map[string]string {
 	section := map[string]string{
 		"aws_access_key_id":     creds.AccessKeyID,
@@ -255,85 +252,157 @@ func (h *AWSCredentialsHandler) buildProfileSection(creds *AWSCredentials) map[s
 	return section
 }
 
-// readCredentialsFile reads and parses the AWS credentials file.
-func (h *AWSCredentialsHandler) readCredentialsFile(path string) (sections map[string]map[string]string, err error) {
-	sections = make(map[string]map[string]string)
-
-	file, err := os.Open(path)
-	if err != nil {
-		return sections, err
+// setCredentialsProfile returns content with the managed keys of profile set
+// to values; a managed key that values lacks is removed. Every other line is
+// kept byte for byte. A profile that content lacks is added at the end.
+//
+// When content opens the same profile more than once, every copy gets the
+// values: some readers merge the copies and others take one of them, and all
+// of them must find the new credentials.
+func setCredentialsProfile(content []byte, profile string, values map[string]string) []byte {
+	e := &credentialsEditor{profile: profile, values: values, eol: "\n"}
+	lines := strings.SplitAfter(string(content), "\n")
+	if strings.HasSuffix(lines[0], "\r\n") {
+		e.eol = "\r\n"
 	}
-	defer func() { err = errors.Join(err, file.Close()) }()
-
-	scanner := bufio.NewScanner(file)
-	currentSection := ""
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-
-		// Skip empty lines and comments
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-
-		// Check for section header
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			currentSection = strings.TrimPrefix(strings.TrimSuffix(line, "]"), "[")
-			if _, exists := sections[currentSection]; !exists {
-				sections[currentSection] = make(map[string]string)
-			}
-			continue
-		}
-
-		// Parse key-value pair
-		if currentSection != "" {
-			parts := strings.SplitN(line, "=", 2)
-			if len(parts) == 2 {
-				key := strings.TrimSpace(parts[0])
-				value := strings.TrimSpace(parts[1])
-				sections[currentSection][key] = value
-			}
+	for _, line := range lines {
+		if line != "" {
+			e.line(line)
 		}
 	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, err
+	e.endSection()
+	if !e.found {
+		e.insert(len(e.out), "["+profile+"]")
+		e.startSection(true)
+		e.endSection()
 	}
-
-	return sections, nil
+	return []byte(strings.Join(e.out, ""))
 }
 
-// formatCredentialsFile renders sections as INI text. Profiles are written
-// in name order; within a profile the known keys come first in awsKeyOrder,
-// then any other keys in name order.
-func formatCredentialsFile(sections map[string]map[string]string) []byte {
-	var b strings.Builder
-	for i, profile := range slices.Sorted(maps.Keys(sections)) {
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		b.WriteString("[" + profile + "]\n")
+// credentialsEditor copies the lines of a credentials file to out and edits
+// the sections of one profile on the way.
+type credentialsEditor struct {
+	profile string
+	values  map[string]string
+	eol     string // line ending of the lines it adds
+	out     []string
+	found   bool // a section of profile was seen
 
-		section := sections[profile]
-		for _, key := range awsKeyOrder {
-			if value, exists := section[key]; exists {
-				b.WriteString(key + " = " + value + "\n")
-			}
-		}
-		for _, key := range slices.Sorted(maps.Keys(section)) {
-			if !slices.Contains(awsKeyOrder, key) {
-				b.WriteString(key + " = " + section[key] + "\n")
-			}
+	// State of the current section.
+	inProfile bool
+	written   map[string]bool // managed keys already in the section
+	insertAt  int             // index in out after the header or last kept key
+
+	// State of the current key. A line indented deeper than its key
+	// continues the value of that key.
+	hasKey   bool
+	indent   int
+	dropping bool // the old value of a managed key: continuations go too
+}
+
+// line handles one line, which includes its line ending.
+func (e *credentialsEditor) line(line string) {
+	text := strings.TrimRight(line, "\r\n")
+	trimmed := strings.TrimSpace(text)
+
+	if name, ok := sectionName(trimmed); ok {
+		e.endSection()
+		e.out = append(e.out, line)
+		e.startSection(name == e.profile)
+		return
+	}
+	if !e.inProfile || trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
+		e.out = append(e.out, line)
+		return
+	}
+
+	indent := len(text) - len(strings.TrimLeft(text, " \t"))
+	if !e.hasKey || indent <= e.indent {
+		e.hasKey, e.indent = true, indent
+		key := keyName(trimmed)
+		e.dropping = slices.Contains(awsKeyOrder, key)
+		// An indented key is not replaced in place: not every reader
+		// accepts one. endSection adds it without the indentation.
+		if value, ok := e.values[key]; ok && e.dropping && indent == 0 && !e.written[key] {
+			e.written[key] = true
+			e.keep(key + " = " + value + line[len(text):])
+			return
 		}
 	}
-	return []byte(b.String())
+	if !e.dropping {
+		e.keep(line)
+	}
+}
+
+// keep copies a line of the current section that new keys must follow.
+func (e *credentialsEditor) keep(line string) {
+	e.out = append(e.out, line)
+	e.insertAt = len(e.out)
+}
+
+// startSection resets the state after a header was copied to out.
+func (e *credentialsEditor) startSection(inProfile bool) {
+	e.inProfile = inProfile
+	e.found = e.found || inProfile
+	e.written = make(map[string]bool, len(awsKeyOrder))
+	e.insertAt = len(e.out)
+	e.hasKey, e.dropping = false, false
+}
+
+// endSection adds the managed keys that the current section does not have yet
+// after its last key, so that no indented line can follow and continue them.
+func (e *credentialsEditor) endSection() {
+	if !e.inProfile {
+		return
+	}
+	for _, key := range awsKeyOrder {
+		if value, ok := e.values[key]; ok && !e.written[key] {
+			e.insert(e.insertAt, key+" = "+value)
+			e.insertAt++
+		}
+	}
+	e.inProfile = false
+}
+
+// insert adds a line at index i of out, and ends the line before it when that
+// is the last line of a file with no final line break.
+func (e *credentialsEditor) insert(i int, text string) {
+	if i > 0 && !strings.HasSuffix(e.out[i-1], "\n") {
+		e.out[i-1] += e.eol
+	}
+	e.out = slices.Insert(e.out, i, text+e.eol)
+}
+
+// sectionName reports whether a trimmed line opens a section, and its name.
+// Text after the bracket, such as a comment, is not part of the name. A line
+// with no closing bracket opens a section with no name, so that the keys below
+// it are never taken for keys of the profile above it.
+func sectionName(trimmed string) (string, bool) {
+	rest, ok := strings.CutPrefix(trimmed, "[")
+	if !ok {
+		return "", false
+	}
+	name, _, closed := strings.Cut(rest, "]")
+	if !closed {
+		return "", true
+	}
+	return name, true
+}
+
+// keyName returns the key of a trimmed line in lower case. Readers of the file
+// ignore the case of a key, and the AWS CLI also accepts ':' after it.
+func keyName(trimmed string) string {
+	if i := strings.IndexAny(trimmed, "=:"); i >= 0 {
+		trimmed = trimmed[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(trimmed))
 }
 
 // writeCredentialsFile replaces the credentials file atomically with mode
 // awsCredentialsFileMode. A failure before the rename leaves the existing file
 // untouched.
-func (h *AWSCredentialsHandler) writeCredentialsFile(path string, sections map[string]map[string]string) error {
-	return fsutil.WriteFileAtomic(path, formatCredentialsFile(sections), awsCredentialsFileMode)
+func (h *AWSCredentialsHandler) writeCredentialsFile(path string, content []byte) error {
+	return fsutil.WriteFileAtomic(path, content, awsCredentialsFileMode)
 }
 
 // expandPath expands ~ to the home directory.
