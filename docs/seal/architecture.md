@@ -59,7 +59,8 @@ a LUKS-mounted one when LUKS storage is chosen — so "is the barrier
 initialized" is the one question `barrier_store.go`'s
 `resolveSecretStoreBackend`/`openBarrierBackend` ask on behalf of every
 barrier-aware CLI command (`oath`, `backup`, `oath sync`, `fido2
---storage barrier`, the OIDC token store).
+--storage barrier`, `ssh`, the OIDC token store, AWS sessions, software PIV
+keys and password vault key factors).
 
 ## Barrier Auto-Unseal: the decision order
 
@@ -75,15 +76,20 @@ or `tpm2` with one) can auto-unseal this way.
 
 Both the GUI (`pkg/gui/app.go`, at Wails startup) and every headless CLI
 entry point (`xkey extension serve`, `xkey fido2` with `--storage barrier`,
-`xkey oath`/`xkey backup`/`xkey oath sync` against a tpm2-strategy barrier,
-and the explicit `xkey barrier unseal --auto`) drive the same decision
-through `services.BarrierAutoUnsealService`:
+`xkey oath`/`xkey backup`/`xkey oath sync` and the other barrier-aware
+commands above, each against a tpm2-strategy barrier, and the explicit
+`xkey barrier unseal --auto`) drive the same decision through `services.BarrierAutoUnsealService`:
 
 | Step | Condition | Outcome |
 |---|---|---|
 | 1. Policy auto-unseal | A policy carries the auto-unseal mark and the TPM releases the password sealed under it | Barrier unseals with no password; logged as success |
 | 2. Direct TPM unseal | A `tpm2` barrier created without a password | The TPM releases the root key on its own |
 | 3. Password | Anything else | Password is required (flag, file, environment, or interactive prompt, depending on the command) |
+
+Step 3 does not open a `tpm2` barrier in a headless command: only `xkey
+barrier unseal` and the GUI accept the password for it. On a `software`
+barrier only the GUI and `xkey barrier unseal --auto` try step 1; the other
+commands go straight to the password.
 
 Step 1 failing for any reason **other** than "no policy carries the mark"
 is always a logged `Warn` naming the cause before falling through. The

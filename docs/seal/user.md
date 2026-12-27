@@ -69,7 +69,8 @@ TPM under the platform PCR policy, so every later unseal logs in to the
 token unattended.
 
 Once initialized, every barrier-aware command (`xkey oath`, `xkey backup`,
-`xkey fido2 --storage barrier`, the OIDC token store, `xkey extension
+`xkey fido2 --storage barrier`, `xkey ssh`, the OIDC token store, AWS
+sessions, software PIV keys, password vault key factors, `xkey extension
 serve`) encrypts its data at rest automatically. Of those, only `xkey
 extension serve` opens a cloud KMS or `pkcs11` barrier: the others do not set
 up those strategies, so their unseal fails with "strategy unavailable". A
@@ -116,7 +117,9 @@ From then on:
 # An agent runs this instead of ever touching a password:
 xkey barrier unseal --auto
 
-# On a `tpm2` barrier, this headless daemon tries the same thing automatically:
+# On a `tpm2` barrier, this headless daemon tries the same thing automatically.
+# It refuses to start until local app access is on, which is off by default:
+xkey app-access enable
 xkey extension serve --socket /run/xkey/xkey.sock
 ```
 
@@ -129,6 +132,10 @@ value will do; it is not the barrier password:
 ```bash
 XKEY_BARRIER_PASSWORD=unused xkey fido2 --storage barrier
 ```
+
+The other commands in the list above, except `xkey extension serve`, also need
+a password before they open a `tpm2` barrier and do not use its value. In a
+terminal they prompt; without one, set `XKEY_BARRIER_PASSWORD`.
 
 On a `software` barrier `fido2` never tries the policy and needs the real
 barrier password.

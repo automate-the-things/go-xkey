@@ -31,6 +31,11 @@ func (s *BarrierService) GetBackend() xkms.StorageBackend
 func (s *BarrierService) GetBarrier() *xkms.Barrier
 ```
 
+It also exports `IsInitialized`, `IsSealed`, `Status`, `ChangePassword`,
+`ProbeStrategies`, `BestStrategy`, `SetLastStrategy`, `SetContext`,
+`SetAuditLogger`, `SetBaseBackendFactory`, `SetLoginStoreGuard`,
+`SetPostUnsealHook` and `SetSealStateHook`.
+
 `SetTPMSealerFunc` must be called before `Initialize`/`Unseal` with
 `strategyID == "tpm2"` — `assembleStrategy` returns
 an `*ErrBarrierStrategyUnavailable` otherwise. Likewise `SetExternalStrategyFunc`
@@ -325,7 +330,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 | Data directory | `--data-dir` flag (where the command has one) → `XKEY_DATA_DIR` → `data_dir` in the config file → `~/.xkey/data` (`resolveDataDir`, `datadir.go`) | Roots the barrier, the TPM policy registry and tenant object blobs (`tpm-policies`), the TPM key store (`tpm`), and PIN state |
 | TPM policy registry | `<data dir>/tpm-policies`, opened with `state.storage_engine` (default `file`) | Outside the barrier, so boot-time auto-unseal can read it; the GUI and CLI open the same stores |
 | TPM device | `--tpm-device` flag → `TPM_DEVICE_PATH` env → `/dev/tpmrm0` (`resolveTPMDevice`, `extension_serve.go`) | A software TPM (swtpm) is named by its socket path, for example `/run/swtpm/swtpm.sock`, its address `tcp://host:port`, or its device path; no flag or setting selects the in-memory simulator |
-| Barrier password | `--barrier-password-stdin` flag → `--barrier-password-file` → `XKEY_BARRIER_PASSWORD` env → interactive prompt (terminal only) (`resolveBarrierPassword`) | Not consulted when auto-unseal succeeds, or by `xkey extension serve` for a cloud-KMS-strategy or `pkcs11` barrier (`xkey barrier unseal` still asks) |
+| Barrier password | `--barrier-password-stdin` flag → `--barrier-password-file` → `XKEY_BARRIER_PASSWORD` env → interactive prompt (terminal only) (`resolveBarrierPassword`) | Not consulted when auto-unseal succeeds in `xkey extension serve` or `xkey barrier unseal --auto`, or by `xkey extension serve` for a cloud-KMS-strategy or `pkcs11` barrier (`xkey barrier unseal` still asks). The other barrier-aware commands resolve it before they open the barrier, also for a `tpm2` barrier, which does not use it |
 | Cloud KMS connection settings | `xkey barrier init --strategy <id> --<provider>-...` flags, saved to `Config.Barrier.CloudKMS.<Provider>` in the `--config` file, else `<home>/config.yaml` | Read by `unseal`/`extension serve` from the config the CLI loaded; never re-specified as flags |
 
 ## Tests
