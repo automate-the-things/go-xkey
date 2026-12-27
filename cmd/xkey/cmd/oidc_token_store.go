@@ -65,6 +65,9 @@ type OIDCStoredToken struct {
 	ExpiresAt time.Time
 	// Scopes lists the OAuth2 scopes granted to the token.
 	Scopes []string
+	// SessionID names the login the tokens came from. It is not secret. A
+	// refresh keeps it, and it is empty for a session stored without one.
+	SessionID string
 
 	accessToken  *secure.Buffer
 	refreshToken *secure.Buffer
@@ -205,6 +208,7 @@ type oidcStoredTokenJSON struct {
 	IDToken      xkms.SecretBytes `json:"id_token,omitempty"`
 	ExpiresAt    time.Time        `json:"expires_at"`
 	Scopes       []string         `json:"scopes,omitempty"`
+	SessionID    string           `json:"session_id,omitempty"`
 }
 
 // wipe zeroes every token the wire form carries.
@@ -232,6 +236,7 @@ func (t *OIDCStoredToken) MarshalJSON() ([]byte, error) {
 		IDToken:      idToken,
 		ExpiresAt:    t.ExpiresAt,
 		Scopes:       t.Scopes,
+		SessionID:    t.SessionID,
 	})
 }
 
@@ -248,6 +253,7 @@ func (t *OIDCStoredToken) UnmarshalJSON(data []byte) error {
 	t.ClientID = aux.ClientID
 	t.ExpiresAt = aux.ExpiresAt
 	t.Scopes = aux.Scopes
+	t.SessionID = aux.SessionID
 	if err := t.SetAccessToken(aux.AccessToken); err != nil {
 		return err
 	}

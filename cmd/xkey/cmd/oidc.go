@@ -1907,24 +1907,9 @@ func formatDuration(d time.Duration) string {
 	return fmt.Sprintf("%d hours", hours)
 }
 
-// runAutoRefresh runs a loop that periodically refreshes the token. store is
-// opened once by the caller (runOIDCLogin or runBackgroundWorker) and reused
-// for every tick below, so a barrier-backed store is unsealed once for the
-// life of the loop rather than on every interval (go-xkms#4). If logWriter
-// is nil, output goes to stdout. encoding selects the token request body
-// format used for every refresh in the loop. clientSecret authenticates each
-// refresh and is empty for a public client.
-//
-// The loop refreshes only the login session names, and ends with
-// ErrOIDCSessionChanged, sending nothing, once the store holds another one or
-// none. A nil session stands for the first one the loop finds stored.
-//
-// stop, when non-nil, ends the loop the same way an OS interrupt does; every
-// production call site passes nil, so only an OS signal can stop it there.
-// It exists so a test can end the loop deterministically after a known
-// number of ticks instead of sending the process a real signal.
-// oidcSessionIDKey is the storage key of the ID of the login the stored
-// session came from. A refresh leaves it alone.
+// oidcSessionIDKey is the storage key an older version kept the ID of a
+// login under, apart from its tokens. It is read for a session stored that
+// way and never written.
 const oidcSessionIDKey = "oidc/session-id"
 
 // oidcSession names the login a stored session came from. None of it is
@@ -1936,16 +1921,19 @@ type oidcSession struct {
 }
 
 // saveOIDCLogin stores token as a new login's session and returns its name.
-// The ID goes first: a refresh reads it after the session, so it never takes
-// the new session for the one before.
+// The ID is part of the token record, so one write stores both. An ID an
+// older version stored apart goes first: a worker of that version would take
+// the new session for its own while it is there.
 func saveOIDCLogin(store *oidcCLITokenStore, token *OIDCStoredToken) (oidcSession, error) {
 	id, err := generateState()
 	if err != nil {
 		return oidcSession{}, err
 	}
-	if err := store.backend.Put(context.Background(), oidcSessionIDKey, []byte(id)); err != nil {
+	err = store.backend.Delete(context.Background(), oidcSessionIDKey)
+	if err != nil && !errors.Is(err, xkms.ErrStorageNotFound) {
 		return oidcSession{}, err
 	}
+	token.SessionID = id
 	if err := store.Save(token); err != nil {
 		return oidcSession{}, err
 	}
@@ -1962,7 +1950,8 @@ type oidcSessionRecord struct {
 
 // loadOIDCSession loads the stored session for a refresh. Like
 // oidcCLITokenStore.Load it returns ErrOIDCNoTokensFound when nothing usable
-// is stored.
+// is stored. The ID of a session an older version stored apart from its
+// tokens goes into the token, so the next refresh stores the two together.
 func loadOIDCSession(store *oidcCLITokenStore) (*oidcSessionRecord, error) {
 	ctx := context.Background()
 	stored, err := store.backend.Get(ctx, store.key)
@@ -1977,12 +1966,19 @@ func loadOIDCSession(store *oidcCLITokenStore) (*oidcSessionRecord, error) {
 		record.destroy()
 		return nil, ErrOIDCNoTokensFound
 	}
-	id, err := store.backend.Get(ctx, oidcSessionIDKey)
-	if err != nil && !errors.Is(err, xkms.ErrStorageNotFound) {
-		record.destroy()
-		return nil, err
+	if record.token.SessionID == "" {
+		id, err := store.backend.Get(ctx, oidcSessionIDKey)
+		if err != nil && !errors.Is(err, xkms.ErrStorageNotFound) {
+			record.destroy()
+			return nil, err
+		}
+		record.token.SessionID = string(id)
 	}
-	record.session = oidcSession{issuer: record.token.Issuer, clientID: record.token.ClientID, id: string(id)}
+	record.session = oidcSession{
+		issuer:   record.token.Issuer,
+		clientID: record.token.ClientID,
+		id:       record.token.SessionID,
+	}
 	return record, nil
 }
 
@@ -2016,6 +2012,22 @@ func (r *oidcSessionRecord) replace(store *oidcCLITokenStore) error {
 	return nil
 }
 
+// runAutoRefresh runs a loop that periodically refreshes the token. store is
+// opened once by the caller (runOIDCLogin or runBackgroundWorker) and reused
+// for every tick below, so a barrier-backed store is unsealed once for the
+// life of the loop rather than on every interval (go-xkms#4). If logWriter
+// is nil, output goes to stdout. encoding selects the token request body
+// format used for every refresh in the loop. clientSecret authenticates each
+// refresh and is empty for a public client.
+//
+// The loop refreshes only the login session names, and ends with
+// ErrOIDCSessionChanged, sending nothing, once the store holds another one or
+// none. A nil session stands for the first one the loop finds stored.
+//
+// stop, when non-nil, ends the loop the same way an OS interrupt does; every
+// production call site passes nil, so only an OS signal can stop it there.
+// It exists so a test can end the loop deterministically after a known
+// number of ticks instead of sending the process a real signal.
 func runAutoRefresh(tokenEndpoint, clientID, clientSecret string, session *oidcSession, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	if logWriter == nil {
 		logWriter = os.Stdout

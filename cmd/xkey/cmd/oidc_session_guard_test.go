@@ -73,6 +73,127 @@ func TestOIDCTokenStore_SwapsConditionally(t *testing.T) {
 
 // withRefreshTicks makes the refresh loops tick only when the test sends.
 // A send returns once a loop has taken the tick.
+// heldPutBackend holds back the first write of key: it closes arrived when
+// that write is in and stores it once release is closed.
+type heldPutBackend struct {
+	xkms.StorageBackend
+	key              string
+	arrived, release chan struct{}
+}
+
+func (b *heldPutBackend) Put(ctx context.Context, key string, value []byte) error {
+	if key == b.key {
+		close(b.arrived)
+		<-b.release
+	}
+	return b.StorageBackend.Put(ctx, key, value)
+}
+
+// newFileOIDCStore returns a token store without a barrier in a directory of
+// its own.
+func newFileOIDCStore(t *testing.T) *oidcCLITokenStore {
+	t.Helper()
+	backend, err := xkms.NewFileStorageBackend(t.TempDir())
+	require.NoError(t, err)
+	return &oidcCLITokenStore{backend: backend, key: oidcCLITokenStoreKey}
+}
+
+// refreshOnce runs the refresh loop of session on store for one tick and
+// returns the loop's error, nil when it went on.
+func refreshOnce(t *testing.T, idp *oidcTestIdP, session oidcSession, store *oidcCLITokenStore) error {
+	t.Helper()
+	ticks := withRefreshTicks(t)
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- runAutoRefresh(idp.URL+"/token", session.clientID, "", &session, store,
+			filepath.Join(t.TempDir(), "tokens"), "", "corp", time.Second, &lockedBuffer{}, oidc.TokenEncodingForm, stop)
+	}()
+	sendTick(t, ticks, done)
+	close(stop)
+	return <-done
+}
+
+// TestSaveOIDCLogin_ConcurrentLoginsKeepTheirOwnID proves that a login whose
+// tokens are written after a second login's keeps its own ID beside them, so
+// the worker of the second never refreshes the tokens of the first.
+func TestSaveOIDCLogin_ConcurrentLoginsKeepTheirOwnID(t *testing.T) {
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	store := newFileOIDCStore(t)
+	login := func(access string) *OIDCStoredToken {
+		token := mustOIDCStoredToken(t, "", idp.URL, "client", access, "refresh-of-"+access, "", time.Now().Add(time.Hour), nil)
+		t.Cleanup(token.Destroy)
+		return token
+	}
+
+	held := &heldPutBackend{StorageBackend: store.backend, key: store.key, arrived: make(chan struct{}), release: make(chan struct{})}
+	var first oidcSession
+	saved := make(chan error, 1)
+	tokenA := login("a")
+	go func() {
+		var err error
+		first, err = saveOIDCLogin(&oidcCLITokenStore{backend: held, key: store.key}, tokenA)
+		saved <- err
+	}()
+	<-held.arrived
+	second, err := saveOIDCLogin(store, login("b"))
+	require.NoError(t, err)
+	close(held.release)
+	require.NoError(t, <-saved)
+
+	record, err := loadOIDCSession(store)
+	require.NoError(t, err)
+	defer record.destroy()
+	require.Equal(t, "refresh-of-a", string(record.token.RefreshToken()), "the first login's tokens were written last")
+	assert.Equal(t, first, record.session)
+	assert.NotEqual(t, second, record.session)
+
+	require.ErrorIs(t, refreshOnce(t, idp, second, store), ErrOIDCSessionChanged)
+	assert.Empty(t, idp.tokenRequests(), "the second login's worker sends nothing")
+	require.NoError(t, refreshOnce(t, idp, first, store))
+	require.Len(t, idp.tokenRequests(), 1)
+	assert.Equal(t, "refresh-of-a", idp.tokenRequests()[0].Get("refresh_token"))
+}
+
+// TestLoadOIDCSession_OfAnOlderVersion proves that a session stored with its
+// ID in a separate key, or with none, loads and refreshes under that ID, and
+// that a new login leaves no separate ID that a worker of the older version
+// would take for its own.
+func TestLoadOIDCSession_OfAnOlderVersion(t *testing.T) {
+	for _, id := range []string{"older-session", ""} {
+		t.Run(fmt.Sprintf("id %q", id), func(t *testing.T) {
+			ctx := context.Background()
+			idp, _, _ := newHeldOIDCTestIdP(t, 0)
+			store := newFileOIDCStore(t)
+			require.NoError(t, store.backend.Put(ctx, store.key, []byte(fmt.Sprintf(
+				`{"provider":%[1]q,"issuer":%[1]q,"client_id":"client","access_token":"access-0","refresh_token":"refresh-0","expires_at":"2026-01-02T03:04:05Z"}`,
+				idp.URL))))
+			if id != "" {
+				require.NoError(t, store.backend.Put(ctx, "oidc/session-id", []byte(id)))
+			}
+
+			session := oidcSession{issuer: idp.URL, clientID: "client", id: id}
+			for _, sent := range []string{"refresh-0", "refresh-1"} {
+				record, err := loadOIDCSession(store)
+				require.NoError(t, err)
+				assert.Equal(t, session, record.session)
+				record.destroy()
+
+				require.NoError(t, refreshOnce(t, idp, session, store))
+				requests := idp.tokenRequests()
+				assert.Equal(t, sent, requests[len(requests)-1].Get("refresh_token"))
+			}
+
+			token := mustOIDCStoredToken(t, "", idp.URL, "client", "access", "refresh", "", time.Now().Add(time.Hour), nil)
+			defer token.Destroy()
+			_, err := saveOIDCLogin(store, token)
+			require.NoError(t, err)
+			_, err = store.backend.Get(ctx, "oidc/session-id")
+			require.ErrorIs(t, err, xkms.ErrStorageNotFound)
+			require.ErrorIs(t, refreshOnce(t, idp, session, store), ErrOIDCSessionChanged)
+		})
+	}
+}
+
 func withRefreshTicks(t *testing.T) chan<- time.Time {
 	t.Helper()
 	ticks := make(chan time.Time)
