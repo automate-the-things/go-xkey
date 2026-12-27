@@ -28,10 +28,18 @@
   let savedScripts: OIDCSavedScript[] = [];
   let loadingScripts = false;
 
-  $: if (open) {
-    if (!selectedProvider && providers.length > 0) {
-      selectedProvider = providers[0].name;
-    }
+  $: if (open && !selectedProvider && providers.length > 0) {
+    selectedProvider = providers[0].name;
+  }
+
+  // Reset only when the dialog opens, not on each change of the provider.
+  let wasOpen = false;
+  $: if (open !== wasOpen) {
+    wasOpen = open;
+    if (open) handleOpen();
+  }
+
+  function handleOpen(): void {
     result = null;
     loadSavedScripts();
   }
