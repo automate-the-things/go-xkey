@@ -158,11 +158,11 @@ Without a TPM, or without a policy, init with `--strategy software` instead.
 xkey barrier status --json          # sealed? which strategy?
 xkey barrier unseal --auto          # TPM-policy auto-unseal, reads no secret; needs an enrolled policy
 xkey barrier unseal < "$BARRIER_PASSWORD_FILE"   # otherwise, password on stdin
-printf '%s' "$PIN" | xkey unlock --pin-stdin      # unlock a running daemon (app lock + barrier)
+printf '%s' "$PIN" | xkey unlock --pin-stdin      # unlock `extension serve` or the GUI (app lock + barrier)
 xkey barrier seal                   # lock the barrier again
 ```
 
-The barrier encrypts every local store at rest. When a running daemon answers CTAP2 calls with "operation denied", it is locked, and `unlock` releases it. After 8 wrong PINs it stays locked until `xkey pin reset-lockout` is run.
+The barrier encrypts every local store at rest. When `extension serve` or the GUI answers CTAP2 calls with "operation denied", it is locked, and `unlock` releases it. A `fido2` daemon has no app lock and refuses `unlock`. After 8 wrong PINs it stays locked until `xkey pin reset-lockout` is run.
 
 ## PINs
 
@@ -217,7 +217,7 @@ xkey extension uninstall all
 
 With a tpm2 barrier, `extension serve` tries TPM auto-unseal first. `--so-pin-stdin` honours a sealed enterprise policy. With local app access on, the GUI also serves the extension, but only while it is open and unlocked. `xkey app-access status|enable|disable` changes the setting, and a running GUI picks it up on its next start.
 
-**Typed passwords.** `xkey password type [name]` or `xkey touch --password <name>` types a stored password through the virtual keyboard of a running `fido2` daemon.
+**Typed passwords.** `xkey password type <name>` or `xkey touch --password <name>` types a stored password through the virtual keyboard of a running `fido2` daemon.
 
 **OIDC and SSO.** Log in with the authorization-code flow and PKCE against any OIDC provider, or sign in to the AWS console.
 
@@ -230,7 +230,7 @@ xkey oidc refresh --provider okta
 xkey oidc status                    # running background refreshers
 xkey oidc stop [provider]           # or --all
 xkey oidc logout --all
-xkey oidc providers remove [name]   # providers list shows them
+xkey oidc providers remove <name>   # providers list shows them
 xkey oidc aws --region us-east-1 --profile prod --output aws-credentials --no-browser
 ```
 
@@ -258,12 +258,12 @@ xkey password add --name GitHubWork --username agent --url https://github.com --
 XKEY_STATIC_PASSWORD="$DB_PASS" xkey password add --name DatabaseProd --title "Prod DB" --notes "rotated monthly"
 xkey password list                  # values masked
 xkey password list --source disk --show-passwords
-xkey password get [name]            # prints only the value, for piping
-xkey password remove --force [name...]  # exits with an error if any name was not removed
+xkey password get <name>            # prints only the value, for piping
+xkey password remove --force <name...>  # exits with an error if any name was not removed
 xkey password status
 ```
 
-The browser extension matches entries to sites by `--url`. The `unlock`, `lock`, `access-mode` and `vault` verbs act on an xkmsd session and need `--xkmsd-url`. Personal entries unlock with the caller's own vault passphrase, never the user PIN. There is no `--password` or `--passphrase` value flag -- a value on the command line is visible to every other process on the host via `ps` -- so the password comes from `--password-stdin`/`XKEY_STATIC_PASSWORD`, the vault passphrase from `--passphrase-stdin`/`XKEY_VAULT_PASSPHRASE`, and the recovery code from `--recovery-code-stdin`/`XKEY_VAULT_RECOVERY_CODE`.
+The browser extension matches entries to sites by `--url`. The `unlock`, `lock`, `access-mode` and `vault` verbs act on an xkmsd session and need `--xkmsd-url`. Personal entries unlock with a factor of the caller's own vault, never the user PIN: the passphrase, a passkey (`--passkey`), or a PIV, certificate or TPM key (`unlock --key`, enrolled with `vault enroll --key-factor`). There is no `--password` or `--passphrase` value flag -- a value on the command line is visible to every other process on the host via `ps` -- so the password comes from `--password-stdin`/`XKEY_STATIC_PASSWORD`, the vault passphrase from `--passphrase-stdin`/`XKEY_VAULT_PASSPHRASE`, and the recovery code from `--recovery-code-stdin`/`XKEY_VAULT_RECOVERY_CODE`.
 
 ```bash
 xkey password access-mode --mode session_based --xkmsd-url <url>   # or pin_per_operation
@@ -296,7 +296,7 @@ xkey oath add --uri "otpauth://totp/..."            # or --name --issuer --secre
 xkey oath scan --yes                                # read an otpauth QR code from the screen
 xkey oath generate [name]                           # or --all
 xkey oath list --uri                                # --secrets shows the shared secrets
-xkey oath remove --force [name...]
+xkey oath remove --force <name...>
 ```
 
 Add `--barrier-password-file <file>` when the store is barrier-encrypted. Phone sync is covered in the Devices section.
@@ -307,19 +307,19 @@ xKey generates and holds the keys, locally or on xkmsd (with `--server` or `XKMS
 
 ```bash
 xkey ssh keys generate --name deploy --type ecdsa-p256 --backend tpm2 --comment agent
-xkey ssh keys import --name legacy [file]           # PEM private key, passphrase prompted
+xkey ssh keys import --name legacy <file>           # PEM private key, passphrase prompted
 xkey ssh keys list
 xkey ssh keys export --name deploy                  # authorized_keys line to install on servers
 xkey ssh keys delete --name deploy
 xkey ssh profile add --name prod --host db.example.com --user ops --key deploy --folder work/prod
 xkey ssh profile list --folder work
-xkey ssh profile remove [name]
+xkey ssh profile remove <name>
 xkey ssh connect --key deploy [profile|user@host]   # runs the system ssh client
-xkey ssh console --key deploy [profile|user@host]   # in-process PTY console
+xkey ssh console --key deploy <profile|user@host>   # in-process PTY console
 xkey ssh host-keys add --host db.example.com --key "ssh-ed25519 AAAA..."   # or --file
 xkey ssh host-keys list
 xkey ssh host-keys remove --host db.example.com
-xkey ssh authorized-keys add --name laptop [line]
+xkey ssh authorized-keys add --name laptop <line>
 xkey ssh authorized-keys list
 xkey ssh authorized-keys remove --name laptop
 xkey ssh local hosts                # ssh_config Host aliases
@@ -410,7 +410,7 @@ xkey tpm idevid csr --subject "CN=device-001" --output idevid.csr
 xkey tpm idevid csr export --organization Example --output idevid.csr
 xkey tpm idevid cert import --cert idevid.pem
 xkey tpm idevid export --output idevid.pem           # idevid show prints key and cert
-xkey tpm provision --confirm                         # clears the TPM, the manufacturer EK cert is lost
+xkey tpm provision --confirm                         # clears the TPM, the manufacturer EK cert is lost; in a terminal it asks for DESTROY
 xkey tpm clear --hierarchy lockout --yes
 ```
 
@@ -419,7 +419,7 @@ TPM group flags are `--device`, `--hierarchy-auth` and `-o json`. Named TPM poli
 ```bash
 xkey tpm policy create <name> --pcrs 0,7 --bank sha256   # values are read from the TPM
 xkey tpm policy list                                     # object counts per policy
-xkey tpm policy verify <name>                            # exits non-zero when the PCRs changed
+xkey tpm policy verify <name>                            # exits non-zero when the PCRs changed or the policy is not approved
 xkey tpm policy update <name> --branch <b> --reference-values <f.corim>   # set a branch from a signed CoRIM (no re-key); a PCR policy is refused without them
 xkey tpm policy revoke <name>
 xkey tpm policy objects <name>
@@ -441,7 +441,7 @@ xkey device status --device "<name>"
 xkey device device-info [device-name]
 xkey device attest-device --device "<name>" --barrier-password-file <file>
 xkey device attest <key-id> --device "<name>"
-xkey device enroll-phone --ca xkms --validity 720h    # Android-attested LDevID for the phone
+xkey device enroll-phone --ca xkms --allow-package <package> --allow-signer <sha256-hex> --validity 720h   # Android-attested LDevID for the phone; refused without an allowed package and signer
 xkey device listen --attestation-mode tpm2 &          # accept phone-initiated requests (--tpm-enrollment, --allow-sync)
 xkey device relay --enable-tcp --device "<name>"      # TCP counterpart of listen (TCP opt-in); 127.0.0.1:8444 unless --listen
 xkey device share <backend> <key-id> --device "<name>" --label deploy
@@ -492,7 +492,7 @@ sudo xkey luks2 import-data --source ~/.xkey --cleanup --backup
 sudo xkey luks2 migrate --size 1G --wipe
 sudo xkey luks2 wipe --standard dod3 --force
 sudo xkey usb create <device-or-image> --size 4G      # portable xKey: FAT32 binaries + LUKS2 data
-xkey usb status [device-or-image]
+xkey usb status <device-or-image>
 sudo xkey usb update <device-or-image>
 ```
 
