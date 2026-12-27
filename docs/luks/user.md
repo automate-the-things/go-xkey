@@ -123,9 +123,12 @@ looks different for each.
 If `seal` finds existing data in your xKey home when it runs, it first
 stages that data in a temporary plaintext directory, then copies the stage
 into the newly created encrypted volume. Only after that copy is verified
-and the volume is locked does `seal` delete the original data. If anything
-fails before that point, the staging directory is left in place and its
-path is printed instead of being silently discarded:
+and the volume is locked does `seal` delete the original data. If the
+staging itself fails (the error names `copy_to_temp`), `seal` removes the
+incomplete staging directory, or names it in the error when it cannot. Your
+original data is untouched, and the new container already exists but holds no
+data. If anything fails after the staging, the staging directory is left in
+place and its path is printed instead of being silently discarded:
 
 ```
 Migration failed: staged copy preserved at /tmp/xkey-migrate-1234567890
@@ -142,7 +145,9 @@ sudo find /tmp/xkey-migrate-1234567890 -type f -exec shred -u {} +
 sudo rm -r /tmp/xkey-migrate-1234567890
 ```
 
-Your original data is untouched in this case. But recovery isn't simply
+Your original data is untouched in this case, unless the error names
+`remove_original`: then part of the original can be gone, but the locked
+volume already holds the complete, verified copy. Otherwise, recovery isn't simply
 "re-run `seal`": by the time it reports a staged copy, `seal` has already
 created the encrypted container, so running `seal` again refuses with
 "luks: encrypted container already exists". Instead, recover with `import-data`, pointing it at the container `seal`

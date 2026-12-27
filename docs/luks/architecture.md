@@ -90,9 +90,9 @@ that already encodes fail-closed semantics" rather than re-deriving an
 xKey's CLI and GUI are independent OS processes that can legitimately share
 one on-disk container: an elevated `xkey luks2 unseal` child process the GUI
 itself spawned when not running as root, or a separate CLI session run
-alongside a long-lived GUI session. A `Backend.Unlock` call always performs a
-real `cryptsetup`-level open; calling it twice against an
-already-mounted container fails (the container is busy) — so a second
+alongside a long-lived GUI session. A `Backend.Unlock` call on a closed volume
+performs a real `cryptsetup`-level open. When the mount point is already
+mounted, `luks.Volume.Unlock` returns an error before any open — so a second
 process cannot simply retry `Unlock` to "catch up" to state another process
 already established.
 

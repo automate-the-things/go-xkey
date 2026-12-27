@@ -38,7 +38,7 @@
 |---|---|---|
 | `pkg/luks.Volume` | type | satisfies `xkms.LUKSVolumeOperator` structurally; `NewVolume()`, `NewVolumeFromHome(h)`, `NewVolumeWithPaths(luksPath, mountPoint)` |
 | `pkg/luks.IsLUKSVolume`, `IsMounted`, `IsLUKSOpen`, `ExpandPath`, `ChownToCallingUser`, `EnsureKeyringAvailable`; `MapperName` | funcs; const | detection, path, ownership and keyring helpers; the device-mapper name |
-| `pkg/luks.Wipe`, `WipeOptions`, `WipePattern`, `WipeStandard` (`StandardCustom`, `StandardNIST`, `StandardDoD3Pass`, `StandardDoD7Pass`; method `GetPatternSequence`) | func, types, consts, method | the secure wipe |
+| `pkg/luks.Wipe`, `WipeOptions`, `WipePattern`, `WipeStandard` (`StandardCustom`, `StandardNIST`, `StandardDoD3Pass`, `StandardDoD7Pass`; methods `GetPatternSequence`, `String`; patterns `PatternZeros`, `PatternOnes`, `PatternRandom`) | func, types, consts, methods | the secure wipe |
 | `pkg/luks.ErrVolumeNotFound`, `ErrVolumeLookupFailed`, `ErrVolumeAlreadyExists`, `ErrVolumeNotMounted`, `ErrVolumeAlreadyMounted`, `ErrPassphraseMismatch`, `ErrPermissionDenied`, `ErrKeyringUnavailable`; `KeyringError`, `MessageError`, `WrappedError` | sentinels; error types | errors of `pkg/luks` |
 | `pkg/gui/services.StorageService` | type | GUI-facing; Wails-bound (see `api.md`) |
 | `(*StorageService).RequireUnlocked() error` | method | the gate; see below |

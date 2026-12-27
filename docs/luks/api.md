@@ -54,7 +54,9 @@ type CreateVolumeParams struct {
 `CreateVolume` and `MigrateToEncrypted` reject a size outside 1–100 GB
 (whole gigabytes) with `ErrStorageInvalidSize`, and they and `UnlockVolume`
 reject a passphrase shorter than 8 characters with
-`ErrStorageWeakPassphrase`, before touching the volume. `WipeVolume`
+`ErrStorageWeakPassphrase`, before touching the volume. `CreateVolume` and
+`MigrateToEncrypted` also return an error, and change nothing, when the data
+directory in use lies outside the xKey home. `WipeVolume`
 returns `ErrStorageInvalidStandard` for any other standard name, before it stops
 password imports or asks for elevation. `LockVolume`, `CreateVolume`,
 `MigrateToEncrypted` and `WipeVolume` stop running password imports first and
