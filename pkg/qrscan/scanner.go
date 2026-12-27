@@ -14,6 +14,7 @@
 package qrscan
 
 import (
+	"fmt"
 	"image"
 	"image/draw"
 	"strings"
@@ -147,7 +148,7 @@ func (s *Scanner) scanDisplay(displayIndex int) ([]*ScanResult, error) {
 	bounds := getDisplayBounds(displayIndex)
 	img, err := captureRect(bounds)
 	if err != nil {
-		return nil, ErrScreenCaptureFailed
+		return nil, fmt.Errorf("%w: %w", ErrScreenCaptureFailed, err)
 	}
 
 	return s.scanImage(img, displayIndex)
