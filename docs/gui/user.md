@@ -1,6 +1,6 @@
 # xKey Desktop GUI — User Guide
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-25
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Launching it
@@ -75,10 +75,9 @@ using the phone as your FIDO2 key backend. In the GUI this is the
 
 Theme (light/dark/system), window behavior, and the settings covered in each
 feature's own user guide (barrier/seal, PIN, SSH, autofill, and so on) live
-under **Settings**. Application-lock behavior — for installations that have
-not set up a barrier at all — is covered by `AppLockService`
-([engineering.md](engineering.md)); if you do have a barrier, app-lock
-composes with it rather than replacing it.
+under **Settings**. Application-lock behavior is covered by `AppLockService`
+([engineering.md](engineering.md)); if you have a barrier, locking the app
+seals it and unlocking the app unseals it.
 
 ### Let other apps use your keys
 

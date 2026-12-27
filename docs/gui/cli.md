@@ -1,6 +1,6 @@
 # xKey Desktop GUI — CLI
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The GUI has no launch subcommand of its own (`xkey app-access`, below, only
@@ -12,7 +12,7 @@ documents that dispatch, implemented by `run` in `cmd/xkey/main.go`.
 
 | Condition | Result |
 |---|---|
-| `--gui` passed | Launch GUI (unless `--help`/`-h` also passed) |
+| `--gui` passed | Launch GUI (unless `--no-gui`, `--help` or `-h` also passed) |
 | `--no-gui`, `--help`, or `-h` passed | Launch CLI |
 | A subcommand is present (e.g. `xkey oath list`) and `--gui` was not passed | Launch CLI — subcommand intent overrides environment detection (`hasSubcommand`) |
 | None of the above, and a GUI environment is detected | Launch GUI |
@@ -46,8 +46,10 @@ The Wails GUI requires one of the build tags 'production', 'dev', or 'bindings'.
 Rebuild with:
   make -C xkey build-local           # recommended; installs frontend + GUI
   make -C xkey build                 # builds inside the Docker builder image
+
 Or pass tags directly:
   cd xkey && go build -tags 'ble production codec_json' -o xkey ./cmd/xkey
+
 Or run the CLI explicitly with --no-gui.
 ```
 
