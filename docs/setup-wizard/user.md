@@ -47,7 +47,9 @@ need it to open the store it is in.
 
 If you go back and run Quick Setup again, new PINs are generated and the
 acknowledgement resets. The earlier SO PIN is gone. Quick Setup also clears the
-storage choice and the passwords you entered in the manual setup.
+storage choice and the passwords you entered in the manual setup, and resets
+every other choice that it does not show, such as auto-unseal. The choices on
+the review page stay as you see them there.
 
 If Quick Setup or Skip Setup fails, the Welcome step shows the error. Nothing is
 closed, and you can try again.

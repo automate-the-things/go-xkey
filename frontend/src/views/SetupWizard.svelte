@@ -7,7 +7,7 @@
     wizardDeploymentMode, wizardMaxStep, wizardIsQuickSetup,
     navigateStep, setChoice, setOnboardingChoice, setDeploymentMode,
     setProbe, setApplying, setResult, setError, resetWizard, setWizardFlow,
-    setQuickSetup, resetStorageAndPasswords
+    setQuickSetup, resetHiddenChoices
   } from '$lib/stores/wizard';
   import type { EnvironmentProbe, SealerInfo, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
   import type { PINStatus } from '$lib/api/backend';
@@ -223,7 +223,7 @@
       return;
     }
     setQuickSetup(true);
-    resetStorageAndPasswords();
+    resetHiddenChoices();
     confirmPassphrase = '';
     confirmMasterPW = '';
     confirmBarrierPW = '';
