@@ -224,13 +224,15 @@
   /**
    * The slots of the page. Only a slot that the selected backend reported is
    * known to be empty or not, so only that one offers to write to it: another
-   * one, also one filled in here, can hold a key that is in use. Without the
-   * app around it the page has no service, and shows its own slots as empty.
+   * one, also one filled in here, can hold a key that is in use. While no
+   * backend is selected, because the service did not say which one it uses, the
+   * slots of every backend are shown and none offers a write. Without the app
+   * around it the page has no service, and shows its own slots as empty.
    */
   $: filteredSlots = (() => {
     const base = slots
       .filter(s => !selectedBackend || !s.backend || s.backend === selectedBackend)
-      .map(s => ({ ...s, reported: !!s.backend || !isWailsAvailable() }));
+      .map(s => ({ ...s, reported: !isWailsAvailable() || (!!selectedBackend && s.backend === selectedBackend) }));
     const slotIds = new Set(base.map(s => s.slotId));
     const missing = defaultSlots
       .filter(d => !slotIds.has(d.slotId))
