@@ -40,9 +40,10 @@ server whose SSH API could not be dialed, and key operations then fail
 closed rather than fall back to the local store.
 `SupportedAlgorithms` derives its answer from the backend's registered
 category (software/tpm2/pkcs11/phone) via the SDK's
-`sshclient.SupportedAlgorithms` — the same mapping the CLI's `--type`
-validation implicitly relies on — so, for example, a `tpm2` backend never
-offers `ed25519` (TPM 2.0 has no native Ed25519 key object type).
+`sshclient.SupportedAlgorithms`, so, for example, a `tpm2` backend never
+offers `ed25519` (TPM 2.0 has no native Ed25519 key object type). The CLI
+does not use this mapping: `--type` accepts the same five names for every
+backend, and the backend refuses a type it cannot generate.
 
 ### `SSHProfileService` (`ssh_profile_service.go`) — connection profiles
 
