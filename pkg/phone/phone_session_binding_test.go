@@ -273,6 +273,74 @@ func TestPhoneKeyBackend_RouterReceiveFailure_EndsTheSession(t *testing.T) {
 	}
 }
 
+// TestRoutedTransport_ReportsAFailedReadOnce proves the read that ends the
+// router of a live session is reported once with its cause, and the read a
+// stop of the session ends is not reported.
+func TestRoutedTransport_ReportsAFailedReadOnce(t *testing.T) {
+	t.Parallel()
+	for name, lost := range map[string]bool{"failed read": false, "session ended": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			desktop, _ := newPipeTransports()
+			failing := &failingReceive{
+				droppableTransport: &droppableTransport{ctxPipeTransport: &ctxPipeTransport{desktop}},
+				fail:               make(chan error, 2),
+			}
+			ctx, end := context.WithCancel(context.Background())
+			defer end()
+			reported := make(chan error, 2)
+			router := pairing.NewMessageRouter(&routedTransport{
+				Transport: failing, ctx: ctx, failed: func(cause error) { reported <- cause },
+			}, nil, nil, slog.New(slog.DiscardHandler))
+			router.Start()
+
+			if lost {
+				router.Stop()
+				end()
+			} else {
+				failing.fail <- errMockRecv
+				failing.fail <- errMockRecv
+				require.ErrorIs(t, waitFor(t, reported, "the failure report"), errMockRecv)
+			}
+			require.True(t, router.StopAndJoin(5*time.Second))
+			assert.Empty(t, reported)
+		})
+	}
+}
+
+// TestPhoneKeyBackend_SendRouted_ReturnsTheReadErrorOfALostSession proves a
+// request learns why the session ended even when the backend stopped the
+// router before the router noted the failed read itself.
+func TestPhoneKeyBackend_SendRouted_ReturnsTheReadErrorOfALostSession(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		readFailure error
+		want        error
+	}{
+		"read failed":          {readFailure: errMockRecv, want: errMockRecv},
+		"another request lost": {want: ErrNotConnected},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			backend, _, _, _ := newDroppableBackend(t, 5*time.Second, nil)
+			require.NoError(t, backend.EnableBidirectional(nopRequestHandler{}))
+			backend.mu.RLock()
+			live, router := backend.live, backend.router
+			backend.mu.RUnlock()
+			if tc.readFailure != nil {
+				live.readFailure.Store(&tc.readFailure)
+			}
+			router.Stop()
+
+			_, err := backend.sendRouted(context.Background(), live, router, pairingproto.NewRequest(pairingproto.MethodPing, nil))
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
 // TestPhoneKeyBackend_CancelledRoutedRequest_IsCheckedBeforeTheNextOne covers
 // a login cancelled while it waited on the routed session. The next operation
 // first asks the phone for a sign of life: a phone that answers keeps its
