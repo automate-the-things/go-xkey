@@ -16,6 +16,7 @@
 package cmd
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,4 +50,16 @@ func TestTPMIDevIDCreate_FailureKeepsOldCertificate(t *testing.T) {
 	require.NoError(t, err)
 	_, err = sim.tpm.IDevIDCertificate()
 	assert.Error(t, err, "the successful create left the old certificate")
+}
+
+// TestTPMIDevIDCreate_CSRSubject: the request cannot carry a subject, so the
+// command refuses one and writes nothing.
+func TestTPMIDevIDCreate_CSRSubject(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "request.csr")
+	setVar(t, &idevidCSROutput, output)
+	setVar(t, &idevidCSRSubject, "CN=device-001,O=Example")
+
+	_, _, err := runTPMSubcommand(runIDevIDCSR)
+	assert.ErrorIs(t, err, ErrCSRSubjectUnsupported)
+	assert.NoFileExists(t, output)
 }

@@ -49,6 +49,11 @@ var ErrIAKAlreadyExists = errors.New("tpm: IAK already exists")
 // was created but the certificate of the old one could not be removed.
 var ErrIAKCertRemove = errors.New("tpm: failed to remove the existing IAK certificate")
 
+// ErrCSRSubjectUnsupported is returned by 'tpm iak csr' and 'tpm idevid csr'
+// for --subject: a TCG-CSR-IDEVID (TCG "TPM 2.0 Keys for Device Identity and
+// Attestation" section 13.1) has no subject field.
+var ErrCSRSubjectUnsupported = errors.New("tpm: --subject is not supported: a TCG-CSR-IDEVID has no subject")
+
 var (
 	iakExportOutput   string
 	iakCreateForce    bool
@@ -155,10 +160,7 @@ The CSR follows TCG-CSR-IDEVID format and includes:
 
 Examples:
   # Generate IAK CSR
-  xkey tpm iak csr --output iak.csr
-
-  # Generate IAK CSR with custom subject
-  xkey tpm iak csr --output iak.csr --subject "CN=device-001,O=Example"`,
+  xkey tpm iak csr --output iak.csr`,
 	RunE: runIAKCSR,
 }
 
@@ -184,7 +186,7 @@ func init() {
 	tpmIAKCSRCmd.Flags().StringVar(&iakCSROutput, "output", "",
 		"Output file path for CSR")
 	tpmIAKCSRCmd.Flags().StringVar(&iakCSRSubject, "subject", "",
-		"CSR subject (e.g., 'CN=device-001,O=Example')")
+		"Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused")
 	_ = tpmIAKCSRCmd.MarkFlagRequired("output")
 }
 
@@ -399,6 +401,10 @@ func runIAKExport(cmd *cobra.Command, args []string) (err error) {
 }
 
 func runIAKCSR(cmd *cobra.Command, args []string) (err error) {
+	if iakCSRSubject != "" {
+		return ErrCSRSubjectUnsupported
+	}
+
 	out := cmd.OutOrStdout()
 	tpm, err := openTPM()
 	if err != nil {

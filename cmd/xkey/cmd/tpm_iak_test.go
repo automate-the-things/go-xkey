@@ -18,6 +18,7 @@ package cmd
 import (
 	"crypto/x509"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -153,4 +154,16 @@ func TestTPMIAKCreate_ForceStepFailures(t *testing.T) {
 		assert.ErrorIs(t, err, ErrIAKCertRemove)
 		assert.ErrorIs(t, err, errDevIDStep)
 	})
+}
+
+// TestTPMIAKCreate_CSRSubject: the request cannot carry a subject, so the
+// command refuses one and writes nothing.
+func TestTPMIAKCreate_CSRSubject(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "request.csr")
+	setVar(t, &iakCSROutput, output)
+	setVar(t, &iakCSRSubject, "CN=device-001,O=Example")
+
+	_, _, err := runTPMSubcommand(runIAKCSR)
+	assert.ErrorIs(t, err, ErrCSRSubjectUnsupported)
+	assert.NoFileExists(t, output)
 }

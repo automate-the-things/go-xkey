@@ -150,10 +150,7 @@ The CSR follows TCG-CSR-IDEVID format and includes:
 
 Examples:
   # Generate IDevID CSR
-  xkey tpm idevid csr --output idevid.csr
-
-  # Generate IDevID CSR with custom subject
-  xkey tpm idevid csr --output idevid.csr --subject "CN=device-001,O=Example"`,
+  xkey tpm idevid csr --output idevid.csr`,
 	RunE: runIDevIDCSR,
 }
 
@@ -185,7 +182,7 @@ func init() {
 	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSROutput, "output", "",
 		"Output file path for CSR")
 	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSRSubject, "subject", "",
-		"CSR subject (e.g., 'CN=device-001,O=Example')")
+		"Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused")
 	_ = tpmIDevIDCSRCmd.MarkFlagRequired("output")
 }
 
@@ -381,6 +378,10 @@ func runIDevIDExport(cmd *cobra.Command, args []string) (err error) {
 }
 
 func runIDevIDCSR(cmd *cobra.Command, args []string) (err error) {
+	if idevidCSRSubject != "" {
+		return ErrCSRSubjectUnsupported
+	}
+
 	out := cmd.OutOrStdout()
 	tpm, err := openTPM()
 	if err != nil {
