@@ -47,7 +47,8 @@ const (
 	// StorageTypeDisk stores sealed blobs on the filesystem.
 	StorageTypeDisk StorageType = "disk"
 
-	// StorageTypeNVRAM stores TPM sealed object blobs in TPM NV RAM.
+	// StorageTypeNVRAM is recorded on blobs that an older version sealed with
+	// this choice. They are on the filesystem too, and no new blob gets it.
 	StorageTypeNVRAM StorageType = "nvram"
 )
 
@@ -70,7 +71,7 @@ var (
 	ErrSealBackendNotFound    = errors.New("seal_service: requested backend not registered")
 	ErrSealPolicyRequiresTPM  = errors.New("seal_service: a TPM policy requires the tpm2 backend")
 	ErrSealNoClient           = errors.New("seal_service: SDK client not available")
-	ErrSealInvalidStorageType = errors.New("seal_service: unknown storage type")
+	ErrSealInvalidStorageType = errors.New("seal_service: unsupported storage type")
 
 	// ErrSealBlobBackendIDMissing indicates a sealed blob record on disk has
 	// no backend_id. Every blob written by this version sets it; a record
@@ -328,7 +329,7 @@ type SealRequest struct {
 	Password string `json:"password"`
 
 	Backend     string `json:"backend"`      // "tpm2", "software", etc. Empty = default
-	StorageType string `json:"storage_type"` // "disk" or "nvram". Empty = default ("disk")
+	StorageType string `json:"storage_type"` // "disk", the only one accepted. Empty = "disk"
 }
 
 // sealedBlobStorage is the internal on-disk representation.
@@ -931,13 +932,13 @@ func (s *SealService) sealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 		return nil, ErrSealDecodeFailed
 	}
 
-	// Resolve storage type (default to "disk"). An unknown one is refused
-	// before anything is sealed.
+	// Resolve storage type (default to "disk"). Any other is refused before
+	// anything is sealed: nothing would store the blob there.
 	storageType := req.StorageType
 	switch StorageType(storageType) {
 	case "":
 		storageType = string(StorageTypeDisk)
-	case StorageTypeDisk, StorageTypeNVRAM:
+	case StorageTypeDisk:
 	default:
 		return nil, ErrSealInvalidStorageType
 	}

@@ -839,6 +839,27 @@ func TestSealData_RejectsUnknownStorage(t *testing.T) {
 	assert.Empty(t, blobs)
 }
 
+func TestSealData_RejectsNVRAMStorage(t *testing.T) {
+	mc := defaultSealMockClient()
+	sealed := false
+	mc.sealFn = func(_ context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
+		sealed = true
+		return &transport.SealResponse{Backend: req.Backend, Ciphertext: req.Data}, nil
+	}
+	svc := newSealServiceWithMockClient(t, mc)
+
+	req := validSealRequest()
+	req.StorageType = string(StorageTypeNVRAM)
+	entry, err := svc.SealData(req)
+	require.ErrorIs(t, err, ErrSealInvalidStorageType)
+	assert.Nil(t, entry)
+	assert.False(t, sealed, "nothing is sealed")
+
+	blobs, err := svc.ListBlobs()
+	require.NoError(t, err)
+	assert.Empty(t, blobs)
+}
+
 // ---------------------------------------------------------------------------
 // SealData - SDK transport field verification
 // ---------------------------------------------------------------------------
