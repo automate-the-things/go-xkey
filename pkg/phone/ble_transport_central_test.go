@@ -859,6 +859,105 @@ func TestBLETransport_Send_CancelledDuringBlockedWrite(t *testing.T) {
 	}
 }
 
+// BlueZ may still carry out a write whose Send gave up. It must not reach the
+// phone in the middle of the next connection's handshake.
+func TestBLETransport_Connect_WaitsForTheWriteOfTheLostConnection(t *testing.T) {
+	phone := newFakePhone()
+	central := &fakeCentral{device: phone.device}
+	ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
+	tr := newCentralTransport(t, central, ctl)
+	tr.writeDrainTimeout = 20 * time.Millisecond
+	if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	release := make(chan struct{})
+	phone.control.release = release
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
+		close(release)
+		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
+	}
+	if err := tr.Disconnect(); err != nil {
+		t.Errorf("Disconnect() error = %v", err)
+	}
+
+	err := tr.Connect(context.Background(), phoneAddr)
+	connects, _ := central.counts()
+	if !errors.Is(err, ErrConnectionFailed) {
+		t.Errorf("Connect() with a write still running error = %v, want %v", err, ErrConnectionFailed)
+	}
+	if connects != 1 {
+		t.Errorf("the adapter connected %d times, want 1: the old write is still running", connects)
+	}
+
+	tr.writeDrainTimeout = 10 * time.Second
+	reconnected := make(chan error, 1)
+	go func() { reconnected <- tr.Connect(context.Background(), phoneAddr) }()
+	close(release)
+	if err := <-reconnected; err != nil {
+		t.Fatalf("Connect() after the write ended error = %v", err)
+	}
+	if got := len(phone.control.written()); got != 1 {
+		t.Errorf("the phone got %d writes before the reconnect ended, want the old one", got)
+	}
+}
+
+// The deadline of the caller bounds the wait too.
+func TestBLETransport_Connect_WaitForAnOldWriteEndsWithTheContext(t *testing.T) {
+	tr, phone, _ := connectedTransport(t)
+	release := make(chan struct{})
+	phone.control.release = release
+	defer close(release)
+	tr.writeDrainTimeout = time.Minute
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
+	}
+	if err := tr.Disconnect(); err != nil {
+		t.Errorf("Disconnect() error = %v", err)
+	}
+
+	connectCtx, cancelConnect := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelConnect()
+	err := tr.Connect(connectCtx, phoneAddr)
+	if !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Connect() error = %v, want %v and %v", err, ErrTimeout, context.DeadlineExceeded)
+	}
+}
+
+// A message belongs to the connection it was sent on. Its later fragments are
+// not written to a phone that connected in the meantime.
+func TestBLETransport_Send_StopsWhenItsConnectionIsReplaced(t *testing.T) {
+	tr, phone, _ := connectedTransport(t)
+	reconnected := make(chan error, 1)
+	firstWrite := true
+	phone.control.onWrite = func([]byte) {
+		if !firstWrite {
+			return
+		}
+		firstWrite = false
+		if err := tr.Disconnect(); err != nil {
+			t.Errorf("Disconnect() error = %v", err)
+		}
+		go func() { reconnected <- tr.Connect(context.Background(), phoneAddr) }()
+	}
+
+	err := tr.Send(context.Background(), bytes.Repeat([]byte("x"), 3*DefaultMTU))
+	if !errors.Is(err, ErrNotConnected) {
+		t.Errorf("Send() error = %v, want %v", err, ErrNotConnected)
+	}
+	if err := <-reconnected; err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	if got := len(phone.control.written()); got != 1 {
+		t.Errorf("%d fragments were written, want only the one of the first connection", got)
+	}
+}
+
 func TestBLETransport_Send_MessageTooLargeToFragment(t *testing.T) {
 	tr, phone, _ := connectedTransport(t)
 	tr.SetMTU(pairingproto.MinMTU)

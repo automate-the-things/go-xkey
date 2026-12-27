@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/internal/lifecycle"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"tinygo.org/x/bluetooth"
 )
@@ -267,7 +268,19 @@ type BLETransport struct {
 	// epoch has advanced, preventing duplicate fragments from stale D-Bus signal
 	// handlers that TinyGo/BlueZ fails to unregister on disconnect.
 	connEpoch atomic.Uint64
+
+	// writes counts the characteristic writes that are still running. Send
+	// gives up on a blocked one, but BlueZ may carry it out later, so the next
+	// connection waits for it, at most writeDrainTimeout. Guarded by writesMu.
+	writesMu          sync.Mutex
+	writes            lifecycle.Drain
+	writeDrainTimeout time.Duration
 }
+
+// defaultWriteDrainTimeout bounds how long a new connection waits for the
+// writes of the previous one. BlueZ ends them when it drops the link, which
+// happened before; one that is still running after this is stuck.
+const defaultWriteDrainTimeout = 3 * time.Second
 
 // NewBLETransport creates a new BLE transport.
 func NewBLETransport(cfg *BLETransportConfig) (*BLETransport, error) {
@@ -302,6 +315,8 @@ func newBLETransport(cfg *BLETransportConfig, adapter bleCentral, bluetoothctl f
 		responseChan: make(chan []byte, 16),
 		statusChan:   make(chan []byte, 16),
 		done:         make(chan struct{}),
+
+		writeDrainTimeout: defaultWriteDrainTimeout,
 	}, nil
 }
 
@@ -499,8 +514,14 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 		"bonded_address", bondedAddress,
 		"conn_epoch", epoch)
 
-	// Parse the scanned address
+	// No write of the previous connection may still be running: it could
+	// reach the phone in the middle of the next handshake.
 	t.attemptAddress = ""
+	if err := t.drainWrites(ctx); err != nil {
+		return err
+	}
+
+	// Parse the scanned address
 	addr, err := parseMACAddress(address)
 	if err != nil {
 		t.log.Error("failed to parse MAC address", "address", address, "error", err)
@@ -857,6 +878,9 @@ func (t *BLETransport) Send(ctx context.Context, message []byte) error {
 	if t.closed.Load() {
 		return ErrBackendClosed
 	}
+	// Read before the connected check: the message belongs to the connection
+	// that is up now, not to one that replaces it while this call waits.
+	epoch := t.connEpoch.Load()
 	if !t.connected.Load() {
 		return ErrNotConnected
 	}
@@ -895,7 +919,12 @@ func (t *BLETransport) Send(ctx context.Context, message []byte) error {
 		}
 		resultCh := make(chan writeResult, 1)
 
+		if !t.beginWrite(epoch) {
+			t.log.Error("the connection ended during send", "fragment", i)
+			return ErrNotConnected
+		}
 		go func() {
+			defer t.endWrite()
 			_, err := controlChar.WriteWithoutResponse(frag)
 			resultCh <- writeResult{err: err}
 		}()
@@ -919,6 +948,45 @@ func (t *BLETransport) Send(ctx context.Context, message []byte) error {
 
 	t.log.Debug("Send completed", "fragments_sent", len(fragments))
 	return nil
+}
+
+// beginWrite counts a characteristic write on the connection epoch as
+// running, until endWrite. It reports false when that connection is over.
+func (t *BLETransport) beginWrite(epoch uint64) bool {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+
+	if !t.connected.Load() || t.connEpoch.Load() != epoch {
+		return false
+	}
+	t.writes.Add()
+	return true
+}
+
+// endWrite retires a write beginWrite counted.
+func (t *BLETransport) endWrite() {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	t.writes.Done()
+}
+
+// drainWrites waits until no write of an earlier connection is running, for
+// writeDrainTimeout or until the deadline of ctx. The caller must have
+// advanced connEpoch, so that no further write starts.
+func (t *BLETransport) drainWrites(ctx context.Context) error {
+	timeout, timeoutErr := t.writeDrainTimeout, ErrConnectionFailed
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < timeout {
+		timeout, timeoutErr = time.Until(deadline), errors.Join(ErrTimeout, context.DeadlineExceeded)
+	}
+
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	if t.writes.Wait(&t.writesMu, timeout) {
+		return nil
+	}
+	t.log.Error("cannot reconnect: a Bluetooth write of the previous connection is still running; "+
+		"if this persists, restart the bluetooth service", "in_flight", t.writes.InFlight())
+	return timeoutErr
 }
 
 // Receive waits for a complete response message.
