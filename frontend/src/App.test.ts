@@ -131,6 +131,7 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
   afterEach(() => clearTouchPending());
 
   it('answers with the name of the request that it shows', async () => {
+    setSetupComplete(true);
     const approve = vi.fn().mockResolvedValue(true);
     installApp({ FIDO2DeviceService: { ApproveTouchRequestByName: approve } });
     const view = render(App);
