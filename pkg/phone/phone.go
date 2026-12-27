@@ -219,7 +219,12 @@ type PhoneKeyBackend struct {
 	cfg *PhoneKeyBackendConfig
 	log *slog.Logger
 
+	// mu guards the state below. It is never held while the phone is being
+	// connected, so a caller can always look at the state and leave.
 	mu sync.RWMutex
+
+	// connecting is the connect that is running, nil when there is none.
+	connecting *sharedConnect
 
 	// directSlot serializes the direct request path's encrypt/send/decrypt
 	// sequence: its one slot is held for a whole exchange. A Noise CipherState advances a monotonic nonce per message and
@@ -279,6 +284,23 @@ type PhoneKeyBackend struct {
 
 	connected atomic.Bool
 	closed    atomic.Bool
+}
+
+// sharedConnect is one connect, shared by every caller that asks for a
+// connection while it runs.
+type sharedConnect struct {
+	// cancel ends the attempt. Close uses it.
+	cancel context.CancelFunc
+
+	// done is closed when the attempt is over. err is its result and may be
+	// read from then on.
+	done chan struct{}
+	err  error
+
+	// abandoned is set with err when the attempt failed after the context of
+	// the caller that ran it ended. That says nothing about the phone, so it
+	// is no result for the callers that waited.
+	abandoned bool
 }
 
 // liveSession is one session generation, from the handshake that created it
@@ -535,46 +557,105 @@ func (b *PhoneKeyBackend) Capabilities() keybackend.FIDO2KeyCapabilities {
 // For non-BLE transports (e.g., TCP), Connect performs only the Noise
 // handshake, after dialing a transport that has Connect(context.Context) and
 // is not connected at the network level.
-// Concurrent callers share one connection: the first one makes it.
+// Concurrent callers share one connect: the first one makes it, and the ones
+// that arrive while it runs get its result, a failure included. A caller that
+// waits returns when its own ctx ends. A call made after a failure tries again.
 func (b *PhoneKeyBackend) Connect(ctx context.Context) error {
-	if b.closed.Load() {
-		return ErrBackendClosed
-	}
-	if b.connected.Load() {
-		return nil
-	}
+	attemptCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
+	for {
+		attempt, first, err := b.joinConnect(ctx, cancel)
+		if err != nil || attempt == nil {
+			return err
+		}
+		if first {
+			return b.runConnect(attemptCtx, attempt)
+		}
+		select {
+		case <-attempt.done:
+			if !attempt.abandoned {
+				return attempt.err
+			}
+			// The caller that ran it gave up. This one did not.
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// joinConnect returns the running attempt, or a new one the caller has to run
+// with runConnect when first is true. Without an attempt and an error the
+// backend is connected already.
+func (b *PhoneKeyBackend) joinConnect(ctx context.Context, cancel context.CancelFunc) (attempt *sharedConnect, first bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	// Close clears transport and session under this same lock, so a Connect
-	// after a Close would fall through to performHandshake and dereference a
-	// nil session. Refuse rather than panic.
 	if b.closed.Load() {
-		return ErrBackendClosed
+		return nil, false, ErrBackendClosed
 	}
 	if b.transport == nil {
-		return ErrNotConnected
+		return nil, false, ErrNotConnected
 	}
-	// Another caller may have connected while this one waited for the lock.
-	// Its session is in use: a second handshake would end it.
+	// A session that is up is in use: another handshake would end it.
 	if b.connected.Load() {
-		return nil
+		return nil, false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, false, err
+	}
+	if b.connecting != nil {
+		return b.connecting, false, nil
+	}
+
+	// The attempt uses transport and session outside mu, so it holds a lease
+	// on them as every operation does.
+	b.ops.Add()
+	b.connecting = &sharedConnect{cancel: cancel, done: make(chan struct{}), err: ErrConnectionFailed}
+	return b.connecting, true, nil
+}
+
+// runConnect makes the connection of attempt and hands the result to every
+// caller that waits for it.
+func (b *PhoneKeyBackend) runConnect(ctx context.Context, attempt *sharedConnect) error {
+	defer func() {
+		b.mu.Lock()
+		if b.connecting == attempt {
+			b.connecting = nil
+		}
+		b.ops.Done()
+		b.mu.Unlock()
+		close(attempt.done)
+	}()
+
+	err := b.connectLink(ctx)
+	if err != nil && b.closed.Load() && !errors.Is(err, ErrBackendClosed) {
+		err = errors.Join(ErrBackendClosed, err)
+	}
+	attempt.err = err
+	attempt.abandoned = err != nil && ctx.Err() != nil
+	return err
+}
+
+// connectLink connects the transport, runs the handshake and makes the new
+// session the current one. Only the running sharedConnect calls it, without
+// b.mu.
+func (b *PhoneKeyBackend) connectLink(ctx context.Context) error {
+	transport, _ := b.link()
+	if transport == nil {
+		return ErrBackendClosed
 	}
 
 	// Nothing left over from a lost session may still use the transport, or
 	// it would take the handshake's messages.
-	releaseLink, err := b.claimLinkLocked()
+	releaseLink, err := b.claimLink()
 	if err != nil {
 		return err
 	}
 	defer releaseLink()
 
 	// Check if the transport supports BLE-specific operations.
-	bleTransport, isBLE := b.transport.(BLECapableTransport)
+	bleTransport, isBLE := transport.(BLECapableTransport)
 	if isBLE {
 		return b.connectBLE(ctx, bleTransport)
 	}
@@ -582,7 +663,7 @@ func (b *PhoneKeyBackend) Connect(ctx context.Context) error {
 	// Non-BLE transport (e.g., TCP): the caller made the first network
 	// connection. A lost session closed it, so a transport that can dial is
 	// asked to; it does nothing while its connection is up.
-	if dialer, ok := b.transport.(interface{ Connect(context.Context) error }); ok {
+	if dialer, ok := transport.(interface{ Connect(context.Context) error }); ok {
 		if err := dialer.Connect(ctx); err != nil {
 			return withContextError(ctx, err)
 		}
@@ -590,11 +671,13 @@ func (b *PhoneKeyBackend) Connect(ctx context.Context) error {
 	if err := b.performHandshake(ctx); err != nil {
 		// The handshake left the connection dead or halfway through an
 		// exchange. The next Connect starts on a fresh one.
-		b.disconnectLink(b.transport)
+		b.disconnectLink(transport)
 		return withContextError(ctx, err)
 	}
 
-	b.beginSessionLocked()
+	if err := b.beginSession(); err != nil {
+		return err
+	}
 	b.log.Info("connected to phone via transport")
 
 	// Log connection established
@@ -713,7 +796,9 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 				keeper.KeepTrust()
 			}
 		}
-		b.beginSessionLocked()
+		if err := b.beginSession(); err != nil {
+			return err
+		}
 		b.log.Info("connected to phone", "address", address)
 
 		// Log connection established
@@ -759,12 +844,13 @@ func withContextError(ctx context.Context, cause error) error {
 	return cause
 }
 
-// claimLinkLocked waits until nothing of a lost session uses the transport:
-// its message router has finished and no direct exchange is running. The
-// caller then has the link to itself until it calls the returned function.
-// Must be called with b.mu held; both waits are bounded.
-func (b *PhoneKeyBackend) claimLinkLocked() (func(), error) {
-	if err := b.joinLostRouterLocked(); err != nil {
+// claimLink waits until nothing of a lost session uses the transport: its
+// message router has finished and no direct exchange is running. The caller
+// then has the link to itself until it calls the returned function. A write
+// that outlived its request is the transport's to wait for, before it
+// connects again. Must be called without b.mu; both waits are bounded.
+func (b *PhoneKeyBackend) claimLink() (func(), error) {
+	if err := b.joinLostRouter(); err != nil {
 		return nil, err
 	}
 	timer := time.NewTimer(routerShutdownTimeout)
@@ -778,19 +864,42 @@ func (b *PhoneKeyBackend) claimLinkLocked() (func(), error) {
 	}
 }
 
-// beginSessionLocked makes the session the handshake just completed the
-// current one. Must be called with b.mu held.
-func (b *PhoneKeyBackend) beginSessionLocked() {
+// beginSession makes the session the handshake just completed the current
+// one. A backend that was closed meanwhile gets no new session.
+func (b *PhoneKeyBackend) beginSession() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.closed.Load() {
+		return ErrBackendClosed
+	}
 	b.live = newLiveSession()
 	b.resumeRoutingLocked()
 	b.connected.Store(true)
+	// The attempt has done its work. When this session is lost already while
+	// the attempt winds down, the next Connect needs one of its own.
+	b.connecting = nil
+	return nil
 }
 
-// currentSession returns the current session generation.
-func (b *PhoneKeyBackend) currentSession() *liveSession {
+// activeSession returns the current session generation if it is connected. It
+// never waits for a connect that is running: a caller that asks during one has
+// no session.
+func (b *PhoneKeyBackend) activeSession() (*liveSession, bool) {
+	if !b.connected.Load() {
+		return nil, false
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return b.live
+	return b.live, b.connected.Load()
+}
+
+// link returns the transport and the session. Close takes them away: first the
+// transport, and the session once nothing uses it any more.
+func (b *PhoneKeyBackend) link() (pairingproto.Transport, *bootstrap.NoiseSession) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.transport, b.session
 }
 
 // disconnectLink closes the network connection of a transport that can be
@@ -845,19 +954,22 @@ func (b *PhoneKeyBackend) scanForDevice(ctx context.Context, bleTransport BLECap
 // It includes a pre-handshake identity exchange to enable prologue binding for trusted
 // device verification.
 //
-// Must be called with b.mu held: it reads transport and session, which Close
-// clears while destroying an owned static key. Both call sites reach it from
-// Connect, which holds the write lock for the whole connection attempt — so do
-// not take the lock here, it would deadlock.
+// Must be called without b.mu. Both call sites reach it from the running
+// sharedConnect, whose lease keeps Close from clearing the session and
+// destroying an owned static key underneath it.
 func (b *PhoneKeyBackend) performHandshake(ctx context.Context) error {
+	transport, session := b.link()
+	if transport == nil {
+		return ErrBackendClosed
+	}
 	cfg := &pairingproto.HandshakeConfig{
-		Transport:           b.transport,
-		Session:             b.session,
+		Transport:           transport,
+		Session:             session,
 		Logger:              b.log,
 		StripEnvelopeHeader: false, // Android sends raw Noise messages, no envelope
 		EnvelopeHeaderSize:  0,
 		// Identity exchange for prologue binding
-		LocalStaticPublicKey:      b.session.LocalStaticPublicKey(),
+		LocalStaticPublicKey:      session.LocalStaticPublicKey(),
 		ExpectedDeviceFingerprint: b.cfg.ExpectedDeviceFingerprint,
 	}
 	if err := pairingproto.PerformHandshake(ctx, cfg); err != nil {
@@ -876,7 +988,7 @@ func (b *PhoneKeyBackend) performHandshake(ctx context.Context) error {
 // earlier; only this proves the peer holds the key that was ATTESTED, and that
 // it holds it now — which is what a copied Noise key cannot supply.
 //
-// Must be called with b.mu held, like its caller.
+// Must be called without b.mu, like its caller.
 func (b *PhoneKeyBackend) proveLiveness(ctx context.Context) error {
 	if !b.cfg.RequireLiveAttestation {
 		return nil
@@ -886,7 +998,8 @@ func (b *PhoneKeyBackend) proveLiveness(ctx context.Context) error {
 		return ErrLiveAttestationUnavailable
 	}
 
-	binding, err := pairingproto.AttestChannelBinding(b.session)
+	transport, session := b.link()
+	binding, err := pairingproto.AttestChannelBinding(session)
 	if err != nil {
 		return err
 	}
@@ -899,15 +1012,15 @@ func (b *PhoneKeyBackend) proveLiveness(ctx context.Context) error {
 		if err != nil {
 			return nil, err
 		}
-		ciphertext, err := b.session.Encrypt(plaintext)
+		ciphertext, err := session.Encrypt(plaintext)
 		if err != nil {
 			return nil, err
 		}
-		responseCiphertext, err := b.transport.SendAndReceive(ctx, ciphertext)
+		responseCiphertext, err := transport.SendAndReceive(ctx, ciphertext)
 		if err != nil {
 			return nil, err
 		}
-		responsePlaintext, err := b.session.Decrypt(responseCiphertext)
+		responsePlaintext, err := session.Decrypt(responseCiphertext)
 		if err != nil {
 			return nil, err
 		}
@@ -955,7 +1068,10 @@ func (b *PhoneKeyBackend) VerifyUser(ctx context.Context, rpName string) error {
 	// is sent on the generation read here or not at all. The lease keeps
 	// Close from tearing it down while the binding is read; the exchange
 	// takes its own.
-	live := b.currentSession()
+	live, up := b.activeSession()
+	if !up {
+		return userVerificationUnavailable(ErrNotConnected)
+	}
 	_, session, release, ok := b.acquireSession()
 	if !ok {
 		return userVerificationUnavailable(ErrNotConnected)
@@ -1093,15 +1209,16 @@ func (b *PhoneKeyBackend) stopRouterLocked() {
 	b.live.end()
 }
 
-// joinLostRouterLocked waits for the router of a lost session to finish. The
+// joinLostRouter waits for the router of a lost session to finish. The
 // stopped router stays in b.router until a new one replaces it, so Close still
-// accounts for it. Must be called with b.mu held.
-func (b *PhoneKeyBackend) joinLostRouterLocked() error {
-	if b.router == nil {
-		return nil
-	}
+// accounts for it. Must be called without b.mu.
+func (b *PhoneKeyBackend) joinLostRouter() error {
+	b.mu.Lock()
+	router := b.router
 	b.stopRouterLocked()
-	if !b.router.Join(routerShutdownTimeout) {
+	b.mu.Unlock()
+
+	if router != nil && !router.Join(routerShutdownTimeout) {
 		b.log.Error("cannot reconnect: the lost session's message router is still running")
 		return ErrConnectionFailed
 	}
@@ -1120,19 +1237,21 @@ func (b *PhoneKeyBackend) resumeRoutingLocked() {
 }
 
 // SendRequest sends an encrypted request and receives the decrypted response.
+// It uses the session that is up when it is called. Without one, also while a
+// replacement is being connected, it returns ErrNotConnected and sends nothing.
 func (b *PhoneKeyBackend) SendRequest(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
-	return b.sendOn(ctx, b.currentSession(), req)
+	live, up := b.activeSession()
+	if !up {
+		b.log.Error("SendRequest called but not connected")
+		return nil, ErrNotConnected
+	}
+	return b.sendOn(ctx, live, req)
 }
 
 // sendOn is SendRequest on the session live. Once that session is lost
 // nothing is sent, also when another one has replaced it by then: the caller
 // may have bound the request to the session it named.
 func (b *PhoneKeyBackend) sendOn(ctx context.Context, live *liveSession, req *pairingproto.Request) (*pairingproto.Response, error) {
-	if !b.connected.Load() {
-		b.log.Error("SendRequest called but not connected")
-		return nil, ErrNotConnected
-	}
-
 	// Lease first, and hold it across the routed path as well. The router
 	// encrypts through the same session, so a routed sender that skipped the
 	// lease could resume inside MessageRouter.SendRequest after Close had
@@ -1160,8 +1279,7 @@ func (b *PhoneKeyBackend) sendOn(ctx context.Context, live *liveSession, req *pa
 // sendDirect runs one exchange on the direct path. A failure of the link or
 // of the encryption ends the session. It is marked lost while the slot is
 // still held, so a request waiting for the slot finds it lost and is not
-// sent; the backend is told afterwards, because Connect waits for the slot
-// with b.mu held.
+// sent; the backend is told afterwards.
 func (b *PhoneKeyBackend) sendDirect(ctx context.Context, live *liveSession, transport pairingproto.Transport, session *bootstrap.NoiseSession, req *pairingproto.Request) (*pairingproto.Response, error) {
 	select {
 	case b.directSlot <- struct{}{}:
@@ -1316,9 +1434,9 @@ func (b *PhoneKeyBackend) sessionLost(live *liveSession, cause error) {
 // runs before an operation sends anything, so reconnecting here cannot repeat
 // a request.
 func (b *PhoneKeyBackend) ensureConnected(ctx context.Context) error {
-	live := b.currentSession()
-	if b.connected.Load() {
-		if live.lost() || !b.transportUp() {
+	if live, up := b.activeSession(); up {
+		transport, _ := b.link()
+		if live.lost() || !linkUp(transport) {
 			b.sessionLost(live, ErrNotConnected)
 		} else if live.unproven.Load() {
 			b.probeSession(ctx, live)
@@ -1337,10 +1455,16 @@ func (b *PhoneKeyBackend) ensureConnected(ctx context.Context) error {
 }
 
 // sessionReady reports whether an operation can use the current session as it
-// is, with nothing left for ensureConnected to do.
+// is, with nothing left for ensureConnected to do. It never waits: while
+// another caller changes the state the answer is no, and ensureConnected finds
+// out under the caller's context.
 func (b *PhoneKeyBackend) sessionReady() bool {
-	live := b.currentSession()
-	return b.connected.Load() && !live.lost() && !live.unproven.Load() && b.transportUp()
+	if !b.mu.TryRLock() {
+		return false
+	}
+	live, transport := b.live, b.transport
+	b.mu.RUnlock()
+	return b.connected.Load() && !live.lost() && !live.unproven.Load() && linkUp(transport)
 }
 
 // probeSession asks the phone for a sign of life on an unproven session. Any
@@ -1393,18 +1517,11 @@ func (b *PhoneKeyBackend) connectToVerifyUser(ctx context.Context) error {
 	return userVerificationUnavailable(err)
 }
 
-// transportUp reports whether the transport says its link is up. A
-// transport that cannot tell is taken as up.
-func (b *PhoneKeyBackend) transportUp() bool {
-	link, ok := b.currentTransport().(interface{ IsConnected() bool })
+// linkUp reports whether the transport says its link is up. A transport that
+// cannot tell is taken as up.
+func linkUp(transport pairingproto.Transport) bool {
+	link, ok := transport.(interface{ IsConnected() bool })
 	return !ok || link.IsConnected()
-}
-
-// currentTransport returns the transport under b.mu.
-func (b *PhoneKeyBackend) currentTransport() pairingproto.Transport {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return b.transport
 }
 
 // GenerateCredentialKey creates a new key pair on the phone.
@@ -1701,6 +1818,23 @@ func (b *PhoneKeyBackend) close() error {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	// End a connect that is running, before the transport it uses is closed.
+	// It has no session to give up yet, and gets none now. A call that ignores
+	// its context can outlast this wait: closing the transport is what may
+	// unblock it then, and its lease is drained below.
+	if attempt := b.connecting; attempt != nil {
+		attempt.cancel()
+		b.mu.Unlock()
+		timer := time.NewTimer(routerShutdownTimeout)
+		select {
+		case <-attempt.done:
+		case <-timer.C:
+			b.log.Warn("the running connect did not end before the shutdown")
+		}
+		timer.Stop()
+		b.mu.Lock()
+	}
 
 	// Log connection closed before actually closing. OpConnectionClosed is
 	// SeverityInformational: LogConnectionEvent returns nil for it today.
