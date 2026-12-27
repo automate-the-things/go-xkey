@@ -115,8 +115,8 @@ by hiding the control in the GUI:
 
 `policy.go:59-66`; applied to the extension gates by `enterprise_policy.go` in
 the GUI and by `extension_serve.go` in `xkey extension serve`.
-`extension_require_pairing` is read by `xkey extension serve` only, where it
-overrides `--no-pairing`.
+In `xkey extension serve`, `extension_require_pairing` overrides
+`--no-pairing`.
 
 | Field | Type | Default |
 |-------|------|---------|
