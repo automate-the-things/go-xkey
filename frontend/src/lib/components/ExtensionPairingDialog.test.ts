@@ -19,9 +19,8 @@ afterEach(() => {
 describe('ExtensionPairingDialog', () => {
   it('closes two seconds after a pairing', async () => {
     const onClose = vi.fn();
-    const { component } = render(ExtensionPairingDialog, { props: { ...first, onClose } });
-    component.$set({ success: true });
-    await tick();
+    const view = render(ExtensionPairingDialog, { props: { ...first, onClose } });
+    await view.rerender({ success: true });
     vi.advanceTimersByTime(1999);
     expect(onClose).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
@@ -31,11 +30,9 @@ describe('ExtensionPairingDialog', () => {
   it('a new request survives the old close timer', async () => {
     const onClose = vi.fn();
     const view = render(ExtensionPairingDialog, { props: { ...first, onClose } });
-    view.component.$set({ success: true });
-    await tick();
+    await view.rerender({ success: true });
     vi.advanceTimersByTime(1000);
-    view.component.$set(second);
-    await tick();
+    await view.rerender(second);
     vi.advanceTimersByTime(5000);
     await tick();
     expect(onClose).not.toHaveBeenCalled();
@@ -45,13 +42,13 @@ describe('ExtensionPairingDialog', () => {
   it('a request after a manual close survives the old close timer', async () => {
     const onClose = vi.fn();
     const view = render(ExtensionPairingDialog, { props: { ...first, onClose } });
-    view.component.$set({ success: true });
-    await tick();
+    await view.rerender({ success: true });
     view.getByText('Done').click();
     await tick();
     expect(onClose).toHaveBeenCalledTimes(1);
-    view.component.$set(second);
-    await tick();
+    // App.svelte resets both props when the dialog closes.
+    await view.rerender({ open: false, success: false });
+    await view.rerender(second);
     vi.advanceTimersByTime(5000);
     await tick();
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -61,8 +58,7 @@ describe('ExtensionPairingDialog', () => {
   it('removes the close timer with the dialog', async () => {
     const onClose = vi.fn();
     const view = render(ExtensionPairingDialog, { props: { ...first, onClose } });
-    view.component.$set({ success: true });
-    await tick();
+    await view.rerender({ success: true });
     view.unmount();
     vi.advanceTimersByTime(5000);
     expect(onClose).not.toHaveBeenCalled();
