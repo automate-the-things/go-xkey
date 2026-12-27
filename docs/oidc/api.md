@@ -1,6 +1,6 @@
 # OIDC — API
 
-> **Status: NORMATIVE** · Feature: `oidc` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oidc` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 xkey serves no OIDC transport of its own: it is a relying party of the
