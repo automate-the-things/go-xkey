@@ -75,7 +75,10 @@ SOPINRecorded   bool   `json:"so_pin_recorded"`    // quick setup: operator reco
    operator typed and confirmed the SO PIN themselves.
 3. **The acknowledgement is not persisted.** It is a property of one
    `ApplySetup` call. A regenerated PIN needs a fresh acknowledgement; the
-   frontend clears `so_pin_recorded` whenever it calls `GenerateSetupPINs`.
+   frontend clears `so_pin_recorded` whenever `GenerateSetupPINs` returns new
+   PINs. It then also drops the storage choice and the passwords of an earlier
+   manual setup. When the call fails, the wizard shows the error and stays on
+   the Welcome step.
 4. **The User PIN copy is a convenience, not recovery.** Quick-setup personal
    mode, and manual setup with `SavePinsToStore`, write the User PIN to the
    `xKey` folder of the password store. That store is unlocked by the same
@@ -127,11 +130,13 @@ All declared in `errors.go`, all typed values, all prefixed `setup_wizard:`.
 | `ErrSetupSOPINRequired` | empty SO PIN |
 | `ErrSetupUserPINRequired` | empty User PIN |
 | `ErrSetupSOPINNotRecorded` | quick setup without `so_pin_recorded` |
-| `ErrSetupPINGenerationFailed` | `crypto/rand` failure in `GenerateSetupPINs` |
+| `*xhome.ForeignEntriesError` | the data directory holds entries that are neither the storage of the go-qrdb file engine nor the login store `auth`; the message names them. `ApplySetup` and `ApplySOProvisioning` stop with it in `Errors` before the TPM is used; with an encrypted volume `ApplySetup` stops at step 4. A directory with only `auth` is accepted: `xhome.MakeStorage` renames `auth` to `<data directory>.login-store`, has the engine make its storage, and renames it back. `xhome.RestoreLoginStore` repairs a stop in between when the data directory is next resolved |
+| `ErrSetupPINGenerationFailed` | the PIN generator of the go-xkms SDK failed in `GenerateSetupPINs` |
 | `ErrSetupInvalidDeploymentMode` | enterprise flow with an unknown mode |
 | `ErrSetupSOPINVerifyFailed` | user onboarding presented the wrong SO PIN |
 | `ErrSetupPINServiceUnavailable` | an SO-PIN-authorized operation reached without a PIN service; refused, never assumed |
 | `ErrSetupNotSOProvisioned` | user onboarding before SO provisioning |
+| a config load error | the unified config exists but cannot be loaded. SO provisioning stops with it in `Errors`; user onboarding is not marked complete. Repair the file and run the step again |
 | `ErrSetupPasswordFailed` | declared, but no code path returns it |
 | `ErrSetupSealStrategyUnavailable` | a failed barrier attempt requested `tpm2` and no usable TPM sealer is wired in on this build/host; the config write for `barrier_strategy` is skipped |
 | `ErrSetupTPMProvisioningFailed` / `*SetupTPMProvisionError` | `ApplySetup` or `ApplySOProvisioning` on a host with a TPM, and `TPMService.Install` (step `TPM key provisioning`) or `InitializePlatformKeyStore` (step `platform key store initialization`) failed; also no TPM on the host when `tpm2` or `RequireTPM` was asked for (cause `ErrTPMNotAvailable`). Returned as `(nil, err)` before any xkey state is written, except after an explicit Passphrase choice without `RequireTPM`, which goes on with a warning |

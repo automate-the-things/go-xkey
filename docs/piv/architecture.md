@@ -71,7 +71,8 @@ counterpart to the CLI. It picks between two code paths per call:
 
 - **Local** — direct SDK calls, used when `SetLocalEnabled(true)` and the
   configured local backend supports it (`getLocalSlots`,
-  `getLocalCertificate`, `generateLocalKey`).
+  `getLocalCertificate`, `generateLocalKey`). When a PKCS#11 token is chosen
+  and another one is connected, the call is refused.
 - **Remote** — a `transport.Client` call to xkmsd (`getRemoteSlots`,
   `getRemoteCertificate`, `generateRemoteKey`), used for backends the local
   process cannot reach directly (hardware HSMs behind xkmsd, for example).

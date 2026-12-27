@@ -1006,7 +1006,7 @@ func TestRefreshTokens_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tokens, err := refreshTokens(server.URL, "test-client", []byte("old-refresh-token"), oidc.TokenEncodingForm)
+	tokens, err := refreshTokens(server.URL, "test-client", "", []byte("old-refresh-token"), oidc.TokenEncodingForm)
 	if err != nil {
 		t.Fatalf("refreshTokens failed: %v", err)
 	}
@@ -1025,7 +1025,7 @@ func TestRefreshTokens_Error(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := refreshTokens(server.URL, "test-client", []byte("expired-refresh-token"), oidc.TokenEncodingForm)
+	_, err := refreshTokens(server.URL, "test-client", "", []byte("expired-refresh-token"), oidc.TokenEncodingForm)
 	if err == nil {
 		t.Error("refreshTokens should fail with error response")
 	}
@@ -1051,6 +1051,10 @@ func TestRefreshTokens_JSONEncoding(t *testing.T) {
 			http.Error(w, "invalid refresh_token", http.StatusBadRequest)
 			return
 		}
+		if decoded["client_secret"] != testClientSecret {
+			http.Error(w, "invalid client_secret", http.StatusBadRequest)
+			return
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(OIDCTokenResponse{
@@ -1061,7 +1065,7 @@ func TestRefreshTokens_JSONEncoding(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tokens, err := refreshTokens(server.URL, "test-client", []byte("old-refresh-token"), oidc.TokenEncodingJSON)
+	tokens, err := refreshTokens(server.URL, "test-client", testClientSecret, []byte("old-refresh-token"), oidc.TokenEncodingJSON)
 	if err != nil {
 		t.Fatalf("refreshTokens with json encoding failed: %v", err)
 	}
@@ -1071,7 +1075,7 @@ func TestRefreshTokens_JSONEncoding(t *testing.T) {
 }
 
 func TestRefreshTokens_UnknownEncodingRefused(t *testing.T) {
-	_, err := refreshTokens("http://unused.invalid", "test-client", []byte("old-refresh-token"), oidc.TokenEncoding("xml"))
+	_, err := refreshTokens("http://unused.invalid", "test-client", "", []byte("old-refresh-token"), oidc.TokenEncoding("xml"))
 	if err == nil {
 		t.Fatal("refreshTokens should refuse an unknown token encoding")
 	}

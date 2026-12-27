@@ -1490,6 +1490,61 @@ func TestStaticPasswordService_ChangesWaitForRename(t *testing.T) {
 	}
 }
 
+// TestRestorePasswords_SameNameDifferentFolder restores a name that is in two
+// folders. An entry is a duplicate only when its name and its folder both exist,
+// and neither is case-sensitive.
+func TestRestorePasswords_SameNameDifferentFolder(t *testing.T) {
+	backupFile := filepath.Join(t.TempDir(), "backup.json")
+	require.NoError(t, os.WriteFile(backupFile, []byte(`[
+		{"name":"mail","folder_path":"Work","password":"backup-work"},
+		{"name":"mail","folder_path":"Home","password":"backup-home"},
+		{"name":"mail","password":"backup-root"},
+		{"name":"Bank","folder_path":"home","password":"backup-bank"}
+	]`), 0o600))
+	svc, store := newTestStaticPWService(t)
+	addTestEntries(t, store, map[string]string{"Work/mail": "kept-work", "Home/bank": "kept-bank"})
+
+	imported, err := svc.RestorePasswords(backupFile, false, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 2, imported)
+	want := map[string]string{
+		"Work/mail": "kept-work", "Home/bank": "kept-bank", "Home/mail": "backup-home", "/mail": "backup-root",
+	}
+	assert.Equal(t, want, storedSecrets(t, store))
+
+	imported, err = svc.RestorePasswords(backupFile, false, "", "")
+	require.NoError(t, err)
+	assert.Zero(t, imported)
+	assert.Equal(t, want, storedSecrets(t, store))
+}
+
+// TestRestorePasswords_NamesRefusedEntries restores a backup of which the store
+// refuses two entries, one for its content and one for a failed write.
+func TestRestorePasswords_NamesRefusedEntries(t *testing.T) {
+	backupFile := filepath.Join(t.TempDir(), "backup.json")
+	require.NoError(t, os.WriteFile(backupFile, []byte(`[
+		{"name":"empty","folder_path":"Work","username":"user-empty"},
+		{"name":"failed","password":"secret-failed","notes":"note-failed"},
+		{"name":"first","folder_path":"Work","password":"secret-first"},
+		{"name":"second","password":"secret-second"}
+	]`), 0o600))
+	backend, store := newFailingBackendStore(t)
+	svc := NewStaticPasswordService(store)
+	backend.failOn(opCreate, 1, 1)
+
+	imported, err := svc.RestorePasswords(backupFile, false, "", "")
+	assert.Equal(t, 2, imported)
+	assert.Equal(t, map[string]string{"Work/first": "secret-first", "/second": "secret-second"}, storedSecrets(t, store))
+	require.ErrorIs(t, err, staticpw.ErrEmptyPassword)
+	require.ErrorIs(t, err, errTestStorage)
+	assert.ErrorContains(t, err, "restored 2, could not restore 2")
+	assert.ErrorContains(t, err, `"Work/empty"`)
+	assert.ErrorContains(t, err, `"failed"`)
+	for _, absent := range []string{"first", "second", "secret-", "user-", "note-"} {
+		assert.NotContains(t, err.Error(), absent)
+	}
+}
+
 // changeBeforeUpdateStore is a real store that runs change once, right before
 // the first Update writes.
 type changeBeforeUpdateStore struct {

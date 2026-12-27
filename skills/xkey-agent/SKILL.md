@@ -420,7 +420,7 @@ TPM group flags are `--device`, `--hierarchy-auth` and `-o json`. Named TPM poli
 xkey tpm policy create <name> --pcrs 0,7 --bank sha256   # values are read from the TPM
 xkey tpm policy list                                     # object counts per policy
 xkey tpm policy verify <name>                            # exits non-zero when the PCRs changed
-xkey tpm policy update <name>                            # re-capture + re-approve after a known-good update (no re-key)
+xkey tpm policy update <name> --branch <b> --reference-values <f.corim>   # set a branch from a signed CoRIM (no re-key); a PCR policy is refused without them
 xkey tpm policy revoke <name>
 xkey tpm policy objects <name>
 xkey tpm policy delete <name>                            # refused, listing them, while objects are bound

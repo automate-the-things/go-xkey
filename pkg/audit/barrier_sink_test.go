@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -716,6 +717,43 @@ func (f *blockingPutBackend) Put(ctx context.Context, key string, value []byte) 
 
 // Close waits for an in-flight append before it releases the writer lock,
 // and the sink refuses appends once closed.
+// stuckPutBackend answers no Put while it is stuck, until the context ends.
+type stuckPutBackend struct {
+	xkms.StorageBackend
+	stuck bool
+}
+
+func (f *stuckPutBackend) Put(ctx context.Context, key string, value []byte) error {
+	if f.stuck {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return f.StorageBackend.Put(ctx, key, value)
+}
+
+// Close gives a backend that does not answer a limited time to store a kept
+// refusal, then reports the loss and releases the writer lock.
+func TestBarrierSink_CloseDoesNotWaitForeverForTheBackend(t *testing.T) {
+	be := newSinkBackend(t)
+	lock := filepath.Join(t.TempDir(), "audit.lock")
+	synctest.Test(t, func(t *testing.T) {
+		fb := &stuckPutBackend{StorageBackend: be}
+		s, err := OpenBarrierSink(t.Context(), fb, 100, WithWriterLock(lock))
+		require.NoError(t, err)
+		s.keepRefusal(touchEvent(OpUserPresenceCancelled, "a"))
+		require.Len(t, s.refusals, 1)
+		fb.stuck = true
+
+		start := time.Now()
+		require.ErrorIs(t, s.Close(), context.DeadlineExceeded)
+		assert.Equal(t, closeSettleTimeout, time.Since(start))
+	})
+
+	reopened, err := OpenBarrierSink(t.Context(), be, 100, WithWriterLock(lock))
+	require.NoError(t, err, "the writer lock is released")
+	require.NoError(t, reopened.Close())
+}
+
 func TestBarrierSink_CloseDuringAppendWaitsAndRefusesLaterAppends(t *testing.T) {
 	ctx := context.Background()
 	be := newSinkBackend(t)

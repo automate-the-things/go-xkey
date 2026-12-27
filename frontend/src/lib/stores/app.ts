@@ -105,6 +105,24 @@ export function newPIVChoiceRequest(): number {
   return ++pivChoiceRequests;
 }
 
+/**
+ * Choices of a PIV backend that the service has not answered yet. While there
+ * is one, the slots can be those of either backend. It is here because a choice
+ * can outlive the page that made it.
+ */
+const pendingPIVChoiceCount = writable(0);
+export const pendingPIVChoices = { subscribe: pendingPIVChoiceCount.subscribe };
+
+/** Runs a choice of a PIV backend, which is pending until choose has ended. */
+export async function trackPIVChoice(choose: () => Promise<void>): Promise<void> {
+  pendingPIVChoiceCount.update((n) => n + 1);
+  try {
+    await choose();
+  } finally {
+    pendingPIVChoiceCount.update((n) => n - 1);
+  }
+}
+
 /** Reports whether no other request started since: only then its answer counts. */
 export function isLatestPIVChoiceRequest(request: number): boolean {
   return request === pivChoiceRequests;

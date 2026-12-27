@@ -62,6 +62,7 @@ func probeHomes(t *testing.T, activeYAML, xdgYAML string) {
 	// An empty value is unset to the config loader.
 	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "")
 	t.Setenv("XKEY_PROBE_STATIC_KEY", "")
+	t.Setenv(soPINEnvVar, "")
 }
 
 const (
@@ -93,7 +94,7 @@ func setupForTest(t *testing.T, argv ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	tr, _, key, err := setupProbe(ctx, argv, &out)
+	tr, _, key, err := setupProbe(ctx, argv, &out, slog.New(slog.DiscardHandler))
 	if err == nil {
 		require.NoError(t, tr.Close())
 		key.Destroy()
@@ -144,7 +145,7 @@ func TestSetupProbe_ReportWriteFailureFailsTheSetup(t *testing.T) {
 	for _, ok := range []int{0, 1} {
 		probeHomes(t, tcpOn, "")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		tr, kind, key, err := setupProbe(ctx, []string{acceptingListener(t)}, &failingWriter{ok: ok})
+		tr, kind, key, err := setupProbe(ctx, []string{acceptingListener(t)}, &failingWriter{ok: ok}, slog.New(slog.DiscardHandler))
 		cancel()
 		require.Nil(t, tr)
 		require.Empty(t, kind)
@@ -410,6 +411,34 @@ func TestSetupProbe_HomeLockedDuringLoadIsRefused(t *testing.T) {
 		assert.Equal(t, "load xkey config", setup.Step)
 		assert.Equal(t, []string{os.Getenv(xhome.EnvHome)}, *loads)
 		assert.Empty(t, out)
+	}
+}
+
+// A home that goes away while its configuration is read is refused even
+// though the read succeeded, whether the read returned the home's own
+// config.yaml or the system configuration.
+func TestSetupProbe_HomeUnmountedDuringRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		homeYAML string
+		mounted  []bool
+	}{
+		"home configuration":   {homeYAML: tcpOn, mounted: []bool{true, false}},
+		"system configuration": {mounted: []bool{true, true, false}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			probeHomes(t, tc.homeYAML, "")
+			withLUKSVolume(t)
+			stubVolumeMountedSequence(t, tc.mounted, nil)
+			loads := recordConfigLoads(t, tcpOn)
+
+			out, err := setupForTest(t, acceptingListener(t))
+			require.ErrorIs(t, err, xkmssdk.ErrLUKSVolumeLocked)
+			var setup *SetupError
+			require.ErrorAs(t, err, &setup)
+			assert.Equal(t, "check xkey home", setup.Step)
+			assert.Equal(t, []string{os.Getenv(xhome.EnvHome)}, *loads)
+			assert.Empty(t, out)
+		})
 	}
 }
 

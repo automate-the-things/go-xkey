@@ -1417,9 +1417,10 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error) {
 // BackupPasswords. When encrypted is true, the file is first decrypted with
 // the given algorithm and password (openPasswordBackup); the algorithm must
 // match the one the backup header records, and an unsalted backup from an
-// earlier release is refused with ErrRestoreLegacyFormat. Existing passwords
-// with the same name are skipped (no overwrite). Returns the number of
-// passwords imported.
+// earlier release is refused with ErrRestoreLegacyFormat. An entry
+// whose name and folder both exist already is skipped (no overwrite). An
+// entry the store refuses does not stop the others. Returns the number of
+// passwords imported, also with the error that names each refused entry.
 func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool, algorithm string, password string) (int, error) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
@@ -1460,23 +1461,25 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 		return 0, ErrRestoreParseFailed
 	}
 
-	// Build a set of existing password names for dedup.
-	existing, err := s.store.List()
+	// The ID the store derives from the name and the folder tells duplicates.
+	stored, err := s.store.List()
 	if err != nil {
 		return 0, err
 	}
-	existingNames := make(map[string]struct{}, len(existing))
-	for _, pw := range existing {
-		existingNames[pw.Name] = struct{}{}
+	existing := make(map[string]struct{}, len(stored))
+	for _, pw := range stored {
+		existing[staticpw.GenerateID(pw.Name, pw.FolderPath)] = struct{}{}
 	}
 
 	imported := 0
+	var refused []error
 	for _, entry := range entries {
 		if entry.Name == "" {
 			continue
 		}
 		// Skip duplicates.
-		if _, exists := existingNames[entry.Name]; exists {
+		id := staticpw.GenerateID(entry.Name, entry.FolderPath)
+		if _, exists := existing[id]; exists {
 			continue
 		}
 
@@ -1500,12 +1503,19 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 		}
 
 		if addErr := s.store.Add(pw); addErr != nil {
+			refused = append(refused, fmt.Errorf("%q: %w",
+				strings.TrimPrefix(entry.FolderPath+"/"+entry.Name, "/"), addErr))
 			continue
 		}
-		existingNames[entry.Name] = struct{}{}
+		existing[id] = struct{}{}
 		imported++
 	}
 
+	if len(refused) > 0 {
+		// The window gets no number together with an error, so the text has it.
+		return imported, fmt.Errorf("staticpw_service: restored %d, could not restore %d:\n%w",
+			imported, len(refused), errors.Join(refused...))
+	}
 	return imported, nil
 }
 

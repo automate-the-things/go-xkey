@@ -376,11 +376,14 @@ func (s *FIDO2Service) GetRelyingParties() ([]RelyingParty, error) {
 
 // StartPhoneBridge starts the FIDO2 phone bridge service.
 func (s *FIDO2Service) StartPhoneBridge() error {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+
+	// Checked under the lock that also covers the start, so of two starts at
+	// once only one creates a bridge.
 	if s.bridgeRunning.Load() {
 		return ErrFIDO2BridgeRunning
 	}
-	s.bridgeMu.Lock()
-	defer s.bridgeMu.Unlock()
 
 	if s.clientFunc == nil {
 		return ErrFIDO2BridgeNoClient
@@ -434,11 +437,12 @@ func (s *FIDO2Service) StartPhoneBridge() error {
 
 // StopPhoneBridge stops the FIDO2 phone bridge service.
 func (s *FIDO2Service) StopPhoneBridge() error {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+
 	if !s.bridgeRunning.Load() {
 		return ErrFIDO2BridgeStopped
 	}
-	s.bridgeMu.Lock()
-	defer s.bridgeMu.Unlock()
 
 	var bridgeCloseErr error
 	if s.bridge != nil {
@@ -496,6 +500,9 @@ func (s *FIDO2Service) closeTPMEnroller() {
 
 // GetBridgeStatus returns the current state of the phone bridge.
 func (s *FIDO2Service) GetBridgeStatus() *BridgeStatus {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+
 	running := s.bridgeRunning.Load()
 	status := &BridgeStatus{
 		Running:  running,
@@ -511,13 +518,17 @@ func (s *FIDO2Service) GetBridgeStatus() *BridgeStatus {
 // HandleBridgeRequest forwards a JSON-RPC request from a connected phone to the
 // bridge and returns the raw JSON result.
 func (s *FIDO2Service) HandleBridgeRequest(method string, params json.RawMessage) (json.RawMessage, error) {
-	if !s.bridgeRunning.Load() || s.bridge == nil {
+	// The lock covers only the read of the bridge: a request can wait for the
+	// server, and must not hold up a stop meanwhile.
+	s.bridgeMu.Lock()
+	bridge := s.bridge
+	s.bridgeMu.Unlock()
+	if bridge == nil {
 		return nil, ErrFIDO2BridgeStopped
 	}
-	s.bridgeReqs.Add(1)
-	resp := s.bridge.HandleRequest(s.ctx, &pairingproto.Request{
+	resp := bridge.HandleRequest(s.ctx, &pairingproto.Request{
 		JSONRPC: pairingproto.JSONRPCVersion,
-		ID:      uint64(s.bridgeReqs.Load()),
+		ID:      uint64(s.bridgeReqs.Add(1)),
 		Method:  method,
 		Params:  params,
 	})

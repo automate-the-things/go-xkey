@@ -493,13 +493,20 @@ func runSealStoreReseal(cmd *cobra.Command, args []string) (err error) {
 			return ErrSealStoreNoSecretsToReseal
 		}
 
+		var failures []error
 		for _, name := range listResp.Names {
 			req := &transport.SealStoreResealRequest{Name: name}
 			if err := client.SealStoreReseal(ctx, req); err != nil {
 				_, _ = fmt.Fprintf(out, "  %s: reseal failed: %v\n", name, err)
+				failures = append(failures, &WrappedError{Msg: name, Err: err})
 				continue
 			}
 			_, _ = fmt.Fprintf(out, "  Resealed: %s\n", name)
+		}
+
+		if len(failures) > 0 {
+			_, _ = fmt.Fprintf(out, "\nResealed %d of %d secret(s).\n", len(listResp.Names)-len(failures), len(listResp.Names))
+			return &SentinelCauseError{Sentinel: ErrSealStoreResealFailed, Cause: errors.Join(failures...)}
 		}
 
 		_, _ = fmt.Fprintf(out, "\nResealed %d secret(s).\n", len(listResp.Names))

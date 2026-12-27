@@ -161,6 +161,11 @@ FIPS 140 module), so a stolen backup file
 resists offline guessing. **Restore** needs the same password and the same
 AES size you chose when backing up.
 
+Restore keeps the entries you have: it skips an entry when one with the same
+name in the same folder exists. If some entries cannot be restored, the others
+still are. The message says how many were restored and names each one that was
+not.
+
 Encrypted backups in the older unsalted format are refused ("not a salted
 password backup"): they used an unsalted hash of the password. Restore is
 not possible from them in this release; make a fresh backup.

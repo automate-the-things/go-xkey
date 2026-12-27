@@ -48,6 +48,7 @@ func newSlotKeyTestService(t *testing.T) *PIVService {
 	require.NoError(t, xkms.ServiceInitialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.ServiceBackend{"software": backend},
 		DefaultBackend: "software",
+		KeyUseAudit:    xkms.NewQRDBAuditRingBuffer(16),
 	}))
 	service, err := xkms.Get()
 	require.NoError(t, err)

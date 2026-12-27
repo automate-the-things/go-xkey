@@ -39,6 +39,11 @@ type mockClient struct {
 	// Fake serves the TPM policy API, which these tests do not exercise.
 	*tpmpolicyfake.Fake
 
+	// CryptoPolicyService and DeviceService complete transport.Client;
+	// these tests never call them.
+	transport.CryptoPolicyService
+	transport.DeviceService
+
 	// OIDCCredentialService completes transport.Client; these tests never
 	// call it.
 	transport.OIDCCredentialService
@@ -70,6 +75,23 @@ type mockClient struct {
 	exportKeyFn    func(ctx context.Context, req *transport.ExportKeyRequest) (*transport.ExportKeyResponse, error)
 	rotateKeyFn    func(ctx context.Context, req *transport.RotateKeyRequest) (*transport.RotateKeyResponse, error)
 	attestKeyFn    func(ctx context.Context, req *transport.AttestKeyRequest) (*transport.AttestKeyResponse, error)
+}
+
+// OfflineSigningRequests completes transport.Client; these tests never call
+// it.
+func (m *mockClient) OfflineSigningRequests(context.Context, *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ImportIssuedCA completes transport.Client; these tests never call it.
+func (m *mockClient) ImportIssuedCA(context.Context, *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CompleteDeviceEnrollment completes transport.Client; these tests never
+// call it.
+func (m *mockClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 func (m *mockClient) Connect(context.Context) error { panic("not implemented") }

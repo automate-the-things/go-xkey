@@ -188,14 +188,28 @@ func TestTPMPolicyService_VerifyUpdateAndRevoke(t *testing.T) {
 	assert.False(t, v.Match)
 	assert.Equal(t, []transport.TPMPolicyBranchVerification{{Name: "branch-1", Mismatched: []uint{7}, Approved: true}}, v.Branches)
 
+	// go-xkms v0.70 re-approves a pcr policy only from a signed CoRIM: an
+	// update by name is refused, typed, and changes nothing.
 	p, err := svc.UpdatePolicy("boot")
-	require.NoError(t, err)
-	assert.Equal(t, "bb", p.Branches[0].Conditions[0].PCRValues[7])
+	assert.Nil(t, p)
+	var refused *TPMPolicyCoRIMRequiredError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "boot", refused.Policy)
+	assert.ErrorIs(t, err, ErrTPMPolicyCoRIMRequired)
+	assert.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)
 	v, err = svc.VerifyPolicy("boot")
 	require.NoError(t, err)
-	assert.True(t, v.Match)
-	assert.Empty(t, v.Branches[0].Mismatched)
+	assert.False(t, v.Match)
+	assert.Equal(t, []uint{7}, v.Branches[0].Mismatched)
 	assert.True(t, v.Approved)
+
+	// A policy with no pcr condition is re-approved by name.
+	_, err = svc.CreatePolicy("pin", "", []transport.TPMPolicyBranch{
+		{Conditions: []transport.TPMPolicyCondition{{Type: transport.TPMPolicyConditionAuthValue}}}}, false, "")
+	require.NoError(t, err)
+	pin, err := svc.UpdatePolicy("pin")
+	require.NoError(t, err)
+	assert.True(t, pin.Approved)
 
 	p, err = svc.RevokePolicy("boot")
 	require.NoError(t, err)
@@ -400,7 +414,10 @@ func TestTPMPolicyService_ObjectCountErrorsPropagate(t *testing.T) {
 	assert.ErrorIs(t, err, errObjects)
 	_, err = svc.GetPolicy("boot")
 	assert.ErrorIs(t, err, errObjects)
-	_, err = svc.UpdatePolicy("boot")
+	_, err = server.TPMPolicyCreate(context.Background(), &transport.TPMPolicyCreateRequest{Name: "pin", Branches: []transport.TPMPolicyBranch{
+		{Conditions: []transport.TPMPolicyCondition{{Type: transport.TPMPolicyConditionAuthValue}}}}})
+	require.NoError(t, err)
+	_, err = svc.UpdatePolicy("pin")
 	assert.ErrorIs(t, err, errObjects)
 	_, err = svc.SetAutoUnseal("boot", true)
 	assert.ErrorIs(t, err, errObjects)
