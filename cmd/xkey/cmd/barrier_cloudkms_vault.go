@@ -74,10 +74,5 @@ func buildVaultBarrierStrategy(ctx context.Context, dataDir string) (xkms.Sealin
 		return nil, nil, &BarrierError{Operation: "create_backend", Err: errors.Join(err, metaStorage.Close())}
 	}
 
-	strategy, err := xkms.BuildCloudKMSStrategy(ctx, xkms.StrategyVault, xkms.StoreVault, backend)
-	if err != nil {
-		return nil, nil, &BarrierError{Operation: "build_strategy", Err: errors.Join(err, backend.Close())}
-	}
-
-	return strategy, backend, nil
+	return assembleCloudKMSStrategy(ctx, xkms.StrategyVault, xkms.StoreVault, backend, metaStorage)
 }

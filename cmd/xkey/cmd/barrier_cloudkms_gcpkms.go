@@ -59,10 +59,5 @@ func buildGCPKMSBarrierStrategy(ctx context.Context, dataDir string) (xkms.Seali
 		return nil, nil, &BarrierError{Operation: "create_backend", Err: errors.Join(err, metaStorage.Close())}
 	}
 
-	strategy, err := xkms.BuildCloudKMSStrategy(ctx, xkms.StrategyGCPKMS, xkms.StoreGCPKMS, backend)
-	if err != nil {
-		return nil, nil, &BarrierError{Operation: "build_strategy", Err: errors.Join(err, backend.Close())}
-	}
-
-	return strategy, backend, nil
+	return assembleCloudKMSStrategy(ctx, xkms.StrategyGCPKMS, xkms.StoreGCPKMS, backend, metaStorage)
 }
