@@ -556,3 +556,100 @@ func TestRunOIDCLogin_BackgroundRefusesAnUnsavedClientSecret(t *testing.T) {
 		})
 	}
 }
+
+// TestRunOIDCLogin_KeepsTheSavedSecretFromAnotherRegistration proves that a
+// login whose flags name another issuer, client or token endpoint than its
+// saved provider sends that provider's secret neither at login nor on a
+// refresh, and says so.
+func TestRunOIDCLogin_KeepsTheSavedSecretFromAnotherRegistration(t *testing.T) {
+	tests := []struct {
+		name  string
+		saved func(provider map[string]string)
+		flags func(idp string) map[string]string
+	}{
+		{
+			name:  "issuer",
+			saved: func(p map[string]string) { p["issuer"] = "https://saved.invalid" },
+			flags: func(idp string) map[string]string { return map[string]string{"issuer": idp} },
+		},
+		{
+			name:  "client ID",
+			flags: func(string) map[string]string { return map[string]string{"client-id": "other-client"} },
+		},
+		{
+			name: "token endpoint",
+			flags: func(idp string) map[string]string {
+				return map[string]string{
+					"authorization-endpoint": idp + "/authorize",
+					"token-endpoint":         idp + "/token",
+					"jwks-uri":               idp + "/jwks",
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		for _, background := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s background %t", tt.name, background), func(t *testing.T) {
+				got := withStandInWorker(t)
+				idp := newOIDCTestIdP(t, replyWithTokens(OIDCTokenResponse{
+					AccessToken: xkms.SecretBytes("access"), RefreshToken: xkms.SecretBytes("refresh"), ExpiresIn: 600,
+				}))
+				cmd, store := oidcFlowCmd(t, map[string]string{
+					"provider": "corp", "auto-refresh": "1", "background": fmt.Sprint(background),
+				})
+				setOIDCFlags(t, cmd, tt.flags(idp.URL))
+				provider := map[string]string{
+					"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+					"redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/cb",
+				}
+				if tt.saved != nil {
+					tt.saved(provider)
+				}
+				addStandardProvider(t, store, provider)
+
+				var status *OIDCRefreshStatus
+				var flow *oidcLoginFlow
+				if background {
+					flow = completeOIDCLogin(t, cmd, idp)
+					require.NoError(t, flow.result(t))
+					waitForWorkerExit(t, getPIDFile(store, "corp"), getDefaultLogFile(store, "corp"))
+					status = runWorkerForOneTick(t, *got, store, "corp")
+				} else {
+					stop := withRefreshLoopStop(t)
+					flow = completeOIDCLogin(t, cmd, idp)
+					status = waitForRefreshTick(t, flow.done, stop, store, "corp")
+				}
+				assert.Equal(t, "success", status.LastStatus, status.LastError)
+				assert.Contains(t, flow.out.String(), "the client secret saved for 'corp' is not used")
+
+				requests := idp.tokenRequests()
+				require.GreaterOrEqual(t, len(requests), 2)
+				for _, form := range requests {
+					assert.NotContains(t, form, "client_secret", form.Get("grant_type"))
+				}
+			})
+		}
+	}
+}
+
+// TestRunOIDCLogin_BackgroundRefusesTheSecretOfAnotherRegistration proves
+// that a secret given for a registration that is not the saved one is not
+// taken for saved, even when the saved provider holds the same value: the
+// worker would not use that one.
+func TestRunOIDCLogin_BackgroundRefusesTheSecretOfAnotherRegistration(t *testing.T) {
+	got := withStandInWorker(t)
+	idp := newConfidentialOIDCTestIdP(t)
+	cmd, store := oidcFlowCmd(t, map[string]string{
+		"provider": "corp", "client-id": "other-client", "client-secret": testClientSecret,
+		"auto-refresh": "1", "background": "true",
+	})
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+		"redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/cb",
+	})
+
+	err := loginError(t, func() error { return runOIDCLogin(cmd, nil) })
+	require.ErrorIs(t, err, ErrOIDCBackgroundSecretNotSaved)
+	assert.Empty(t, *got)
+	assert.Empty(t, idp.tokenRequests())
+}
