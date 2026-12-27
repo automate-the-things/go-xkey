@@ -1,6 +1,6 @@
 # USB — CLI
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 All USB commands live under `xkey usb` and are exempt from the LUKS unlock
@@ -30,7 +30,8 @@ one. Requires root.
 The host needs `sgdisk`, `partprobe` (or `partx`), `mkfs.vfat`, `mount` and
 `umount` on `PATH` (`pkg/usb/image.go`), loop devices for an image file, and
 kernel device-mapper (dm-crypt) support to format and open the LUKS2
-partition.
+partition. `create` also needs a usable kernel keyring and checks it before
+it creates anything.
 
 The target must not exist yet: for an image file that already exists,
 `create` fails with `ErrImageExists`.
@@ -162,7 +163,8 @@ Prints UHID availability (`/dev/uhid`), USB gadget availability
 (`/sys/kernel/config/usb_gadget`), the first UDC controller in
 `/sys/class/udc` if there is one, whether any process has `/dev/uhid`
 open (a heuristic: it does not see a device in gadget mode, and it counts
-any other program that uses UHID), and the device name, serial, vendor ID and product ID.
+any other program that uses UHID), and the device name, serial, vendor ID and product ID of
+`uhid` mode (gadget mode uses other values).
 
 ### `xkey usb device stop` — stop the running device
 
@@ -180,7 +182,7 @@ sudo kill -TERM $(pgrep -f "xkey usb device start")
 
 ## Troubleshooting
 
-- **"device not available" / UHID errors** — confirm `/dev/uhid` exists
+- **`uhid: /dev/uhid not available`** — confirm `/dev/uhid` exists
   and is accessible (root, or membership in whatever group your
   distribution grants `/dev/uhid` access to).
 - **"no unlocked xKey is listening"** — the device needs the open xKey's
