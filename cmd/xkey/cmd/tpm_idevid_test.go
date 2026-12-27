@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build tpm_simulator
+
+package cmd
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestTPMIDevIDCreate_FailureKeepsOldCertificate: the IDevID certificate
+// cannot be made again on the device, so only a create that succeeded may
+// remove it.
+func TestTPMIDevIDCreate_FailureKeepsOldCertificate(t *testing.T) {
+	sim := withProvisionedSimulatorTPM(t)
+	cert := issueTestCert(t, sim.caCert, sim.caKey, "xkey-001", sim.withIDevID(t))
+	require.NoError(t, sim.tpm.ProvisionIDevIDCert(nil, cert))
+	tpm := withFailingDevIDTPM(t, sim)
+	setVar(t, &idevidCreateForce, true)
+
+	tpm.createErr = errDevIDStep
+	_, _, err := runTPMSubcommand(runIDevIDCreate)
+	require.ErrorIs(t, err, errDevIDStep)
+	stored, err := sim.tpm.IDevIDCertificate()
+	require.NoError(t, err, "the failed create removed the certificate")
+	assert.Equal(t, cert.Raw, stored.Raw)
+
+	tpm.createErr = nil
+	tpm.deleteCertErr = errDevIDStep
+	_, _, err = runTPMSubcommand(runIDevIDCreate)
+	require.ErrorIs(t, err, ErrIDevIDCertRemove)
+
+	tpm.deleteCertErr = nil
+	_, _, err = runTPMSubcommand(runIDevIDCreate)
+	require.NoError(t, err)
+	_, err = sim.tpm.IDevIDCertificate()
+	assert.Error(t, err, "the successful create left the old certificate")
+}

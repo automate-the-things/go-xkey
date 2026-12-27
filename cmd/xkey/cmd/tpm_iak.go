@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/google/go-tpm/tpm2"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/spf13/cobra"
 )
@@ -42,6 +44,10 @@ type IAKInfo struct {
 // ErrIAKAlreadyExists is returned by 'tpm iak create' without --force when
 // the device already has an IAK.
 var ErrIAKAlreadyExists = errors.New("tpm: IAK already exists")
+
+// ErrIAKCertRemove is returned by 'tpm iak create --force' when the new IAK
+// was created but the certificate of the old one could not be removed.
+var ErrIAKCertRemove = errors.New("tpm: failed to remove the existing IAK certificate")
 
 var (
 	iakExportOutput   string
@@ -302,7 +308,7 @@ func runIAKCreate(cmd *cobra.Command, args []string) (err error) {
 	// --force replaces the IAK: the persistent handle has to be free before
 	// CreateIAK can persist the new key there.
 	if iakCreateForce {
-		if err := tpm.DeleteIAK(ekAttrs); err != nil {
+		if err := evictIAK(tpm, ekAttrs); err != nil {
 			return &WrappedError{Msg: "failed to remove the existing IAK", Err: err}
 		}
 	}
@@ -319,8 +325,38 @@ func runIAKCreate(cmd *cobra.Command, args []string) (err error) {
 		return &WrappedError{Msg: "failed to create IAK", Err: err}
 	}
 
+	// The certificate of the replaced IAK goes last: the key can be derived
+	// again, the certificate cannot, so a failed create must leave it.
+	if iakCreateForce {
+		if _, certErr := tpm.IAKCertificate(); certErr == nil {
+			if err := tpm.DeleteIAKCertificate([]byte(tpmCfg.hierarchyAuth)); err != nil {
+				return &SentinelCauseError{Sentinel: ErrIAKCertRemove, Cause: err}
+			}
+		}
+	}
+
 	_, _ = fmt.Fprintln(out, "IAK created successfully")
 	return nil
+}
+
+// evictIAK frees the persistent handle of the IAK and leaves the IAK
+// certificate in place, which tpm.DeleteIAK would remove too. A device
+// without an IAK has nothing to evict.
+func evictIAK(tpm xkms.TrustedPlatformModule, ekAttrs *xkms.KeyAttributes) error {
+	iakAttrs, err := tpm.IAKAttributes()
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	// Copies: the TPM caches the attributes it returned.
+	key, tpmAttrs := *iakAttrs, *iakAttrs.TPMAttributes
+	tpmAttrs.HandleType = tpm2.TPMHTPersistent
+	tpmAttrs.HierarchyAuth = ekAttrs.TPMAttributes.HierarchyAuth
+	key.TPMAttributes = &tpmAttrs
+	return tpm.DeleteKey(&key, nil)
 }
 
 func runIAKExport(cmd *cobra.Command, args []string) (err error) {

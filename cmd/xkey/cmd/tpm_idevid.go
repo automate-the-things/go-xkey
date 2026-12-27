@@ -294,10 +294,10 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 	}()
 
 	// Check if IDevID already exists
-	_, existsErr := tpm.IDevIDAttributes()
-	idevidExists := existsErr == nil
-	if idevidExists && !idevidCreateForce {
-		return ErrIDevIDExists
+	if !idevidCreateForce {
+		if _, err := tpm.IDevIDAttributes(); err == nil {
+			return ErrIDevIDExists
+		}
 	}
 
 	// Get EK certificate for attestation
@@ -312,18 +312,6 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 		return &WrappedError{Msg: "IAK not found - run 'tpm provision' first", Err: err}
 	}
 
-	// --force replaces the IDevID completely. The key is a primary derived
-	// from the endorsement seed, so CreateIDevID re-derives it and re-persists
-	// it at its handle; the certificate stored for the old one is removed
-	// here, so a forced run leaves the device as a first run does.
-	if idevidExists {
-		if _, certErr := tpm.IDevIDCertificate(); certErr == nil {
-			if err := tpm.DeleteIDevIDCertificate([]byte(tpmCfg.hierarchyAuth)); err != nil {
-				return &SentinelCauseError{Sentinel: ErrIDevIDCertRemove, Cause: err}
-			}
-		}
-	}
-
 	// An explicit --template overrides the configured IDevID suite.
 	if template := explicitDevIDTemplate(cmd, idevidCreateTemplate); template != nil {
 		template.applyIDevID(tpm.Config().IDevID)
@@ -334,6 +322,19 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 	_, _, err = tpm.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		return &WrappedError{Msg: "failed to create IDevID", Err: err}
+	}
+
+	// --force replaces the IDevID completely, so a forced run leaves the
+	// device as a first run does. The key is a primary derived from the
+	// endorsement seed, so CreateIDevID re-derives it and re-persists it at its
+	// handle. The certificate stored for the old one cannot be made again, so it
+	// goes last: a failed create must leave it.
+	if idevidCreateForce {
+		if _, certErr := tpm.IDevIDCertificate(); certErr == nil {
+			if err := tpm.DeleteIDevIDCertificate([]byte(tpmCfg.hierarchyAuth)); err != nil {
+				return &SentinelCauseError{Sentinel: ErrIDevIDCertRemove, Cause: err}
+			}
+		}
 	}
 
 	_, _ = fmt.Fprintln(out, "IDevID created successfully")
