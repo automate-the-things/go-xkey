@@ -73,10 +73,15 @@ func ExpandPath(path string) string {
 		if err != nil {
 			return path
 		}
-		if slices.Contains(strings.Split(path, string(filepath.Separator)), "..") {
+		if hasParentName(path) {
 			return home + string(filepath.Separator) + path[2:]
 		}
 		return filepath.Join(home, path[2:])
 	}
 	return path
+}
+
+// hasParentName reports whether path has a ".." in it.
+func hasParentName(path string) bool {
+	return slices.Contains(strings.Split(path, string(filepath.Separator)), "..")
 }

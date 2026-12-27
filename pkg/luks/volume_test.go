@@ -112,6 +112,23 @@ func TestExpandPath(t *testing.T) {
 	}
 }
 
+// TestNewVolumeWithPaths_MountPointWithDotDot has the mount point as the system
+// lists it: a mount under another spelling looks as not mounted.
+func TestNewVolumeWithPaths_MountPointWithDotDot(t *testing.T) {
+	home, archive := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(archive, "sub"), 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(archive, "data"), 0700))
+	require.NoError(t, os.Symlink(filepath.Join(archive, "sub"), filepath.Join(home, "link")))
+	want, err := filepath.EvalSymlinks(filepath.Join(archive, "data"))
+	require.NoError(t, err)
+
+	assert.Equal(t, want, NewVolumeWithPaths("", "~/link/../data").MountPoint)
+	assert.Equal(t, want, NewVolumeWithPaths("", home+"/link/../data").MountPoint)
+	assert.Equal(t, home+"/gone/../data", NewVolumeWithPaths("", "~/gone/../data").MountPoint)
+	assert.Equal(t, home+"/link", NewVolumeWithPaths("", "~/link").MountPoint, "no \"..\", no change")
+}
+
 func TestConstants(t *testing.T) {
 	assert.Equal(t, "xkey", MapperName)
 }
