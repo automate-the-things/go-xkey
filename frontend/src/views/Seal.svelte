@@ -52,15 +52,9 @@
   let sealPasswordConfirm = '';
   let sealing = false;
   let sealBackend: string = '';
-  let sealStorageType: string = 'disk';
 
   // Effective backend: use sealBackend directly, fallback to first available
   $: effectiveBackend = sealBackend || (availableSealers.length > 0 ? availableSealers[0].id : '');
-
-  // Reset the TPM-only storage type when switching away from TPM2
-  $: if (effectiveBackend !== 'tpm2' && sealStorageType === 'nvram') {
-    sealStorageType = 'disk';
-  }
 
   // Clipboard / auto-clear timeout (seconds), loaded from backend config
   let clipboardTimeout = 30;
@@ -265,7 +259,7 @@
       tpm_policy: effectiveBackend === 'tpm2' ? sealTPMPolicy : '',
       password: sealRequirePassword ? sealPassword : '',
       backend: sealBackend || undefined,
-      storage_type: sealStorageType,
+      storage_type: 'disk',
     };
 
     const { result, error } = await callBackendWithError<SealedBlobEntry>('SealService', 'SealData', req);
@@ -416,7 +410,6 @@
     sealPassword = '';
     sealPasswordConfirm = '';
     sealBackend = availableSealers.length > 0 ? availableSealers[0].id : '';
-    sealStorageType = 'disk';
   }
 
   function formatDate(iso: string): string {
@@ -610,39 +603,6 @@
               <option value={sealer.id}>{sealer.label || sealer.id}</option>
             {/each}
           </select>
-        </div>
-      {/if}
-
-      <!-- Storage Location (only shown when TPM2 offers NV RAM option) -->
-      {#if effectiveBackend === 'tpm2'}
-        <div class="form-field">
-          <span class="text-label-large">Storage Location</span>
-          <div class="storage-options">
-            <label class="storage-radio" class:storage-radio-selected={sealStorageType === 'disk'}>
-              <input type="radio" name="storage-type" value="disk" bind:group={sealStorageType} class="storage-radio-input" />
-              <div class="storage-radio-indicator">
-                {#if sealStorageType === 'disk'}
-                  <div class="storage-radio-dot"></div>
-                {/if}
-              </div>
-              <div class="storage-radio-content">
-                <span class="text-title-small">Disk</span>
-                <span class="text-body-small storage-radio-desc">Store sealed blob on filesystem (barrier-encrypted)</span>
-              </div>
-            </label>
-            <label class="storage-radio" class:storage-radio-selected={sealStorageType === 'nvram'}>
-              <input type="radio" name="storage-type" value="nvram" bind:group={sealStorageType} class="storage-radio-input" />
-              <div class="storage-radio-indicator">
-                {#if sealStorageType === 'nvram'}
-                  <div class="storage-radio-dot"></div>
-                {/if}
-              </div>
-              <div class="storage-radio-content">
-                <span class="text-title-small">NV RAM</span>
-                <span class="text-body-small storage-radio-desc">Store sealed blob in TPM non-volatile memory</span>
-              </div>
-            </label>
-          </div>
         </div>
       {/if}
 
@@ -969,77 +929,6 @@
     color: var(--color-security-warning);
     margin: 0;
     font-style: italic;
-  }
-
-  /* Storage Location (TPM2 disk vs NVRAM) */
-  .storage-options {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .storage-radio {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--color-outline-variant);
-    border-radius: 12px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .storage-radio:hover {
-    background: var(--color-surface-variant);
-  }
-
-  .storage-radio-selected {
-    border-color: var(--color-primary);
-    background-color: var(--color-primary-95);
-  }
-
-  :global([data-theme="dark"]) .storage-radio-selected {
-    background-color: var(--color-primary-container);
-  }
-
-  .storage-radio-input {
-    position: absolute;
-    opacity: 0;
-    width: 0;
-    height: 0;
-  }
-
-  .storage-radio-indicator {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 2px solid var(--color-outline);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    margin-top: 2px;
-  }
-
-  .storage-radio-selected .storage-radio-indicator {
-    border-color: var(--color-primary);
-  }
-
-  .storage-radio-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--color-primary);
-  }
-
-  .storage-radio-content {
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
-  }
-
-  .storage-radio-desc {
-    color: var(--color-on-surface-variant);
   }
 
 </style>

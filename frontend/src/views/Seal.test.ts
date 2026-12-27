@@ -87,6 +87,17 @@ describe('Seal view', () => {
     expect(req.label).toBe('db-password');
   });
 
+  it('offers no storage choice and seals to disk', async () => {
+    const seal = installMock();
+    // A failed seal keeps the dialog open.
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    const view = render(Seal);
+    await submitSeal(view);
+    await waitFor(() => expect(seal.SealData).toHaveBeenCalled());
+    expect(seal.SealData.mock.calls[0][0]).toMatchObject({ backend: 'tpm2', storage_type: 'disk' });
+    expect(within(view.getByRole('dialog')).queryByText('NV RAM')).toBeNull();
+  });
+
   it('falls back to the password when the TPM policy is not satisfied', async () => {
     const seal = installMock();
     seal.UnsealData

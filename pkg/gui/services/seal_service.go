@@ -70,6 +70,7 @@ var (
 	ErrSealBackendNotFound    = errors.New("seal_service: requested backend not registered")
 	ErrSealPolicyRequiresTPM  = errors.New("seal_service: a TPM policy requires the tpm2 backend")
 	ErrSealNoClient           = errors.New("seal_service: SDK client not available")
+	ErrSealInvalidStorageType = errors.New("seal_service: unknown storage type")
 
 	// ErrSealBlobBackendIDMissing indicates a sealed blob record on disk has
 	// no backend_id. Every blob written by this version sets it; a record
@@ -930,6 +931,17 @@ func (s *SealService) sealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 		return nil, ErrSealDecodeFailed
 	}
 
+	// Resolve storage type (default to "disk"). An unknown one is refused
+	// before anything is sealed.
+	storageType := req.StorageType
+	switch StorageType(storageType) {
+	case "":
+		storageType = string(StorageTypeDisk)
+	case StorageTypeDisk, StorageTypeNVRAM:
+	default:
+		return nil, ErrSealInvalidStorageType
+	}
+
 	// Resolve backend (default to configured backend).
 	backend := req.Backend
 	if backend == "" {
@@ -1011,12 +1023,6 @@ func (s *SealService) sealData(req *SealRequest) (entry *SealedBlobEntry, retErr
 		WrappedDEK: resp.WrappedDEK,
 		KeyID:      resp.KeyID,
 		Metadata:   resp.Metadata,
-	}
-
-	// Resolve storage type (default to "disk").
-	storageType := req.StorageType
-	if storageType == "" {
-		storageType = string(StorageTypeDisk)
 	}
 
 	blob := &sealedBlobStorage{
