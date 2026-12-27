@@ -68,14 +68,19 @@
   // The script dialog offers the providers, and which there are is not known.
   $: if (providersError) showScriptDialog = false;
 
+  let left = false;
+
   onMount(async () => {
-    await loadTemplates();
-    await loadProviders();
-    await loadAllTokens();
+    for (const load of [loadTemplates, loadProviders, () => loadAllTokens()]) {
+      await load();
+      // onDestroy has run: a polling started now would never stop.
+      if (left) return;
+    }
     startStatusPolling(pollRefreshStatuses);
   });
 
   onDestroy(() => {
+    left = true;
     stopStatusPolling();
   });
 

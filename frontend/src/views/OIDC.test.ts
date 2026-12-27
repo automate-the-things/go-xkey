@@ -89,6 +89,27 @@ afterEach(() => {
 });
 
 describe('OIDC view', () => {
+  it.each(['GetTemplates', 'ListProviders', 'ListTokens'] as const)(
+    'makes no further call when it is left during %s',
+    async (method) => {
+      const oidc = installMock();
+      let answer: (value: unknown) => void = () => {};
+      oidc[method].mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+      const view = render(OIDC);
+      await waitFor(() => expect(oidc[method]).toHaveBeenCalledTimes(1));
+      view.unmount();
+      const calls = () => Object.values(oidc).map((fn) => fn.mock.calls.length);
+      const before = calls();
+      // waitFor sets intervals of its own.
+      setIntervalSpy.mockClear();
+      answer([]);
+      await settled();
+      expect(calls()).toEqual(before);
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+    },
+  );
+
   it('lists the providers of the backend', async () => {
     const oidc = installMock();
     oidc.ListProviders.mockResolvedValue([provider]);
