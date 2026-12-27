@@ -651,6 +651,45 @@ func TestBackupDirExcept_DirectoryLinkInTheOldBackup(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, "secret.txt"))
 }
 
+// TestExcept_NamesThatAreNotUTF8 has directory and file names that are only
+// bytes, as an older system can leave them.
+func TestExcept_NamesThatAreNotUTF8(t *testing.T) {
+	const odd = "caf\xe9"
+	for name, tt := range map[string]struct {
+		container string // below dir, empty for one outside
+		left      []string
+	}{
+		"container outside":        {"", nil},
+		"container in the source":  {"box", []string{"box"}},
+		"container in the odd dir": {odd + "/box", []string{odd, odd + "/box"}},
+	} {
+		for how, clean := range cleanUps {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				dir, container := exceptDir(t)
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, odd, "deep"+odd), 0700))
+				key := filepath.Join(odd, "deep"+odd, "key"+odd)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, key), []byte("payload"), 0600))
+				if tt.container != "" {
+					inside := filepath.Join(dir, tt.container)
+					require.NoError(t, os.Rename(container, inside))
+					container = inside
+				}
+
+				require.NoError(t, clean(dir, container))
+				assert.FileExists(t, container)
+				if tt.left == nil {
+					assert.NoDirExists(t, dir)
+				} else {
+					assert.Equal(t, tt.left, pathsBelow(t, dir))
+				}
+				if how == "backup" {
+					assert.FileExists(t, filepath.Join(dir+"-backup", key))
+				}
+			})
+		}
+	}
+}
+
 func TestExcept_UnknownContainerChangesNothing(t *testing.T) {
 	dir, container := exceptDir(t)
 	require.NoError(t, os.Remove(container))
