@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -305,6 +306,7 @@ func TestRunProvision_ForceReportsAWorkingSSHKeyCommand(t *testing.T) {
 	}, words)
 
 	resetCommandFlagsForTest(t, RootCmd)
+	restoreFlagSetForTest(t, sshKeysGenerateCmd)
 	resetProvisionFlags()
 	t.Setenv(xhome.EnvHome, words[0])
 	t.Setenv("XKEY_BARRIER_PASSWORD", provisionTestBarrierPassword)
@@ -314,6 +316,20 @@ func TestRunProvision_ForceReportsAWorkingSSHKeyCommand(t *testing.T) {
 	RootCmd.SetArgs(words[1:])
 	require.NoError(t, RootCmd.Execute(), "output: %s", buf.String())
 	assert.Contains(t, buf.String(), "service/"+agent+"/default")
+}
+
+// restoreFlagSetForTest puts back the flags cmd has now when the test ends:
+// an Execute adds the flags of the parent commands and --help to it, and a
+// later test that lists the command's own flags would see them.
+func restoreFlagSetForTest(t *testing.T, cmd *cobra.Command) {
+	t.Helper()
+	require.False(t, cmd.HasPersistentFlags(), "%s has persistent flags, which this does not restore", cmd.Name())
+	own := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
+	own.AddFlagSet(cmd.Flags())
+	t.Cleanup(func() {
+		cmd.ResetFlags()
+		cmd.Flags().AddFlagSet(own)
+	})
 }
 
 func TestShellQuote(t *testing.T) {
