@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — Engineering
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the component map before reading
@@ -10,6 +10,9 @@ this document.
 
 ```go
 // credential.go
+const TypeTOTP, TypeHOTP = "totp", "hotp"
+const AlgorithmSHA1, AlgorithmSHA256, AlgorithmSHA512 = "SHA1", "SHA256", "SHA512"
+const DefaultDigits, DefaultPeriod, DefaultAlgorithm = 6, 30, AlgorithmSHA1
 type Credential struct {
 	ID, Name, Issuer, AccountName string
 	Type, Algorithm                string // "totp"|"hotp"; "SHA1"|"SHA256"|"SHA512"
@@ -117,6 +120,12 @@ type Scanner struct {
 	AllowMultiple bool     // true: every code of each display; false: one per display, and codes on several displays return ErrMultipleQRCodesFound
 	Mode          ScanMode // ScanModeOTP (default), ScanModePairing, ScanModeAny
 }
+type ScanMode int
+type ScanResult struct {
+	URI          string
+	DisplayIndex int
+	RawContent   string // before validation
+}
 func NewScanner() *Scanner
 func NumDisplays() int
 func (s *Scanner) ScanScreen(displayIndex int) ([]*ScanResult, error)
@@ -192,12 +201,14 @@ func ScanScreenForPairing() (string, error)
 | `ErrCredentialExists`, `ErrCredentialNotFound` | Store add/lookup |
 | `ErrCounterChanged` | `UseCounter`: the counter was used, or the account was replaced, after the code was made. Show no code; `Get` the account again |
 | `ErrProtectedMemory` | mlocked secret allocation failed (never falls back to the heap) |
-| `ErrStoreNotInitialized`, `ErrStoreClosed` | `FileStore`/`MemoryStore` lifecycle |
+| `ErrStoreClosed` | `FileStore`/`MemoryStore` used after `Close` |
+| `ErrNilBackend`, `ErrBackendStoreClosed`, `ErrDuplicateCredential` | `BackendStore`: no storage backend given, used after `Close`, an ID or name it already holds |
 | `ErrStoreNotFound` | `CompositeStore`: no store registered for the credential's `BackendID`, wrapped in `*BackendError` naming it |
 | `ErrInvalidBackendID` | `OpenStores`: a backend ID that cannot name a key prefix or file, wrapped in `*BackendError` |
 | `ErrBackendStoreOpen` | `OpenStores`: one backend's partition failed to open, wrapped in `*BackendError` |
 | `ErrInvalidStorePath` | `OpenStores`/`FilePartitionPath`: an empty store path, or one whose file name contains `@` |
-| `ErrInvalidCode`, `ErrCodeExpired` | `Generator.Validate`/`ValidateWithSkew` |
+| `ErrInvalidCode` | `Generator.Validate`/`ValidateWithSkew` |
+| `ErrStoreNotInitialized`, `ErrCodeExpired` | Declared; no function returns them |
 
 `pkg/gui/services` (`oath_service.go`): `ErrOATHStoreNotSet`,
 `ErrOATHInvalidURI`, `ErrOATHInvalidID`, `ErrOATHAccountNotFound`,

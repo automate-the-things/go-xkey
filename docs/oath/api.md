@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — API
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No network transport serves OATH: codes are generated in-process. The API
@@ -29,10 +29,11 @@ OATH-capable backend) and hands it to `SetStore`.
 
 | Area | Exported names |
 |---|---|
-| Credential | `NewCredential(name, issuer, otpType string) (*Credential, error)`, `NewCredentialFromManualEntry(accountName, issuer, secret string) (*Credential, error)`, `ParseURI(uri string) (*Credential, error)`, `(*Credential).ToURI`, `Validate`, `SetSecret`, `Secret`, `HasSecret`, `Destroy`, `GenerateSecret(length int) (string, error)`, `GenerateCredentialID(issuer, accountName string) string` |
+| Credential | `NewCredential(name, issuer, otpType string) (*Credential, error)`, `NewCredentialFromManualEntry(accountName, issuer, secret string) (*Credential, error)`, `ParseURI(uri string) (*Credential, error)`, `(*Credential).ToURI`, `Validate`, `SetSecret`, `Secret`, `HasSecret`, `Destroy`, `MarshalJSON`, `UnmarshalJSON`, `GenerateSecret(length int) (string, error)`, `GenerateCredentialID(issuer, accountName string) string` |
+| Credential constants | `TypeTOTP`, `TypeHOTP`, `AlgorithmSHA1`, `AlgorithmSHA256`, `AlgorithmSHA512`, `DefaultDigits`, `DefaultPeriod`, `DefaultAlgorithm` |
 | Codes | `NewGenerator(cred *Credential) (*Generator, error)`; `(*Generator).Generate`, `GenerateAt`, `GenerateCounter`, `Validate`, `ValidateWithSkew`, `TimeRemaining`, `Counter`, `IncrementCounter` |
-| Stores | the `Store` interface (`Add`, `Get`, `List`, `Update`, `UseCounter`, `Delete`, `Close`), implemented by `NewFileStore(path string) (*FileStore, error)`, `NewMemoryStore() *MemoryStore`, `NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error)` and `NewCompositeStore(defaultStore string) *CompositeStore` (`Register`, `Unregister`, `SetDefault`) |
-| Partitions | `OpenStores(storage xkms.StorageBackend, path string, ids []string, defaultID string) (*CompositeStore, error)`, `FilePartitionPath(path, id string) (string, error)` |
+| Stores | the `Store` interface (`Add`, `Get`, `List`, `Update`, `UseCounter`, `Delete`, `Close`), implemented by `NewFileStore(path string) (*FileStore, error)`, `NewMemoryStore() *MemoryStore`, `NewBackendStore(backend xkms.StorageBackend, prefix string) (*BackendStore, error)` and `NewCompositeStore(defaultStore string) *CompositeStore` (`Register`, `Unregister`, `SetDefault`, `AddContext`) |
+| Partitions | `OpenStores(storage xkms.StorageBackend, path string, ids []string, defaultID string) (*CompositeStore, error)`, `FilePartitionPath(path, id string) (string, error)`, the constant `DefaultBackendID` (`software`) |
 
 A store shares no credential with its caller:
 
