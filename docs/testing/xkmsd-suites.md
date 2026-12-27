@@ -1,6 +1,6 @@
 # Suites against a live xkmsd
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > How the tests that drive xkey against a real go-xkms server (`xkmsd`) run, locally and in CI.
 
@@ -25,6 +25,8 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
   - `make integration-test-xkmsd`: the API suite runs the binary `XKEY_CLI_BIN` names. A caller's value wins; unset, the recipe builds `build/bin/xkey-xkmsd-api` (tag `codec_json`) and sets `XKEY_CLI_BIN` to it.
   - `make integration-test-xkmsd-logins`: the recipe builds `build/bin/xkey-logins` (tag `codec_json`) and sets `XKEY_CLI_BIN` to it, so a caller's `XKEY_CLI_BIN` has no effect.
   - `make integration-test-xkmsd-oidc-credentials`: the suite's `TestMain` always builds its own `xkey` from this module (`env.xkey`, tags `codec_cbor codec_json codec_msgpack pkcs11`) and ignores `XKEY_CLI_BIN`; the recipe compiles it into the build cache first.
+  - `make integration-test-xkmsd-live-pairing`: the suite builds its own binaries and ignores `XKEY_CLI_BIN`. `TestMain` builds the one for the PIV login (tags `codec_cbor codec_json codec_msgpack pkcs11`), and the phone test builds one with tags `ble codec_json softphone`.
+  - `make integration-test-xkmsd-live-pairing-real`: the phone test runs the release binary `XKEY_REAL_PHONE_XKEY` names.
 - The suites that need root get the environment they read through `scripts/sudo-with-env.sh`: a temporary file of mode 0600 that the root shell reads and removes, so no value is in an argument list. `make sudo-with-env-selftest`, in the lint-gates job, proves it.
 - The logins suite uses `sudo` for uhid only where `sudo -n` works. Without uhid the virtual authenticator cannot start.
 - The logins suite needs root and `/dev/uhid`: the virtual authenticator opens uhid and the harness creates a hidraw node. Its build needs only Go (the version `go.mod` names) and a C compiler: `xkey`, `xkmsd` and the suite link no C library beyond libc.
