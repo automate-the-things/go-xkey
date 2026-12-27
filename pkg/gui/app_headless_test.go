@@ -46,6 +46,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -61,6 +62,7 @@ func isolateAppEnv(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XKEY_HOME", filepath.Join(home, ".xkey"))
+	t.Setenv("XKEY_DATA_DIR", "") // a test that wants it sets it before NewApp
 
 	cfgDir := t.TempDir()
 	config.SetConfigDir(cfgDir)
@@ -86,8 +88,17 @@ func TestNewApp_NilConfig_ConstructsFullyWiredApp(t *testing.T) {
 	assert.NotNil(t, app.backendRegistry)
 	require.NotNil(t, app.loginTokens, "server calls read the login store `xkey auth login` writes")
 	loginDir := filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth")
-	assert.Equal(t, loginDir, app.loginTokens.dir)
+	assert.NoDirExists(t, loginDir, "the barrier needs an empty directory on a first run")
+	entry := &tokenstore.TokenEntry{ServerURL: "https://kms.example.com", Token: "token", ExpiresAt: time.Now().Add(time.Hour)}
+	require.ErrorIs(t, app.loginTokens.Save(context.Background(), entry), errNoLoginStore)
 	assert.NoDirExists(t, loginDir, "only `xkey auth login` creates the login store")
+	store, err := tokenstore.Open(loginDir)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	require.NoError(t, app.loginTokens.Save(context.Background(), entry), "the store is the one in the data directory")
+	kept, err := app.loginTokens.Load(context.Background(), entry.ServerURL)
+	require.NoError(t, err)
+	assert.Equal(t, entry.Token, kept.Token)
 
 	software, err := app.BackendRegistry().Get("software")
 	require.NoError(t, err, "the software backend must always be registered")

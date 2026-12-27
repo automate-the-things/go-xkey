@@ -962,7 +962,8 @@ func TestFCP6_BarrierService_GetSealInfo_NotInitialized(t *testing.T) {
 func TestFCP6_BarrierService_ProbeRootKey_NonExistentDir(t *testing.T) {
 	svc := NewBarrierService(t.TempDir(), slog.Default())
 
-	result := svc.probeRootKey("/nonexistent/path")
+	result, err := svc.probeRootKey("/nonexistent/path")
+	require.NoError(t, err)
 	assert.False(t, result)
 }
 

@@ -11,6 +11,8 @@
 
   export let provider: OIDCProviderEntry;
   export let token: OIDCTokenInfo | undefined = undefined;
+  // The tokens could not be read, so token says nothing about the login.
+  export let loginUnknown: boolean = false;
   export let refreshStatus: OIDCRefreshStatus | undefined = undefined;
   export let onLogin: (name: string) => void = () => {};
   export let onLogout: (name: string) => void = () => {};
@@ -24,9 +26,9 @@
   export let loginLoading: boolean = false;
   export let refreshLoading: boolean = false;
 
-  $: hasToken = token !== undefined && !token.is_expired;
-  $: isExpired = token !== undefined && token.is_expired;
-  $: tokenStatus = (hasToken ? 'connected' : isExpired ? 'warning' : 'disconnected') as 'connected' | 'warning' | 'disconnected';
+  $: hasToken = !loginUnknown && token !== undefined && !token.is_expired;
+  $: isExpired = !loginUnknown && token !== undefined && token.is_expired;
+  $: tokenStatus = (loginUnknown ? 'neutral' : hasToken ? 'connected' : isExpired ? 'warning' : 'disconnected') as 'neutral' | 'connected' | 'warning' | 'disconnected';
   $: isAutoRefreshing = refreshStatus?.running ?? false;
   // An AWS sign-in has no OIDC tokens to refresh, to view or to give to a script,
   // and only the sign-in itself starts its auto-refresh.
@@ -74,12 +76,12 @@
       <div class="card-title-row">
         <h3 class="text-title-medium card-name">{provider.name}</h3>
         <span class="type-badge text-label-small">{provider.type.toUpperCase()}</span>
-        {#if token?.has_dpop}
+        {#if token?.has_dpop && !loginUnknown}
           <span class="dpop-badge text-label-small">DPoP</span>
         {/if}
       </div>
       <div class="header-actions">
-        <StatusBadge status={tokenStatus} />
+        <StatusBadge status={tokenStatus} text={loginUnknown ? 'Login state unknown' : ''} />
         <div class="menu-wrapper">
           <button class="menu-trigger" on:click|stopPropagation={toggleMenu} title="Actions">
             <Icon path={mdiDotsVertical} size={20} />
@@ -126,6 +128,12 @@
                   <Icon path={mdiLogin} size={16} />
                   <span>Login</span>
                 </button>
+                {#if loginUnknown}
+                  <button class="menu-item menu-item-danger" on:click={() => menuAction(() => onLogout(provider.name))}>
+                    <Icon path={mdiLogout} size={16} />
+                    <span>Logout</span>
+                  </button>
+                {/if}
               {/if}
               <div class="menu-divider"></div>
               <button class="menu-item" on:click={() => menuAction(() => onEdit(provider))}>
@@ -159,7 +167,7 @@
         </div>
       {/if}
 
-      {#if token}
+      {#if token && !loginUnknown}
         <div class="token-info">
           {#if token.subject}
             <div class="detail-row">

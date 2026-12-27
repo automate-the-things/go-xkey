@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 )
 
@@ -209,6 +210,9 @@ func openPairingBarrier(cfg *FIDO2Config, device *PairedDevice, open *openedBarr
 		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: err}
 	}
 	dataDir := home.DataDir()
+	if err := xhome.RestoreLoginStore(dataDir); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: err}
+	}
 	if !barrierRootKeyExists(dataDir) {
 		return nil, ErrDeviceBarrierNotInitialized
 	}

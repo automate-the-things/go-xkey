@@ -1,0 +1,491 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestOIDCTokenStore_SwapsConditionally proves that both stores a session can
+// live in replace a record only while it still holds the expected bytes, and
+// do not bring a deleted one back.
+func TestOIDCTokenStore_SwapsConditionally(t *testing.T) {
+	for _, barrier := range []bool{true, false} {
+		t.Run(map[bool]string{true: "barrier", false: "no barrier"}[barrier], func(t *testing.T) {
+			home := isolatedBackupHome(t)
+			withLoadedConfig(t, nil)
+			if barrier {
+				const password = "correct-horse-battery-staple"
+				initTestOATHBarrier(t, home, password)
+				t.Setenv("XKEY_BARRIER_PASSWORD", password)
+			}
+			cmd, _ := newDetachedOIDCCmd(t, oidcLoginCmd)
+			store, err := openOIDCTokenStore(cmd, "")
+			require.NoError(t, err)
+			swapper, ok := store.backend.(storage.CompareAndSwapper)
+			require.True(t, ok, "%T", store.backend)
+
+			ctx := context.Background()
+			require.NoError(t, store.backend.Put(ctx, store.key, []byte("one")))
+			swapped, _, err := swapper.CompareAndSwap(ctx, store.key, []byte("other"), []byte("two"))
+			require.NoError(t, err)
+			assert.False(t, swapped)
+			swapped, _, err = swapper.CompareAndSwap(ctx, store.key, []byte("one"), []byte("two"))
+			require.NoError(t, err)
+			assert.True(t, swapped)
+
+			require.NoError(t, store.backend.Delete(ctx, store.key))
+			swapped, _, err = swapper.CompareAndSwap(ctx, store.key, []byte("two"), []byte("three"))
+			require.NoError(t, err)
+			assert.False(t, swapped)
+			_, err = store.Load()
+			require.ErrorIs(t, err, ErrOIDCNoTokensFound)
+		})
+	}
+}
+
+// withRefreshTicks makes the refresh loops tick only when the test sends.
+// A send returns once a loop has taken the tick.
+func withRefreshTicks(t *testing.T) chan<- time.Time {
+	t.Helper()
+	ticks := make(chan time.Time)
+	previous := newRefreshTicker
+	newRefreshTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+	t.Cleanup(func() { newRefreshTicker = previous })
+	return ticks
+}
+
+// newHeldOIDCTestIdP starts an identity provider that answers its n-th token
+// request with access-n and refresh-n, and holds back the answer to request
+// number held: it closes arrived when that request is in and answers once
+// release is called.
+func newHeldOIDCTestIdP(t *testing.T, held int) (idp *oidcTestIdP, arrived <-chan struct{}, release func()) {
+	t.Helper()
+	in, out := make(chan struct{}), make(chan struct{})
+	var count atomic.Int64
+	idp = newOIDCTestIdP(t, func(w http.ResponseWriter) {
+		n := int(count.Add(1))
+		if n == held {
+			close(in)
+			<-out
+		}
+		replyWithTokens(OIDCTokenResponse{
+			AccessToken:  xkms.SecretBytes(fmt.Sprintf("access-%d", n)),
+			RefreshToken: xkms.SecretBytes(fmt.Sprintf("refresh-%d", n)),
+			ExpiresIn:    600,
+		})(w)
+	})
+	release = sync.OnceFunc(func() { close(out) })
+	t.Cleanup(release) // runs before the server's Close, which waits for the handler
+	return idp, in, release
+}
+
+// loginWithWorker logs in with --background through a saved provider and
+// returns the token store and the worker command the login spawned.
+func loginWithWorker(t *testing.T, idp *oidcTestIdP) (store string, worker *cobra.Command) {
+	t.Helper()
+	got := withStandInWorker(t)
+	logFile := filepath.Join(t.TempDir(), "refresh.log")
+	cmd, store := oidcFlowCmd(t, map[string]string{
+		"provider":     "corp",
+		"auto-refresh": "1",
+		"background":   "true",
+		"log-file":     logFile,
+	})
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+		"redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/callback",
+	})
+	require.NoError(t, completeOIDCLogin(t, cmd, idp).result(t))
+	waitForWorkerExit(t, getPIDFile(store, "corp"), logFile)
+	_, worker = parseWorkerArgs(t, *got)
+	return store, worker
+}
+
+// loginInto completes a login of client at idp that saves to store.
+func loginInto(t *testing.T, store string, idp *oidcTestIdP) {
+	t.Helper()
+	cmd, _ := oidcFlowCmd(t, map[string]string{
+		"token-store":   store,
+		"issuer":        idp.URL,
+		"client-id":     "client",
+		"callback-port": freeLoopbackPort(t),
+	})
+	require.NoError(t, completeOIDCLogin(t, cmd, idp).result(t))
+}
+
+// storedSession returns the bytes of the session in store.
+func storedSession(t *testing.T, store string) string {
+	t.Helper()
+	cmd, _, _ := oidcTestCmd(t)
+	opened, err := openOIDCTokenStore(cmd, store)
+	require.NoError(t, err)
+	data, err := opened.backend.Get(context.Background(), opened.key)
+	require.NoError(t, err)
+	return string(data)
+}
+
+// startWorker runs worker until it ends by itself or the test does.
+func startWorker(t *testing.T, worker *cobra.Command) <-chan error {
+	t.Helper()
+	stop := withRefreshLoopStop(t)
+	done, ended := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- runBackgroundWorker(worker, nil)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	return done
+}
+
+// sendTick lets the worker behind done refresh once more.
+func sendTick(t *testing.T, ticks chan<- time.Time, done <-chan error) {
+	t.Helper()
+	select {
+	case ticks <- time.Now():
+	case err := <-done:
+		t.Fatalf("the worker ended early: %v", err)
+	}
+}
+
+// TestBackgroundWorker_StopsWhenItsSessionIsReplaced proves that the worker
+// of one login refreshes that login's session across rotations of its own
+// token, and that it ends without a request once another login, or a logout,
+// has taken the session's place.
+func TestBackgroundWorker_StopsWhenItsSessionIsReplaced(t *testing.T) {
+	tests := []struct {
+		name    string
+		replace func(t *testing.T, store string, first *oidcTestIdP) (requests int)
+	}{
+		{name: "login to another provider", replace: func(t *testing.T, store string, _ *oidcTestIdP) int {
+			second, _, _ := newHeldOIDCTestIdP(t, 0)
+			loginInto(t, store, second)
+			return 0
+		}},
+		{name: "new login of the same client", replace: func(t *testing.T, store string, first *oidcTestIdP) int {
+			loginInto(t, store, first)
+			return 1
+		}},
+		{name: "logout", replace: func(t *testing.T, store string, _ *oidcTestIdP) int {
+			cmd, _, _ := oidcTestCmd(t)
+			setOIDCFlags(t, cmd, map[string]string{"token-store": store})
+			require.NoError(t, runOIDCLogout(cmd, nil))
+			return 0
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Request 1 is the login, 2 and 3 are the worker's. The third is
+			// held, so the test knows the second is stored by then.
+			first, arrived, release := newHeldOIDCTestIdP(t, 3)
+			store, worker := loginWithWorker(t, first)
+			ticks := withRefreshTicks(t)
+			done := startWorker(t, worker)
+			sendTick(t, ticks, done)
+			sendTick(t, ticks, done)
+			<-arrived
+			release()
+			require.Eventually(t, func() bool {
+				status, err := loadRefreshStatus(store, "corp")
+				return err == nil && status.RefreshCount == 2 && status.LastStatus == "success"
+			}, 20*time.Second, 5*time.Millisecond)
+			requests := first.tokenRequests()
+			require.Len(t, requests, 3)
+			assert.Equal(t, "refresh-1", requests[1].Get("refresh_token"))
+			assert.Equal(t, "refresh-2", requests[2].Get("refresh_token"))
+
+			logins := tt.replace(t, store, first)
+			sendTick(t, ticks, done)
+			require.ErrorIs(t, <-done, ErrOIDCSessionChanged)
+			assert.Len(t, first.tokenRequests(), 3+logins, "the worker sent nothing more")
+
+			status, err := loadRefreshStatus(store, "corp")
+			require.NoError(t, err)
+			assert.Equal(t, "error", status.LastStatus)
+			assert.Equal(t, ErrOIDCSessionChanged.Error(), status.LastError)
+		})
+	}
+}
+
+// TestBackgroundWorker_KeepsALoginMadeDuringItsRefresh proves that a login
+// completed while the worker waits for its refresh keeps its record, and that
+// the worker ends.
+func TestBackgroundWorker_KeepsALoginMadeDuringItsRefresh(t *testing.T) {
+	for _, sameClient := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same client %t", sameClient), func(t *testing.T) {
+			first, arrived, release := newHeldOIDCTestIdP(t, 2)
+			store, worker := loginWithWorker(t, first)
+			second := first
+			if !sameClient {
+				second, _, _ = newHeldOIDCTestIdP(t, 0)
+			}
+			ticks := withRefreshTicks(t)
+			done := startWorker(t, worker)
+			sendTick(t, ticks, done)
+			<-arrived
+
+			loginInto(t, store, second)
+			want := storedSession(t, store)
+			release()
+			require.ErrorIs(t, <-done, ErrOIDCSessionChanged)
+			assert.Equal(t, want, storedSession(t, store))
+		})
+	}
+}
+
+// TestBackgroundWorker_GoesOnAfterAManualRefresh proves that an `oidc
+// refresh` finished during the worker's own refresh keeps its tokens, and
+// that the worker, whose session it still is, goes on from them.
+func TestBackgroundWorker_GoesOnAfterAManualRefresh(t *testing.T) {
+	idp, arrived, release := newHeldOIDCTestIdP(t, 2)
+	store, worker := loginWithWorker(t, idp)
+	ticks := withRefreshTicks(t)
+	done := startWorker(t, worker)
+	sendTick(t, ticks, done)
+	<-arrived
+
+	cmd, _, _ := oidcTestCmd(t)
+	setOIDCFlags(t, cmd, map[string]string{"token-store": store, "provider": "corp"})
+	require.NoError(t, runOIDCRefresh(cmd, nil))
+	want := storedSession(t, store)
+	release()
+	require.Eventually(t, func() bool {
+		status, err := loadRefreshStatus(store, "corp")
+		return err == nil && status.LastStatus == "error"
+	}, 20*time.Second, 5*time.Millisecond)
+	assert.Equal(t, want, storedSession(t, store))
+
+	sendTick(t, ticks, done)
+	require.Eventually(t, func() bool { return len(idp.tokenRequests()) == 4 }, 20*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "refresh-3", idp.tokenRequests()[3].Get("refresh_token"))
+}
+
+// TestRunOIDCRefresh_KeepsALoginMadeDuringIt is the same guard for the
+// command.
+func TestRunOIDCRefresh_KeepsALoginMadeDuringIt(t *testing.T) {
+	first, arrived, release := newHeldOIDCTestIdP(t, 1)
+	second, _, _ := newHeldOIDCTestIdP(t, 0)
+	cmd, _, store := oidcTestCmd(t)
+	seedRefreshableToken(t, cmd, store, first.URL, "client")
+	done := make(chan error, 1)
+	go func() { done <- runOIDCRefresh(cmd, nil) }()
+	<-arrived
+
+	loginInto(t, store, second)
+	want := storedSession(t, store)
+	release()
+	err := <-done
+	require.ErrorIs(t, err, ErrOIDCSessionChanged)
+	require.ErrorIs(t, err, ErrOIDCTokenStoreFailed)
+	assert.Equal(t, want, storedSession(t, store))
+}
+
+// TestBackgroundWorker_StopsWhenItsProviderIsReplaced proves that the worker
+// sends nothing when the saved provider its login selected is another
+// registration by the time it reads it.
+func TestBackgroundWorker_StopsWhenItsProviderIsReplaced(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(provider *OIDCProvider, other string)
+	}{
+		{name: "issuer", change: func(p *OIDCProvider, other string) { p.Issuer = other }},
+		{name: "client ID", change: func(p *OIDCProvider, _ string) { p.ClientID = "other-client" }},
+		{name: "token endpoint", change: func(p *OIDCProvider, other string) { p.TokenEndpoint = other + "/token" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, _, _ := newHeldOIDCTestIdP(t, 0)
+			other, _, _ := newHeldOIDCTestIdP(t, 0)
+			store, worker := loginWithWorker(t, first)
+
+			config, err := loadOIDCConfig(getConfigPath(store))
+			require.NoError(t, err)
+			require.Len(t, config.Providers, 1)
+			config.Providers[0].ClientSecret = "secret-of-the-replacement"
+			tt.change(&config.Providers[0], other.URL)
+			require.NoError(t, saveOIDCConfig(getConfigPath(store), *config))
+
+			err = runBackgroundWorker(worker, nil)
+			require.ErrorIs(t, err, ErrOIDCProviderChanged)
+			assert.NotContains(t, err.Error(), "secret-of-the-replacement")
+			assert.Len(t, first.tokenRequests(), 1, "only the login's request")
+			assert.Empty(t, other.tokenRequests())
+		})
+	}
+}
+
+// TestBackgroundWorker_TakesARotatedSecret proves that a new secret for the
+// same registration is not a replacement.
+func TestBackgroundWorker_TakesARotatedSecret(t *testing.T) {
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	store, worker := loginWithWorker(t, idp)
+	config, err := loadOIDCConfig(getConfigPath(store))
+	require.NoError(t, err)
+	require.Len(t, config.Providers, 1)
+	config.Providers[0].ClientSecret = "rotated-made-up-secret"
+	require.NoError(t, saveOIDCConfig(getConfigPath(store), *config))
+
+	ticks := withRefreshTicks(t)
+	done := startWorker(t, worker)
+	sendTick(t, ticks, done)
+	require.Eventually(t, func() bool { return len(idp.tokenRequests()) == 2 }, 20*time.Second, 5*time.Millisecond)
+	assert.Equal(t, "rotated-made-up-secret", idp.tokenRequests()[1].Get("client_secret"))
+}
+
+// countingServer starts a server that answers with tokens and counts its
+// requests.
+func countingServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		replyWithTokens(OIDCTokenResponse{AccessToken: xkms.SecretBytes("access")})(w)
+	}))
+	t.Cleanup(server.Close)
+	return server, &requests
+}
+
+// TestDoOIDCTokenRequest_RefusesARedirectToAnotherOrigin proves that a
+// redirect that repeats the body never takes it to another origin, nor from
+// https to http.
+func TestDoOIDCTokenRequest_RefusesARedirectToAnotherOrigin(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		for _, https := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d https %t", status, https), func(t *testing.T) {
+				other, requests := countingServer(t)
+				redirect := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, other.URL+"/token", status)
+				})
+				endpoint := httptest.NewUnstartedServer(redirect)
+				if https {
+					endpoint.StartTLS()
+					previous := oidcTokenClient
+					trusting := *previous
+					trusting.Transport = endpoint.Client().Transport
+					oidcTokenClient = &trusting
+					t.Cleanup(func() { oidcTokenClient = previous })
+				} else {
+					endpoint.Start()
+				}
+				t.Cleanup(endpoint.Close)
+
+				_, err := refreshTokens(endpoint.URL, "client", testClientSecret, []byte("old-refresh"), oidc.TokenEncodingForm)
+				require.ErrorIs(t, err, ErrOIDCTokenRedirect)
+				assert.NotContains(t, err.Error(), testClientSecret)
+				assert.Zero(t, requests.Load())
+			})
+		}
+	}
+}
+
+// TestDoOIDCTokenRequest_FollowsARedirectOnItsOrigin proves that a redirect
+// within the origin still works, and that a loop of them ends.
+func TestDoOIDCTokenRequest_FollowsARedirectOnItsOrigin(t *testing.T) {
+	var loops atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/old":
+			http.Redirect(w, r, "/token", http.StatusPermanentRedirect)
+		case "/loop":
+			loops.Add(1)
+			http.Redirect(w, r, "/loop", http.StatusTemporaryRedirect)
+		default:
+			if r.PostFormValue("client_secret") != testClientSecret {
+				http.Error(w, "invalid client_secret", http.StatusUnauthorized)
+				return
+			}
+			replyWithTokens(OIDCTokenResponse{AccessToken: xkms.SecretBytes("access")})(w)
+		}
+	}))
+	defer server.Close()
+
+	tokens, err := refreshTokens(server.URL+"/old", "client", testClientSecret, []byte("old-refresh"), oidc.TokenEncodingForm)
+	require.NoError(t, err)
+	defer tokens.Wipe()
+	assert.Equal(t, "access", string(tokens.AccessToken))
+
+	_, err = refreshTokens(server.URL+"/loop", "client", testClientSecret, []byte("old-refresh"), oidc.TokenEncodingForm)
+	require.ErrorContains(t, err, "stopped after 10 redirects")
+	assert.EqualValues(t, oidcTokenRequestRedirects, loops.Load())
+}
+
+func TestSameOrigin(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://idp.example.com/a", "https://IDP.example.com:443/b", true},
+		{"http://idp.example.com", "http://idp.example.com:80", true},
+		{"https://idp.example.com", "http://idp.example.com", false},
+		{"https://idp.example.com", "http://idp.example.com:443", false},
+		{"https://idp.example.com", "https://idp.example.com:8443", false},
+		{"https://idp.example.com", "https://idp.example.com.evil.test", false},
+	}
+	for _, tt := range tests {
+		a, err := url.Parse(tt.a)
+		require.NoError(t, err)
+		b, err := url.Parse(tt.b)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, sameOrigin(a, b), "%s and %s", tt.a, tt.b)
+	}
+}
+
+// TestOIDCSaveClientSecretHint_FitsTheCall proves that the recovery hint
+// names the backend and the token store the command ran with.
+func TestOIDCSaveClientSecretHint_FitsTheCall(t *testing.T) {
+	tests := []struct {
+		name  string
+		flags map[string]string
+		want  string
+	}{
+		{name: "defaults",
+			want: "save the client with 'xkey oidc providers add --client-secret', then use --provider NAME"},
+		{name: "local", flags: map[string]string{"local": "true"},
+			want: "save the client with 'xkey oidc providers add --client-secret SECRET --local', then use --provider NAME --local"},
+		{name: "token store", flags: map[string]string{"token-store": "/srv/xkey/tokens"},
+			want: "save the client with 'xkey oidc providers add --client-secret SECRET --token-store /srv/xkey/tokens', then use --provider NAME --token-store /srv/xkey/tokens"},
+		{name: "both, a path to quote", flags: map[string]string{"local": "true", "token-store": "/srv/my $keys/tokens"},
+			want: `save the client with 'xkey oidc providers add --client-secret SECRET --local --token-store "/srv/my \$keys/tokens"', then use --provider NAME --local --token-store "/srv/my \$keys/tokens"`},
+		{name: "empty token store", flags: map[string]string{"token-store": ""},
+			want: `save the client with 'xkey oidc providers add --client-secret SECRET --token-store ""', then use --provider NAME --token-store ""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{Use: "refresh"}
+			cmd.Flags().Bool("local", false, "")
+			cmd.Flags().String("token-store", defaultOIDCTokenStorePath, "")
+			setOIDCFlags(t, cmd, tt.flags)
+			assert.Equal(t, tt.want, oidcSaveClientSecretHint(cmd))
+		})
+	}
+}

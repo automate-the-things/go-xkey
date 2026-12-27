@@ -69,7 +69,7 @@ func TestOATHService_ReleasesItsCredentials(t *testing.T) {
 		{"TOTP code", 1, func() error { _, err := svc.GenerateTOTP(totp.ID); return err }},
 		{"HOTP code", 1, func() error { _, err := svc.GenerateHOTP(hotp.ID); return err }},
 		{"add by hand", 1, func() error {
-			_, err := svc.AddAccountManual("user", "Other", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+			_, err := svc.AddAccountManual("user", "Other", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 6, 30, "")
 			return err
 		}},
 	} {

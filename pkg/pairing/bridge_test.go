@@ -41,6 +41,11 @@ type mockTransportClient struct {
 	// Fake serves the TPM policy API, which these tests do not exercise.
 	*tpmpolicyfake.Fake
 
+	// CryptoPolicyService and DeviceService complete transport.Client;
+	// these tests never call them.
+	transport.CryptoPolicyService
+	transport.DeviceService
+
 	listBackendsResp *transport.ListBackendsResponse
 	listBackendsErr  error
 
@@ -81,6 +86,23 @@ type mockTransportClient struct {
 	// GetCABundle; when unset, those methods report errNotImplemented.
 	caCertResp   *transport.GetCACertificateResponse
 	caBundleResp *transport.GetCABundleResponse
+}
+
+// OfflineSigningRequests completes transport.Client; these tests never call
+// it.
+func (m *mockTransportClient) OfflineSigningRequests(context.Context, *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ImportIssuedCA completes transport.Client; these tests never call it.
+func (m *mockTransportClient) ImportIssuedCA(context.Context, *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CompleteDeviceEnrollment completes transport.Client; these tests never
+// call it.
+func (m *mockTransportClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 var errNotImplemented = errors.New("not implemented")

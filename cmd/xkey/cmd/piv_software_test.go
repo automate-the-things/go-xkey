@@ -55,6 +55,7 @@ func withSoftwarePIVKeyStore(t *testing.T) string {
 func newPIVProcess() {
 	xkms.Reset()
 	pkgxkms.ResetPIV()
+	pivKeyUse = nil
 }
 
 // TestSoftwarePIV_KeyOutlivesTheProcess generates a software PIV key, then,
@@ -149,7 +150,7 @@ func TestSoftwarePIV_ReadsKeysOfTheFullService(t *testing.T) {
 
 	newPIVProcess()
 	configs := map[xkms.ServiceBackendType]map[string]interface{}{}
-	require.NoError(t, startLocalKeyStore(datastore, configs))
+	require.NoError(t, startLocalKeyStore(datastore, configs, logKeyUse(discardLogger())))
 	storage, err := createPIVStorage(&PIVConfig{
 		Backend: PIVBackendSoftware, StorageType: PIVStorageTypeFile, StoragePath: t.TempDir(),
 	}, slog.Default())
@@ -168,7 +169,7 @@ func TestSoftwarePIV_ReadsKeysOfTheFullService(t *testing.T) {
 	want, err := pivSlotSigner(t.Context(), PIVBackendSoftware, xkms.PIVSlotAuthentication)
 	require.NoError(t, err)
 
-	require.NoError(t, startSoftwareKeyBackend(datastore))
+	require.NoError(t, startSoftwareKeyBackend(datastore, logKeyUse(discardLogger())))
 	got, err := pivSlotSigner(t.Context(), PIVBackendSoftware, xkms.PIVSlotAuthentication)
 	require.NoError(t, err)
 	assert.True(t, publicKeysEqual(want.Public(), got.Public()))

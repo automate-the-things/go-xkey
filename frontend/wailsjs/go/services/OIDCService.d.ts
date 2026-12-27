@@ -47,7 +47,11 @@ export function GetTemplates():Promise<Array<services.OIDCProviderTemplateInfo>>
 
 export function GetTokenInfo(arg1:string):Promise<services.OIDCTokenInfo>;
 
+export function ListProviders():Promise<Array<services.OIDCProviderEntry>>;
+
 export function ListScripts():Promise<Array<services.OIDCSavedScript>>;
+
+export function ListTokens():Promise<Array<services.OIDCTokenInfo>>;
 
 export function Login(arg1:string):Promise<services.OIDCLoginResult>;
 

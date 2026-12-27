@@ -25,11 +25,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -312,6 +314,121 @@ func TestSecurityFactorService_SetClientCert(t *testing.T) {
 	tr, ok := client.Transport.(*http.Transport)
 	require.True(t, ok)
 	require.Len(t, tr.TLSClientConfig.Certificates, 1)
+}
+
+// countingFactorServer answers every request with an empty factor list and
+// counts the connections that clients open to it.
+func countingFactorServer(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var opened atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ListFactorsResponse{})
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv, &opened
+}
+
+func TestListFactors_ReusesConnection(t *testing.T) {
+	srv, opened := countingFactorServer(t)
+	svc := NewSecurityFactorService(stubConnectionService(srv), &PIVService{})
+	svc.SetContext(context.Background())
+
+	for range 5 {
+		_, err := svc.ListFactors("u1")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int32(1), opened.Load())
+}
+
+// TestListFactors_NewConnectionAfterCertChange verifies that the server sees
+// the new certificate on the first request after a change.
+func TestListFactors_NewConnectionAfterCertChange(t *testing.T) {
+	var seen []string
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.TLS.PeerCertificates[0].Subject.CommonName)
+		_ = json.NewEncoder(w).Encode(ListFactorsResponse{})
+	}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert}
+	srv.StartTLS()
+	defer srv.Close()
+
+	connSvc := NewConnectionService()
+	connSvc.state.Store(&ConnectionInfo{
+		State:   "connected",
+		Address: strings.TrimPrefix(srv.URL, "https://"),
+		TLS:     true,
+	})
+	svc := NewSecurityFactorService(connSvc, &PIVService{})
+	svc.SetContext(context.Background())
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+
+	for _, cn := range []string{"first", "second"} {
+		certPEM := generateSelfSignedAdminPEM(t, cn)
+		cert, err := tls.X509KeyPair(certPEM, certPEM)
+		require.NoError(t, err)
+		svc.SetClientCert(&cert)
+		svc.useServer(srv.URL)
+		tr, ok := svc.httpClient().Transport.(*http.Transport)
+		require.True(t, ok)
+		assert.Equal(t, uint16(tls.VersionTLS13), tr.TLSClientConfig.MinVersion)
+		tr.TLSClientConfig.RootCAs = roots
+
+		for range 2 {
+			_, err = svc.ListFactors("u1")
+			require.NoError(t, err)
+		}
+	}
+	assert.Equal(t, []string{"first", "first", "second", "second"}, seen)
+}
+
+// TestListFactors_NewConnectionAfterServerChange verifies that a return to an
+// earlier server opens a new connection to it.
+func TestListFactors_NewConnectionAfterServerChange(t *testing.T) {
+	srvA, openedA := countingFactorServer(t)
+	srvB, openedB := countingFactorServer(t)
+	connSvc := stubConnectionService(srvA)
+	svc := NewSecurityFactorService(connSvc, &PIVService{})
+	svc.SetContext(context.Background())
+
+	for _, srv := range []*httptest.Server{srvA, srvB, srvA} {
+		connSvc.state.Store(stubConnectionService(srv).state.Load())
+		for range 2 {
+			_, err := svc.ListFactors("u1")
+			require.NoError(t, err)
+		}
+	}
+	assert.Equal(t, int32(2), openedA.Load())
+	assert.Equal(t, int32(1), openedB.Load())
+}
+
+// TestListFactors_CertChangeDuringRequests gives the race detector a
+// certificate change that overlaps running requests.
+func TestListFactors_CertChangeDuringRequests(t *testing.T) {
+	srv, _ := countingFactorServer(t)
+	svc := NewSecurityFactorService(stubConnectionService(srv), &PIVService{})
+	svc.SetContext(context.Background())
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 20 {
+				_, err := svc.ListFactors("u1")
+				assert.NoError(t, err)
+			}
+		})
+	}
+	for range 20 {
+		svc.SetClientCert(&tls.Certificate{})
+	}
+	wg.Wait()
 }
 
 func TestSecurityFactorService_ProbeAdminCert_NotExists(t *testing.T) {

@@ -1,6 +1,6 @@
 # Backend Selection Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How xkey picks a default backend and routes GUI views to backends; cross-cutting, no feature folder.
 
 ## Overview
@@ -96,7 +96,7 @@ The `BackendSelector` component filters backends by capability:
 <BackendSelector capability="fido2" bind:selected={selectedBackend} />
 ```
 
-Capabilities are defined in `pkg/backendregistry/types.go:114-122`:
+Capabilities are defined in `pkg/backendregistry/types.go:118-126`:
 
 | Capability | Description |
 |------------|-------------|

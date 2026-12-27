@@ -141,8 +141,7 @@ func TestApp_Startup_StoredLogins(t *testing.T) {
 func TestLoginTokenStore(t *testing.T) {
 	isolateAppEnv(t)
 	ctx := context.Background()
-	store, err := openLoginTokenStore()
-	require.NoError(t, err)
+	store := &loginStore{resolve: dataDir}
 
 	entries, err := store.List(ctx)
 	require.NoError(t, err)
@@ -174,8 +173,7 @@ func TestLoginTokenStore(t *testing.T) {
 // A store that was never opened closes without creating anything.
 func TestLoginTokenStore_CloseUnopened(t *testing.T) {
 	isolateAppEnv(t)
-	store, err := openLoginTokenStore()
-	require.NoError(t, err)
+	store := &loginStore{resolve: dataDir}
 	require.NoError(t, store.Close())
 	assertDataUntouched(t)
 }

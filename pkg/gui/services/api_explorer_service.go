@@ -275,6 +275,10 @@ func (s *APIExplorerService) Execute(req *ExplorerRequest) (*ExplorerResponse, e
 
 	// Inject JWT from token store if available.
 	token, tokenErr := s.tokenStore.Load(ctx, serverURL)
+	if tokenErr != nil && !errors.Is(tokenErr, tokenstore.ErrTokenNotFound) {
+		// The server can have a login: the request is not sent without it.
+		return &ExplorerResponse{Error: "stored login unavailable: " + tokenErr.Error()}, nil
+	}
 	if tokenErr == nil && token != nil && token.Token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+token.Token)
 	}
@@ -404,7 +408,9 @@ func (s *APIExplorerService) ListAvailableTokens() []AvailableToken {
 		ctx = context.Background()
 	}
 	entries, err := s.tokenStore.List(ctx)
-	if err == nil {
+	if err != nil {
+		s.log.Error("stored logins unavailable", "error", err)
+	} else {
 		for _, entry := range entries {
 			if entry == nil || entry.Token == "" {
 				continue

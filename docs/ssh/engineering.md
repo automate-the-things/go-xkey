@@ -135,7 +135,7 @@ directly — only the SDK.
 | Environment | `XKMSD_TLS_CA`, `XKMSD_TLS_CERT`, `XKMSD_TLS_KEY` | `sshClient` (CLI) — server trust and mTLS client credential on TLS transports |
 | Environment / config file | `XKMSD_SERVER_NAME`, then `xkmsd.server_name` | `resolveXKMSdServerName` (CLI) — names a server reached without TLS, so the login `xkey auth login` stored for it is found |
 | Config file | `xkmsd.tls_ca_file` | `resolveXKMSdTLSCAFile` (CLI) — CA bundle used when neither `--tls-ca` nor `XKMSD_TLS_CA` is set |
-| Config file | `xkmsd.address` | `sshClient` (CLI) — same effect as `XKMSD_URL`, lower precedence. A config file has no `xkmsd_url` key: the global viper's `xkmsd_url` is bound only to `--xkmsd-url` (`cmd/xkey/cmd/root.go:250`) |
+| Config file | `xkmsd.address` | `sshClient` (CLI) — same effect as `XKMSD_URL`, lower precedence. A config file has no `xkmsd_url` key: the global viper's `xkmsd_url` is bound only to `--xkmsd-url` (`cmd/xkey/cmd/root.go:251`) |
 | Config file | `State.StorageEngine` (`pkg/config`) | `xkeySSHStorageEngineKind` — selects `file`/`pebble`/`memory` for the plain-engine store; defaults to `file` |
 | Environment | `SSH_AUTH_SOCK` | `sshlocal.ListLocalKeys`, `ResolveLocalSigners` (via the SDK) — system agent socket |
 | Environment | `TERM` | `runSSHConsole` (CLI) — terminal type sent to the remote PTY; falls back to `xterm-256color` |

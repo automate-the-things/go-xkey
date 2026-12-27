@@ -4,11 +4,15 @@
 # several shard counts, more shards than packages included, every package is
 # in exactly one shard, a package without tests and one whose only test is
 # `//go:build race` too. It also proves the split is by weight, that a scoped
-# selection is split alone, and that shard 1 runs assert-tests-in-ci. No
-# network.
+# selection is split alone, and that shard 1 runs assert-tests-in-ci. For the
+# packages scripts/go-test-parts.sh splits, it proves that every part is in
+# exactly one shard, that the patterns of this repository's packages pick each
+# top-level test name exactly once, and that the runner runs every test once,
+# joins the profiles and reports every failure. No network.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SCRIPT="$ROOT/scripts/ci-test-shard.sh"
+PARTS="$ROOT/scripts/go-test-parts.sh"
 set +e
 PASS=0
 FAIL=0
@@ -98,6 +102,111 @@ rm -f "$MOD/asserted"
 shard 1 4 >/dev/null
 eq "assert-tests-in-ci checks the Makefile's list, not the selection" "GO_TEST_PKGS=[]" "$(cat "$MOD/asserted" 2>&1)"
 unset GO_TEST_PKGS
+
+section "the parts of a split package"
+# The two packages of go-test-parts.sh, heavy enough that a split by weight
+# alone would put two parts on one shard: solo outweighs all of them.
+while read -r p _; do
+	mkdir -p "$MOD/$p"
+	printf 'package p\n' >"$MOD/$p/p.go"
+	printf 'package p\n\n// %4000s\n' '' >"$MOD/$p/p_test.go"
+done < <("$PARTS" --packages)
+pkg solo 90000
+words() { printf '%s\n' a b c notest racy solo {cmd/xkey/cmd,pkg/gui/services}@{1,2,3,4}/4 | sort | xargs; }
+eq "both packages have 4 parts" "cmd/xkey/cmd 4 pkg/gui/services 4" "$("$PARTS" --packages | sort | xargs)"
+for n in 1 2 4 5; do exact "$n shard(s), with parts" "$n" "$(words)"; done
+# together N prints the most parts of one package that a shard of N holds.
+together() {
+	local i
+	for i in $(seq 1 "$1"); do
+		shard "$i" "$1" | tr ' ' '\n' | grep @ | cut -d@ -f1 | sort | uniq -c
+	done | sort -rn | awk 'NR == 1 { print $1 }'
+}
+for n in 4 5; do eq "$n shards: no shard holds two parts of a package" 1 "$(together "$n")"; done
+eq "2 shards: each holds two parts of a package" 2 "$(together 2)"
+export GO_TEST_PKGS='./b ./cmd/xkey/cmd'
+exact "a scoped selection with a split package" 4 "b $(echo cmd/xkey/cmd@{1,2,3,4}/4)"
+unset GO_TEST_PKGS
+
+section "the patterns on this repository's tests"
+# picks PACKAGE prints, for each top-level name on stdin, how many parts run
+# it: grep reads the patterns, which are plain regular expressions, as go test
+# does.
+picks() {
+	local names part flag pattern
+	names=$(cat)
+	for part in 1 2 3 4; do
+		read -r flag pattern < <("$PARTS" --select "$1@$part/4")
+		if [ "$flag" = -run ]; then
+			printf '%s\n' "$names" | grep -E -- "$pattern"
+		else
+			printf '%s\n' "$names" | grep -vE -- "$pattern"
+		fi
+	done | sort | uniq -c | awk '{ print $1, $2 }'
+}
+for p in cmd/xkey/cmd pkg/gui/services; do
+	names=$(cat "$ROOT/$p"/*_test.go | grep -oE '^func (Test|Example|Fuzz|Benchmark)[A-Za-z0-9_]*' | cut -d' ' -f2 | grep -vx TestMain | sort -u)
+	if [ "$(printf '%s\n' "$names" | wc -l)" -gt 1000 ]; then ok "$p: its names are found"; else no "$p: its names are found" "over 1000 names" "$names"; fi
+	eq "$p: each name in exactly one part" "" \
+		"$(diff <(printf '%s\n' "$names" | sort) <(printf '%s\n' "$names" | picks "$p" | awk '$1 == 1 { print $2 }' | sort))"
+	eq "$p: no name in two parts" "" "$(printf '%s\n' "$names" | picks "$p" | awk '$1 != 1')"
+	eq "$p: an example, a fuzz test and a lower-case name are in the last part" "$(printf '1 %s\n' Example FuzzP Test_p)" \
+		"$(printf '%s\n' Example FuzzP Test_p | picks "$p")"
+	for part in 1 2 3; do
+		pattern=$("$PARTS" --select "$p@$part/4")
+		if [ "${#pattern}" -lt 100 ]; then ok "$p: pattern $part is short"; else no "$p: pattern $part is short" "under 100 characters" "$pattern"; fi
+	done
+done
+
+section "the runner"
+S=pkg/gui/services
+printf 'package p\n\nfunc F(int) {}\n' >"$MOD/$S/p.go"
+# One test for each first letter, an example and a fuzz seed; each writes its
+# name to the file LOG. TestB and TestZ fail when the file FAIL_TESTS exists.
+{
+	printf 'package p\n\nimport (\n\t"fmt"\n\t"os"\n\t"testing"\n)\n\n'
+	printf 'func log(name string) {\n\tf, _ := os.OpenFile(os.Getenv("LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)\n\tdefer f.Close()\n\tfmt.Fprintln(f, name)\n}\n\n'
+	for l in {A..Z}; do
+		printf 'func Test%s(t *testing.T) {\n\tlog(t.Name())\n' "$l"
+		case $l in B | Z) printf '\tif _, err := os.Stat(os.Getenv("FAIL_TESTS")); err == nil {\n\t\tt.Fatal("asked to")\n\t}\n' ;; esac
+		printf '}\n\n'
+	done
+	printf 'func ExampleF() {\n\tlog("ExampleF")\n\tfmt.Println(1)\n\t// Output: 1\n}\n\n'
+	printf 'func FuzzF(f *testing.F) {\n\tf.Add(1)\n\tf.Fuzz(func(t *testing.T, i int) {\n\t\tF(i)\n\t\tlog("FuzzF")\n\t})\n}\n'
+} >"$MOD/$S/p_test.go"
+export LOG="$WORK/log" FAIL_TESTS="$WORK/fail"
+# parts WORD... runs the words in the module and sets OUT and RC. -count=1:
+# a cached result would log no name.
+parts() {
+	rm -f "${LOG:?}" "${WORK:?}/parts.out"
+	OUT=$(cd "$MOD" && "$PARTS" "$WORK/parts.out" go test -count=1 -- "$@" 2>&1)
+	RC=$?
+}
+all_parts() { parts ./a "example.test/m/$S@1/4" "example.test/m/$S@2/4" "example.test/m/$S@3/4" "example.test/m/$S@4/4"; }
+every=$({ printf 'Test%s\n' {A..Z}; echo ExampleF; echo FuzzF; } | sort)
+modes() { grep -n '^mode:' "$WORK/parts.out"; }
+all_parts
+eq "a plain package and 4 parts pass" 0 "$RC"
+eq "every test, the example and the fuzz seed run once" "$every" "$(sort "$LOG")"
+eq "one mode line, the first" "1:mode: atomic" "$(modes)"
+eq "one line of F from each part" 4 "$(grep -c "$S/p.go" "$WORK/parts.out")"
+: >"$FAIL_TESTS"
+all_parts
+eq "failures in the first and the last part fail the run" 1 "$RC"
+eq "every part still ran" "$every" "$(sort "$LOG")"
+eq "both failures are reported" "--- FAIL: TestB --- FAIL: TestZ" "$(printf '%s\n' "$OUT" | grep -oE '^--- FAIL: Test[A-Z]' | xargs)"
+eq "still one mode line" "1:mode: atomic" "$(modes)"
+rm -f "${FAIL_TESTS:?}"
+printf 'package a\n\nvar x int = ""\n' >"$MOD/a/bad.go"
+all_parts
+eq "a plain package that does not build fails the run" 1 "$RC"
+eq "every part still ran after it" "$every" "$(sort "$LOG")"
+rm -f "${MOD:?}/a/bad.go"
+for word in "$S@0/4" "$S@5/4" "$S@1/3" "$S@/4" "$S@1" "example.test/m/a@1/4"; do
+	parts ./a "$word"
+	eq "'$word' is refused" 2 "$RC"
+	eq "'$word': nothing ran" no "$([ -e "$WORK/parts.out" ] && echo yes || echo no)"
+done
 
 section "assert-tests-in-ci"
 rm -f "$MOD/asserted"

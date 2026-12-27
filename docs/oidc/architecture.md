@@ -1,6 +1,6 @@
 # OIDC — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Two backends
@@ -50,6 +50,15 @@ persistence, background-refresh process management and terminal output on
 top; the GUI layers its own `OIDCLoginResult`/auto-refresh-goroutine wiring.
 Neither reimplements the OAuth exchange itself.
 
+In the GUI, a refresh loop belongs to one provider with the settings it had at
+the start. A saved change of its name or of any refresh setting, also the
+interval or the script, ends the loop; so do its deletion, a logout and a
+completed new login. A login starts the loop again when an interval is set and
+the provider issued a refresh token. For a standard provider the user can also
+start it without a login. For an AWS provider only a login can start it, because
+the refresh token is held by the loop and not in the token store. See
+[engineering.md](engineering.md#gui-token-store) for the rules.
+
 ## The problem
 
 The CLI keeps its active OIDC session — an OAuth2 access token, refresh
@@ -97,7 +106,8 @@ is orthogonal and applies either way.
 
 `go-xkms/pkg/oidc.TokenStore` (used by the GUI) indexes tokens by issuer, supporting
 multiple concurrent provider sessions. The CLI does not use that model: a
-`login` overwrites the one stored session, `token`/`refresh`/
+`login` overwrites the one stored session and stores a new ID for it under the
+key `oidc/session-id`, `token`/`refresh`/
 `logout` always operate on that one stored entry, and the `--provider` flag
 on `refresh` selects which provider's *endpoints* to use, not which of
 several stored sessions to update. `openOIDCTokenStore` keeps this
@@ -111,10 +121,12 @@ key with no real meaning.
 ## No migration, by design
 
 The store has exactly one format: the JSON serialization of one
-`OIDCStoredToken` under the store key. `storeToken`/`loadToken` are thin
-`openOIDCTokenStore` + `Save`/`Load` wrappers; nothing in the CLI reads or
-writes tokens through any other path. `oidcCLITokenStore.Load` returns
-`ErrOIDCNoTokensFound` — the same as "nothing stored" — for a value that does
+`OIDCStoredToken` under the store key. Every command reaches it through
+`openOIDCTokenStore`: `saveOIDCLogin` stores a new login, `loadToken` reads the
+session for display, and a refresh uses `loadOIDCSession` and
+`oidcSessionRecord.replace`, which leaves the store as it is when it no longer
+holds the session that was loaded. `oidcCLITokenStore.Load` and
+`loadOIDCSession` return `ErrOIDCNoTokensFound` — the same as "nothing stored" — for a value that does
 not unmarshal as an `OIDCStoredToken` or has an empty issuer, prompting the
 operator to run `xkey oidc login` again, never a hard parse failure. There is
 no reader for any other token-file shape: the stack's pre-release-alpha policy
@@ -131,8 +143,8 @@ and logging in again costs the operator one browser round trip.
 
 `<xkey data dir>` is the shared `resolveDataDir("")` chain
 (`cmd/xkey/cmd/datadir.go`). The OIDC commands have no `--data-dir` flag and
-pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then
-`~/.xkey/data`. The token store lives beside every other
+pass an empty flag value, so the chain is `XKEY_DATA_DIR`, then the `data_dir`
+config key, then `~/.xkey/data`. The token store lives beside every other
 barrier-aware CLI store.
 
 The AWS DPoP session store (`oidc_aws.go`, `oidc_aws_session_store.go`) is a
@@ -162,10 +174,17 @@ starts (`runBackgroundWorker`, re-executing `xkey oidc login
 --background-worker ...`). Both callers resolve the token store — and, for a
 barrier-backed store, unseal the barrier — exactly **once**, before the loop
 starts, and pass that one `*oidcCLITokenStore` handle into `runAutoRefresh`.
-Every tick's `Load`/refresh/`Save` cycle reuses that same handle; nothing
+Every tick's load/refresh/replace cycle (`loadOIDCSession`,
+`oidcSessionRecord.replace`) reuses that same handle; nothing
 inside the loop calls `openOIDCTokenStore` or `resolveBarrierPassword`
 again. A barrier password prompt or `--barrier-password-file` read happens
 once per process lifetime, not once per refresh interval.
+
+The loop refreshes only the session of its own login. When the store holds the
+session of another login, or none, the loop sends nothing and ends with
+`ErrOIDCSessionChanged`. The background worker reads the client secret from the
+saved provider, so `xkey oidc login` refuses `--background` with a secret that
+is not saved there (`ErrOIDCBackgroundSecretNotSaved`).
 
 The detached background process is a separate `os/exec` invocation with no
 controlling terminal, so it cannot satisfy an interactive barrier password
@@ -178,6 +197,12 @@ child's argv when the parent had it set, and `XKEY_BARRIER_PASSWORD` reaches
 the child through ordinary environment inheritance (`exec.Command` with no
 `Env` override inherits the parent's environment) rather than an explicit
 argument.
+
+`xkey oidc aws` has its own loop, `runAWSAutoRefreshSaving` (`oidc_aws.go`).
+The background worker (`runAWSBackgroundWorker`) also saves each new refresh
+token to the AWS session store, unless the stored session was removed or no
+longer holds the token that the worker put there. A failed save is logged as a
+warning and does not stop the refresh.
 
 ## Rejected alternatives
 
@@ -256,11 +281,11 @@ DPoP (RFC 9449) is a security mechanism that binds tokens to a specific client b
 
 ### Standard OIDC Authorization Code Flow with PKCE
 
-1. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
-2. Generates cryptographic state parameter (32 bytes)
-3. Discovers endpoints via `/.well-known/openid-configuration`
-4. Opens browser to authorization endpoint
-5. Starts the local callback server on `oidc.callback_host` at the redirect URL's port
+1. Discovers endpoints via `/.well-known/openid-configuration`, unless manual endpoints are given
+2. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
+3. Generates cryptographic state parameter (32 bytes)
+4. Starts the local callback server on `oidc.callback_host` at the redirect URL's port
+5. Opens browser to authorization endpoint
 6. Receives authorization code and validates state
 7. Exchanges code for tokens
 8. Validates ID token and extracts claims
@@ -271,8 +296,8 @@ DPoP (RFC 9449) is a security mechanism that binds tokens to a specific client b
 1. Generates EC P-256 DPoP key pair
 2. Generates PKCE code verifier and challenge (trimmed of `=` padding per AWS spec)
 3. Generates cryptographic state parameter
-4. Opens browser to `https://{region}.signin.aws.amazon.com/v1/authorize`
-5. Starts the local callback server on `oidc.callback_host` for `http://127.0.0.1:<oidc.callback_port>/oauth/callback` (AWS requires the literal `127.0.0.1` host and `/oauth/callback` path; the port is configuration)
+4. Starts the local callback server on `oidc.callback_host` for `http://127.0.0.1:<oidc.callback_port>/oauth/callback` (AWS requires the literal `127.0.0.1` host and `/oauth/callback` path; the port is configuration)
+5. Opens browser to `https://{region}.signin.aws.amazon.com/v1/authorize`
 6. Receives authorization code
 7. Generates DPoP proof JWT signed with private key
 8. Exchanges code for tokens (includes DPoP header)

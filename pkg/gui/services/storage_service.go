@@ -19,7 +19,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -42,6 +44,9 @@ const (
 	// bytesPerGB converts gigabytes to bytes.
 	bytesPerGB = 1024 * 1024 * 1024
 )
+
+// systemHomeDir is the system-wide home of pkg/xhome. Tests replace it.
+var systemHomeDir = "/etc/xkey"
 
 // ErrStorageImportWriting indicates a password import was still writing to the
 // data directory, which therefore stays as it is and, on a volume, unlocked.
@@ -79,6 +84,11 @@ type StorageService struct {
 	ctx      context.Context
 	log      *slog.Logger
 	elevator Elevator
+	checks   []func() error // see NewStorageService
+
+	// unlockHook runs once after the next successful UnlockVolume.
+	hookMu     sync.Mutex
+	unlockHook func()
 
 	// luksMu guards luksBackend construction and access.
 	luksMu sync.Mutex
@@ -99,7 +109,23 @@ type StorageService struct {
 	mounted func() (bool, error)
 	// identity names the volume a directory is on. Nil asks the system.
 	identity func(dir *os.File) (string, error)
+	// openVolume returns the volume a migration as root works on. Nil opens
+	// the real one.
+	openVolume func(luksPath, mountPoint string) migrationVolume
 }
+
+// migrationVolume is the *luks.Volume behaviour a migration as root needs.
+type migrationVolume interface {
+	Exists() bool
+	Create(sizeBytes int64, passphrase string) error
+	Unlock(passphrase string) error
+	Lock() error
+	CopyDataToVolume(sourceDir string) error
+	IsMounted() (bool, error)
+}
+
+// Compile-time check that *luks.Volume satisfies migrationVolume.
+var _ migrationVolume = (*luks.Volume)(nil)
 
 // importLockTimeout caps how long a lock by hand waits for a password import to
 // end a write.
@@ -125,6 +151,15 @@ func BindImportDir(storage *StorageService, dir string) error {
 	}
 	mkErr := os.MkdirAll(dir, 0o700)
 	return errors.Join(mkErr, storage.imports.bind(dir, storage.lookAtDataDir))
+}
+
+// EndImportDir turns the password imports of storage off until the next
+// BindImportDir, for a data directory that was refused. It makes no directory.
+// It is a function, not a method, so that the window does not bind it.
+func EndImportDir(storage *StorageService) {
+	if storage != nil && storage.imports != nil {
+		storage.imports.endStores()
+	}
 }
 
 // endImportsFor closes the import gate and runs unmount. When an import does not
@@ -186,11 +221,24 @@ func (s *StorageService) lookAtDataDir(dir *os.File) (homeState, error) {
 	return state, err
 }
 
-// NewStorageService creates a new StorageService.
-func NewStorageService() *StorageService {
+// NewStorageService creates a new StorageService. CreateVolume and
+// MigrateToEncrypted first run each of the checks and change nothing when one
+// fails: the application refuses there what it could not use afterwards.
+func NewStorageService(checks ...func() error) *StorageService {
 	return &StorageService{
-		log: slog.Default().With("component", "storage_service"),
+		log:    slog.Default().With("component", "storage_service"),
+		checks: checks,
 	}
+}
+
+// runChecks returns the error of the first check that fails.
+func (s *StorageService) runChecks() error {
+	for _, check := range s.checks {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetContext is called by the Wails startup lifecycle hook.
@@ -231,9 +279,10 @@ func (s *StorageService) luksStorageBackend() (*xkms.LUKSStorageBackend, error) 
 // refuse to open any store rather than silently writing to the plain,
 // unencrypted directory beneath an unmounted mount point.
 //
-// It returns nil when no LUKS volume is configured for this home (Exists is
-// false — the no-LUKS data directory is unaffected) and when the volume is
-// already usable. "Already usable" includes attaching this process's
+// It returns nil when no LUKS volume is configured for this home (the no-LUKS
+// data directory is unaffected) and when the volume is mounted now. A volume
+// whose state cannot be found out, or a home that cannot be looked up, is an
+// error. It attaches this process's
 // LUKSStorageBackend to a volume mounted by someone else — for example an
 // elevated `xkey luks2 unseal` child process this StorageService itself
 // spawned when not running as root, or a separate CLI invocation that
@@ -242,30 +291,88 @@ func (s *StorageService) luksStorageBackend() (*xkms.LUKSStorageBackend, error) 
 func (s *StorageService) RequireUnlocked() error {
 	vol, err := luks.NewVolume()
 	if err != nil {
-		// xhome could not be resolved; the data directory open that follows
-		// will surface the same failure with more context, so do not block
-		// here on a LUKS-specific error the volume can't actually explain.
-		return nil
+		return CheckHomeMissing(err) // no home, so no volume
 	}
-	if !vol.Exists() {
+	exists, err := vol.Lookup()
+	if err != nil {
+		return err
+	}
+	if !exists {
 		return nil
 	}
 
-	backend, err := s.luksStorageBackend()
-	if err != nil {
-		return nil
-	}
-	if backend.IsUnlocked() {
-		return nil
-	}
+	// The mount is asked for each time: another process can have locked the
+	// volume since this one opened it.
 	mounted, err := vol.IsMounted()
 	if err != nil {
 		return &WrappedError{Msg: "storage_service: could not determine volume mount state", Err: err}
 	}
 	if !mounted {
+		s.dropStaleBackend()
 		return xkms.ErrLUKSVolumeLocked
 	}
+	backend, err := s.luksStorageBackend()
+	if err != nil {
+		return err
+	}
+	if backend.IsUnlocked() {
+		return nil
+	}
 	return backend.Attach()
+}
+
+// CheckHomeMissing takes the error of a home that did not resolve. It returns
+// nil if there is no directory at any place a home can be, and an error if one
+// of them could not be looked up: that one can hold an encrypted volume.
+func CheckHomeMissing(resolveErr error) error {
+	var candidates []string
+	if env := os.Getenv(xhome.EnvHome); env != "" {
+		abs, err := filepath.Abs(env)
+		if err != nil {
+			return &xhome.ResolveError{Strategy: "lookup", Path: env, Err: errors.Join(resolveErr, err)}
+		}
+		candidates = append(candidates, abs)
+	} else {
+		if home, err := os.UserHomeDir(); err == nil {
+			candidates = append(candidates, filepath.Join(home, ".xkey"))
+		}
+		candidates = append(candidates, systemHomeDir)
+	}
+	for _, dir := range candidates {
+		if missing, err := directoryMissing(dir); err != nil || !missing {
+			return &xhome.ResolveError{Strategy: "lookup", Path: dir, Err: errors.Join(resolveErr, err)}
+		}
+	}
+	return nil
+}
+
+// directoryMissing reports whether there is no directory at path. A symlink
+// without a target is an error: its target can be on a disk that is not there.
+func directoryMissing(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		return !info.IsDir(), nil
+	}
+	if errors.Is(err, syscall.ENOTDIR) {
+		return true, nil // below a file, as with HOME=/dev/null
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if _, linkErr := os.Lstat(path); errors.Is(linkErr, os.ErrNotExist) {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+// dropStaleBackend forgets a backend that still counts the volume as unlocked
+// after it was locked elsewhere, so that the next unlock is not refused as a
+// second one.
+func (s *StorageService) dropStaleBackend() {
+	s.luksMu.Lock()
+	defer s.luksMu.Unlock()
+	if s.luksBackend != nil && s.luksBackend.IsUnlocked() {
+		s.luksBackend = nil
+	}
 }
 
 // GetStatus returns the current state of the encrypted storage volume.
@@ -284,7 +391,9 @@ func (s *StorageService) GetStatus() (*StorageStatus, error) {
 		ElevationAvailable: elevationAvailable,
 	}
 
-	status.VolumeExists = vol.Exists()
+	if status.VolumeExists, err = vol.Lookup(); err != nil {
+		return nil, err
+	}
 	if status.VolumeExists {
 		status.IsLUKS = vol.IsLUKS()
 		mounted, mountErr := vol.IsMounted()
@@ -312,6 +421,9 @@ func (s *StorageService) CreateVolume(params CreateVolumeParams) error {
 	if err := validatePassphrase(params.Passphrase); err != nil {
 		return err
 	}
+	if err := s.runChecks(); err != nil {
+		return err
+	}
 	return s.endStoresFor(func() error { return s.createVolume(params) })
 }
 
@@ -337,15 +449,36 @@ func (s *StorageService) createVolume(params CreateVolumeParams) error {
 	return s.runElevatedCmd(args, stdinData)
 }
 
+// SetPostUnlockHook makes hook run once, after the next successful
+// UnlockVolume of s and before that call returns. The hook may set itself
+// again. It is no method of the service, so the frontend cannot call it.
+func SetPostUnlockHook(s *StorageService, hook func()) {
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	s.unlockHook = hook
+}
+
 // UnlockVolume unlocks and mounts the encrypted volume with the given passphrase.
 // Password imports can run again when the volume their stores were opened on is
 // mounted, whatever the unlock returns; another volume does not let them.
+// After a successful unlock it then runs the hook of SetPostUnlockHook. The hook
+// reports its own errors: the volume is unlocked whatever comes of it.
 func (s *StorageService) UnlockVolume(passphrase string) error {
 	err := s.unlockVolume(passphrase)
 	if s.imports != nil {
 		s.imports.unlocked()
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	s.hookMu.Lock()
+	hook := s.unlockHook
+	s.unlockHook = nil
+	s.hookMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return nil
 }
 
 // unlockVolume unlocks and mounts the volume.
@@ -400,8 +533,8 @@ func (s *StorageService) lockVolume() error {
 // original plaintext data is cleaned up and the volume is unlocked at
 // the real mount point for immediate use.
 //
-// When backupOriginal is true the original data directory is renamed to
-// <dir>-backup before cleanup; otherwise it is removed entirely.
+// When backupOriginal is true the original data is moved to <dir>-backup;
+// otherwise it is removed. The container stays at its path in both cases.
 //
 // Password imports end before the copy, as in LockVolume, and run again only on
 // stores opened after the migration, so that none saves to the original.
@@ -410,6 +543,9 @@ func (s *StorageService) MigrateToEncrypted(sizeGB int, passphrase string, backu
 		return err
 	}
 	if err := validatePassphrase(passphrase); err != nil {
+		return err
+	}
+	if err := s.runChecks(); err != nil {
 		return err
 	}
 	return s.endStoresFor(func() error { return s.migrateToEncrypted(sizeGB, passphrase, backupOriginal) })
@@ -468,32 +604,35 @@ func (s *StorageService) migrateToEncryptedDirect(sizeGB int, passphrase string,
 	}
 	luksPath, dataDir := h.LUKSPath(), h.MountPoint()
 
-	// Create volume if it doesn't exist
-	vol := luks.NewVolumeWithPaths(luksPath, "")
-	if !vol.Exists() {
-		sizeBytes := int64(sizeGB) * bytesPerGB
-		defaultVol, newErr := luks.NewVolume()
-		if newErr != nil {
-			return newErr
+	openVolume := s.openVolume
+	if openVolume == nil {
+		openVolume = func(luksPath, mountPoint string) migrationVolume {
+			return luks.NewVolumeWithPaths(luksPath, mountPoint)
 		}
-		if err := defaultVol.Create(sizeBytes, passphrase); err != nil {
+	}
+
+	// Create volume if it doesn't exist
+	vol := openVolume(luksPath, dataDir)
+	if !vol.Exists() {
+		if err := vol.Create(int64(sizeGB)*bytesPerGB, passphrase); err != nil {
 			return err
 		}
 	}
 
 	// Use a temporary mount point so we don't conflict with the
 	// running application's use of ~/.xkey.
-	tmpMount, err := os.MkdirTemp("", "xkey-import-")
+	// Its path has no symlinks: the kernel lists a mount by its real path, and
+	// under another spelling it looks as not mounted.
+	tmpDir, err := filepath.EvalSymlinks(os.TempDir())
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(tmpMount); rmErr != nil {
-			s.log.Warn("failed to remove temporary import mount point", "dir", tmpMount, "error", rmErr)
-		}
-	}()
-
-	importVol := luks.NewVolumeWithPaths(luksPath, tmpMount)
+	tmpMount, err := os.MkdirTemp(tmpDir, "xkey-import-")
+	if err != nil {
+		return err
+	}
+	importVol := openVolume(luksPath, tmpMount)
+	defer s.removeImportMount(importVol, tmpMount)
 
 	if err := importVol.Unlock(passphrase); err != nil {
 		return err
@@ -514,38 +653,41 @@ func (s *StorageService) migrateToEncryptedDirect(sizeGB int, passphrase string,
 	}
 
 	// Clean up original plaintext data now that it is safely inside the
-	// LUKS volume. This must happen before the final unlock so the mount
-	// point is empty.
+	// LUKS volume. This must happen before the final unlock, which hides it.
+	// The container stays where it is, by default in this directory.
 	if backupOriginal {
-		backupDir := dataDir + "-backup"
-		// Remove stale backup from a previous migration.
-		if _, statErr := os.Stat(backupDir); statErr == nil {
-			if rmErr := os.RemoveAll(backupDir); rmErr != nil {
-				s.log.Warn("failed to remove stale backup", "dir", backupDir, "error", rmErr)
-			}
-		}
-		if err := os.Rename(dataDir, backupDir); err != nil {
+		if err := luks.BackupDirExcept(dataDir, dataDir+"-backup", luksPath); err != nil {
 			s.log.Error("failed to backup original data", "error", err)
 			return err
 		}
 	} else {
-		if err := os.RemoveAll(dataDir); err != nil {
+		if err := luks.RemoveDirExcept(dataDir, luksPath); err != nil {
 			s.log.Error("failed to remove original data", "error", err)
 			return err
 		}
 	}
-	// Recreate the empty directory so the LUKS volume can mount to it.
+	// Recreate the directory if it is gone so the LUKS volume can mount to it.
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return err
 	}
 	luks.ChownToCallingUser(dataDir)
 
 	// Unlock at the real mount point so the volume is immediately usable.
-	defaultVol, err := luks.NewVolume()
-	if err != nil {
-		return err
+	return vol.Unlock(passphrase)
+}
+
+// removeImportMount removes the temporary mount point of a migration once vol is
+// confirmed as not mounted there. While it is mounted, the files below it are
+// those of the volume, so it removes only the empty directory, never a tree.
+func (s *StorageService) removeImportMount(vol migrationVolume, tmpMount string) {
+	mounted, err := vol.IsMounted()
+	if err == nil && !mounted {
+		err = os.Remove(tmpMount)
 	}
-	return defaultVol.Unlock(passphrase)
+	if mounted || err != nil {
+		s.log.Warn("temporary import mount point left in place",
+			"dir", tmpMount, "mounted", mounted, "error", err)
+	}
 }
 
 // WipeVolume securely wipes the encrypted volume using the named standard.

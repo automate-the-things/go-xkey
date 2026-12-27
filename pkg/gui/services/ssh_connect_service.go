@@ -326,6 +326,7 @@ func (s *SSHConnectService) launch(params SSHConnectParams) error {
 		sess.Stop(context.Background())
 		return &WrappedError{Msg: "ssh_connect_service: launch terminal", Err: startErr}
 	}
+	go reapTerminal(cmd)
 
 	s.register(sess)
 	return nil
@@ -368,7 +369,17 @@ func (s *SSHConnectService) launchPassthrough(params SSHConnectParams) error {
 	if startErr := cmd.Start(); startErr != nil {
 		return &WrappedError{Msg: "ssh_connect_service: launch terminal", Err: startErr}
 	}
+	go reapTerminal(cmd)
 	return nil
+}
+
+// reapTerminal waits for a started terminal, so that it does not stay a zombie
+// after it ends. The end of the terminal does not end a managed session: some
+// terminals hand their window to a server process and exit at once.
+func reapTerminal(cmd *exec.Cmd) {
+	// The error is only the exit status of the terminal, which the terminal
+	// itself has shown to the user.
+	_ = cmd.Wait()
 }
 
 // register stores a live session and starts its sync watcher.
