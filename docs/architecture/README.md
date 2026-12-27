@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Index of the cross-cutting architecture pages: the parts of xKey no single [SPEC.md](../SPEC.md) feature owns. Each feature's own design is in its folder, listed in [docs/README.md](../README.md).
 
 | Page | What it covers |

@@ -441,7 +441,7 @@ func TestSealService_Coverage_SetStorageDir_CreatesDir(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	newDir := filepath.Join(t.TempDir(), "new-seal-dir")
 
-	err := svc.SetStorageDir(newDir)
+	err := svc.setStorageDir(newDir)
 	require.NoError(t, err)
 	assert.Equal(t, newDir, svc.StorageDir())
 
@@ -2131,7 +2131,7 @@ func TestSealService_DeleteBlob_FlushesTheDirectoryOfTheRecord(t *testing.T) {
 	}
 	require.ErrorIs(t, svc.DeleteBlob("other"), errSealTestStorage)
 
-	require.NoError(t, svc.SetStorageDir(second))
+	require.NoError(t, svc.setStorageDir(second))
 	gone, err, _ := svc.deleteBlob("other")
 	assert.False(t, gone)
 	assert.ErrorIs(t, err, errSealTestStorage)

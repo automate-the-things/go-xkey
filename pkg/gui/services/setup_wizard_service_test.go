@@ -16,16 +16,19 @@ package services
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // defaultPINs provides standard PIN values for tests that need to pass
@@ -133,22 +136,18 @@ func TestGenerateSetupPINs_Success(t *testing.T) {
 	require.Len(t, pins.SOPin, 16)
 	require.Len(t, pins.UserPin, 12)
 
-	// Verify all character classes are present in both PINs.
-	require.True(t, pinMeetsComplexity(pins.SOPin),
-		"SO PIN should contain all character classes: %s", pins.SOPin)
-	require.True(t, pinMeetsComplexity(pins.UserPin),
-		"User PIN should contain all character classes: %s", pins.UserPin)
-
-	// Verify all characters come from pinCharset.
-	charsetMap := make(map[rune]bool)
-	for _, c := range pinCharset {
-		charsetMap[c] = true
+	// The messages name the PIN and the class, never the value.
+	classes := map[string]string{
+		"uppercase": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+		"lowercase": "abcdefghijklmnopqrstuvwxyz",
+		"digit":     "0123456789",
 	}
-	for _, c := range pins.SOPin {
-		require.True(t, charsetMap[c], "SO PIN contains invalid char: %c", c)
-	}
-	for _, c := range pins.UserPin {
-		require.True(t, charsetMap[c], "User PIN contains invalid char: %c", c)
+	letters := classes["uppercase"] + classes["lowercase"] + classes["digit"]
+	for name, pin := range map[string]string{"SO PIN": pins.SOPin, "User PIN": pins.UserPin} {
+		for class, chars := range classes {
+			require.True(t, strings.ContainsAny(pin, chars), "%s has no %s character", name, class)
+		}
+		require.NotEmpty(t, strings.Trim(pin, letters), "%s has no special character", name)
 	}
 }
 
@@ -168,154 +167,126 @@ func TestGenerateSetupPINs_NonDeterministic(t *testing.T) {
 	require.NotEqual(t, pins1.UserPin, pins2.UserPin)
 }
 
-// TestGenerateRandomPIN_Lengths verifies that generateRandomPIN produces
-// strings of the exact requested length for various inputs.
-func TestGenerateRandomPIN_Lengths(t *testing.T) {
-	tests := []struct {
-		name   string
-		length int
-	}{
-		{"zero length", 0},
-		{"one char", 1},
-		{"four chars", 4},
-		{"eight chars", 8},
-		{"twelve chars", 12},
-		{"sixteen chars", 16},
-		{"large", 64},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			result, err := generateRandomPIN(tc.length)
-			require.NoError(t, err)
-			require.Len(t, result, tc.length)
-		})
-	}
-}
-
-// TestGenerateRandomPIN_Complexity verifies that generated PINs of length >= 4
-// contain at least one character from each class.
-func TestGenerateRandomPIN_Complexity(t *testing.T) {
-	for i := 0; i < 50; i++ {
-		pin, err := generateRandomPIN(8)
-		require.NoError(t, err)
-		require.True(t, pinMeetsComplexity(pin),
-			"PIN iteration %d should meet complexity: %s", i, pin)
-	}
-}
-
-// TestGenerateRandomPIN_NeverFails stress-tests generateRandomPIN across a
-// large number of iterations for every supported length, with extra
-// coverage at length 4 where the weak-PIN rule (all four character classes
-// present) has the lowest per-attempt acceptance probability of any
-// supported length (~7%, since a 4-character PIN can only satisfy the rule
-// by placing a distinct class in each of its 4 positions).
-//
-// This is a regression test for #1210: generateRandomPIN previously capped
-// its rejection-sampling loop at 100 attempts, which could exhaust and
-// return ErrSetupPINGenerationFailed at length 4 with probability on the
-// order of 1 in 1,300 calls -- rare enough to pass most local runs (single
-// invocations, even -count=200) yet real enough to appear once in CI.
-// generateRandomPIN now loops until it finds a match instead of giving up,
-// so it must never fail here regardless of how many times it is called.
-func TestGenerateRandomPIN_NeverFails(t *testing.T) {
-	lengths := []int{0, 1, 2, 3, 4, 5, 8, 12, 16, 64}
-	for _, length := range lengths {
-		length := length
-		t.Run(fmt.Sprintf("length=%d", length), func(t *testing.T) {
-			t.Parallel()
-
-			iterations := 2000
-			if length == 4 {
-				// Weakest acceptance rate: exercise it hardest.
-				iterations = 20000
-			}
-
-			for i := 0; i < iterations; i++ {
-				pin, err := generateRandomPIN(length)
-				require.NoErrorf(t, err, "iteration %d", i)
-				require.Lenf(t, pin, length, "iteration %d", i)
-				if length >= 4 {
-					require.Truef(t, pinMeetsComplexity(pin),
-						"iteration %d produced a PIN missing a character class: %s", i, pin)
+// A generator that fails for the first or the second PIN gives no PIN at all.
+func TestGenerateSetupPINs_GeneratorFails(t *testing.T) {
+	for name, failingCall := range map[string]int{"SO PIN": 1, "User PIN": 2} {
+		t.Run(name, func(t *testing.T) {
+			original := generatePIN
+			t.Cleanup(func() { generatePIN = original })
+			calls := 0
+			generatePIN = func(length int, policy xkms.PINPolicy) (string, error) {
+				calls++
+				if calls == failingCall {
+					return "", errors.New("no randomness")
 				}
+				return original(length, policy)
 			}
+
+			pins, err := (&SetupWizardService{}).GenerateSetupPINs()
+
+			require.ErrorIs(t, err, ErrSetupPINGenerationFailed)
+			assert.Nil(t, pins)
+			assert.Equal(t, failingCall, calls)
 		})
 	}
 }
 
-// TestGenerateRandomPIN_Distribution is a cheap sanity check that
-// generateRandomPIN draws characters roughly uniformly from pinCharset --
-// the complexity rejection step must not skew the output toward one
-// character class.
-func TestGenerateRandomPIN_Distribution(t *testing.T) {
-	const (
-		numPINs   = 2000
-		pinLength = 16
-	)
+// Quick setup accepts the PINs that the generator makes.
+func TestApplySetup_AcceptsGeneratedPINs(t *testing.T) {
+	barrierSvc := NewBarrierService(t.TempDir(), slog.Default())
+	barrierSvc.SetContext(context.Background())
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetBarrierService(barrierSvc)
+	pins, err := tw.svc.GenerateSetupPINs()
+	require.NoError(t, err)
 
-	var upper, lower, digit, special int
-	total := 0
-	for i := 0; i < numPINs; i++ {
-		pin, err := generateRandomPIN(pinLength)
-		require.NoError(t, err)
-		for _, c := range pin {
-			total++
-			switch {
-			case c >= 'A' && c <= 'Z':
-				upper++
-			case c >= 'a' && c <= 'z':
-				lower++
-			case c >= '0' && c <= '9':
-				digit++
-			default:
-				special++
-			}
-		}
-	}
-	require.Equal(t, numPINs*pinLength, total)
+	result, err := tw.svc.ApplySetup(&SetupChoices{
+		Mode:          "standalone",
+		SOPin:         pins.SOPin,
+		UserPin:       pins.UserPin,
+		QuickSetup:    true,
+		SOPINRecorded: true,
+		StorageType:   "barrier",
+		SealerBackend: "passphrase",
+	})
 
-	// Expected proportions from the 90-char charset: 26 upper, 26 lower,
-	// 10 digit, 28 special. The margin is wide -- far beyond statistical
-	// noise at this sample size -- so this stays a sanity check rather
-	// than becoming a new source of flakiness.
-	assertProportion := func(name string, count int, expected float64) {
-		got := float64(count) / float64(total)
-		require.InDeltaf(t, expected, got, expected*0.35,
-			"%s proportion %.4f far from expected %.4f", name, got, expected)
-	}
-	assertProportion("upper", upper, 26.0/90.0)
-	assertProportion("lower", lower, 26.0/90.0)
-	assertProportion("digit", digit, 10.0/90.0)
-	assertProportion("special", special, 28.0/90.0)
-}
-
-// TestPinMeetsComplexity verifies the complexity checker with known inputs.
-func TestPinMeetsComplexity(t *testing.T) {
-	tests := []struct {
-		name   string
-		pin    string
-		expect bool
-	}{
-		{"all classes", "Aa1!", true},
-		{"missing upper", "aa1!", false},
-		{"missing lower", "AA1!", false},
-		{"missing digit", "Aab!", false},
-		{"missing special", "Aa1b", false},
-		{"empty", "", false},
-		{"full complexity", "P@ssw0rd!", true},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, pinMeetsComplexity(tc.pin))
-		})
-	}
+	require.NoError(t, err)
+	assert.True(t, result.Success)
+	assert.Empty(t, result.Errors)
+	assert.True(t, result.SetupComplete)
 }
 
 // ---------------------------------------------------------------------------
 // Browser extension enterprise policy field tests
 // ---------------------------------------------------------------------------
+
+// Each phase of the setup refuses the encrypted volume when a storage check
+// fails, and has changed nothing by then.
+func TestSetup_RefusedVolumeChangesNothing(t *testing.T) {
+	refused := errors.New("the data directory is not on the volume")
+	for name, tc := range map[string]struct {
+		officerPhaseDone bool
+		badConfig        bool
+		run              func(*SetupWizardService) (*SetupResult, error)
+	}{
+		"setup": {run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplySetup(&SetupChoices{Mode: "standalone", SOPin: testSOPin, UserPin: testUserPin,
+				StorageType: "luks", EnableStorage: true})
+		}},
+		"security officer": {run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplySOProvisioning(&SetupChoices{Mode: "standalone", SOPin: testSOPin,
+				StorageType: "luks", EnableStorage: true})
+		}},
+		"user onboarding, unreadable config": {officerPhaseDone: true, badConfig: true, run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplyUserOnboarding(&UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin})
+		}},
+		"user onboarding": {officerPhaseDone: true, run: func(svc *SetupWizardService) (*SetupResult, error) {
+			return svc.ApplyUserOnboarding(&UserOnboardingChoices{SOPIN: testSOPin, UserPIN: testUserPin})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateHome(t)
+			tmpDir := t.TempDir()
+			config.SetConfigDir(tmpDir)
+			t.Cleanup(config.ResetConfigDir)
+			cfg := config.DefaultConfig()
+			if tc.officerPhaseDone {
+				cfg.Policy.StorageType = "luks"
+				hmacPath := config.PolicyHMACPath(tmpDir)
+				require.NoError(t, os.MkdirAll(filepath.Dir(hmacPath), 0700))
+				require.NoError(t, config.WritePolicyHMAC(&cfg.Policy, testSOPin, hmacPath))
+			}
+			require.NoError(t, config.Save(cfg))
+			if tc.badConfig {
+				require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "xkey.yaml"), []byte("policy: ["), 0600))
+			}
+
+			barrierDir := filepath.Join(tmpDir, "barrier")
+			backend := &wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}
+			if tc.officerPhaseDone {
+				backend.soPIN, backend.soPINSet = testSOPin, true
+			}
+			before := *backend
+			tw := newTestSetupWizard(&GUIConfigData{})
+			tw.svc.SetConfigDir(tmpDir)
+			tw.svc.SetPINService(newWizardPINService(backend))
+			tw.svc.SetBarrierService(NewBarrierService(barrierDir, slog.Default()))
+			tw.svc.SetStorageService(NewStorageService(func() error { return refused }))
+			tw.svc.SetInitDataDirFunc(func() error {
+				t.Error("the data directory was opened")
+				return nil
+			})
+
+			result, err := tc.run(tw.svc)
+			require.ErrorIs(t, err, refused)
+			assert.Nil(t, result)
+			assert.Empty(t, *tw.eventLog, "no step was started, the TPM is step 1")
+			assert.Equal(t, before, *backend, "the PINs are as before")
+			assert.NoDirExists(t, barrierDir)
+			assert.Equal(t, tc.officerPhaseDone, config.IsEnterpriseMode(tmpDir))
+		})
+	}
+}
 
 // TestApplySOProvisioning_ExtensionFields verifies that all 5 browser extension
 // enterprise policy fields in SetupChoices are correctly mapped to the
@@ -424,6 +395,91 @@ func TestApplySOProvisioning_ExtensionFieldsDefaults(t *testing.T) {
 	assert.False(t, saved.Policy.UserCanConfigureExtension,
 		"UserCanConfigureExtension should be false when SO chose false")
 	assert.Equal(t, "ZeroFieldsOrg", saved.Policy.OrganizationName)
+}
+
+// savedConfigValues are the values the environment tests read from the config
+// file itself, with no loader between the file and the test.
+type savedConfigValues struct {
+	Log struct {
+		Level string `yaml:"level"`
+	} `yaml:"log"`
+	Phone struct {
+		TCPTransportEnabled bool `yaml:"tcp_transport_enabled"`
+	} `yaml:"phone"`
+	Policy struct {
+		OrganizationName string `yaml:"organization_name"`
+	} `yaml:"policy"`
+	State struct {
+		SetupComplete bool `yaml:"setup_complete"`
+	} `yaml:"state"`
+}
+
+// seedConfigUnderEnvironment writes a config file with log level "warn" in a
+// temporary config directory, and then sets environment variables that name
+// other values.
+func seedConfigUnderEnvironment(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	config.SetConfigDir(dir)
+	t.Cleanup(config.ResetConfigDir)
+
+	cfg := config.DefaultConfig()
+	cfg.Log.Level = "warn"
+	require.NoError(t, config.Save(cfg))
+
+	t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "true")
+	t.Setenv("XKEY_LOG_LEVEL", "debug")
+	return dir
+}
+
+func readSavedConfigValues(t *testing.T) savedConfigValues {
+	t.Helper()
+	data, err := os.ReadFile(config.ConfigPath())
+	require.NoError(t, err)
+	var saved savedConfigValues
+	require.NoError(t, yaml.Unmarshal(data, &saved))
+	return saved
+}
+
+// TestApplySOProvisioning_DoesNotSaveEnvironmentOptIn verifies that a value
+// the environment sets for one run does not get into the config file when
+// provisioning saves it, and that a value of the file stays as it is.
+func TestApplySOProvisioning_DoesNotSaveEnvironmentOptIn(t *testing.T) {
+	dir := seedConfigUnderEnvironment(t)
+
+	tw := newTestSetupWizard(&GUIConfigData{})
+	tw.svc.SetConfigDir(dir)
+	tw.svc.SetPINService(newWizardPINService(&wizardMockPINBackend{strategy: qrdbsdk.PINStrategySoftware}))
+	tw.svc.SetInitDataDirFunc(func() error { return nil })
+
+	result, err := tw.svc.ApplySOProvisioning(&SetupChoices{
+		Mode:             "standalone",
+		SOPin:            testSOPin,
+		OrganizationName: "EnvironmentTestOrg",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	saved := readSavedConfigValues(t)
+	require.Equal(t, "EnvironmentTestOrg", saved.Policy.OrganizationName,
+		"provisioning must have saved the config")
+	assert.False(t, saved.Phone.TCPTransportEnabled,
+		"the opt-in of the environment must not be saved")
+	assert.Equal(t, "warn", saved.Log.Level, "the file keeps its own value")
+}
+
+// TestSaveUnifiedOnboarding_DoesNotSaveEnvironment verifies the same for the
+// save at the end of user onboarding.
+func TestSaveUnifiedOnboarding_DoesNotSaveEnvironment(t *testing.T) {
+	seedConfigUnderEnvironment(t)
+
+	require.NoError(t, saveUnifiedOnboarding(true, false, ""))
+
+	saved := readSavedConfigValues(t)
+	require.True(t, saved.State.SetupComplete, "onboarding must have saved the config")
+	assert.False(t, saved.Phone.TCPTransportEnabled,
+		"the opt-in of the environment must not be saved")
+	assert.Equal(t, "warn", saved.Log.Level, "the file keeps its own value")
 }
 
 // ---------------------------------------------------------------------------

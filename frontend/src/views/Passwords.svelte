@@ -18,7 +18,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import { mdiPlus, mdiLockOutline, mdiDownload, mdiUpload, mdiImport, mdiAccountGroup, mdiPencil, mdiDelete, mdiShieldLockOutline } from '$lib/utils/icons';
   import { addNotification } from '$lib/stores/notifications';
-  import { isWailsAvailable, notifyBackendUnavailable, callBackend, callBackendVoid, callBackendVoidWithError, TeamService } from '$lib/api/backend';
+  import { isWailsAvailable, notifyBackendUnavailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError, TeamService } from '$lib/api/backend';
   import type {
     StaticPasswordEntry,
     AddPasswordParams,
@@ -470,7 +470,7 @@
     }
 
     restoreBusy = true;
-    const count = await callBackend<number>(
+    const { result: count, error } = await callBackendWithError<number>(
       'StaticPasswordService',
       'RestorePasswords',
       restoreFilePath,
@@ -483,10 +483,11 @@
     if (count !== null) {
       addNotification('success', `Imported ${count} password${count !== 1 ? 's' : ''}`);
       showRestoreDialog = false;
-      await loadPasswords();
     } else {
-      addNotification('error', 'Failed to restore passwords (wrong password or invalid file)');
+      notifyRefused('Failed to restore passwords', error);
     }
+    // A restore that fails for some entries has stored the others.
+    await loadPasswords();
   }
 
   function openBackupDialog(): void {
@@ -751,7 +752,7 @@
   <Modal title="Restore Passwords" bind:open={showRestoreDialog}>
     <div class="backup-body">
       <p class="text-body-medium backup-description">
-        Import passwords from a backup file. Existing passwords with the same name will be skipped.
+        Import passwords from a backup file. Existing passwords with the same name and folder will be skipped.
       </p>
 
       <div class="restore-file-picker">

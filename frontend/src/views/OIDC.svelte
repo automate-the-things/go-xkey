@@ -19,7 +19,7 @@
   import {
     mdiPlus, mdiOpenInApp, mdiRefresh, mdiContentCopy, mdiPlay, mdiCodeBraces
   } from '$lib/utils/icons';
-  import { callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
+  import { callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError, isWailsAvailable } from '$lib/api/backend';
   import type {
     OIDCProviderEntry, OIDCTokenInfo, OIDCLoginResult,
     OIDCRefreshStatus, OIDCExecResult, OIDCProviderTemplateInfo
@@ -56,12 +56,17 @@
   let execProvider: OIDCProviderEntry | null = null;
   let execRunning = false;
   let execResult: OIDCExecResult | null = null;
+  let providersError = '';
+  let tokensError = '';
 
   $: state = $oidcState;
   $: providers = $oidcProviders;
   $: tokenList = Object.values(state.tokens);
   // An AWS sign-in has no OIDC tokens to refresh or to view.
   $: awsProviders = new Set(state.providers.filter((p) => p.type === 'aws').map((p) => p.name));
+
+  // The script dialog offers the providers, and which there are is not known.
+  $: if (providersError) showScriptDialog = false;
 
   onMount(async () => {
     await loadTemplates();
@@ -81,26 +86,37 @@
     }
   }
 
+  // Without the binding a call answers null and no error, which says nothing
+  // about the list, so both loads leave the view as it is.
   async function loadProviders(): Promise<void> {
+    if (!isWailsAvailable()) return;
     setOIDCLoading(true);
-    const result = await callBackend<OIDCProviderEntry[]>('OIDCService', 'GetProviders');
-    if (result) {
-      setProviders(result);
+    const { result, error } = await callBackendWithError<OIDCProviderEntry[] | null>('OIDCService', 'ListProviders');
+    if (error !== undefined) {
+      providersError = `Failed to load providers: ${error}`;
+    } else {
+      providersError = '';
+      setProviders(result ?? []);
     }
     setOIDCLoading(false);
   }
 
-  async function loadAllTokens(): Promise<void> {
-    // The list is empty when no provider has a token. It is null when the
-    // service cannot read them: then the tokens on show stay, except those of
-    // providers that are not listed any more.
-    const tokens = await callBackend<OIDCTokenInfo[]>('OIDCService', 'GetAllTokens');
-    if (tokens) {
-      setAllTokens(tokens);
-    } else {
+  // login names a provider that has just signed in. The service may not list
+  // that session, so it stays on show unless the list has a newer one.
+  async function loadAllTokens(login = ''): Promise<void> {
+    if (!isWailsAvailable()) return;
+    const { result, error } = await callBackendWithError<OIDCTokenInfo[] | null>('OIDCService', 'ListTokens');
+    if (error !== undefined) {
+      // The tokens on show stay, except those of providers that are not
+      // listed any more.
+      tokensError = `Failed to load tokens: ${error}`;
       const listed = new Set($oidcState.providers.map((p) => p.name));
       setAllTokens(Object.values($oidcState.tokens).filter((t) => listed.has(t.provider)));
+      return;
     }
+    tokensError = '';
+    const session = $oidcState.tokens[login];
+    setAllTokens(session ? [session, ...(result ?? [])] : result ?? []);
   }
 
   // After a failed change the service lists what is stored, which may include
@@ -132,6 +148,8 @@
         addProvider(entry);
         addNotification('success', `Provider "${entry.name}" added`);
         showProviderDialog = false;
+        // The error hides the list: load it again to show the new provider.
+        if (providersError) await loadProviders();
       } else {
         addNotification('error', 'Failed to add provider');
         await reloadAfterFailure();
@@ -193,6 +211,8 @@
     if (result?.success && result.token) {
       setToken(name, result.token);
       addNotification('success', `Logged in to "${name}"`);
+      // The error hides the list: load it again to show the new token.
+      if (tokensError) await loadAllTokens(name);
     } else {
       addNotification('error', result?.error ?? error ?? `Login failed for "${name}"`);
       await reloadSessions();
@@ -291,7 +311,7 @@
         <SearchBar placeholder="Search providers..." value={state.searchQuery} onChange={setOIDCSearch} />
       {/if}
       <div class="toolbar-spacer"></div>
-      <Button variant="outline" size="sm" icon={mdiPlay} on:click={() => (showScriptDialog = true)}>
+      <Button variant="outline" size="sm" icon={mdiPlay} disabled={providersError !== ''} on:click={() => (showScriptDialog = true)}>
         Run Script
       </Button>
       <Button variant="primary" size="sm" icon={mdiPlus} on:click={() => { providerDialogMode = 'add'; editProvider = null; showProviderDialog = true; }}>
@@ -306,7 +326,9 @@
     {:else if activeTab === 'providers'}
       <!-- Rendered only while an xkmsd is connected: its server-side credentials. -->
       <OIDCServerCredentials />
-      {#if providers.length === 0}
+      {#if providersError}
+        <p class="text-body-medium error-text" role="alert">{providersError}</p>
+      {:else if providers.length === 0}
         <EmptyState
           icon={mdiOpenInApp}
           title="No OIDC Providers"
@@ -320,6 +342,7 @@
             <OIDCProviderCard
               provider={p}
               token={state.tokens[p.name]}
+              loginUnknown={tokensError !== ''}
               refreshStatus={state.refreshStatus[p.name]}
               loginLoading={loginLoadingMap[p.name] ?? false}
               refreshLoading={refreshLoadingMap[p.name] ?? false}
@@ -338,7 +361,12 @@
       {/if}
 
     {:else if activeTab === 'tokens'}
-      {#if tokenList.length === 0}
+      {#if tokensError}
+        <p class="text-body-medium error-text" role="alert">{tokensError}</p>
+      {:else if tokenList.length === 0 && providersError}
+        <!-- The service reads the tokens of the providers that it has loaded. -->
+        <p class="text-body-medium error-text" role="alert">{providersError}</p>
+      {:else if tokenList.length === 0}
         <EmptyState
           icon={mdiOpenInApp}
           title="No Active Tokens"
@@ -438,7 +466,7 @@
             <Button
               variant="primary"
               icon={mdiPlay}
-              disabled={state.providers.length === 0}
+              disabled={state.providers.length === 0 || providersError !== ''}
               on:click={() => (showScriptDialog = true)}
             >
               Open Script Runner
@@ -549,6 +577,12 @@
     align-items: center;
     justify-content: center;
     padding: 48px;
+  }
+
+  .error-text {
+    margin: 0;
+    padding: 16px 24px 24px;
+    color: var(--color-error);
   }
 
   .provider-grid {

@@ -266,9 +266,12 @@ type OIDCService struct {
 	summaries map[string]oidcSummary
 	// loggedOut has the credentials that were logged out and have had no
 	// login since.
-	loggedOut    map[string]bool
-	providers    map[string]*OIDCProviderEntry
-	providersMu  sync.RWMutex
+	loggedOut   map[string]bool
+	providers   map[string]*OIDCProviderEntry
+	providersMu sync.RWMutex
+	// providersErr is why the stored provider list could not be loaded, nil
+	// when providers is that list. providersMu guards it.
+	providersErr error
 	refreshProcs map[string]*refreshProcess
 	refreshMu    sync.Mutex
 	browserOpen  BrowserOpenFunc
@@ -424,8 +427,10 @@ func (s *OIDCService) SetBackend(backend xkms.StorageBackend, prefix string) err
 	}
 
 	// The same backend is set again when a sealed barrier was unsealed. Only
-	// the token store was removed then, so the provider list is current.
-	rebind := s.backend == backend && s.backendPrefix == prefix
+	// the token store was removed then, so the provider list is current, unless
+	// it could not be loaded before.
+	_, listErr := s.ListProviders()
+	rebind := s.backend == backend && s.backendPrefix == prefix && listErr == nil
 
 	// Create token store backed by the barrier via go-qrdb's DAO layer.
 	kv, err := xkms.NewKVStoreAdapter(backend)
@@ -1117,7 +1122,23 @@ func (s *OIDCService) GetTemplates() []OIDCProviderTemplateInfo {
 func (s *OIDCService) GetProviders() []OIDCProviderEntry {
 	s.providersMu.RLock()
 	defer s.providersMu.RUnlock()
+	return s.copyProviders()
+}
 
+// ListProviders returns what GetProviders does, or the error of the last load
+// of the stored list: the list in memory is not the stored one then.
+func (s *OIDCService) ListProviders() ([]OIDCProviderEntry, error) {
+	s.providersMu.RLock()
+	defer s.providersMu.RUnlock()
+	if s.providersErr != nil {
+		return nil, s.providersErr
+	}
+	return s.copyProviders(), nil
+}
+
+// copyProviders returns a copy of the list in memory. Caller must hold
+// s.providersMu.
+func (s *OIDCService) copyProviders() []OIDCProviderEntry {
 	entries := make([]OIDCProviderEntry, 0, len(s.providers))
 	for _, p := range s.providers {
 		entries = append(entries, *p)
@@ -2136,23 +2157,35 @@ func (s *OIDCService) Logout(providerName string) (err error) {
 // information shown last. The result is nil, and not empty, when nothing is
 // known because of that: then what is on show stays right.
 func (s *OIDCService) GetAllTokens() []OIDCTokenInfo {
+	infos, err := s.ListTokens()
+	if err != nil && len(infos) == 0 {
+		return nil
+	}
+	return infos
+}
+
+// ListTokens returns what GetAllTokens does, and an error when there is no
+// token store or the tokens of a provider could not be read. A provider that
+// has no tokens is not an error.
+func (s *OIDCService) ListTokens() ([]OIDCTokenInfo, error) {
 	store, reads := s.beginReads()
 	infos := []OIDCTokenInfo{}
-	unread := store == nil
+	var failed []error
+	if store == nil {
+		failed = append(failed, ErrOIDCTokenStoreUnavailable)
+	}
 	for _, use := range reads {
-		if use.entry.Type != OIDCProviderTypeAWS && !s.readSummary(store, use) {
-			unread = true
+		if store != nil && use.entry.Type != OIDCProviderTypeAWS {
+			if err := s.readSummary(store, use); err != nil {
+				failed = append(failed, &WrappedError{Msg: use.provider, Err: err})
+			}
 		}
 		s.releaseUse(use)
 		if info, known := s.summaryOf(use.provider); known {
 			infos = append(infos, info)
 		}
 	}
-
-	if unread && len(infos) == 0 {
-		return nil
-	}
-	return infos
+	return infos, errors.Join(failed...)
 }
 
 // beginReads begins a use of every provider in the list, also of one that was
@@ -2172,27 +2205,24 @@ func (s *OIDCService) beginReads() (oidc.TokenStore, []*tokenUse) {
 	return s.tokenStore, reads
 }
 
-// readSummary makes the tokens that store has for use the ones shown, and
-// reports whether it could read them.
-func (s *OIDCService) readSummary(store oidc.TokenStore, use *tokenUse) bool {
-	if store == nil {
-		return false
-	}
+// readSummary makes the tokens that store has for use the ones shown. It
+// returns the error of a store that could not read them.
+func (s *OIDCService) readSummary(store oidc.TokenStore, use *tokenUse) error {
 	tokens, err := store.Load(use.entry.Issuer)
 	if err == nil {
 		s.showSummary(use, s.tokenResponseToInfo(use.provider, use.entry, tokens))
-		return true
+		return nil
 	}
 	if !errors.Is(err, oidc.ErrTokenNotFound) {
 		s.log.Warn("failed to read OIDC tokens", "provider", use.provider, "error", err)
-		return false
+		return err
 	}
 	s.tokenStoreMu.Lock()
 	defer s.tokenStoreMu.Unlock()
 	if s.checkLocked(use, "") == nil {
 		delete(s.summaries, use.provider)
 	}
-	return true
+	return nil
 }
 
 // --- Background Refresh ---
@@ -2911,13 +2941,15 @@ func (s *OIDCService) buildExecPayload(providerName string, entry *OIDCProviderE
 // Otherwise, they are read from the filesystem data directory. The list in
 // memory stays as it is when none has been stored yet.
 func (s *OIDCService) loadProviders() error {
-	if s.backend != nil {
-		return s.loadProvidersFromBackend()
+	switch {
+	case s.backend != nil:
+		s.providersErr = s.loadProvidersFromBackend()
+	case s.dataDir == "":
+		s.providersErr = nil
+	default:
+		s.providersErr = s.showProviders(s.readProvidersFromFile())
 	}
-	if s.dataDir == "" {
-		return nil
-	}
-	return s.showProviders(s.readProvidersFromFile())
+	return s.providersErr
 }
 
 // loadProvidersFromBackend loads providers from the storage.Backend.
@@ -3015,13 +3047,18 @@ func (s *OIDCService) saveProviders() error {
 // outputs that this cancels, see endChanged.
 // Caller must hold s.tokenWriteMu, and s.providersMu for writing.
 func (s *OIDCService) saveProvidersOrRestore(previous map[string]*OIDCProviderEntry) (ended []*tokenStep, saveErr error) {
-	if saveErr = s.saveProviders(); saveErr != nil {
+	if saveErr = s.saveProviders(); saveErr == nil {
+		// The list in memory is the stored one now.
+		s.providersErr = nil
+	} else {
 		stored, err := s.readProviders()
 		switch {
 		case err == nil:
 			s.providers = stored
+			s.providersErr = nil
 		case s.providersNotStored(err):
 			s.providers = make(map[string]*OIDCProviderEntry)
+			s.providersErr = nil
 		default:
 			s.log.Warn("failed to read OIDC providers after a failed save", "error", err)
 			s.providers = previous

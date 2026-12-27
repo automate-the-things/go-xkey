@@ -41,6 +41,7 @@ type mockSealStoreClient struct {
 	delErr     error
 	listErr    error
 	resealErr  error
+	resealErrs map[string]error // per secret name
 	statusErr  error
 	connectErr error
 
@@ -132,7 +133,7 @@ func (m *mockSealStoreClient) SealStoreReseal(_ context.Context, req *transport.
 	if _, ok := m.secrets[req.Name]; !ok {
 		return errors.New("secret not found")
 	}
-	return nil
+	return m.resealErrs[req.Name]
 }
 
 func (m *mockSealStoreClient) SealStoreStatus(_ context.Context) (*transport.SealStoreStatusResponse, error) {
@@ -808,6 +809,46 @@ func TestSealStoreCmd_ResealAll(t *testing.T) {
 	output := buf.String()
 	if !strings.Contains(output, "Resealed 2 secret(s)") {
 		t.Errorf("reseal --all output missing count, got: %q", output)
+	}
+}
+
+// TestSealStore_PartialFailure proves that reseal --all tries every secret,
+// counts only the ones it resealed, and returns an error naming the others.
+func TestSealStore_PartialFailure(t *testing.T) {
+	resetCommandFlagsForTest(t, RootCmd)
+	resetSealStoreFlags()
+	errFirst := errors.New("sealer unavailable")
+	errThird := errors.New("policy mismatch")
+	mock := newMockSealStoreClient()
+	for _, name := range []string{"secret-1", "secret-2", "secret-3"} {
+		mock.secrets[name] = []byte("value")
+	}
+	mock.resealErrs = map[string]error{"secret-1": errFirst, "secret-3": errThird}
+	withMockClient(t, mock)
+
+	buf := new(bytes.Buffer)
+	RootCmd.SetOut(buf)
+	RootCmd.SetErr(buf)
+	RootCmd.SetArgs([]string{"platform-store", "reseal", "--all"})
+
+	err := RootCmd.Execute()
+	for _, want := range []error{ErrSealStoreResealFailed, errFirst, errThird} {
+		if !errors.Is(err, want) {
+			t.Errorf("reseal --all error = %v, want wrapping %v", err, want)
+		}
+	}
+	if err != nil && (!strings.Contains(err.Error(), "secret-1") || !strings.Contains(err.Error(), "secret-3")) {
+		t.Errorf("reseal --all error does not name the failed secrets: %v", err)
+	}
+	if mock.resealCalls != 3 {
+		t.Errorf("SealStoreReseal called %d times, want 3", mock.resealCalls)
+	}
+
+	output := buf.String()
+	for _, want := range []string{"Resealed: secret-2", "Resealed 1 of 3 secret(s)."} {
+		if !strings.Contains(output, want) {
+			t.Errorf("reseal --all output missing %q, got: %q", want, output)
+		}
 	}
 }
 

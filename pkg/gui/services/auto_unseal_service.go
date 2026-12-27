@@ -89,7 +89,8 @@ type AutoUnsealResult struct {
 // AutoUnsealService orchestrates sealed auto-unseal for encrypted storage.
 // It coordinates between the SealService (seal/unseal via backend registry)
 // and StorageService (LUKS volume operations) to provide transparent startup
-// unlocking.
+// unlocking. It alone uses the sealed blobs before the data directory is open,
+// and only the one that holds the passphrase.
 type AutoUnsealService struct {
 	ctx        context.Context
 	log        *slog.Logger
@@ -126,6 +127,22 @@ func (s *AutoUnsealService) SetConfigFunc(fn func() *GUIConfigData) {
 // SetConfigSaveFunc sets the function used to persist GUI configuration changes.
 func (s *AutoUnsealService) SetConfigSaveFunc(fn func(*GUIConfigData) error) {
 	s.configSave = fn
+}
+
+// storeOf returns the service that holds the passphrase blob id: the store that
+// is readable before the mount or, for a blob an earlier version sealed after
+// the data directory was open, the store in that directory. A deletion that did
+// not finish goes on in the store it began in.
+func (s *AutoUnsealService) storeOf(id string) *SealService {
+	store := s.sealSvc.passphraseStore()
+	if validateBlobID(id) != nil {
+		return store // refused by every use of the store
+	}
+	_, err := store.loadBlobByID(id)
+	if errors.Is(err, ErrSealBlobNotFound) && s.sealSvc.requireReady() == nil && s.sealSvc.holds(id) {
+		return s.sealSvc
+	}
+	return store
 }
 
 // GetStatus returns the current auto-unseal status.
@@ -198,7 +215,8 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 		Backend:   backend,
 	}
 
-	entry, err := s.sealSvc.SealData(req)
+	store := s.sealSvc.passphraseStore()
+	entry, err := store.sealData(req)
 	if err != nil {
 		s.log.Error("failed to seal passphrase for auto-unseal", "error", err)
 		return nil, errors.Join(ErrAutoUnsealSealFailed, err)
@@ -217,7 +235,7 @@ func (s *AutoUnsealService) Enable(passphrase, tpmPolicy, backend string) (*Auto
 			// The saved configuration names the blob, so it stays.
 			return nil, err
 		}
-		return nil, s.rollBackUnsaved(cfg.AutoUnsealBlobID, entry, err)
+		return nil, s.rollBackUnsaved(store, cfg.AutoUnsealBlobID, entry, err)
 	}
 
 	s.log.Info("auto-unseal enabled", "blob_id", entry.ID)
@@ -255,7 +273,7 @@ func (s *AutoUnsealService) Disable() error {
 	blobID := cfg.AutoUnsealBlobID
 
 	// Delete the sealed blob.
-	gone, err, auditErr := s.sealSvc.deleteBlob(blobID)
+	gone, err, auditErr := s.storeOf(blobID).deleteBlob(blobID)
 	switch {
 	case !gone:
 		s.log.Error("failed to delete auto-unseal blob, keeping config",
@@ -321,7 +339,7 @@ func (s *AutoUnsealService) TryAutoUnseal() *AutoUnsealResult {
 	}
 
 	// Unseal the passphrase (auto-unseal blobs do not use password policy).
-	b64Passphrase, err := s.sealSvc.UnsealData(cfg.AutoUnsealBlobID, "")
+	b64Passphrase, err := s.storeOf(cfg.AutoUnsealBlobID).unsealData(cfg.AutoUnsealBlobID, "")
 	if err != nil {
 		s.log.Error("auto-unseal: failed to unseal passphrase",
 			"blob_id", cfg.AutoUnsealBlobID, "error", err)
@@ -389,7 +407,8 @@ func (s *AutoUnsealService) Reseal() error {
 	oldBlobID := cfg.AutoUnsealBlobID
 
 	// Unseal the current passphrase.
-	b64Passphrase, err := s.sealSvc.UnsealData(oldBlobID, "")
+	oldStore := s.storeOf(oldBlobID)
+	b64Passphrase, err := oldStore.unsealData(oldBlobID, "")
 	if err != nil {
 		s.log.Error("reseal: failed to unseal current passphrase",
 			"blob_id", oldBlobID, "error", err)
@@ -403,7 +422,8 @@ func (s *AutoUnsealService) Reseal() error {
 		TPMPolicy: cfg.AutoUnsealTPMPolicy,
 		Backend:   cfg.AutoUnsealBackend,
 	}
-	entry, err := s.sealSvc.SealData(req)
+	store := s.sealSvc.passphraseStore()
+	entry, err := store.sealData(req)
 	if err != nil {
 		s.log.Error("reseal: failed to create new sealed blob", "error", err)
 		return errors.Join(ErrAutoUnsealResealFailed, err)
@@ -414,12 +434,12 @@ func (s *AutoUnsealService) Reseal() error {
 	updated.AutoUnsealBlobID = entry.ID
 	saveErr := s.configSave(&updated)
 	if saveErr != nil && !errors.Is(saveErr, ErrAppConfigEventFailed) {
-		return s.rollBackUnsaved(oldBlobID, entry, saveErr)
+		return s.rollBackUnsaved(store, oldBlobID, entry, saveErr)
 	}
 
 	// The saved configuration names the new blob, also if only its audit
 	// event failed; now it is safe to delete the old one.
-	_, err, auditErr := s.sealSvc.deleteBlob(oldBlobID)
+	_, err, auditErr := oldStore.deleteBlob(oldBlobID)
 	if errors.Is(err, ErrSealBlobNotFound) {
 		err = nil
 	}
@@ -437,11 +457,11 @@ func (s *AutoUnsealService) Reseal() error {
 	return saveErr
 }
 
-// rollBackUnsaved deletes the new blob entry after the configuration that
-// names it was not saved because of saveErr. It returns saveErr, joined with
+// rollBackUnsaved deletes the new blob entry from store after the configuration
+// that names it was not saved because of saveErr. It returns saveErr, joined with
 // the error of the deletion if that fails. If the configuration may be saved
 // all the same, it keeps the new blob, and the error names it and the old one.
-func (s *AutoUnsealService) rollBackUnsaved(oldBlobID string, entry *SealedBlobEntry, saveErr error) error {
+func (s *AutoUnsealService) rollBackUnsaved(store *SealService, oldBlobID string, entry *SealedBlobEntry, saveErr error) error {
 	if s.configMayBeSaved(entry.ID, saveErr) {
 		s.log.Error("configuration may or may not be saved, keeping both blobs",
 			"old_id", oldBlobID, "new_id", entry.ID, "error", saveErr)
@@ -454,7 +474,7 @@ func (s *AutoUnsealService) rollBackUnsaved(oldBlobID string, entry *SealedBlobE
 			Cause:    &WrappedError{Msg: kept, Err: saveErr},
 		}
 	}
-	if err := s.sealSvc.rollBackBlob(entry); err != nil {
+	if err := store.rollBackBlob(entry); err != nil {
 		s.log.Error("failed to clean up sealed blob after config save error",
 			"blob_id", entry.ID, "error", err)
 		return errors.Join(saveErr, err)

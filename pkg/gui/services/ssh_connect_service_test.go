@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -419,6 +420,81 @@ func TestSSHConnect_LocalPassthrough_AgentIdentityNoFlag(t *testing.T) {
 	if cap.args[len(cap.args)-1] != "deploy@server.example.com" {
 		t.Fatalf("missing target: %v", cap.args)
 	}
+}
+
+// captureCmd makes svc start a stub in place of the terminal and returns a
+// pointer to the command of the last launch.
+func captureCmd(svc *SSHConnectService, name string, arg ...string) **exec.Cmd {
+	var started *exec.Cmd
+	svc.execCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		started = exec.CommandContext(ctx, name, arg...)
+		return started
+	}
+	return &started
+}
+
+// requireReaped fails unless the ended child is reaped: a zombie still accepts
+// signal 0, a reaped process does not.
+func requireReaped(t *testing.T, child *os.Process) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !errors.Is(child.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+		if time.Now().After(deadline) {
+			t.Fatalf("child %d was not reaped", child.Pid)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestLaunchPassthrough_ReapsChild(t *testing.T) {
+	// A failing terminal is reaped like one that ends well.
+	for _, stub := range []string{"true", "false"} {
+		t.Run(stub, func(t *testing.T) {
+			svc, _ := setupConnect(t)
+			cmd := captureCmd(svc, stub)
+			if err := svc.ConnectConfigHost("myserver"); err != nil {
+				t.Fatalf("ConnectConfigHost: %v", err)
+			}
+			requireReaped(t, (*cmd).Process)
+		})
+	}
+}
+
+// TestLaunch_ReapsChild verifies that the terminal of a managed connection is
+// reaped, and that its end does not end the session.
+func TestLaunch_ReapsChild(t *testing.T) {
+	svc, _ := setupConnect(t)
+	defer svc.StopAll()
+	cmd := captureCmd(svc, "true")
+	if err := svc.ConnectOneTime(SSHConnectParams{
+		Host: "server.example.com", User: "deploy",
+		KeyScope: "user", KeyOwner: "local", KeyName: "laptop",
+	}); err != nil {
+		t.Fatalf("ConnectOneTime: %v", err)
+	}
+	requireReaped(t, (*cmd).Process)
+
+	svc.mu.Lock()
+	live := len(svc.sessions)
+	svc.mu.Unlock()
+	if live != 1 {
+		t.Fatalf("live sessions after the terminal ended = %d, want 1", live)
+	}
+}
+
+// TestLaunchPassthrough_DoesNotWaitForTerminal verifies that the launch call
+// returns while the terminal still runs.
+func TestLaunchPassthrough_DoesNotWaitForTerminal(t *testing.T) {
+	svc, _ := setupConnect(t)
+	cmd := captureCmd(svc, "sleep", "60")
+	if err := svc.ConnectConfigHost("myserver"); err != nil {
+		t.Fatalf("ConnectConfigHost: %v", err)
+	}
+	child := (*cmd).Process
+	if err := child.Kill(); err != nil {
+		t.Fatalf("the terminal ended before the launch call returned: %v", err)
+	}
+	requireReaped(t, child)
 }
 
 // testConnectSigner builds an ed25519 signer for a connect session.

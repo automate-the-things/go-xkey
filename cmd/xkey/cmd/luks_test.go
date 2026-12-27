@@ -1534,14 +1534,14 @@ func TestSealCmd_InvalidSizeFlag(t *testing.T) {
 func TestCopyDirContents(t *testing.T) {
 	t.Run("copy non-existent source returns error", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		err := copyDirContents("/non/existent/source", tmpDir)
+		err := copyDirContents("/non/existent/source", tmpDir, nil)
 		assert.Error(t, err)
 	})
 
 	t.Run("copy empty directory succeeds", func(t *testing.T) {
 		srcDir := t.TempDir()
 		dstDir := t.TempDir()
-		err := copyDirContents(srcDir, dstDir)
+		err := copyDirContents(srcDir, dstDir, nil)
 		assert.NoError(t, err)
 	})
 }

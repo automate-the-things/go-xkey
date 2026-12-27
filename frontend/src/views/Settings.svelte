@@ -298,6 +298,7 @@
   let extensionPairedList: ExtensionPairingStatus[] = [];
   let extensionFullStatus: ExtensionFullStatus | null = null;
   let extensionLoading = false;
+  let extensionStatusError = '';
   let extensionUnpairing = false;
   let localAppAccess = false;
   let requireAutofillAuth = true;
@@ -334,6 +335,7 @@
   // PIN management state
   let pinStatus: PINStatus | null = null;
   let pinLoading = false;
+  let pinStatusError = '';
   let lockoutStatusData: LockoutStatus | null = null;
   let lockoutLoading = false;
   let showPINDialog = false;
@@ -344,8 +346,9 @@
 
   $: currentTheme = $theme;
 
-  // Load PIN status when the PIN category is selected
-  $: if (activeCategory === 'pin' && isWailsAvailable() && !pinStatus && !pinLoading) {
+  // Load PIN status when the PIN category is selected. A failed load is tried
+  // again only on request.
+  $: if (activeCategory === 'pin' && isWailsAvailable() && !pinStatus && !pinLoading && !pinStatusError) {
     loadPINStatus();
   }
 
@@ -372,8 +375,9 @@
     loadBrowserConfig();
   }
 
-  // Load extension pairing status when browser category is activated
-  $: if (activeCategory === 'browser' && isWailsAvailable() && !extensionLoading && extensionFullStatus === null) {
+  // Load extension pairing status when browser category is activated. A failed
+  // load is tried again only on request.
+  $: if (activeCategory === 'browser' && isWailsAvailable() && !extensionLoading && extensionFullStatus === null && !extensionStatusError) {
     loadExtensionPairingStatus();
   }
 
@@ -593,10 +597,9 @@
 
   async function loadPINStatus(): Promise<void> {
     pinLoading = true;
-    const status = await callBackend<PINStatus>('PINService', 'GetPINStatus');
-    if (status) {
-      pinStatus = status;
-    }
+    const { result, error } = await callBackendWithError<PINStatus>('PINService', 'GetPINStatus');
+    pinStatus = result;
+    pinStatusError = result ? '' : error || 'the backend returned no status';
     pinLoading = false;
   }
 
@@ -751,11 +754,11 @@
 
   async function loadExtensionPairingStatus(): Promise<void> {
     extensionLoading = true;
-    const fullStatus = await callBackend<ExtensionFullStatus>('PairingService', 'GetExtensionFullStatus');
-    if (fullStatus) {
-      extensionFullStatus = fullStatus;
-      extensionPairedList = fullStatus.paired_extensions || [];
-    }
+    const { result, error } = await callBackendWithError<ExtensionFullStatus>('PairingService', 'GetExtensionFullStatus');
+    // After a failed load the status is unknown, so the old one is not kept.
+    extensionFullStatus = result;
+    extensionPairedList = result?.paired_extensions || [];
+    extensionStatusError = result ? '' : error || 'the backend returned no status';
     const config = await callBackend<GUIConfig>('AppService', 'GetConfig');
     if (config) {
       localAppAccess = config.local_app_access_enabled;
@@ -1354,7 +1357,7 @@
                 <span class="pin-strategy-badge">{formatPINStrategy(pinStatus.strategy)}</span>
               </div>
             {:else}
-              <p class="text-body-medium storage-empty-msg">Unable to load PIN status.</p>
+              <p class="text-body-medium storage-empty-msg" role="alert">Unable to load PIN status.{' '}{pinStatusError}</p>
               <Button variant="outline" on:click={loadPINStatus}>Retry</Button>
             {/if}
           </div>
@@ -2086,24 +2089,31 @@
                   <span class="text-body-small">Checking extension status...</span>
                 </div>
               {:else}
-                <!-- IPC Server Status -->
-                <div class="setting-row">
-                  <div class="setting-info">
-                    <span class="text-title-small">IPC Service</span>
-                    <span class="text-body-small setting-desc">
-                      {#if extensionFullStatus?.ipc_socket_path}
-                        Socket: <code>{extensionFullStatus.ipc_socket_path}</code>
-                      {:else}
-                        Local communication service for browser extension
-                      {/if}
-                    </span>
+                {#if extensionStatusError}
+                  <p class="text-body-medium storage-empty-msg" role="alert">
+                    Unable to retrieve the extension status.{' '}{extensionStatusError}
+                  </p>
+                  <Button variant="outline" on:click={loadExtensionPairingStatus}>Retry</Button>
+                {:else}
+                  <!-- IPC Server Status -->
+                  <div class="setting-row">
+                    <div class="setting-info">
+                      <span class="text-title-small">IPC Service</span>
+                      <span class="text-body-small setting-desc">
+                        {#if extensionFullStatus?.ipc_socket_path}
+                          Socket: <code>{extensionFullStatus.ipc_socket_path}</code>
+                        {:else}
+                          Local communication service for browser extension
+                        {/if}
+                      </span>
+                    </div>
+                    {#if extensionFullStatus?.ipc_running}
+                      <StatusBadge status="verified" label="Running" />
+                    {:else}
+                      <StatusBadge status="error" label="Stopped" />
+                    {/if}
                   </div>
-                  {#if extensionFullStatus?.ipc_running}
-                    <StatusBadge status="verified" label="Running" />
-                  {:else}
-                    <StatusBadge status="error" label="Stopped" />
-                  {/if}
-                </div>
+                {/if}
 
                 <!-- Per-browser manifest install lives in Applications → Browser. -->
 
@@ -2172,7 +2182,7 @@
                       </div>
                     </div>
                   {/if}
-                {:else}
+                {:else if !extensionStatusError}
                   <div class="setting-row">
                     <div class="setting-info">
                       <span class="text-title-small">Extension pairing</span>

@@ -347,7 +347,7 @@ func TestP7_StaticPW_RestorePasswords_AddError(t *testing.T) {
 	svc := NewStaticPasswordService(store)
 
 	imported, err := svc.RestorePasswords(backupFile, false, "", "")
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "store full")
 	assert.Equal(t, 0, imported, "should import 0 when Add fails")
 }
 

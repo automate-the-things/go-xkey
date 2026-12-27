@@ -62,12 +62,16 @@ func isolatedSoftHSM(t *testing.T) string {
 // newSoftHSMApp returns a fully wired App with its data directory
 // initialised and a freshly initialised SoftHSM token registered through
 // the PKCS#11 service, plus the module's library path, the module ID and
-// the token's slot ID.
-func newSoftHSMApp(t *testing.T) (*App, string, string, uint) {
+// the token's slot ID. The functions of before run ahead of the data directory
+// services: an app with a barrier unseals it first.
+func newSoftHSMApp(t *testing.T, before ...func(app *App)) (*App, string, string, uint) {
 	t.Helper()
 
 	lib := isolatedSoftHSM(t)
 	app := newWiredApp(t)
+	for _, run := range before {
+		run(app)
+	}
 	require.NoError(t, app.initializeDataDir())
 	t.Cleanup(xkmssdk.Reset)
 	// Finalize the module so the next test can initialise SoftHSM afresh.
@@ -185,8 +189,9 @@ func TestApp_PKCS11Connect_IPCRequestReachesOnlyTheChosenToken(t *testing.T) {
 // With the barrier unsealed, a connected token's certificates are stored in
 // the barrier datastore under keys/certs/, never in session-only memory.
 func TestApp_PKCS11Connect_BarrierActiveStoresCertsInBarrier(t *testing.T) {
-	app, _, moduleID, slotID := newSoftHSMApp(t)
-	require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	app, _, moduleID, slotID := newSoftHSMApp(t, func(app *App) {
+		require.NoError(t, app.barrierService.Initialize("test-password", "passphrase"))
+	})
 	barrier := app.barrierService.GetBackend()
 	require.NotNil(t, barrier, "precondition: the barrier must be unsealed")
 
@@ -281,6 +286,19 @@ backends:
 	after, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
 	assert.Equal(t, yaml, string(after), "restoring modules must not rewrite the config")
+}
+
+// The unlock after a config repair also loads the PKCS#11 modules again.
+func TestApp_Unlock_ConfigRepairRestoresPKCS11Modules(t *testing.T) {
+	lib := isolatedSoftHSM(t)
+
+	app, _ := unlockAfterConfigRepair(t, lib)
+
+	var libraries []string
+	for _, m := range app.pkcs11Service.ListModules() {
+		libraries = append(libraries, m.LibraryPath)
+	}
+	assert.Contains(t, libraries, lib)
 }
 
 // TestApp_RegisterPKCS11XKMSBackend_XKMSNotInitialized verifies that a

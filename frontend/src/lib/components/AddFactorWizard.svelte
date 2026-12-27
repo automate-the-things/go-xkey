@@ -73,6 +73,14 @@
 
   // ----- reactive -----
 
+  // Reset only when the wizard opens, not on each change the user makes. This
+  // comes before canAdvance, so that canAdvance sees the state after the reset.
+  let wasOpen = false;
+  $: if (open !== wasOpen) {
+    wasOpen = open;
+    if (open) handleOpen();
+  }
+
   $: canAdvance = computeCanAdvance(step, selectedType, mtlsCertPEM, fido2Response, pivCertPEM, label);
 
   function computeCanAdvance(
@@ -97,7 +105,7 @@
 
   // ----- lifecycle -----
 
-  $: if (open) {
+  function handleOpen(): void {
     resetState();
     if (selectedType === 'piv') loadPIVCards();
   }
@@ -127,16 +135,17 @@
   }
 
   async function handleNext(): Promise<void> {
+    if (!canAdvance || busy) return;
     if (step === 3) {
       await submit();
       return;
     }
     error = '';
-    // When selecting PIV in step 1, load available cards
-    if (step === 1 && selectedType === 'piv') {
-      await loadPIVCards();
-    }
+    const loadCards = step === 1 && selectedType === 'piv';
+    // Go to the next step before the cards load: step 2 shows the progress,
+    // and a second click on Next cannot start a second load.
     step = (step + 1) as Step;
+    if (loadCards) await loadPIVCards();
   }
 
   async function submit(): Promise<void> {

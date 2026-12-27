@@ -47,8 +47,15 @@ func writeBlocker(t *testing.T, path string) {
 
 func startOIDCRefresh(tokenStore, logFile string) (string, error) {
 	var out bytes.Buffer
-	err := startBackgroundRefresh(&out, "corp", "https://idp.example.com/token", "client",
-		tokenStore, "", logFile, "", 60, "")
+	err := startBackgroundRefresh(&out, oidcBackgroundRefresh{
+		name:          "corp",
+		session:       oidcSession{issuer: "https://idp.example.com", clientID: "client"},
+		tokenEndpoint: "https://idp.example.com/token",
+		tokenStore:    tokenStore,
+		tokenStoreSet: true,
+		logFile:       logFile,
+		autoRefresh:   60,
+	})
 	return out.String(), err
 }
 

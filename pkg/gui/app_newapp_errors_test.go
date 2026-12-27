@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -89,17 +90,21 @@ func TestNewApp_InvalidAutofillPolicyKeepsDefault(t *testing.T) {
 }
 
 // TestNewApp_UnopenableLoginStoreLeavesNoLogin verifies that when the
-// login token store cannot be opened, construction continues and no
-// stored login is wired into the connection or the API explorer.
+// login token store cannot be opened, construction continues, and the store
+// gives an error instead of saying that there is no login.
 func TestNewApp_UnopenableLoginStoreLeavesNoLogin(t *testing.T) {
 	isolateAppEnv(t)
 	blocked := filepath.Join(t.TempDir(), "xkey-home")
 	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
 	t.Setenv("XKEY_HOME", blocked)
-	logs := captureDefaultLog(t)
 
 	app := NewApp(nil)
 
-	assert.Nil(t, app.loginTokens, "an unopenable login store leaves no token store")
-	assert.True(t, logs.Contains("login token store unavailable"))
+	entry, err := app.loginTokens.Load(t.Context(), "https://xkms.example.test")
+	assert.ErrorIs(t, err, errLoginStoreUnavailable)
+	assert.NotErrorIs(t, err, tokenstore.ErrTokenNotFound)
+	assert.Nil(t, entry)
+	entries, err := app.loginTokens.List(t.Context())
+	assert.ErrorIs(t, err, errLoginStoreUnavailable)
+	assert.Empty(t, entries)
 }

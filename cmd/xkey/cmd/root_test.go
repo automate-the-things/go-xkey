@@ -15,8 +15,17 @@ package cmd
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 func TestRootCmd_Help(t *testing.T) {
@@ -130,6 +139,34 @@ func TestConfigError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTPMProvision_DanglingHomeConfigStopsBeforeTheTPM runs the real command
+// without --config on a home whose config.yaml is a symbolic link to a missing
+// file: it stops with the load error. The device does not exist, so a run that
+// reached the TPM would report device-not-found instead.
+func TestTPMProvision_DanglingHomeConfigStopsBeforeTheTPM(t *testing.T) {
+	home := isolateProvisionEnv(t)
+	t.Setenv(xhome.EnvHome, home)
+	link := filepath.Join(home, "config.yaml")
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing.yaml"), link))
+
+	isolateConfigFlags(t)
+	resetCommandFlagsForTest(t, RootCmd)
+	savedHome, savedExplicit := resolvedHome, logLevelExplicit
+	t.Cleanup(func() {
+		resolvedHome, logLevelExplicit = savedHome, savedExplicit
+		RootCmd.SetArgs(nil)
+	})
+	pipeStdin(t, "")
+
+	RootCmd.SetArgs([]string{"tpm", "provision", "--confirm", "--device", "/nonexistent/xkey-test-tpm0"})
+	err := RootCmd.Execute()
+
+	require.ErrorIs(t, err, xkeyconfig.ErrConfigLoadFailed)
+	assert.ErrorIs(t, err, guiapp.ErrConfigLoad)
+	assert.ErrorContains(t, err, link, "the error names the link")
+	assert.NotErrorIs(t, err, ErrTPMDeviceNotFound, "the TPM must not be touched")
 }
 
 func TestGetConfig_ReturnsNilBeforeInit(t *testing.T) {

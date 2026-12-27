@@ -39,6 +39,8 @@ function installMock() {
     DeletePassword: vi.fn().mockResolvedValue(undefined),
     RenameFolder: vi.fn().mockResolvedValue(undefined),
     DeleteFolder: vi.fn().mockResolvedValue(undefined),
+    OpenBackupFileDialog: vi.fn(),
+    RestorePasswords: vi.fn().mockResolvedValue(2),
   };
   (window as any).go = {
     services: {
@@ -73,6 +75,15 @@ async function openFolderMenu(view: View, item: string) {
   await fireEvent.click(await view.findByRole('button', { name: 'Folder options for Work' }));
   await fireEvent.click(await view.findByRole('menuitem', { name: item }));
   return view.findByRole('dialog');
+}
+
+async function openRestoreDialog(view: View, file: string) {
+  (window as any).go.services.StaticPasswordService.OpenBackupFileDialog.mockResolvedValue(file);
+  await fireEvent.click(await view.findByRole('button', { name: 'Restore' }));
+  const dialog = await view.findByRole('dialog');
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Browse' }));
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Import' })).toBeEnabled());
+  return dialog;
 }
 
 // Wails rejects a call with the text of the Go error. The notification has to
@@ -169,6 +180,49 @@ describe('Passwords view', () => {
     await expectNotification(view, 'Failed to delete folder "Work"', 'entry is read-only');
     expect(passwords.DeleteFolder).toHaveBeenCalledWith('Work');
     // A part of the entries may be gone.
+    await waitFor(() => expect(passwords.ListPasswords).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows what a partial restore could not store and loads the restored entries', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    const partial = 'staticpw_service: restored 1, could not restore 1: "Work/empty": staticpw: password is empty';
+    passwords.RestorePasswords.mockRejectedValue(partial);
+    const view = renderView();
+    await view.findByText('Mail');
+    const dialog = await openRestoreDialog(view, '/tmp/backup.json');
+    passwords.ListPasswords.mockResolvedValue([mail, { ...mail, id: 'fedcba9876543210', title: 'Bank' }]);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+
+    await expectNotification(view, 'Failed to restore passwords', partial);
+    expect(await view.findByText('Bank')).toBeInTheDocument();
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+    expect(passwords.RestorePasswords).toHaveBeenCalledWith('/tmp/backup.json', false, '', '');
+  });
+
+  it('shows that the password of a backup is wrong and keeps the dialog', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    const wrong = 'staticpw_service: decryption failed (wrong password or corrupt file)';
+    passwords.RestorePasswords.mockRejectedValue(wrong);
+    const view = renderView();
+    const dialog = await openRestoreDialog(view, '/tmp/backup.enc');
+    await fireEvent.input(within(dialog).getByLabelText('Password'), { target: { value: 'wrong' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+
+    await expectNotification(view, 'Failed to restore passwords', wrong);
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+    expect(passwords.RestorePasswords).toHaveBeenCalledWith('/tmp/backup.enc', true, 'aes-256', 'wrong');
+  });
+
+  it('closes the dialog and loads the entries after a full restore', async () => {
+    const passwords = installMock();
+    const view = renderView();
+    const dialog = await openRestoreDialog(view, '/tmp/backup.json');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+
+    expect(await view.findByText('Imported 2 passwords')).toBeInTheDocument();
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(passwords.ListPasswords).toHaveBeenCalledTimes(2));
   });
 
