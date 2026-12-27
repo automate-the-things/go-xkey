@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — API
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Three transports carry this feature's traffic, all local to the machine
@@ -97,8 +97,9 @@ Handled in `extension/src/background.ts` and `popup.ts` outside that union:
 
 ### Page bridge (`window.postMessage`)
 
-The content script accepts messages only from its own window and origin, and
-tags each reply with `source: 'xkey-extension'`:
+The content script accepts messages only from its own window and origin that
+carry `source: 'xkms-console'` and a string `requestId`. It tags each reply
+with `source: 'xkey-extension'` and the same `requestId`:
 
 | Message | From → to | Answer |
 |---|---|---|
