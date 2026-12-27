@@ -1,6 +1,6 @@
 # Phone as HSM — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this does
@@ -172,8 +172,8 @@ xkey device status --device "Pixel-8"
 `device status` prints the stored pairing record; it neither contacts the phone
 nor checks an attestation. Android hardware attestation proves the key was
 generated inside the phone's secure element, and the evidence chains to
-Google's roots — which have to be in your truststore, classified
-`android-hardware`. See
+a root xkey trusts for `android-hardware`: the Google root built into xkey, or
+one in your truststore with that purpose. See
 [`../platform-trust/user.md`](../platform-trust/user.md).
 
 ## PIV, OATH and sync
@@ -225,8 +225,9 @@ xkey device relay --enable-tcp --listen 192.0.2.10:8444
 
 `--allow-sync` opts the session in to serving `remote.syncPasswords`,
 `remote.syncOATH` and `remote.syncAll` -- the methods that export the
-password vault or OATH secrets to the phone. Without it those three refuse;
-every other bridge method is unaffected.
+password vault or OATH secrets to the phone. It also covers a
+`remote.createBackup` that includes the OATH or password store. Without it
+those requests are refused; every other bridge method is unaffected.
 
 The relay is this machine's end of the session, not a blind pipe: it
 performs the Noise XX handshake with the phone, decrypts each request and

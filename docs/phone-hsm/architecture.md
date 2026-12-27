@@ -1,6 +1,6 @@
 # Phone as HSM — Architecture
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -41,7 +41,7 @@ are in `go-xkms/pkg/pairingproto/`; xkey's bridges that serve them are in
 | sharing | `protocol_sharing.go` | `bridge_sharing.go` |
 | sync | `protocol_sync.go` | `bridge_sync.go` |
 | device enrollment | `protocol_device_enrollment.go` | — |
-| IDevID | `protocol_idevid.go` | — |
+| IDevID | `protocol_idevid.go` | `bridge_attestation.go` |
 | local / remote modes | `protocol_local.go`, `protocol_remote.go` | — |
 
 The PIV, OATH, sync and backup bridges delegate to real xkey services
@@ -102,9 +102,10 @@ contract lives in the company documentation, not here.
 
 ```
 pair:    xkey device pair
-           → discover (BLE / USB / relay)
-           → Noise XX handshake: both static keys exchanged and verified
+           → discover (BLE)
            → identity exchange; the phone's attestation fingerprint enters the prologue
+           → Noise XX handshake: both static keys exchanged and verified
+           → the phone's hardware attestation is verified
            → the pairing is persisted on both sides
 
 use:     xkey fido2 --backend phone

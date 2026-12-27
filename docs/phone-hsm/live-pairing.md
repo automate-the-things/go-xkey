@@ -1,6 +1,6 @@
 # Phone as HSM — live pairing runbook
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Step 1 and the xkmsd restart in step 6 cannot be completed until the xkmsd
 > single-node install procedure is published. Steps 2 to 6 cannot be completed
 > until the xkey-android release certificate digest is published. See
@@ -30,7 +30,8 @@ phone and `alice@example.com` for the account. Use your own values.
   creates a UHID device).
 - The phone with xkey-android installed **from the release build**, Bluetooth
   on and the app open.
-- The Android hardware attestation roots in the desktop's trust store with
+- If the phone's attestation does not chain to the Google hardware attestation
+  root built into xkey: its root in the desktop's trust store with
   the purpose `android-hardware`: `xkey trust add <pem-file> --purpose
   android-hardware`, or `xkey trust classify <fingerprint> --purpose
   android-hardware` for a root that is already there. See
@@ -168,7 +169,7 @@ pair` and every re-attestation refuse. The error carries this text from
 pairing: attested application is not allowed: packages [com.automatethethings.xkey] signed by [<hex digest of that build>]
 ```
 
-inside `device: attestation verification failed`. An entry with no digests
+inside `attestation: device attestation verification failed`. An entry with no digests
 while `allow_unpinned_signatures` is `false` adds `(an allow-listed entry
 carries no signing digest and allow_unpinned_signatures is off)`. An
 attestation that names no app ends with `: the attestation names no

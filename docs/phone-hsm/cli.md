@@ -1,6 +1,6 @@
 # Phone as HSM — CLI
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `device` (`cmd/xkey/cmd/device*.go`).
@@ -220,6 +220,7 @@ On both `device listen` and `device relay`, the phone's
 
 | Code | Message | When |
 |---|---|---|
+| -32602 | `Nonce must be 32 bytes` | The nonce in the request is not 32 bytes |
 | -32010 | `this host gives no device attestation: no TPM evidence` | No TPM evidence: the host has no TPM device node, or `--attestation-mode software` |
 | -32010 | `TPM2 required but not available` | `--attestation-mode tpm2` and no usable TPM |
 | -32009 | `this host has a TPM but xkey cannot reach it` | A TPM is present but would not open |
@@ -242,9 +243,10 @@ you intend the relay to accept connections from other hosts.
 
 `--allow-sync` opts the session in to serving `remote.syncPasswords`,
 `remote.syncOATH` and `remote.syncAll` -- the bridge methods that export the
-password vault or OATH secrets to the phone. Without it those three methods
-are refused; every other bridge method (signing, FIDO2, PIV, trust-store
-sync, and so on) is unaffected. An enterprise policy sealed under the SO PIN
+password vault or OATH secrets to the phone. It also covers a
+`remote.createBackup` that includes the OATH or password store. Without it
+those requests are refused; every other bridge method (signing, FIDO2, PIV,
+trust-store sync, and so on) is unaffected. An enterprise policy sealed under the SO PIN
 can lock this decision either way (`phone_sync_allow_secret_export` /
 `lock_phone_sync_policy`), overriding `--allow-sync`.
 
