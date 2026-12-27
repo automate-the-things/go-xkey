@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — CLI
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 All LUKS commands live under `xkey luks2` and require root (directly, or via
@@ -197,7 +197,8 @@ output shows, check its contents, then remove the old container yourself.
 A temporary mount point (`xkey-migrate-old-*` or `xkey-migrate-new-*` in the
 temporary directory) that is still mounted is left in place with a warning,
 because removing it would remove the contents of the container. Lock it with
-`xkey luks2 lock`, then remove the empty directory.
+`xkey luks2 lock --path <container> --mount-point <directory>`, then remove
+the empty directory.
 
 ## wipe — securely destroy a container
 
@@ -256,7 +257,10 @@ systemd unit.
   when a non-root invocation hits a locked, configured volume; run the
   suggested `sudo xkey luks2 unseal`, or re-run your original command as
   root.
-- **"luks: volume not found"** (`luks.ErrVolumeNotFound`) — no container at
+- **"unseal: check_volume: no encrypted volume found"**,
+  **"import-data: validate: LUKS volume does not exist"**,
+  **"migrate: no source container found"** or
+  **"wipe: check_container: no container found"** — no container at
   the expected path;
   check `ls -la ~/.xkey/xkey.luks` or pass `--path`.
 - **"Volume already unlocked and mounted at …"** from `unseal` — not an

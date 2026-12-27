@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — Architecture
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 > `luks.Volume`'s `Create`, `Unlock` and `Lock` delegate to the `Executor` of
@@ -112,7 +112,8 @@ of guessing.
 
 - **GUI** (`pkg/gui/app.go`, `App.initializeDataDir`): right after the
   already-initialized guard (`ErrDataDirAlreadyInit`), and whenever a
-  `storageService` is wired, it calls `a.storageService.RequireUnlocked()`. A
+  `storageService` is wired, it calls `a.storageService.RequireUnlocked()`
+  through `App.resolveDataDir`. A
   non-nil error — `xkms.ErrLUKSVolumeLocked` for a locked volume, another error
   when the home or the state of the volume cannot be found out — aborts before
   any store is opened. `dataDirInit` stays `false`, so nothing downstream (the

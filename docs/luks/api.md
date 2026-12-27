@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — API
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No REST or gRPC surface: LUKS is a local, host-filesystem feature reachable
@@ -73,7 +73,8 @@ entry points. The unlock dialog needs neither: a successful `UnlockVolume`
 continues the startup. Both reach the unexported
 `App.initializeDataDir()`, which — after refusing a second initialization
 (`ErrDataDirAlreadyInit`) and whenever a `storageService` is wired — calls
-`a.storageService.RequireUnlocked()` before opening anything. A locked, configured volume makes
+`a.storageService.RequireUnlocked()` through `App.resolveDataDir()` before
+opening anything. A locked, configured volume makes
 either call return `xkms.ErrLUKSVolumeLocked`; the frontend surfaces it as
 an error from that IPC call exactly like any other Wails method error —
 there is no separate error-shaped event for it.

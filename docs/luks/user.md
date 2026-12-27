@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — User Guide
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this protects, and what it doesn't
@@ -107,8 +107,9 @@ sudo HOME="$HOME" xkey luks2 migrate --wipe --wipe-standard dod7   # grow and se
 `migrate` mounts both containers on temporary directories
 (`xkey-migrate-old-*` and `xkey-migrate-new-*`). If one stays mounted, xKey
 warns you and leaves its directory in place. Do not delete it: it shows the
-contents of the container. Lock it with `xkey luks2 lock` first, then remove
-the empty directory.
+contents of the container. Lock it with
+`xkey luks2 lock --path <container> --mount-point <directory>` first, then
+remove the empty directory.
 
 ## If `seal` or `import-data` is interrupted partway through
 
