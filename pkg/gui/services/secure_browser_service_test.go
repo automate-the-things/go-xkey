@@ -892,13 +892,13 @@ func TestSyncIfChanged_TrustHashReadFailureLogsAndForcesResync(t *testing.T) {
 	svc.execCommand = mockSecureBrowserExecCommand
 
 	// Pre-create the trust-hash path as a directory so os.ReadFile fails
-	// with something other than ErrNotExist (EISDIR). This also makes the
-	// later writeTrustHash fail (same clobbered path), which is how the
-	// test observes that syncIfChanged took the real sync branch rather
-	// than the fast-path skip: a skip would return nil without ever
-	// reaching writeTrustHash.
+	// with something other than ErrNotExist (EISDIR). It is not empty, so
+	// the sync cannot remove it. This also makes the later writeTrustHash
+	// fail (same clobbered path), which is how the test observes that
+	// syncIfChanged took the real sync branch rather than the fast-path
+	// skip: a skip would return nil without ever reaching writeTrustHash.
 	hashPath := filepath.Join(baseDir, trustHashFilePrefix+".chrome.isolated")
-	require.NoError(t, os.MkdirAll(hashPath, 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(hashPath, "occupied"), 0o700))
 
 	err = svc.syncIfChanged("chrome", []*x509.Certificate{cert})
 	require.Error(t, err, "writeTrustHash fails against the clobbered path, proving the sync branch (not the fast-path skip) ran")
