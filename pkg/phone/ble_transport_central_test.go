@@ -62,7 +62,7 @@ func newCentralTransport(t *testing.T, central *fakeCentral, ctl *fakeBluetoothc
 func connectedTransport(t *testing.T) (*BLETransport, *fakePhone, *fakeBluetoothctl) {
 	t.Helper()
 	phone := newFakePhone()
-	ctl := newFakeBluetoothctl().reply("info", "Trusted: no", nil)
+	ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
 	tr := newCentralTransport(t, &fakeCentral{device: phone.device}, ctl)
 	if err := tr.Connect(context.Background(), phoneAddr); err != nil {
 		t.Fatalf("Connect() error = %v", err)
@@ -444,7 +444,7 @@ func TestBLETransport_Connect_RotatedAddressRefreshesBondedEntry(t *testing.T) {
 	}{
 		{name: "bonded entry is disconnected, keeping the bond", info: "Paired: yes", wantDisc: 1},
 		{name: "bonded via Bonded flag", info: "Bonded: yes", wantDisc: 1},
-		{name: "unbonded entry is removed", info: "Paired: no", wantRemove: 1},
+		{name: "unbonded entry is removed", info: "Paired: no\nBonded: no", wantRemove: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -475,30 +475,47 @@ func TestBLETransport_Connect_TrustFailureIsNotFatal(t *testing.T) {
 }
 
 // TestBLETransport_Connect_DBusStaleObject pins the recovery for a broken
-// BlueZ object: both addresses are removed and the caller is told to re-scan
-// instead of the connect being retried against the same object.
+// BlueZ object: an entry without a bond is removed, any other entry is kept
+// and disconnected, and the caller is told to re-scan instead of the connect
+// being retried against the same object.
 func TestBLETransport_Connect_DBusStaleObject(t *testing.T) {
-	ctl := newFakeBluetoothctl().reply("remove", "", errors.New("exit status 1"))
-	ctl.reply("info", "Paired: yes", nil)
-	central := &fakeCentral{
-		connectErrs: []error{errDBusStale},
-		device:      newFakePhone().device,
-		stopScanErr: errors.New("not scanning"),
+	tests := []struct {
+		name       string
+		info       string
+		infoErr    error
+		wantRemove int
+	}{
+		{name: "entry without a bond", info: "Paired: no\nBonded: no", wantRemove: 1},
+		{name: "bonded entry", info: "Paired: yes\nBonded: yes"},
+		{name: "entry of unknown bond", info: "Paired: no"},
+		{name: "entry that cannot be read", info: "Paired: no\nBonded: no", infoErr: errors.New("exit status 1")},
 	}
-	tr := newCentralTransport(t, central, ctl)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("remove", "", errors.New("exit status 1"))
+			ctl.reply("info", tc.info, tc.infoErr)
+			central := &fakeCentral{
+				connectErrs: []error{errDBusStale},
+				device:      newFakePhone().device,
+				stopScanErr: errors.New("not scanning"),
+			}
+			tr := newCentralTransport(t, central, ctl)
 
-	err := tr.ConnectWithBondedAddress(context.Background(), phoneAddr, bondedAddr)
-	if !errors.Is(err, ErrDBusStaleObject) {
-		t.Fatalf("ConnectWithBondedAddress() error = %v, want %v", err, ErrDBusStaleObject)
-	}
-	if connects, stops := central.counts(); connects != 1 || stops != 1 {
-		t.Fatalf("adapter Connect/StopScan calls = %d/%d, want 1/1", connects, stops)
-	}
-	if ctl.called("remove", phoneAddr) != 1 || ctl.called("remove", bondedAddr) != 1 {
-		t.Fatalf("bluetoothctl calls = %v, want both addresses removed", ctl.calls)
-	}
-	if tr.IsConnected() {
-		t.Fatal("IsConnected() = true after a failed connect")
+			err := tr.Connect(context.Background(), phoneAddr)
+			if !errors.Is(err, ErrDBusStaleObject) {
+				t.Fatalf("Connect() error = %v, want %v", err, ErrDBusStaleObject)
+			}
+			if connects, stops := central.counts(); connects != 1 || stops != 1 {
+				t.Fatalf("adapter Connect/StopScan calls = %d/%d, want 1/1", connects, stops)
+			}
+			if ctl.called("remove", phoneAddr) != tc.wantRemove || ctl.called("disconnect", phoneAddr) != 1-tc.wantRemove {
+				t.Fatalf("bluetoothctl calls = %v, want %d remove and %d disconnect of %s",
+					ctl.calls, tc.wantRemove, 1-tc.wantRemove, phoneAddr)
+			}
+			if tr.IsConnected() {
+				t.Fatal("IsConnected() = true after a failed connect")
+			}
+		})
 	}
 }
 
@@ -871,21 +888,28 @@ func TestBLETransport_DisconnectAndRemove_RemovesDevice(t *testing.T) {
 	}
 }
 
-// After a reconnect that failed, only the entry of that attempt is removed.
-// The phone connected before it keeps its bond.
+// After a reconnect that failed, only the entry of that attempt is removed,
+// and only when BlueZ reports it as neither paired nor bonded. The phone
+// connected before it keeps its entry.
 func TestBLETransport_DisconnectAndRemove_RemovesOnlyTheFailedAttempt(t *testing.T) {
 	tests := []struct {
 		name       string
 		address    string
+		info       string
+		infoErr    error
 		wantRemove int
 	}{
-		{name: "adapter refuses the new address", address: bondedAddr, wantRemove: 1},
-		{name: "address that never reached BlueZ", address: "not-a-mac"},
+		{name: "refused address without a bond", address: bondedAddr, info: "Paired: no\nBonded: no", wantRemove: 1},
+		{name: "refused address of a bonded phone", address: bondedAddr, info: "Paired: yes\nBonded: yes\nTrusted: yes"},
+		{name: "refused address that is only bonded", address: bondedAddr, info: "Paired: no\nBonded: yes"},
+		{name: "refused address without pairing lines", address: bondedAddr, info: "Trusted: yes"},
+		{name: "refused address whose state cannot be read", address: bondedAddr, info: "Paired: no\nBonded: no", infoErr: errors.New("exit status 1")},
+		{name: "address that never reached BlueZ", address: "not-a-mac", info: "Paired: no\nBonded: no"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			tr, _, ctl := connectedTransport(t)
-			ctl.reply("info", "Paired: yes\nBonded: yes\nTrusted: yes", nil)
+			ctl.reply("info", tc.info, tc.infoErr)
 			if err := tr.Disconnect(); err != nil {
 				t.Fatalf("Disconnect() error = %v", err)
 			}
@@ -896,12 +920,66 @@ func TestBLETransport_DisconnectAndRemove_RemovesOnlyTheFailedAttempt(t *testing
 				t.Fatal("Connect() succeeded, want an error")
 			}
 
+			// The retries inside Connect clear the entry too.
+			before := ctl.called("remove", bondedAddr)
 			if err := tr.DisconnectAndRemove(); err != nil {
 				t.Fatalf("DisconnectAndRemove() error = %v", err)
 			}
-			if ctl.called("remove", phoneAddr) != 0 || ctl.called("remove", bondedAddr) != tc.wantRemove {
-				t.Fatalf("bluetoothctl calls = %v, want %d remove of %s and none of %s",
+			if ctl.called("remove", phoneAddr) != 0 || ctl.called("remove", bondedAddr)-before != tc.wantRemove {
+				t.Fatalf("bluetoothctl calls = %v, want %d more remove of %s and none of %s",
 					ctl.calls, tc.wantRemove, bondedAddr, phoneAddr)
+			}
+			if tc.wantRemove == 0 && ctl.called("remove", bondedAddr) != 0 {
+				t.Fatalf("bluetoothctl calls = %v, want %s to keep its entry", ctl.calls, bondedAddr)
+			}
+		})
+	}
+}
+
+// A refused first connection to a bonded phone leaves its bond alone.
+func TestBLETransport_DisconnectAndRemove_RefusedFirstConnectKeepsTheBond(t *testing.T) {
+	refused := errors.New("le-connection-abort-by-local")
+	ctl := newFakeBluetoothctl().reply("info", "Paired: yes\nBonded: yes\nTrusted: yes", nil)
+	tr := newCentralTransport(t, &fakeCentral{connectErrs: []error{refused, refused, refused}}, ctl)
+
+	if err := tr.Connect(context.Background(), phoneAddr); !errors.Is(err, ErrConnectionFailed) {
+		t.Fatalf("Connect() error = %v, want %v", err, ErrConnectionFailed)
+	}
+	if err := tr.DisconnectAndRemove(); err != nil {
+		t.Fatalf("DisconnectAndRemove() error = %v", err)
+	}
+	if ctl.called("remove", phoneAddr) != 0 {
+		t.Fatalf("bluetoothctl calls = %v, want the bonded phone to keep its entry", ctl.calls)
+	}
+}
+
+// Closing a live link with DisconnectAndRemove keeps every entry that may
+// hold a bond: such a device is only disconnected.
+func TestBLETransport_DisconnectAndRemove_ConnectedPhoneKeepsItsBond(t *testing.T) {
+	tests := []struct {
+		name    string
+		info    string
+		infoErr error
+	}{
+		{name: "paired and bonded", info: "Paired: yes\nBonded: yes"},
+		{name: "paired only", info: "Paired: yes\nBonded: no"},
+		{name: "pairing state unknown", info: "Trusted: no"},
+		{name: "info fails", info: "Paired: no\nBonded: no", infoErr: errors.New("exit status 1")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, phone, ctl := connectedTransport(t)
+			ctl.reply("info", tc.info, tc.infoErr)
+
+			if err := tr.DisconnectAndRemove(); err != nil {
+				t.Fatalf("DisconnectAndRemove() error = %v", err)
+			}
+			if tr.IsConnected() || phone.device.disconnectCount() != 1 {
+				t.Fatalf("connected = %v, device disconnects = %d; want disconnected once",
+					tr.IsConnected(), phone.device.disconnectCount())
+			}
+			if ctl.called("remove", phoneAddr) != 0 || ctl.called("disconnect", phoneAddr) != 1 {
+				t.Fatalf("bluetoothctl calls = %v, want a disconnect and no remove", ctl.calls)
 			}
 		})
 	}
