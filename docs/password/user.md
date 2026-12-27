@@ -1,6 +1,6 @@
 # Static Passwords — User Guide
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Store a password
@@ -154,7 +154,7 @@ refuses these requests; run the app.
 
 ## Back up the vault from the GUI
 
-**Passwords → Backup** writes either plain JSON or, with **Encrypt**
+**Passwords → Backup** writes either plain JSON or, with **Encrypt backup**
 checked, an encrypted `.enc` file under a password you choose. The password
 is stretched with Argon2id (64 MiB, random salt; PBKDF2-SHA256 under the Go
 FIPS 140 module), so a stolen backup file
@@ -168,7 +168,8 @@ not.
 
 Encrypted backups in the older unsalted format are refused ("not a salted
 password backup"): they used an unsalted hash of the password. Restore is
-not possible from them in this release; make a fresh backup.
+not possible from them in this release; make a fresh backup. Encrypted backups
+of format version 1 are refused too ("unsupported password backup version").
 
 ## At-rest protection
 
