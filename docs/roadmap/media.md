@@ -213,7 +213,7 @@ type Store interface {
 5. User optionally draws a rectangle region (photo) or selects time segment (video)
 6. User selects signing key (default: PIV 9C, or any signing key; `KeyService` has no `ListSigningKeys` yet)
 7. Backend constructs SigningPayload, serializes to deterministic CBOR, hashes with SHA-256
-8. Backend calls `KeyService.SignData(source, backend, keyID, algorithm, data)` (`pkg/gui/services/key_service.go:507`) to get signature
+8. Backend calls `KeyService.SignData(source, backend, keyID, algorithm, data)` (`pkg/gui/services/key_service.go:507`) to get signature. `data` is base64, and `algorithm` names the hash that signing applies to it; `NONE` signs a digest as it is, so the hash of step 7 is not applied twice
 9. Backend creates MediaSignature entry with public key, region/segment, and signature bytes
 10. Backend appends signature to bundle (or creates new bundle), embeds into media file
 
