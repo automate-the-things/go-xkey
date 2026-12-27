@@ -1193,6 +1193,7 @@ export namespace services {
 	    pin_strategy: string;
 	    seal_strategy: string;
 	    hardware_backed: boolean;
+	    startup_error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppStatus(source);
@@ -1226,6 +1227,7 @@ export namespace services {
 	        this.pin_strategy = source["pin_strategy"];
 	        this.seal_strategy = source["seal_strategy"];
 	        this.hardware_backed = source["hardware_backed"];
+	        this.startup_error = source["startup_error"];
 	    }
 	}
 	export class AttestCertInfo {
@@ -2135,6 +2137,7 @@ export namespace services {
 	    description: string;
 	    is_default: boolean;
 	    details?: Record<string, string>;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SealerInfo(source);
@@ -2150,6 +2153,7 @@ export namespace services {
 	        this.description = source["description"];
 	        this.is_default = source["is_default"];
 	        this.details = source["details"];
+	        this.error = source["error"];
 	    }
 	}
 	export class EnvironmentProbe {

@@ -649,7 +649,7 @@ func TestRequestSerialization_AddCredentialParams(t *testing.T) {
 	assert.Equal(t, "auth-1", decoded.AuthenticatorID)
 	assert.Equal(t, "Y3JlZC0x", decoded.Credential.CredentialID)
 	assert.Equal(t, "example.com", decoded.Credential.RpID)
-	assert.Equal(t, 10, decoded.Credential.SignCount)
+	assert.Equal(t, int64(10), decoded.Credential.SignCount)
 }
 
 func TestRequestSerialization_RemoveAuthenticator(t *testing.T) {

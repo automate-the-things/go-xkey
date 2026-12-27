@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -33,10 +34,20 @@ var cliExecute = cmd.Execute
 // tests can exercise the GUI dispatch path in builds without the GUI tags.
 var guiBuilt = guiBuildTagPresent
 
+// hardenProcess protects the memory of the process. It is a variable so tests can
+// make it fail.
+var hardenProcess = func() error {
+	_, err := secure.HardenProcess(nil)
+	return err
+}
+
 func main() {
 	// Before anything constructs protected memory: a debugger or a same-user
 	// process must not be able to read it through ptrace or /proc/<pid>/mem.
-	if _, err := secure.HardenProcess(nil); err != nil {
+	if err := hardenProcess(); err != nil {
+		// No command runs, so every command is protected here: a standard error
+		// that nobody reads must not change the exit status.
+		stdio.ProtectPipes()
 		_, _ = fmt.Fprintf(os.Stderr, "xkey: process hardening: %v\n", err)
 		os.Exit(1)
 	}
@@ -84,11 +95,32 @@ func run(argv []string, stderr io.Writer) int {
 
 	// Strip --no-gui and --gui flags before cobra processes args.
 	os.Args = stripFlags(os.Args, "--no-gui", "--gui")
+	// The daemon logs its audit records to standard error, and a record that
+	// cannot be written must refuse the touch. A failed start must end with its
+	// own exit status, so this covers all of the dispatch and the error line
+	// below.
+	if selectsFIDO2(os.Args[1:]) {
+		stdio.ProtectPipes()
+		defer stdio.StopProtectingPipes()
+	}
 	if err := cliExecute(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 		return cmd.ExitCode(err)
 	}
 	return 0
+}
+
+// selectsFIDO2 reports whether args (without the program name) run the FIDO2
+// daemon: the fido2 command, or its alias fido2 start.
+func selectsFIDO2(args []string) bool {
+	selected, _, err := cmd.RootCmd.Find(args)
+	if err != nil {
+		return false
+	}
+	if selected.Name() == "start" && selected.HasParent() {
+		selected = selected.Parent()
+	}
+	return selected.Name() == "fido2" && selected.Parent() == cmd.RootCmd
 }
 
 // printGUIBuildHelp explains that the binary lacks Wails GUI support and how

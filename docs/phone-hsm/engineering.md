@@ -1098,7 +1098,7 @@ chain certificate is then checked against the revocation status list, as step
 Status: shipped on the desktop. The wire definition (`go-xkms/pkg/pairingproto/verify_user.go:106`),
 the verifier (`go-xkms/pkg/attestation/userverify/userverify.go:120`, through
 `go-xkms/sdk/go/userverify`), its exchange (`pkg/attestation/verify_user.go:51`), the phone backend
-(`pkg/phone/phone.go:793`) and the authenticator path
+(`pkg/phone/phone.go:840`) and the authenticator path
 (`go-xkms/pkg/fido2/authenticator/cmd_clientpin.go:919`) are in place, tested end
 to end against the `attesttest` phone (`device_session_verify_user_test.go`);
 the authenticator accepts UV tokens when its key backend is a

@@ -104,6 +104,12 @@ sudo HOME="$HOME" xkey luks2 migrate --size 500M          # grow, keep same pass
 sudo HOME="$HOME" xkey luks2 migrate --wipe --wipe-standard dod7   # grow and securely erase the old container
 ```
 
+`migrate` mounts both containers on temporary directories
+(`xkey-migrate-old-*` and `xkey-migrate-new-*`). If one stays mounted, xKey
+warns you and leaves its directory in place. Do not delete it: it shows the
+contents of the container. Lock it with `xkey luks2 lock` first, then remove
+the empty directory.
+
 ## If `seal` or `import-data` is interrupted partway through
 
 Both commands are careful never to leave your data with only one copy, or

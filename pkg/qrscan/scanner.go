@@ -299,8 +299,18 @@ func decodeBitmap(bmp *gozxing.BinaryBitmap) *gozxing.Result {
 	return result
 }
 
-// cropImage extracts a subregion from an image.
+// cropImage returns a subregion of an image, moved to the origin. A region
+// inside an RGBA image, which is what a screen capture is, shares its pixels
+// with src; anything else is copied.
 func cropImage(src image.Image, rect image.Rectangle) *image.RGBA {
+	if rgba, ok := src.(*image.RGBA); ok && !rect.Empty() && rect.In(rgba.Rect) {
+		return &image.RGBA{
+			Pix:    rgba.Pix[rgba.PixOffset(rect.Min.X, rect.Min.Y):],
+			Stride: rgba.Stride,
+			Rect:   image.Rect(0, 0, rect.Dx(), rect.Dy()),
+		}
+	}
+
 	dst := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
 	draw.Draw(dst, dst.Bounds(), src, rect.Min, draw.Src)
 	return dst

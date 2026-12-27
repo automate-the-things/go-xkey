@@ -30,9 +30,12 @@ manager: they register the storage with it (`xkms.InitializePIV`,
 called from `piv_csr.go`). Every subcommand uses the SDK types
 (`xkms.PIVSlot`, `xkms.PIVSlotName`, `xkms.PIVPrimarySlots`,
 `xkms.PIVCertFormat`, `xkms.ValidatePIVSlot`). xkey owns none of the slot or
-storage logic itself; it owns flag parsing and output formatting. The SDK also builds the CSRs and self-signed
-certificates: `piv csr` calls `xkms.GeneratePIVCSR` (`piv_csr.go`) and
-`piv generate` calls `xkms.GeneratePIVKey` (`piv_generate.go`).
+storage logic itself; it owns flag parsing and output formatting. The
+exception is the key a certificate request is signed with: `piv csr`,
+`cert request` and the desktop app find it, and build the request, with
+`pkg/pivslot` (see [engineering.md](engineering.md)). `piv generate` calls
+`xkms.GeneratePIVKey` (`piv_generate.go`), which also builds the self-signed
+certificate.
 
 **`cmd/xkey/cmd/piv.go`'s own `PIVSlot`/`CertFormat` types are a second,
 local set of constants** (`PIVSlotAuthentication = "9a"`, etc.,
@@ -68,7 +71,8 @@ counterpart to the CLI. It picks between two code paths per call:
 
 - **Local** — direct SDK calls, used when `SetLocalEnabled(true)` and the
   configured local backend supports it (`getLocalSlots`,
-  `getLocalCertificate`, `generateLocalKey`).
+  `getLocalCertificate`, `generateLocalKey`). When a PKCS#11 token is chosen
+  and another one is connected, the call is refused.
 - **Remote** — a `transport.Client` call to xkmsd (`getRemoteSlots`,
   `getRemoteCertificate`, `generateRemoteKey`), used for backends the local
   process cannot reach directly (hardware HSMs behind xkmsd, for example).

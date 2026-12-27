@@ -39,7 +39,7 @@ func TestRunTrustBootstrap_FilesBundleUnderBootstrapCA(t *testing.T) {
 	resetViperForTest(t)
 
 	bundlePEM := newTestCertificatePEM(t, "Bootstrap Purpose CA")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/ca/bootstrap" {
 			http.NotFound(w, r)
 			return
@@ -48,6 +48,7 @@ func TestRunTrustBootstrap_FilesBundleUnderBootstrapCA(t *testing.T) {
 		_, _ = w.Write(bundlePEM)
 	}))
 	defer srv.Close()
+	trustServerCertificate(t, srv.Certificate())
 
 	dir := t.TempDir()
 	viper.Set("trust.store_path", dir)
@@ -83,16 +84,28 @@ func TestRunTrustBootstrap_FilesBundleUnderBootstrapCA(t *testing.T) {
 func TestBootstrapServer(t *testing.T) {
 	tests := []struct {
 		name string
+		mode bootstrap.Mode
 		cfg  *bootstrap.Config
 		want string
 	}{
 		{
 			name: "server URL",
+			mode: bootstrap.ModeDirect,
 			cfg:  &bootstrap.Config{ServerURL: "https://kms.example.com:8443"},
 			want: "https://kms.example.com:8443",
 		},
 		{
-			name: "server URL wins over Noise address",
+			name: "Noise address wins for Noise",
+			mode: bootstrap.ModeNoise,
+			cfg: &bootstrap.Config{
+				ServerURL: "https://kms.example.com:8443",
+				Noise:     &bootstrap.NoiseConfig{ServerAddr: "noise.example.com:8445"},
+			},
+			want: "noise.example.com:8445",
+		},
+		{
+			name: "server URL wins over Noise address for another method",
+			mode: bootstrap.ModeSPKI,
 			cfg: &bootstrap.Config{
 				ServerURL: "https://kms.example.com:8443",
 				Noise:     &bootstrap.NoiseConfig{ServerAddr: "noise.example.com:8445"},
@@ -101,18 +114,20 @@ func TestBootstrapServer(t *testing.T) {
 		},
 		{
 			name: "Noise address when no server URL",
+			mode: bootstrap.ModeNoise,
 			cfg:  &bootstrap.Config{Noise: &bootstrap.NoiseConfig{ServerAddr: "noise.example.com:8445"}},
 			want: "noise.example.com:8445",
 		},
 		{
 			name: "nothing configured",
+			mode: bootstrap.ModeNoise,
 			cfg:  &bootstrap.Config{},
 			want: "",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, bootstrapServer(tt.cfg))
+			assert.Equal(t, tt.want, bootstrapServer(tt.cfg, tt.mode))
 		})
 	}
 }

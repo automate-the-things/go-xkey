@@ -27,9 +27,12 @@ JSON forms of the Go types in `setup_wizard_service.go`.
 `enterprise_wizard_mode` is `""`, `"so_provisioning"` or `"user_onboarding"`.
 
 `SetupResult` is `{success, errors[], warnings[], setup_complete}`. A
-rejected pre-flight check and a TPM provisioning failure (see errors in
+rejected pre-flight check, encrypted storage of an earlier run that cannot be
+opened, and a TPM provisioning failure (see errors in
 [engineering.md](engineering.md#errors)) arrive as the binding's error, not
-as a result.
+as a result. Any other failed step gives a result with `success` false; then
+`setup_complete` is false too. `ApplySOProvisioning` always returns
+`setup_complete` false, because onboarding completes setup.
 
 `ApplySetup` and `ApplySOProvisioning` provision the TPM keys and the
 platform key store before they write any xkey state. When the host has a TPM
@@ -79,6 +82,9 @@ and the `setup:completed` event carry `so_pin_set` booleans only.
 | `setup:user_onboarded` | `{barrier_initialized, barrier_strategy}` |
 | `setup:skipped` | `{reason}`; also sent by `FactoryReset` |
 
+`setup:completed`, `setup:so_provisioned` and `setup:user_onboarded` are sent
+only when the run succeeded.
+
 ## Frontend elements the contract depends on
 
 In `frontend/src/views/SetupWizard.svelte`, quick-setup step 4:
@@ -90,4 +96,8 @@ In `frontend/src/views/SetupWizard.svelte`, quick-setup step 4:
 | Acknowledgement checkbox | `wizard-so-pin-recorded` | bound to `choices.so_pin_recorded`; Continue is disabled until it is checked |
 
 Calling `GenerateSetupPINs` again (re-entering Quick Setup) resets
-`so_pin_recorded` to `false` and re-masks both values.
+`so_pin_recorded` to `false` and re-masks both values. Entering Quick Setup also
+clears the storage choice, the storage passphrase and the master and barrier
+passwords of the manual setup, with their confirmations. When
+`GenerateSetupPINs` or `SkipSetup` fails, the Welcome step shows the error, the
+wizard stays open and the action can be tried again.

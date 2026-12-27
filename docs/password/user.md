@@ -76,6 +76,9 @@ xkey password remove "DatabaseProd"           # asks to confirm
 xkey password remove --force "ServiceAccount" "WiFi"
 ```
 
+The command exits with an error when any named entry was not removed. A name
+that fails does not stop the others.
+
 ## Check where the store lives
 
 ```bash
@@ -157,6 +160,11 @@ is stretched with Argon2id (64 MiB, random salt; PBKDF2-SHA256 under the Go
 FIPS 140 module), so a stolen backup file
 resists offline guessing. **Restore** needs the same password and the same
 AES size you chose when backing up.
+
+Restore keeps the entries you have: it skips an entry when one with the same
+name in the same folder exists. If some entries cannot be restored, the others
+still are. The message says how many were restored and names each one that was
+not.
 
 Encrypted backups in the older unsalted format are refused ("not a salted
 password backup"): they used an unsalted hash of the password. Restore is

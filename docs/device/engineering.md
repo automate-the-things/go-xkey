@@ -34,12 +34,12 @@ Types (`cmd/xkey/cmd/device.go`):
 - `deviceConfig() xkeyconfig.DeviceConfig` — the `device` group's
   configuration-layer accessor: `GetConfig().Device` when a configuration was
   loaded, else `xkeyconfig.DefaultConfig().Device`
-  (`cmd/xkey/cmd/device.go:557`); the `device`-group counterpart to
+  (`cmd/xkey/cmd/device.go`); the `device`-group counterpart to
   `listenerConfig` (`cmd/xkey/cmd/listen_config.go:26`).
 - `GetTrustNewDevices(cmd *cobra.Command) (bool, error)` — resolves whether
   device commands accept an unpaired device's empty Noise prologue:
   `--trust-new-devices` when explicitly set, else `device.trust_new_devices`
-  from the unified config, else `false` (`cmd/xkey/cmd/device.go:572`);
+  from the unified config, else `false` (`cmd/xkey/cmd/device.go`);
   exported so other command files under `cmd/xkey/cmd` that build a phone
   key-backend config resolve the setting the same way. The error is
   `ErrCommandFlagInvalid` from a flag declared with the wrong pflag type; it
@@ -48,7 +48,7 @@ Types (`cmd/xkey/cmd/device.go`):
 - `resolveDeviceScanTimeout(cmd *cobra.Command) (time.Duration, error)` —
   resolves the BLE scan timeout `device pair` (auto-discovery) and `device
   scan` share: `--timeout` when explicitly set, else `device.scan_timeout`
-  from the unified config, else `30s` (`cmd/xkey/cmd/device.go:584`).
+  from the unified config, else `30s` (`cmd/xkey/cmd/device.go`).
 
 Sentinel errors (`cmd/xkey/cmd/device.go`): `ErrDeviceBLEUnavailable`,
 `ErrDeviceNoDevicesFound`, `ErrDevicePairingCancelled`, `ErrDeviceNotPaired`,
@@ -85,7 +85,7 @@ registers `--enable-tcp` (`enableTCPFlag`), and `phoneTCPTransportEnabled`
 is true when either the flag or `phone.tcp_transport_enabled` is set; `runDeviceRelay` passes the
 answer to `pairing.CheckTCPTransportEnabled` before it reads the SO PIN, the
 barrier or `devices.yaml`, or binds anything. The listen address resolves
-through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go:57`): `--listen`,
+through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go`): `--listen`,
 then `phone.relay_listen_address`, then `127.0.0.1:8444`. `device relay` itself -- its pinning to a
 specific paired device, its `LiveAttest` gate, and its loopback-default
 bind -- is documented in [phone-hsm/engineering.md](../phone-hsm/engineering.md#live-attestation-on-a-phone-initiated-connection),
@@ -144,7 +144,7 @@ Two `device.*` settings have config-file/environment meaning and resolve
 through the real, layered config system (`pkg/config`, env prefix
 `XKEY_`), the same three-tier precedence as `device relay --listen`
 (`relayListenAddress` through `configuredAddress`,
-`cmd/xkey/cmd/listen_config.go:57`, `:38`): an explicitly-set
+`cmd/xkey/cmd/listen_config.go`): an explicitly-set
 flag, then the unified config (environment beats the config file inside
 `xkeyconfig.Load`), then a built-in default. `xkeyconfig.DeviceConfig`
 (`pkg/config/config.go`) is the typed home for both:
@@ -190,8 +190,9 @@ configuration key. `sync`'s `--trust-store`/`--oath`/`--passwords`/`--all`/
   round-tripping.
 - `cmd/xkey/cmd/device_config_test.go` — the config-file/environment
   precedence table above: `deviceConfig`, `GetTrustNewDevices`,
-  `resolveDeviceScanTimeout`, and that the four per-invocation flags no
-  longer mirror into the package-level `viper` singleton. Companion generic
+  `resolveDeviceScanTimeout`, and that the three per-invocation flags
+  (`device pair --device`/`--force`, `device status --device`) do not mirror
+  into the package-level `viper` singleton. Companion generic
   tests for `commandFlagBool`/`commandFlagDuration`/`commandFlagChanged` live
   in `cmd/xkey/cmd/xkmsd_client_test.go`, beside `commandFlagString`.
 - `pkg/config/config_test.go`, `load_test.go` — `DeviceConfig`'s

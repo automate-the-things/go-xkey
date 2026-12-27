@@ -70,7 +70,7 @@ func TestNewPhoneBridge_AttestDeviceAnswers(t *testing.T) {
 				cfg.TPMDevice = tt.device(t)
 			}
 
-			bridge, collaborators, closer, err := newPhoneBridge(&baseSDKClient{}, &cobra.Command{}, testListenDevice, cfg, discardLogger())
+			bridge, collaborators, closer, err := newPhoneBridge(&baseSDKClient{}, &cobra.Command{}, testListenDevice, cfg, nil, discardLogger())
 			require.NoError(t, err)
 			t.Cleanup(func() {
 				collaborators.Close()

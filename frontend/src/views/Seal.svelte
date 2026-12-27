@@ -14,19 +14,32 @@
   import { mdiFilter } from '$lib/utils/icons';
   import {
     mdiPlus, mdiLockOutline, mdiDelete,
-    mdiShieldCheckOutline, mdiContentCopy, mdiShieldOutline
+    mdiShieldCheckOutline, mdiContentCopy, mdiShieldOutline, mdiAlert
   } from '$lib/utils/icons';
   import { addNotification } from '$lib/stores/notifications';
   import { appLocked } from '$lib/stores/events';
-  import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type { SealedBlobEntry, SealRequest } from '$lib/api/backend';
   import type { SealerInfo } from '$lib/types/setup';
+
+  /** A sealing backend; error says why its check failed. */
+  type SealerStatus = SealerInfo & { error?: string };
 
   let blobs: SealedBlobEntry[] = [];
   let canSeal = false;
   let loading = true;
   let selectedBackend: string = 'all';
-  let availableSealers: SealerInfo[] = [];
+  let availableSealers: SealerStatus[] = [];
+  // Backends whose own check failed; the others can still be used.
+  let failedSealers: SealerStatus[] = [];
+
+  // Why each part of the last load failed; null when it did not.
+  let listError: string | null = null;
+  let canSealError: string | null = null;
+  let sealersError: string | null = null;
+
+  // Number of the newest load; an older one that ends later is discarded.
+  let loadSeq = 0;
 
   // Seal dialog
   let showSealDialog = false;
@@ -70,28 +83,58 @@
   let showDeleteConfirm = false;
   let deleteBlobId = '';
   let deleteBlobLabel = '';
+  // A deletion runs, single or bulk; no second one starts before it ends.
+  let deleting = false;
 
   // Selection state for table
   let selectedBlobIds: Set<string> = new Set();
 
-  async function loadData(): Promise<void> {
+  /**
+   * Loads the sealed data and the sealing backends. Each failure is kept
+   * apart, so that a list that cannot be read is not shown as an empty one,
+   * and a failed backend check does not hide the list.
+   *
+   * After a seal or a deletion it is called with keepList: the list on the
+   * screen stays while it runs, and also when the new one cannot be read. It
+   * replaces a load that began before the change and does not know of it.
+   */
+  async function loadData(keepList = false): Promise<void> {
+    const seq = ++loadSeq;
     if (!isWailsAvailable()) {
       loading = false;
       return;
     }
 
-    loading = true;
+    if (!keepList) {
+      loading = true;
+    }
 
     const [configResult, blobResult, canSealResult, sealersResult] = await Promise.all([
       callBackend<{ clipboard_timeout: number }>('AppService', 'GetConfig'),
-      callBackend<SealedBlobEntry[]>('SealService', 'ListBlobs'),
-      callBackend<boolean>('SealService', 'CanSeal'),
-      callBackend<SealerInfo[]>('SealService', 'AvailableSealers'),
+      callBackendWithError<SealedBlobEntry[] | null>('SealService', 'ListBlobs'),
+      callBackendWithError<boolean>('SealService', 'CanSeal'),
+      callBackendWithError<SealerStatus[] | null>('SealService', 'AvailableSealers'),
     ]);
 
-    blobs = blobResult ?? [];
-    canSeal = canSealResult ?? false;
-    availableSealers = sealersResult ?? [];
+    if (seq !== loadSeq) return;
+
+    if (keepList && blobResult.error !== undefined) {
+      addNotification('error', `Failed to read the sealed data again: ${blobResult.error}`, 0);
+    } else {
+      listError = blobResult.error ?? null;
+      blobs = blobResult.result ?? [];
+    }
+    canSealError = canSealResult.error ?? null;
+    sealersError = sealersResult.error ?? null;
+
+    canSeal = canSealResult.result ?? false;
+    const sealers = sealersResult.result ?? [];
+    availableSealers = sealers.filter(s => s.available);
+    failedSealers = sealers.filter(s => s.error);
+    if (listError !== null) {
+      // The rows are no longer on the screen: do not leave them selected.
+      selectedBlobIds = new Set();
+    }
 
     if (configResult?.clipboard_timeout && configResult.clipboard_timeout > 0) {
       clipboardTimeout = configResult.clipboard_timeout;
@@ -112,25 +155,68 @@
   });
   onDestroy(unsubLock);
 
-  // Filter blobs by selected sealer backend.
+  // Rows whose deletion reported an error. ListBlobs skips a record that it
+  // cannot read or that is out of view for now, so a row that is not in the
+  // list says nothing about the removal. These rows stay, so that the deletion
+  // can be tried again, until one succeeds or finds nothing left to delete.
+  let unconfirmed: SealedBlobEntry[] = [];
+  $: rows = [...blobs, ...unconfirmed.filter(u => !blobs.some(b => b.id === u.id))];
+
+  // Filter rows by selected sealer backend.
   $: filteredBlobs = selectedBackend === 'all'
-    ? blobs
-    : blobs.filter(b => b.backend_id === selectedBackend);
+    ? rows
+    : rows.filter(b => b.backend_id === selectedBackend);
 
-  async function handleBulkDelete(): Promise<void> {
-    const ids = [...selectedBlobIds];
-    if (ids.length === 0) return;
+  // The text of ErrSealBlobNotFound: there is nothing left to delete.
+  const blobNotFound = 'sealed blob not found';
 
+  // Deletes the blobs one after the other and reads the list again. Returns
+  // the number deleted without an error. All errors go in one notification,
+  // because the store keeps only the last few.
+  async function deleteBlobs(targets: { id: string; label: string }[]): Promise<number> {
+    deleting = true;
     let deleted = 0;
-    for (const id of ids) {
-      const ok = await callBackendVoid('SealService', 'DeleteBlob', id);
-      if (ok || !isWailsAvailable()) {
+    const gone = new Set<string>();
+    const failed = new Set<string>();
+    const errors: string[] = [];
+    for (const { id, label } of targets) {
+      const { ok, error } = await callBackendVoidWithError('SealService', 'DeleteBlob', id);
+      if (ok) {
         deleted++;
       }
+      if (ok || error?.includes(blobNotFound)) {
+        gone.add(id);
+      } else {
+        failed.add(id);
+      }
+      if (!ok) {
+        errors.push(`"${label}" (${id}): ${error || 'unknown error'}`);
+      }
     }
+    unconfirmed = [
+      ...unconfirmed.filter(b => !gone.has(b.id) && !failed.has(b.id)),
+      ...rows.filter(b => failed.has(b.id)),
+    ];
+    blobs = blobs.filter(b => !gone.has(b.id));
+    await loadData(true);
+    deleting = false;
 
+    if (errors.length > 0) {
+      addNotification('error', `Deleting sealed data reported an error: ${errors.join('; ')}`, 0);
+    }
+    return deleted;
+  }
+
+  async function handleBulkDelete(): Promise<void> {
+    if (deleting) return;
+    const targets = [...selectedBlobIds].map(id => ({
+      id,
+      label: rows.find(b => b.id === id)?.label ?? id,
+    }));
+    if (targets.length === 0) return;
+
+    const deleted = await deleteBlobs(targets);
     if (deleted > 0) {
-      blobs = blobs.filter(b => !selectedBlobIds.has(b.id));
       addNotification('info', `Deleted ${deleted} sealed blob(s)`);
     }
     selectedBlobIds = new Set();
@@ -174,17 +260,22 @@
       storage_type: sealStorageType,
     };
 
-    const result = await callBackend<SealedBlobEntry>('SealService', 'SealData', req);
-    sealing = false;
+    const { result, error } = await callBackendWithError<SealedBlobEntry>('SealService', 'SealData', req);
 
     if (result) {
-      blobs = [result, ...blobs];
+      sealing = false;
+      blobs = [result, ...blobs.filter(b => b.id !== result.id)];
       addNotification('success', `Data sealed as "${sealLabel}"`);
       resetSealForm();
       showSealDialog = false;
-    } else {
-      addNotification('error', 'Failed to seal data');
+      await loadData(true);
+      return;
     }
+
+    addNotification('error', error ? `Failed to seal data: ${error}` : 'Failed to seal data', 0);
+    // Sealed data can exist in spite of the error, so the list is read again.
+    await loadData(true);
+    sealing = false;
   }
 
   function askUnsealPassword(blob: SealedBlobEntry, reason: string): void {
@@ -261,14 +352,15 @@
   }
 
   async function handleDelete(): Promise<void> {
-    const ok = await callBackendVoid('SealService', 'DeleteBlob', deleteBlobId);
-    if (ok || !isWailsAvailable()) {
-      blobs = blobs.filter(b => b.id !== deleteBlobId);
-      addNotification('info', `Sealed blob "${deleteBlobLabel}" deleted`);
-    } else {
-      addNotification('error', `Failed to delete sealed blob "${deleteBlobLabel}"`);
-    }
+    if (deleting) return;
+    const id = deleteBlobId;
+    const label = deleteBlobLabel;
     showDeleteConfirm = false;
+    if (await deleteBlobs([{ id, label }]) > 0) {
+      addNotification('info', `Sealed blob "${label}" deleted`);
+    }
+    // The blob may have been selected as well.
+    selectedBlobIds = new Set([...selectedBlobIds].filter(selected => selected !== id));
   }
 
   function confirmDelete(id: string, label: string): void {
@@ -349,30 +441,69 @@
       icon={mdiDelete}
       variant="outline"
       on:click={handleBulkDelete}
-      disabled={selectedBlobIds.size === 0}
+      disabled={selectedBlobIds.size === 0 || deleting}
     >Delete ({selectedBlobIds.size})</Button>
     <Button
       icon={mdiPlus}
       variant="primary"
       on:click={() => { resetSealForm(); showSealDialog = true; }}
-      disabled={!canSeal}
+      disabled={!canSeal || availableSealers.length === 0}
     >Seal New Data</Button>
   </ViewToolbar>
 
   <div class="content">
-    {#if !canSeal && !loading}
+    {#if canSealError !== null && !loading}
+      <Card variant="outlined">
+        <div class="error-row" role="alert">
+          <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+          <span class="text-body-medium error-message">Failed to check whether sealing is available: {canSealError}</span>
+        </div>
+      </Card>
+    {:else if !canSeal && !loading}
       <Card variant="outlined">
         <div class="tpm-warning">
           <Icon path={mdiShieldOutline} size={24} />
           <div>
-            <p class="text-title-small">No Sealing Backends Available</p>
+            {#if sealersError === null && failedSealers.length === 0 && availableSealers.length === 0}
+              <p class="text-title-small">No Sealing Backends Available</p>
+            {:else}
+              <p class="text-title-small">Default Sealing Backend Not Available</p>
+            {/if}
             <p class="text-body-small">Configure a backend in Management to enable seal/unseal operations.</p>
           </div>
         </div>
       </Card>
     {/if}
 
-    {#if blobs.length === 0 && !loading}
+    {#if sealersError !== null && !loading}
+      <Card variant="outlined">
+        <div class="error-row" role="alert">
+          <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+          <span class="text-body-medium error-message">Failed to load the sealing backends: {sealersError}</span>
+        </div>
+      </Card>
+    {/if}
+
+    {#if !loading}
+      {#each failedSealers as sealer (sealer.id)}
+        <Card variant="outlined">
+          <div class="error-row" role="alert">
+            <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+            <span class="text-body-medium error-message">Failed to check the sealing backend {sealer.label || sealer.id}: {sealer.error}</span>
+          </div>
+        </Card>
+      {/each}
+    {/if}
+
+    {#if listError !== null && !loading}
+      <Card variant="outlined">
+        <div class="error-row" role="alert">
+          <Icon path={mdiAlert} size={18} color="var(--color-error)" />
+          <span class="text-body-medium error-message">Failed to load sealed data: {listError}</span>
+          <Button variant="text" on:click={() => loadData()}>Try again</Button>
+        </div>
+      </Card>
+    {:else if rows.length === 0 && !loading}
       <EmptyState
         icon={mdiLockOutline}
         title="No sealed data"
@@ -565,7 +696,7 @@
     </p>
     <svelte:fragment slot="actions">
       <Button variant="text" on:click={() => (showDeleteConfirm = false)}>Cancel</Button>
-      <Button variant="danger" on:click={handleDelete}>Delete</Button>
+      <Button variant="danger" on:click={handleDelete} disabled={deleting}>Delete</Button>
     </svelte:fragment>
   </Modal>
 </div>
@@ -631,6 +762,19 @@
 
   .tpm-warning p:first-child {
     color: var(--color-on-surface);
+  }
+
+  .error-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .error-message {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--color-error);
   }
 
   .label-cell {

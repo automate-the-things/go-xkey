@@ -37,25 +37,25 @@ func (closeFailingNotifier) Close() error                                   { re
 func TestCreateNotifier_SelectsByType(t *testing.T) {
 	logger := discardLogger()
 
-	none, err := createNotifier(&FIDO2Config{NotifyType: "none"}, logger)
+	none, err := createNotifier(&FIDO2Config{NotifyType: "none"}, logger, nil)
 	require.NoError(t, err)
 	assert.IsType(t, &notify.MultiNotifier{}, none)
 
-	logOnly, err := createNotifier(&FIDO2Config{NotifyType: "log"}, logger)
+	logOnly, err := createNotifier(&FIDO2Config{NotifyType: "log"}, logger, nil)
 	require.NoError(t, err)
 	assert.IsType(t, &notify.LogNotifier{}, logOnly)
 
-	command, err := createNotifier(&FIDO2Config{NotifyType: "dialog", NotifyCommand: "notify-send xkey"}, logger)
+	command, err := createNotifier(&FIDO2Config{NotifyType: "dialog", NotifyCommand: "notify-send xkey"}, logger, nil)
 	require.NoError(t, err)
 	assert.IsType(t, &notify.MultiNotifier{}, command)
 
-	unknown, err := createNotifier(&FIDO2Config{NotifyType: "carrier-pigeon"}, logger)
+	unknown, err := createNotifier(&FIDO2Config{NotifyType: "carrier-pigeon"}, logger, nil)
 	require.NoError(t, err)
 	assert.IsType(t, &notify.MultiNotifier{}, unknown)
 }
 
 func TestCreateNotifier_RejectsInvalidCommand(t *testing.T) {
-	_, err := createNotifier(&FIDO2Config{NotifyType: "dialog", NotifyCommand: "   "}, discardLogger())
+	_, err := createNotifier(&FIDO2Config{NotifyType: "dialog", NotifyCommand: "   "}, discardLogger(), nil)
 	require.ErrorIs(t, err, ErrFIDO2InvalidNotifyCommand)
 }
 

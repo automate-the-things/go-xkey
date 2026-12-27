@@ -16,13 +16,17 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 )
 
 // extractStagingPath pulls the staging directory path out of the
@@ -108,6 +112,38 @@ func TestMigrateExistingData_Success(t *testing.T) {
 
 	assert.NoDirExists(t, dataDir, "plaintext source must be removed after a verified migration")
 	assert.Contains(t, out.String(), "Data migration complete.")
+}
+
+// TestMigrateExistingData_LocksTheSource saves a file to the source while the
+// migration waits, as the running app does, and checks that nothing more can be
+// saved until the source is removed.
+func TestMigrateExistingData_LocksTheSource(t *testing.T) {
+	dataDir := t.TempDir()
+	writeTestFile(t, filepath.Join(dataDir, "secret.txt"), "top secret")
+	saving, err := datadir.Shared(dataDir)
+	require.NoError(t, err)
+	requireLocked := func() {
+		_, err := datadir.Shared(dataDir)
+		assert.ErrorIs(t, err, datadir.ErrLocked)
+	}
+	fake := &fakeMigrateVolume{
+		mountPoint: dataDir,
+		unlockFn:   func(string) error { requireLocked(); return nil },
+		copyFn: func(staged string) error {
+			assert.FileExists(t, filepath.Join(staged, "late"))
+			return nil
+		},
+		lockFn: func() error { requireLocked(); return nil },
+	}
+	saved := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		saved <- errors.Join(os.WriteFile(filepath.Join(dataDir, "late"), nil, 0600), saving.Close())
+	}()
+
+	require.NoError(t, migrateExistingData(io.Discard, fake, "correct-horse"))
+	require.NoError(t, <-saved)
+	assert.NoDirExists(t, dataDir)
 }
 
 // TestMigrateExistingData_UnlockFailure_PreservesSourceAndStaging verifies

@@ -2,14 +2,20 @@
   import Card from './Card.svelte';
   import Icon from './Icon.svelte';
   import ProgressRing from './ProgressRing.svelte';
+  import Button from './Button.svelte';
   import { mdiContentCopy, mdiCheckCircle, mdiDelete } from '$lib/utils/icons';
   import { formatTOTPCode } from '$lib/utils/format';
+  import { isHOTP } from '$lib/stores/oath';
   import type { OATHAccount } from '$lib/stores/oath';
 
   export let account: OATHAccount;
   export let code: string = '';
   export let timeRemaining: number = 30;
   export let period: number = 30;
+  /** Asks for the next code of an HOTP account. Each call uses up a counter. */
+  export let onNextCode: ((accountId: string) => void) | null = null;
+  /** True while the next HOTP code is being made. */
+  export let busy: boolean = false;
   export let onCopy: ((code: string) => void) | null = null;
   export let onDelete: ((accountId: string) => void) | null = null;
 
@@ -19,7 +25,8 @@
 
   $: progress = timeRemaining / period;
   $: displayCode = code ? formatTOTPCode(code) : '--- ---';
-  $: isLow = timeRemaining <= 5;
+  $: hotp = isHOTP(account);
+  $: isLow = !hotp && timeRemaining <= 5;
   $: initial = account.issuer ? account.issuer.charAt(0).toUpperCase() : '?';
 
   function handleCopy(): void {
@@ -57,20 +64,26 @@
       <div class="totp-code-container">
         <span class="totp-code" class:totp-code-low={isLow}>{displayCode}</span>
       </div>
-      <div class="totp-timer">
-        <ProgressRing progress={progress} size={44} strokeWidth={3}>
-          <text
-            x="22"
-            y="22"
-            text-anchor="middle"
-            dominant-baseline="central"
-            class="timer-text"
-            fill={isLow ? 'var(--color-error)' : 'var(--color-on-surface-variant)'}
-          >
-            {timeRemaining}
-          </text>
-        </ProgressRing>
-      </div>
+      {#if hotp}
+        <Button variant="secondary" size="sm" disabled={busy} on:click={() => onNextCode?.(account.id)}>
+          Next code
+        </Button>
+      {:else}
+        <div class="totp-timer">
+          <ProgressRing progress={progress} size={44} strokeWidth={3}>
+            <text
+              x="22"
+              y="22"
+              text-anchor="middle"
+              dominant-baseline="central"
+              class="timer-text"
+              fill={isLow ? 'var(--color-error)' : 'var(--color-on-surface-variant)'}
+            >
+              {timeRemaining}
+            </text>
+          </ProgressRing>
+        </div>
+      {/if}
     </div>
 
     <div class="totp-actions">

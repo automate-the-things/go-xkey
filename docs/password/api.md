@@ -14,11 +14,13 @@ Store CRUD (`add`/`get`/`list`/`remove`) and the GUI's
 transport, no `xkmsd` server required.
 
 `StaticPasswordService`: entries `ListPasswords`, `GetPassword`,
-`AddPassword(AddPasswordParams)`, `UpdatePassword(UpdatePasswordParams)`,
-`DeletePassword`, `DeletePasswordForce`, `SearchPasswords`; generation
+`AddPassword(AddPasswordParams)`,
+`UpdatePassword(UpdatePasswordParams, loadedAt)`,
+`DeletePassword(idOrName, loadedAt)`, `DeletePasswordForce(idOrName, loadedAt)`,
+`SearchPasswords`; generation
 `GeneratePassword(length, charset)`, `Generate(length, upper, lower, digits,
 symbols)`; folders `ListFolders`, `CreateFolder`, `ListPasswordsByFolder`,
-`MovePassword`, `RenameFolder`, `DeleteFolder`; backup and import
+`MovePassword(id, folderPath, loadedAt)`, `RenameFolder`, `DeleteFolder`; backup and import
 `BackupPasswords`, `SaveBackupFileAs`, `OpenBackupFileDialog`,
 `RestorePasswords`, `OpenImportFileDialog`, `PreviewImport`, `ImportPasswords`,
 `GetSupportedImportFormats`; store `Lock`, `Unlock`, `GetStoreStatus`,

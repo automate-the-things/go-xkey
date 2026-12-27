@@ -1,6 +1,6 @@
 # Platform Trust — User Guide
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this is for
@@ -17,12 +17,6 @@ the connection you are about to make:
 xkey trust import-platform kms.example.com:8443 \
   --spki-pin 3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f
 ```
-
-`xkey trust bootstrap` (DANE, Noise, SPKI or direct) reads its methods from a
-`trust.bootstrap` configuration that xkey does not load, so every method is
-unconfigured and the command fails with `ErrModeNotConfigured`
-(`trust bootstrap: mode not configured`). Use `import-platform`, `fetch` or
-`add` instead.
 
 `--spki-pin` is **required** — there is no shorter form that skips it. That
 fetches the bundle over pinned TLS. **It does not trust on first use** — if
@@ -41,6 +35,22 @@ bundle lives somewhere else:
 xkey trust fetch https://kms.example.com:8443/v1/ca/bootstrap \
   --spki-pin 3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f
 ```
+
+You can also keep the settings in the configuration file. Put this in
+`~/.xkey/config.yaml` and run `xkey trust bootstrap`:
+
+```yaml
+trust:
+  bootstrap:
+    server_url: "https://kms.example.com:8443"
+    method_order: [spki]
+    spki:
+      server_url: "https://kms.example.com:8443"
+      pin_sha256: "3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f"
+```
+
+The server URL must start with `https://` and have a host name; any other URL is refused. `trust bootstrap` can
+also use DANE, Noise or direct. [`cli.md`](cli.md) lists the keys of each method.
 
 Where do you get the pin? See "Getting a SPKI pin", below — it is never a
 value pasted from the page you are trying to verify.
@@ -160,7 +170,13 @@ import — is already filed as `bootstrap-ca`. Classify only to give it another 
 | SPKI pin mismatch | the server did not verify | **stop.** Confirm the pin out of band; do not switch to `--method direct` |
 | `fetch`/`import-platform` refuses to run at all | `--spki-pin` was omitted or blank | pass it — there is no unpinned mode |
 | `import-platform` error starts with `trust: import-platform failed:` | the underlying `fetch` failed | read past the prefix — the wrapped cause (bad pin, unreachable host, HTTP error) is the fix |
-| `trust bootstrap` fails with `mode not configured` | xkey loads no `trust.bootstrap` configuration, so no method is configured | use `import-platform` with a pin, or `trust add`. A misspelt `--method` name is a different error (`trust: invalid bootstrap method`) |
+| `trust bootstrap` fails with `mode not configured` | none of the methods you asked for has settings in `trust.bootstrap` | add the settings, as in the example in "Getting the bundle", or use `import-platform` with a pin. A misspelt `--method` name is a different error (`trust: invalid bootstrap method`) |
+| `trust bootstrap` fails with `trust: bootstrap server URL must start with https:// and a host name` | a server URL in `trust.bootstrap` is not `https`, or has no host name | use the full `https` URL of the server |
+| `trust bootstrap` fails with `trust: bootstrap server did not prove the configured identity` | the pin, the TLSA record or the Noise key does not match the server, or the pin or key is malformed | **stop.** Confirm the value out of band; do not switch to `--method direct` |
+| `trust bootstrap` fails with `trust: bootstrap server redirected to an unencrypted connection` | the server sends xkey to an `http` address | use the URL that serves the bundle over `https` |
+| a command fails with `config: trust.store_path must be an absolute path` | `XKEY_TRUST_STORE_PATH` is a relative path | give the full path, or set `trust.store_path` in the configuration file |
+| `trust bootstrap` fails with `trust: bootstrap method server URL differs from trust.bootstrap.server_url` | a method has another URL than the shared one | give both the same URL |
+| `trust bootstrap` fails with `trust: invalid bootstrap settings` | a value in `trust.bootstrap` has the wrong type, for example a list or a number where a text belongs | correct the value the error names; put quotes around keys, pins and times |
 | a TPM attestation is rejected | the manufacturer anchor is missing or misclassified | add the right anchor; do not reclassify an unrelated one |
 | the browser still does not trust it | classified but not installed | `sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>` |
 | a certificate is still trusted after removing xkey | `install` wrote to the system store | `sudo xkey trust uninstall <fingerprint>` before removing |

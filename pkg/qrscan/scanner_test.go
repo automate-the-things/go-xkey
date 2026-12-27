@@ -355,6 +355,66 @@ func TestCropImage(t *testing.T) {
 	}
 }
 
+// opaqueImage hides the concrete type of an image, so that cropImage copies.
+type opaqueImage struct{ image.Image }
+
+func TestCropImage_RGBARegionSharesPixels(t *testing.T) {
+	// A second display does not start at the origin.
+	src := image.NewRGBA(image.Rect(100, 50, 200, 150))
+	region := image.Rect(120, 60, 180, 120)
+	view := cropImage(src, region)
+	copied := cropImage(opaqueImage{src}, region)
+	require.Equal(t, image.Rect(0, 0, 60, 60), view.Bounds())
+	require.Equal(t, view.Bounds(), copied.Bounds())
+
+	red := color.RGBA{255, 0, 0, 255}
+	for _, p := range []image.Point{{0, 0}, {59, 0}, {0, 59}, {59, 59}} {
+		at := p.Add(region.Min)
+		src.SetRGBA(at.X, at.Y, red)
+		assert.Equal(t, red, view.RGBAAt(p.X, p.Y), "the view must show the capture at %v", p)
+		assert.Equal(t, color.RGBA{}, copied.RGBAAt(p.X, p.Y), "another image type is copied")
+	}
+}
+
+func TestCropImage_ViewDecodesLikeACopy(t *testing.T) {
+	const w, h = 800, 500
+	uris := []string{
+		"otpauth://totp/One:user@example.com?secret=JBSWY3DPEHPK3PXP",
+		"otpauth://totp/Two:user@example.com?secret=JBSWY3DPEHPK3PXP",
+	}
+	screen := screenWithCodes(t, w, h,
+		placedQR{uris[0], 150, image.Pt(40, 40)},
+		placedQR{uris[1], 150, image.Pt(600, 300)},
+	)
+	// The same picture on a display that does not start at the origin.
+	shifted := &image.RGBA{Pix: screen.Pix, Stride: screen.Stride, Rect: screen.Rect.Add(image.Pt(1920, 40))}
+
+	scanner := NewScanner()
+	scanner.AllowMultiple = true
+	for _, img := range []*image.RGBA{screen, shifted} {
+		decoded := 0
+		for _, r := range subregions(img.Bounds()) {
+			got := scanner.decodeQR(cropImage(img, r))
+			want := scanner.decodeQR(cropImage(opaqueImage{img}, r))
+			require.Equal(t, want == nil, got == nil, "region %v", r)
+			if want == nil {
+				continue
+			}
+			decoded++
+			assert.Equal(t, want.GetText(), got.GetText(), "region %v", r)
+			assert.Equal(t, want.GetResultPoints(), got.GetResultPoints(), "region %v", r)
+		}
+		assert.Positive(t, decoded, "a region must hold a code")
+
+		got, err := scanner.ScanImage(img)
+		require.NoError(t, err)
+		want, err := scanner.ScanImage(opaqueImage{img})
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+		assert.ElementsMatch(t, uris, resultURIs(got))
+	}
+}
+
 // decodeQR tests.
 
 func TestScanner_DecodeQR(t *testing.T) {

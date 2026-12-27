@@ -65,7 +65,7 @@ stdout. No key material is ever written.`,
 	fl.StringVar(&ef.commonName, "common-name", "", `common name of the EK certificate ("{cn}-ek", default "ek")`)
 	fl.DurationVar(&ef.timeout, "timeout", 30*time.Second, "endorsement timeout")
 	fl.StringVar(&ef.dataDir, "data-dir", "", "xkey data directory (TPM key store)")
-	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path")
+	fl.StringVar(&ef.tpmDevice, "tpm-device", "", "TPM device path, swtpm socket path (*.sock) or tcp://host:port address")
 	fl.StringVar(&out, "out", "", "file for the EK certificate PEM (default stdout)")
 	return c
 }

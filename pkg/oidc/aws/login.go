@@ -45,6 +45,11 @@ type LoginOptions struct {
 	// DefaultLoginTimeout applies when zero.
 	Timeout time.Duration
 
+	// KeyHolder makes the DPoP key of this login. When nil, Login generates
+	// a software key. When the holder fails, so does Login, before the
+	// authorization URL is presented and without using any other key.
+	KeyHolder KeyHolder
+
 	// HTTPClient overrides the HTTP client used for the token request.
 	// Tests use it to point at a mock token endpoint's TLS configuration;
 	// production callers leave it nil for the client default.
@@ -65,10 +70,28 @@ type LoginResult struct {
 	// token returned by the token exchange.
 	TokenResponse *TokenResponse
 
-	// DPoPKey is the key generated for this login. It must be persisted
-	// alongside the refresh token to refresh credentials later, since AWS
-	// binds the refresh token to the key that requested it.
+	// DPoPKey is the key of this login when KeyKind is KeyKindSoftware, and
+	// nil otherwise. AWS binds the refresh token to the key that requested
+	// it, so a later refresh needs that key again. For KeyKindSoftware, store
+	// DPoPKey with the refresh token, also when KeyRef is set. For KeyKindTPM
+	// and KeyKindPhone, store KeyKind, KeyRef and KeyThumbprint instead.
 	DPoPKey *oidc.DPoPKey
+
+	// Key signs with the key of this login, whatever its kind.
+	Key ProofKey
+
+	// KeyKind says what holds the key of this login.
+	KeyKind KeyKind
+
+	// KeyRef is the reference by which RefreshKey of LoginOptions.KeyHolder
+	// finds the key again. For KeyKindTPM and KeyKindPhone it is never empty,
+	// and a later refresh needs it, because the key cannot be stored. For
+	// KeyKindSoftware it is whatever the holder gave, empty without a holder,
+	// and does not replace DPoPKey.
+	KeyRef string
+
+	// KeyThumbprint is the RFC 7638 thumbprint of the key's public half.
+	KeyThumbprint string
 
 	// AuthURL is the authorization URL the browser was sent to.
 	AuthURL string
@@ -96,7 +119,7 @@ func Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string
 		timeout = DefaultLoginTimeout
 	}
 
-	dpopKey, err := oidc.GenerateDPoPKey()
+	key, err := newLoginKey(ctx, opts.KeyHolder)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrLoginFailed, Cause: err}
 	}
@@ -109,10 +132,11 @@ func Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string
 		AuthorizeEndpointOverride: opts.AuthorizeEndpointOverride,
 		TokenEndpointOverride:     opts.TokenEndpointOverride,
 	}
-	client, err := NewClient(clientConfig, dpopKey)
+	client, err := NewClientWithProofKey(clientConfig, key.key)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrLoginFailed, Cause: err}
 	}
+	client.keyThumbprint = key.thumbprint
 
 	codeVerifier, err := oidc.GenerateCodeVerifier()
 	if err != nil {
@@ -191,7 +215,15 @@ func Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string
 		return nil, ErrMissingCredentials
 	}
 
-	return &LoginResult{TokenResponse: tokenResp, DPoPKey: dpopKey, AuthURL: authURL}, nil
+	return &LoginResult{
+		TokenResponse: tokenResp,
+		DPoPKey:       key.software,
+		Key:           key.key,
+		KeyKind:       key.kind,
+		KeyRef:        key.ref,
+		KeyThumbprint: key.thumbprint,
+		AuthURL:       authURL,
+	}, nil
 }
 
 // handleLoginCallback handles the OAuth2 redirect for an AWS login.
