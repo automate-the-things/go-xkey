@@ -98,6 +98,7 @@ func TestExpandPath(t *testing.T) {
 		expected string
 	}{
 		{"expand tilde", "~/test/path", filepath.Join(home, "test/path")},
+		{"tilde with a parent directory", "~/link/../path", home + "/link/../path"},
 		{"absolute path unchanged", "/absolute/path", "/absolute/path"},
 		{"relative path unchanged", "relative/path", "relative/path"},
 		{"tilde only", "~", "~"},
