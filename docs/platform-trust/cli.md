@@ -117,7 +117,7 @@ Fetching CA bundle from https://kms.example.com:8443/v1/ca/bootstrap
 Bundle fetched from https://kms.example.com:8443/v1/ca/bootstrap
   certificates: 2 (added: 2, skipped: 0)
   leaf SPKI:    3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f
-  installed to OS trust store: xkey-3a7be5f1c0baf12c (Platform Root CA)
+  installed to OS trust store: xkey-9c41d7e2b05f3a68 (Platform Root CA)
 ```
 
 `--spki-pin` is mandatory. Omitting it, or passing only whitespace, fails
@@ -331,14 +331,15 @@ local backend, and with no server configured it fails with
 `--xkmsd-url`, `XKMSD_URL`, `XKEY_XKMSD_URL` and the `xkmsd.address` key
 of the xkey config. The URL scheme picks the transport
 (`unix://`, `http://`, `https://`, `grpc://`, `grpcs://`, `quic://`,
-`mcp://`, `mcps://`), and `XKMSD_TOKEN` supplies a bearer token. A server
+`mcp://`, `mcps://`), and `XKMSD_TOKEN` supplies a bearer token. Without it, the
+`xkey auth login` stored for that server is used. A server
 that cannot be reached fails the same way with `ErrXKMSdConnectFailed`.
 
 Persistent flag on the whole group:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--tls-ca string` | empty (`XKMSD_TLS_CA`) | TLS CA certificate file used to verify the xkmsd server on a TLS transport |
+| `--tls-ca string` | empty (`XKMSD_TLS_CA`, then the `xkmsd.tls_ca_file` key) | TLS CA certificate file used to verify the xkmsd server on a TLS transport |
 
 `issue`, `sign-csr`, `crl` and `bundle` write their PEM output to standard
 output, or with `--output` to that file (mode `0600`, written atomically,

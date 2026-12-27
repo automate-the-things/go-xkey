@@ -140,8 +140,9 @@ three cannot drift
 
 ## Error semantics
 
-Bootstrap failures come back from the dispatch library as `*FetchError`
-carrying the attempted `Mode` and the truststrap cause — `errors.Is(err,
+When every method fails, `trust bootstrap` returns a `*FetchError` with the
+`Mode` `auto`. Its cause is a truststrap `*AggregateError` with one
+`AttemptError` for each method tried — `errors.Is(err,
 ErrFetch)` for any fetch failure. Local failures are `go-xkms/pkg/attestation/truststore`'s.
 
 `trust add` fails with `ErrTrustPEMReadFailed` (unreadable file),
@@ -150,8 +151,8 @@ certificate), or `ErrTrustAddFailed` wrapping the store's own error.
 
 The distinction that matters under `--method a,b,c`: a mode that was **not
 configured** is skipped silently, while a mode that was tried and **failed** is
-reported. Those have completely different remediations, and `FetchError.Mode` is
-what tells them apart.
+reported. Those have completely different remediations, and the `Method` of each
+`AttemptError` is what tells them apart.
 
 **Fail closed:** an SPKI mismatch, a DANE record that does not validate, a Noise
 key mismatch, or an unverifiable bundle all refuse to store anything.
@@ -166,7 +167,7 @@ not report which method succeeded and does not stop at a mismatch. The default
 order comes from `truststrap.DefaultMethodOrder`.
 
 Settings that `trust bootstrap` refuses fail before any connection, and the
-store does not change: `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
+store does not change: `ErrTrustInvalidMethod`, `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
 `ErrTrustInvalidBootstrapSettings` and `ErrTrustInvalidPerMethodTimeout`
 (`cmd/xkey/cmd/trust.go`).
 
