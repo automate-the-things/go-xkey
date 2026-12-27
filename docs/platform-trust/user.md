@@ -24,7 +24,7 @@ the pin does not verify, nothing is stored, and that is the feature working:
 
 ```
 $ xkey trust import-platform kms.example.com:8443
-Error: trust: invalid fetch arguments: --spki-pin is required (no trust-on-first-use path)
+Error: trust: import-platform failed: trust: invalid fetch arguments: --spki-pin is required (no trust-on-first-use path)
 ```
 
 `import-platform` is a shorthand for `xkey trust fetch` against the canonical
@@ -128,7 +128,8 @@ sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust uninstall <fingerprint>
 
 Both need root. Under `sudo`, xkey would look for its trust store in root's
 home, so both are given your data directory (`~/.xkey/data` unless you set
-`XKEY_HOME` or `XKEY_DATA_DIR`). `install` writes into your **operating system trust store**.
+`XKEY_HOME` or `XKEY_DATA_DIR`). When your configuration sets `trust.store_path`,
+give that file with `--config` instead. `install` writes into your **operating system trust store**.
 After it, every application that uses that store trusts the certificate — not just
 xkey. That is usually what you want, and it is worth knowing you did it:
 removing xkey later does not undo it. `uninstall` does. `install` does not

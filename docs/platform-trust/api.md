@@ -116,6 +116,8 @@ RPCs instead of the local store, and never fall back to it:
 Bootstrap returns the library's typed errors — `ErrInvalidMode`,
 `ErrModeNotConfigured`, `ErrServerURLRequired`, and `*FetchError` (carrying the
 attempted `Mode`, matching `ErrFetch`, unwrapping to the truststrap cause).
+`trust bootstrap` always runs the library in `auto` mode, so its `*FetchError`
+has the `Mode` `auto`. When the methods fail, the cause names each of them.
 Before that, `trust bootstrap` checks its settings. A server URL that is not
 `https` or has no host name is `ErrTrustServerURLNotHTTPS`, and nothing is sent.
 A server that does not prove the configured identity is
