@@ -40,6 +40,7 @@ class Popup {
   private timeouts: Array<() => void> = [];
   private intervals = new Map<number, () => void>();
   private nextInterval = 1;
+  page: vm.Context = {};
   reply: Reply;
 
   constructor(reply: Reply) {
@@ -57,7 +58,7 @@ class Popup {
 
   // open runs popup.ts, as the browser does when the user opens the popup.
   async open(): Promise<void> {
-    vm.runInNewContext(popupScript, {
+    this.page = vm.createContext({
       URL,
       document: { getElementById: (id: string) => this.el(id) },
       chrome: {
@@ -71,6 +72,7 @@ class Popup {
       },
       clearInterval: (id: number) => this.intervals.delete(id),
     });
+    vm.runInContext(popupScript, this.page);
     await this.settle();
   }
 
@@ -111,4 +113,68 @@ test('pairing section enables the input', async () => {
   assert.equal(popup.el('pairing-section').style.display, 'block');
   assert.equal(input.disabled, false);
   assert.equal(input.value, '');
+});
+
+const oldCode = { code: '123456', time_left: 1, period: 30, account_id: 'a1', issuer: 'Example' };
+
+// openWithCode opens the popup on a code with one second left; refresh answers
+// the request for the next code.
+async function openWithCode(refresh: Reply): Promise<Popup> {
+  const popup = new Popup((msg) => {
+    switch (msg.type) {
+      case 'status':
+        return { type: 'status_result', data: { available: true, app_locked: false } };
+      case 'totp':
+        return { type: 'totp_result', data: oldCode };
+      case 'totp_by_id':
+        return refresh(msg);
+      default:
+        return { type: 'none' };
+    }
+  });
+  await popup.open();
+  assert.equal(popup.el('totp-code').textContent, '123 456');
+  assert.equal(popup.activeIntervals, 1);
+  return popup;
+}
+
+test('failed refresh clears the code', async () => {
+  const failures: Reply[] = [
+    () => ({ type: 'error', message: 'locked' }),
+    () => {
+      throw new Error('no connection');
+    },
+  ];
+  for (const refresh of failures) {
+    const popup = await openWithCode(refresh);
+    await popup.tick();
+    assert.equal(popup.el('totp-code').textContent, '');
+    assert.equal(popup.el('totp-timer').textContent, 'Could not refresh the code');
+    assert.equal(popup.activeIntervals, 0);
+  }
+});
+
+test('a late failed refresh leaves the code of another account', async () => {
+  let fail: (err: Error) => void = () => {};
+  const popup = await openWithCode((msg) =>
+    msg.id === 'a1'
+      ? new Promise((_, reject) => {
+          fail = reject;
+        })
+      : { type: 'totp_result', data: { ...oldCode, code: '777888', time_left: 20, account_id: 'b2' } },
+  );
+  await popup.tick();
+  await popup.page.handleTOTP('b2');
+  fail(new Error('no connection'));
+  await popup.settle();
+  assert.equal(popup.el('totp-code').textContent, '777 888');
+  assert.equal(popup.activeIntervals, 1);
+});
+
+test('successful refresh shows the next code', async () => {
+  const popup = await openWithCode(() => ({ type: 'totp_result', data: { ...oldCode, code: '654321', time_left: 30 } }));
+  await popup.tick();
+  assert.equal(popup.el('totp-code').textContent, '654 321');
+  assert.equal(popup.el('totp-timer').textContent, '30s remaining');
+  assert.equal(popup.activeIntervals, 1);
 });
