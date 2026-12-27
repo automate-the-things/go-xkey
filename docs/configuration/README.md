@@ -22,7 +22,8 @@ xkey takes its settings from three places, highest precedence first:
    without `--config` they read it from the desktop app's file (else
    `/etc/xkey/xkey.yaml`), never from the home's `config.yaml`. `xkey config init` and
    `path` work on the desktop app's file unless `--config` is given (`init`
-   then writes the `--config` file, and `path` lists it first); `xkey config show` prints the values
+   then overwrites the `--config` file, which must already exist and load, and
+   needs `--force`; `path` lists it first); `xkey config show` prints the values
    the CLI loaded, and only its header names the desktop app's file when no
    `--config` is given; see
    [app-configuration.md](app-configuration.md#file-locations).
@@ -143,7 +144,8 @@ sudo HOME="$HOME" xkey fido2 --storage file
 
 The default `--storage-path` is under the xKey data directory, which comes
 from `XKEY_DATA_DIR`, else the xKey home
-(`XKEY_HOME`, else `$HOME/.xkey`). Where `sudo` resets `HOME` to root's, a
+(`XKEY_HOME`, else the directory of the binary when it holds a `.xkey-home`
+file, else `$HOME/.xkey`). Where `sudo` resets `HOME` to root's, a
 bare `sudo xkey fido2 --storage file` keeps the store under root's home
 (`/root/.xkey/data/fido2`), not yours: pass your own `HOME`, as above, or give
 `--storage-path`.
