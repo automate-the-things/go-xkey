@@ -730,6 +730,38 @@ func TestExcept_DirectoryBeforeDotDotStays(t *testing.T) {
 	}
 }
 
+// TestBackupDirExcept_PathGoesThroughTheOldBackup has an older backup that the
+// path of the container goes through, but that does not hold the container.
+func TestBackupDirExcept_PathGoesThroughTheOldBackup(t *testing.T) {
+	for name, tt := range map[string]struct {
+		link bool // the older backup is a link to out/sub
+		path string
+	}{
+		"link":                  {true, "home-backup/../box"},
+		"directory":             {false, "home-backup/../out/box"},
+		"directory in a backup": {false, "home-backup/old/../../out/box"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, outside := exceptDir(t)
+			parent := filepath.Dir(dir)
+			backup := dir + "-backup"
+			require.NoError(t, os.MkdirAll(filepath.Join(parent, "out", "sub"), 0700))
+			require.NoError(t, os.Rename(outside, filepath.Join(parent, "out", "box")))
+			if tt.link {
+				require.NoError(t, os.Symlink("out/sub", backup))
+			} else {
+				require.NoError(t, os.MkdirAll(filepath.Join(backup, "old"), 0700))
+			}
+			before := pathsBelow(t, parent)
+			container := parent + "/" + tt.path
+
+			require.ErrorIs(t, BackupDirExcept(dir, backup, container), ErrContainerInBackup)
+			assert.Equal(t, before, pathsBelow(t, parent))
+			assert.FileExists(t, container)
+		})
+	}
+}
+
 func TestExcept_UnknownContainerChangesNothing(t *testing.T) {
 	dir, container := exceptDir(t)
 	require.NoError(t, os.Remove(container))
