@@ -1,6 +1,6 @@
 # BLE Transport — Engineering
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -72,8 +72,9 @@ BLE-only sentinels, from `pkg/phone/errors.go`, `ble_peripheral.go` and
 | `phone.ErrAdapterDisabled` | Bluetooth adapter disabled |
 | `phone.ErrServiceNotFound` / `ErrCharacteristicNotFound` | xKey GATT service/characteristics not found on the remote device |
 | `phone.ErrDBusStaleObject` | BlueZ D-Bus cache conflict; caller should rescan |
-| `phone.ErrShutdownIncomplete` | `Stop`/`Close` could not confirm every in-flight handler finished — see `OwnsStaticKey` above |
+| `phone.ErrShutdownIncomplete` | `Stop`/`Close` could not confirm every in-flight handler finished, or `Stop` could not take the advertisement down — see `OwnsStaticKey` above |
 | `phone.ErrPeripheralAlreadyRunning` / `ErrPeripheralNotRunning` / `ErrPeripheralStartFailed` | peripheral lifecycle |
+| `phone.ErrClientDisconnected` | declared for a client disconnect; nothing returns it today |
 | `phone.ErrPeripheralInvalidPin` | `ExpectedRemoteStatic` was supplied but is not exactly `NoiseKeySize` bytes |
 | `phone.ErrLiveAttestationUnavailable` | a peripheral or TCP session has no `LiveAttest` verifier, so it refuses the connection |
 | `phone.ErrNotifyUnavailable` | GATT service not registered, or the Response characteristic handle never bound (`ble_notify.go`) |

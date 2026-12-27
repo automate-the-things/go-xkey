@@ -19,7 +19,8 @@ files. Most have a matching `//go:build !ble` stub: `device attest`,
 `sync-status`, `sync-push` and `sync-pull`, plus the phone verbs under
 `xkey oath` (`device_oath_sync*.go`) and `xkey piv` (`phone-list`,
 `phone-push-cert`, `phone-pull-cert`, `phone-generate`;
-`device_piv_sync*.go`). The `ble` file and its stub register flags from
+`device_piv_sync*.go`), and `xkey backup to-device` and `from-device`
+(`backup_device*.go`). The `ble` file and its stub register flags from
 one untagged `*_flags.go` file, so the flag sets cannot drift. The stub
 keeps the same `Use` and flags, tells the reader to build with
 `-tags ble` in its long help, and returns `ErrDeviceBLEUnavailable`
@@ -43,6 +44,8 @@ xkey device pair [flags]
 
 Pairing is refused until the phone app is allow-listed in `devices.yaml`:
 see [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app).
+When an enterprise policy locks the pairing application policy, its own list
+applies and the one in `devices.yaml` is ignored.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -148,9 +151,10 @@ serves everything else, reporting enrollment as unavailable.
 
 ## Troubleshooting
 
-- **"BLE unavailable"** / `ErrBLEUnavailable` — Bluetooth adapter could not
-  be enabled, or the binary was built without `-tags ble`. `--help` on any
-  gated verb states which case applies.
+- **"bluetooth unavailable"** (`ErrDeviceBLEUnavailable`, from `pkg/phone`
+  `ErrBLEUnavailable`) — Bluetooth adapter could not be enabled, or the
+  binary was built without `-tags ble`. In a binary without the tag, the
+  `--help` of a stubbed verb says so.
 - **Repeated scan failures against a previously-paired phone** — often BLE
   RPA rotation or a stale BlueZ D-Bus object
   ([architecture.md](architecture.md#bluez-integration-quirks)). `device pair`

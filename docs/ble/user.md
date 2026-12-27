@@ -21,7 +21,8 @@ data, sharing keys, re-attesting — see [phone-hsm/user.md](../phone-hsm/user.m
 - Pairing is refused until the phone app is allow-listed: create
   `~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`) with an
   `attestation_policy.allowed_applications` entry first, as
-  [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app) shows.
+  [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app) shows. If your
+  organization's policy locks this list, its own list applies instead.
 - xkey must be built with the `ble` tag: `make build` includes it, or
   `go build -tags ble ./cmd/xkey/` from the repository root.
 
@@ -134,6 +135,6 @@ xkey device listen --timeout 5m       # give up after 5 minutes instead of waiti
   `xkey device pair` stops with a connection error, run it again. If it never
   recovers, `bluetoothctl remove <address>` (find the address with
   `xkey device scan` or `bluetoothctl devices`) clears a stuck cache entry.
-- **"BLE unavailable"**: either this build wasn't made with Bluetooth
+- **"bluetooth unavailable"**: either this build wasn't made with Bluetooth
   support, or Bluetooth is disabled on this machine. Check `bluetoothctl
   show` or your desktop's Bluetooth settings.
