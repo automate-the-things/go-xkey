@@ -1,6 +1,6 @@
 # ACME Client Namespace — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design: [architecture.md](architecture.md). Verbs and flags: [cli.md](cli.md).
 

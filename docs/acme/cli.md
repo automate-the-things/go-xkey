@@ -1,6 +1,6 @@
 # ACME Client Namespace — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design: [architecture.md](architecture.md). Guide: [user.md](user.md). Code and tests: [engineering.md](engineering.md).
 

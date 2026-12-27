@@ -1,6 +1,6 @@
 # ACME Client — User Guide
 
-> **Status: NORMATIVE** · Feature: `acme` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Verbs and flags: [cli.md](cli.md). Design: [architecture.md](architecture.md). Code and tests: [engineering.md](engineering.md).
 
@@ -17,8 +17,11 @@ app has the same functions in its ACME view.
 - An account key, which you make yourself. xKey reads it and never creates it.
 - For `enroll` and `endorse`: a server that offers the challenge you ask for,
   and a TPM prepared with `xkey tpm install`
-  ([../seal/tpm.md](../seal/tpm.md)). `--data-dir` must name the
-  data directory that `install` used, if it is not the default.
+  ([../seal/tpm.md](../seal/tpm.md)). `install` has no
+  `--data-dir` flag: it takes the data directory from `XKEY_DATA_DIR`, then from
+  `data_dir` in the configuration, else the default. `enroll` and `endorse` do
+  the same when you give no `--data-dir`, and must use the directory that
+  `install` used.
 
 ## 1. Register an account
 
