@@ -592,7 +592,7 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 	tokenEncoding := oidc.TokenEncoding(tokenEncodingStr)
 
 	// If --provider is specified, load configuration from saved provider
-	var savedClientSecret, savedRegistration string
+	var savedProvider, savedClientSecret, savedRegistration string
 	if providerName != "" {
 		configPath := getConfigPath(tokenStore)
 		config, err := loadOIDCConfig(configPath)
@@ -623,11 +623,6 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 		if clientID == "" {
 			clientID = provider.ClientID
 		}
-		savedClientSecret = provider.ClientSecret
-		savedRegistration = provider.registration()
-		if clientSecret == "" {
-			clientSecret = savedClientSecret
-		}
 		if !cmd.Flags().Changed("redirect-url") {
 			redirectURL = provider.RedirectURL
 		}
@@ -656,6 +651,24 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 		}
 		if tokenEncoding == "" {
 			tokenEncoding = provider.TokenEncoding
+		}
+
+		// The saved secret belongs to the saved registration. A login whose
+		// flags name another issuer, client or token endpoint does not use
+		// it, and its worker does not follow the saved provider.
+		effective := *provider
+		effective.Issuer = issuer
+		effective.ClientID = clientID
+		effective.TokenEndpoint = manual.TokenEndpoint
+		if effective.registration() == provider.registration() {
+			savedProvider = providerName
+			savedClientSecret = provider.ClientSecret
+			savedRegistration = provider.registration()
+			if clientSecret == "" {
+				clientSecret = savedClientSecret
+			}
+		} else if provider.ClientSecret != "" && clientSecret == "" {
+			_, _ = fmt.Fprintf(out, "Note: the client secret saved for '%s' is not used: the flags name another issuer, client ID or token endpoint.\n", providerName)
 		}
 	}
 
@@ -876,7 +889,7 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 			// Start background process
 			worker := oidcBackgroundRefresh{
 				name:          providerName,
-				savedProvider: providerName,
+				savedProvider: savedProvider,
 				registration:  savedRegistration,
 				session:       session,
 				tokenEndpoint: discovery.TokenEndpoint,
