@@ -23,9 +23,10 @@ check() { # check DESCRIPTION COMMAND [ARG...]
 }
 not() { ! "$@"; }
 shows() { grep -qF -- "$1" "${out:?}"; }
-run() { # run SCRIPT: its output goes to $out, its exit code to $rc
+in=/dev/null
+run() { # run SCRIPT: it reads $in, its output goes to $out, its exit code to $rc
 	rc=0
-	PATH="$bin:$PATH" "$work/scripts/$1" >"${out:?}" 2>&1 </dev/null || rc=$?
+	PATH="$bin:$PATH" "$work/scripts/$1" >"${out:?}" 2>&1 <"$in" || rc=$?
 }
 
 # curl answers for the mock OAuth2 server and for the callback of xkey.
@@ -103,6 +104,62 @@ export FAKE_SPECIAL="$bin"
 run test-aws-oidc-login.sh
 check "aws login: the real script passes" [ "$rc" -eq 0 ]
 check "aws login: the real script says so" shows "PASSED"
+
+# test-exec.sh: every value xkey always sets, and the JSON payload on stdin.
+in=$work/payload
+payload='{"issuer":"i","client_id":"c","access_token":"fake-access","refresh_token":"fake-refresh","id_token":"fake-id"}'
+printf '%s\n' "$payload" >"${in:?}"
+export OIDC_PROVIDER=i OIDC_ISSUER=i OIDC_CLIENT_ID=c OIDC_SUBJECT=s \
+	OIDC_ACCESS_TOKEN=fake-access OIDC_REFRESH_TOKEN=fake-refresh OIDC_ID_TOKEN=fake-id \
+	OIDC_EXPIRES_AT=e OIDC_EXPIRES_IN=60 OIDC_SCOPES=openid
+
+run test-exec.sh
+check "exec: a complete environment passes" [ "$rc" -eq 0 ]
+check "exec: no token value is shown" not shows "fake-"
+
+for name in PROVIDER ISSUER CLIENT_ID SUBJECT ACCESS_TOKEN ID_TOKEN EXPIRES_AT EXPIRES_IN SCOPES; do
+	eval "saved=\$OIDC_$name; OIDC_$name="
+	run test-exec.sh
+	check "exec: an empty OIDC_$name fails the script" [ "$rc" -ne 0 ]
+	check "exec: an empty OIDC_$name is named" shows "ERROR: OIDC_$name is not set"
+	eval "OIDC_$name=\$saved"
+done
+
+OIDC_REFRESH_TOKEN='' run test-exec.sh
+check "exec: a login without a refresh token passes" [ "$rc" -eq 0 ]
+
+for bad in '' 'not json' '{"issuer":"i","client_id":"c","access_token":"fake-access"}' \
+	'{"issuer":"other","client_id":"c","access_token":"fake-access","id_token":"fake-id"}'; do
+	printf '%s\n' "$bad" >"${in:?}"
+	run test-exec.sh
+	check "exec: the payload '$bad' fails the script" [ "$rc" -ne 0 ]
+done
+in=/dev/null
+
+# test-oidc-exec.sh: the tokens of the server reach test-exec.sh.
+export FAKE_TOKENS="$work/tokens"
+claims=$(printf '%s' '{"sub":"s","iss":"i"}' | base64)
+tokens() { # tokens ID_TOKEN: the answer of the token endpoint
+	printf '{"access_token":"fake-access","refresh_token":"fake-refresh","id_token":"%s","expires_in":60}\n' "$1" >"${FAKE_TOKENS:?}"
+}
+
+tokens "fake-id.$claims.sig"
+run test-oidc-exec.sh
+check "oidc exec: a full token answer passes" [ "$rc" -eq 0 ]
+check "oidc exec: a full token answer says so" shows "completed successfully"
+check "oidc exec: no token value is shown" not shows "fake-"
+
+tokens ""
+run test-oidc-exec.sh
+check "oidc exec: an empty ID token fails the script" [ "$rc" -ne 0 ]
+check "oidc exec: an empty ID token is named" shows "ERROR: OIDC_ID_TOKEN is not set"
+check "oidc exec: an empty ID token is not reported as success" not shows "completed successfully"
+
+echo '{"id_token":"fake-id","error":"invalid_grant"}' >"${FAKE_TOKENS:?}"
+run test-oidc-exec.sh
+check "oidc exec: an answer without an access token fails the script" [ "$rc" -ne 0 ]
+check "oidc exec: the error of the server is shown" shows "invalid_grant"
+check "oidc exec: no token value is shown with the error" not shows "fake-"
 
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed"; exit 1; }
 echo "all checks passed"
