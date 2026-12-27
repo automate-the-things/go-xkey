@@ -16,12 +16,19 @@ xkey supports multiple concurrent cryptographic backends (software, TPM2, PKCS#1
 ### Flow
 
 ```
-Setup Wizard → GUIConfig.SealerBackend → AdminService.SetDefaultBackend()
+Setup Wizard, Settings → GUIConfig.SealerBackend (gui.json)
+                                              ↓ at startup and when the config changes
+                                    SealService.SetDefaultBackend()
+
+Admin, "Set as Default" → AdminService.SetDefaultBackend()
                                               ↓
                                     BackendRegistry.SetDefault()
                                     SealService.SetDefaultBackend()
                                     GUIConfig persistence (gui.json)
 ```
+
+The setup wizard also sets the `SealService` default itself. It saves its
+`"passphrase"` choice as the seal backend `"software"`.
 
 ### Components
 
@@ -120,6 +127,8 @@ Shared Svelte component at `frontend/src/lib/components/BackendSelector.svelte`:
   bind:selected={backend}   <!-- Two-way binding -->
   showAll={true}            <!-- "All Backends" chip -->
   connectedOnly={false}     <!-- Only show connected -->
+  autoSelect={true}         <!-- Pick a backend when none valid is selected -->
+  controlled={false}        <!-- Leave `selected` to the parent -->
   compact={false}           <!-- Smaller chips -->
 />
 ```

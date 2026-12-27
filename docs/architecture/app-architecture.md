@@ -1,6 +1,6 @@
 # xKey Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Application-level overview (layers, config, enterprise auth gate); [setup-wizard](../setup-wizard/) is normative for setup flows.
 
 xKey is the desktop GUI and CLI application for go-xkms, built with Wails (Go backend) and Svelte (frontend). It provides hardware security key management, FIDO2 authentication, OATH tokens, and enterprise policy enforcement.
@@ -177,7 +177,7 @@ Step counts are the progress steps each apply method emits (`setupTotalSteps`, `
 
 ### Personal Setup (9 steps)
 
-Standard first-run wizard for standalone use. Configures storage, PINs, TPM, password protection, auto-unseal, and saves the config, with `setup_complete=true` only when every step succeeded.
+Standard first-run wizard for standalone use. Configures storage, PINs, TPM, password protection, auto-unseal, and saves the config, with `setup_complete=true` only when the barrier initialized and no step reported an error. A step that ends in a warning does not prevent it.
 
 ### Enterprise Setup (Two Phases)
 
