@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -222,6 +223,45 @@ func TestImportData_ContainerInTheSourceStays(t *testing.T) {
 					assert.Equal(t, plaintextFiles, filesBelow(t, root+"-backup"))
 				}
 			})
+		}
+	}
+}
+
+// TestImportData_SourceSpelledAnotherWay names the source with a trailing slash
+// or by a relative path. The backup lies beside the source all the same.
+func TestImportData_SourceSpelledAnotherWay(t *testing.T) {
+	for name, spell := range map[string]func(t *testing.T, root string) string{
+		"trailing slash": func(_ *testing.T, root string) string { return root + "/" },
+		"working directory": func(t *testing.T, root string) string {
+			t.Chdir(root)
+			return "."
+		},
+	} {
+		for _, inSource := range []bool{false, true} {
+			for _, backup := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/container in source %t/backup %t", name, inSource, backup), func(t *testing.T) {
+					root, _, files := mountingHome(t)
+					want := map[string]string{}
+					importDataPath = filepath.Join(t.TempDir(), "box")
+					if inSource {
+						importDataPath = filepath.Join(root, "box")
+						want["box"] = "existing container"
+					}
+					writeTestFile(t, importDataPath, "existing container")
+					importDataSource, importDataBackup = spell(t, root), backup
+					pipeStdin(t, "pw\n")
+
+					_, err := runLUKSCmd(t, runImportData)
+					require.NoError(t, err)
+					assert.Equal(t, plaintextFiles, filesBelow(t, files))
+					assert.Equal(t, want, filesBelow(t, root))
+					if backup {
+						assert.Equal(t, plaintextFiles, filesBelow(t, root+"-backup"))
+					} else {
+						assert.NoDirExists(t, root+"-backup")
+					}
+				})
+			}
 		}
 	}
 }
