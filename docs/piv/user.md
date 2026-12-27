@@ -90,6 +90,7 @@ carry both; `make build` and `make build-cli` add `pkcs11` (unless
 added. Without the matching
 tag the command fails immediately with a build-tag error (`piv: TPM2 support
 requires the tpm2 build tag`) rather than a confusing runtime failure.
+`xkey piv status` prints that error as its `Storage Status` line and exits 0.
 
 PKCS#11 storage also needs the token's label, or every command that opens
 the store fails with `ErrPIVPKCS11TokenRequired`. `xkey piv status` is the

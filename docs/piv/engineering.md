@@ -158,8 +158,8 @@ These are functions and not methods, because the window binds the methods:
 names a slot of a PKCS#11 module (`LibraryPath`, `SlotID`). `App` records in it
 the token that is connected. A local operation is refused when the token chosen
 for PIV is not that one: with `ErrPIVTokenNotConnected` when no token is
-connected, with `ErrPIVOtherToken` when another one is. `GetSlots` returns empty
-slots when no token is connected. The ID of a module accepts each of its slots,
+connected, with `ErrPIVOtherToken` when another one is. `GetSlots` is
+refused in the same way and never shows such slots as empty. The ID of a module accepts each of its slots,
 and the bare name `pkcs11`, when it is not configured as a backend, accepts any
 token.
 
@@ -286,7 +286,8 @@ is used by a new process), `piv_tpm2_test.go`,
 `piv_tpm2_simulator_test.go` (build tags `tpm2 && tpm_simulator`); GUI-side
 `pkg/gui/services/piv_service_test.go`, `piv_service_backend_test.go`,
 `piv_cert_absent_test.go`, `piv_slot_key_test.go` (export, delete and generate
-work on the key of the slot); integration coverage under
+work on the key of the slot), `piv_slot_choice_test.go` (which key export and
+delete choose for a slot); integration coverage under
 `test/integration/piv/`. `make integration-test-piv-pkcs11` runs the
 `TestPKCS11CertStorage_*` tests there and
 `TestPKCS11PIV_KeyOutlivesTheProcess` in `cmd/xkey/cmd`; it needs SoftHSM.

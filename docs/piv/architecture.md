@@ -60,8 +60,9 @@ built with the matching tag:
 | TPM2 | `tpm2` | `cmd/xkey/cmd/piv_tpm2.go` | `piv_tpm2_stub.go` → `ErrPIVTPM2BuildTagRequired` |
 
 The `software`/file backend has no build tag and is always available. Its
-keys live in xKey's barrier-protected key store (`keys/`), reached through
-the same `localKeyBackends` the vault key factors use and handed to the PIV
+keys live in xKey's barrier-protected key store (`keys/`), the same store the
+vault key factors use. It is opened with the software backend alone
+(`openKeyDatastore`, `startSoftwareKeyBackend`) and handed to the PIV
 manager by `InitPIVBackendResolver`, exactly as the PKCS#11 backend hands
 over its token (`ensureSoftwarePIVKeyStore`, `piv_software.go`). This
 mirrors the pattern [device](../device/) uses for its `ble` tag and
