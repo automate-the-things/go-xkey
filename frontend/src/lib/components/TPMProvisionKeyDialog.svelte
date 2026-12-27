@@ -63,7 +63,7 @@
   }
 </script>
 
-<Modal bind:open title="Provision {keyType}" maxWidth="440px">
+<Modal bind:open title="Provision {keyType}" maxWidth="440px" persistent={true}>
   {#if step === 'input'}
     <div class="provision-form">
       <p class="text-body-medium provision-description">
