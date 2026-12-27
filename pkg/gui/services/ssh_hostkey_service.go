@@ -83,9 +83,27 @@ func (s *SSHHostKeyService) ListHostKeys() ([]*SSHHostKeyInfo, error) {
 	return out, nil
 }
 
-// RemoveHostKey removes the pin of host, so the next connection to it asks
-// for its key again. host is a name as ListHostKeys returns it, without a
-// port. A host without a pin gives the SDK's error unchanged.
+// RemoveHostKey deletes the pin of host from the xkey store. host is a name as
+// ListHostKeys returns it, without a port. A host without a pin gives the SDK's
+// error unchanged.
+//
+// What the next connection to host does depends on the policies of
+// SSHConnectService and SSHConsoleService:
+//   - With the host key policy "ask" the user is asked for the key again, with
+//     "accept-new" the key is accepted without a question, and with "yes" the
+//     connection is refused.
+//   - With the known hosts policy "system" or "both", a matching entry in
+//     ~/.ssh/known_hosts is still trusted without a question, and "both" also
+//     pins it in the xkey store again.
+//   - The ssh client of the system terminal also trusts the known_hosts files
+//     of the machine, such as /etc/ssh/ssh_known_hosts.
+//
+// A managed system terminal session that still runs can bring the pin back. It
+// works on its own known_hosts file, with every pin of the store at its start
+// and each key accepted since, and it pins the hosts of that file that have no
+// pin every few seconds and once more at its end. The end of the terminal does
+// not end the session: it runs until StopAll or for sshSessionTTL. A removal
+// after that is not undone by the session.
 func (s *SSHHostKeyService) RemoveHostKey(host string) error {
 	if s.embedded == nil {
 		return ErrSSHUnavailable
