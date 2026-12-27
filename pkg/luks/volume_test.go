@@ -19,12 +19,14 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
 	sdkluks "github.com/jeremyhahn/go-xkms/sdk/go/luks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -619,10 +621,21 @@ func TestBackupDirExcept_DirectoryLinkedElsewhereKeepsTheOldBackup(t *testing.T)
 	assert.FileExists(t, filepath.Join(dir, "secret.txt"))
 }
 
+// obeyFileModes makes the kernel apply file modes to the rest of the test, as
+// root too: it gives up the capability that overrides them. That holds for one
+// thread, which the test keeps, and which ends with it.
+func obeyFileModes(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var sets [2]unix.CapUserData // the header version has two parts
+	require.NoError(t, unix.Capget(&header, &sets[0]))
+	sets[0].Effective &^= 1 << unix.CAP_DAC_OVERRIDE
+	require.NoError(t, unix.Capset(&header, &sets[0]))
+}
+
 func TestRemoveDirExcept_NamesEachPathLeft(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Fatal("this test must not run as root")
-	}
+	obeyFileModes(t)
 	dir, container := exceptDir(t)
 	var want []string
 	for _, name := range []string{"a", "b"} {

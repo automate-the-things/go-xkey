@@ -18,10 +18,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
@@ -39,14 +41,14 @@ func (v mountingVolume) Unlock(passphrase string) error {
 	if err := v.c704cVolume.Unlock(passphrase); err != nil {
 		return err
 	}
-	return errors.Join(os.Rename(v.vol.MountPoint, v.hidden()), os.Rename(v.files, v.vol.MountPoint))
+	return errors.Join(os.Rename(v.vol.MountPoint, v.hidden()), moveFiles(v.files, v.vol.MountPoint))
 }
 
 func (v mountingVolume) Lock() error {
 	if err := v.c704cVolume.Lock(); err != nil {
 		return err
 	}
-	return errors.Join(os.Rename(v.vol.MountPoint, v.files), os.Rename(v.hidden(), v.vol.MountPoint))
+	return errors.Join(moveFiles(v.vol.MountPoint, v.files), os.Rename(v.hidden(), v.vol.MountPoint))
 }
 
 func (v mountingVolume) CopyDataToVolume(source string) error {
@@ -54,6 +56,15 @@ func (v mountingVolume) CopyDataToVolume(source string) error {
 		return err
 	}
 	return luks.CopyDirExcept(source, v.vol.MountPoint, v.vol.LUKSPath)
+}
+
+// moveFiles moves the directory from to the new directory to, which can be on
+// another file system.
+func moveFiles(from, to string) error {
+	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
+		return err
+	}
+	return os.RemoveAll(from)
 }
 
 // plaintextFiles are the files each of these tests moves, with their content.
@@ -67,7 +78,7 @@ var plaintextFiles = map[string]string{
 // returns the home, the host and where the files of the locked volume are.
 func mountingHome(t *testing.T) (string, *c704cLUKSHost, string) {
 	t.Helper()
-	root := asLUKSRoot(t)
+	root := fakeLUKSRoot(t)
 	isolateImportDataFlags(t)
 	importDataPath, importDataSource, importDataMountPoint = "", "", ""
 	importDataCleanup, importDataBackup, importDataUnseal = true, false, false
@@ -146,10 +157,24 @@ func TestSeal_NamesThePlaintextItCannotRemove(t *testing.T) {
 	assert.Equal(t, map[string]string{"xkey.luks": "c704c new container", "deep/note.txt": "note"}, filesBelow(t, root))
 }
 
+// obeyFileModes makes the kernel apply file modes to the rest of the test, as
+// root too: it gives up the capability that overrides them. That holds for one
+// thread, which the test keeps, and which ends with it.
+func obeyFileModes(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var sets [2]unix.CapUserData // the header version has two parts
+	require.NoError(t, unix.Capget(&header, &sets[0]))
+	sets[0].Effective &^= 1 << unix.CAP_DAC_OVERRIDE
+	require.NoError(t, unix.Capset(&header, &sets[0]))
+}
+
 // readOnlyDir makes the files directly in dir impossible to remove until the
 // test ends.
 func readOnlyDir(t *testing.T, dir string) string {
 	t.Helper()
+	obeyFileModes(t)
 	require.NoError(t, os.Chmod(dir, 0o500))
 	t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o700)) })
 	return dir

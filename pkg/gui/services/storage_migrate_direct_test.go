@@ -18,10 +18,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
@@ -62,6 +64,8 @@ func newDirectHost(t *testing.T) *directHost {
 	}
 	t.Setenv(xhome.EnvHome, h.home)
 	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("SUDO_UID", "") // no file goes to the user who called sudo
+	t.Setenv("PKEXEC_UID", "")
 	for name, content := range directFiles {
 		path := filepath.Join(h.home, name)
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -84,7 +88,7 @@ func (v *directVolume) IsMounted() (bool, error) {
 func (v *directVolume) Unlock(string) error {
 	v.host.mounted = v.MountPoint
 	v.host.mounts = append(v.host.mounts, v.MountPoint)
-	return errors.Join(os.Rename(v.MountPoint, v.MountPoint+".hidden"), os.Rename(v.host.files, v.MountPoint))
+	return errors.Join(os.Rename(v.MountPoint, v.MountPoint+".hidden"), moveFiles(v.host.files, v.MountPoint))
 }
 
 func (v *directVolume) Lock() error {
@@ -92,7 +96,16 @@ func (v *directVolume) Lock() error {
 		return v.host.lockErr
 	}
 	v.host.mounted = ""
-	return errors.Join(os.Rename(v.MountPoint, v.host.files), os.Rename(v.MountPoint+".hidden", v.MountPoint))
+	return errors.Join(moveFiles(v.MountPoint, v.host.files), os.Rename(v.MountPoint+".hidden", v.MountPoint))
+}
+
+// moveFiles moves the directory from to the new directory to, which can be on
+// another file system.
+func moveFiles(from, to string) error {
+	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
+		return err
+	}
+	return os.RemoveAll(from)
 }
 
 func (v *directVolume) CopyDataToVolume(source string) error {
@@ -145,7 +158,21 @@ func TestStorageService_MigrateAsRoot_ContainerStays(t *testing.T) {
 	}
 }
 
+// obeyFileModes makes the kernel apply file modes to the rest of the test, as
+// root too: it gives up the capability that overrides them. That holds for one
+// thread, which the test keeps, and which ends with it.
+func obeyFileModes(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var sets [2]unix.CapUserData // the header version has two parts
+	require.NoError(t, unix.Capget(&header, &sets[0]))
+	sets[0].Effective &^= 1 << unix.CAP_DAC_OVERRIDE
+	require.NoError(t, unix.Capset(&header, &sets[0]))
+}
+
 func TestStorageService_MigrateAsRoot_NamesThePlaintextItCannotRemove(t *testing.T) {
+	obeyFileModes(t)
 	h := newDirectHost(t)
 	stuck := filepath.Join(h.home, "data")
 	require.NoError(t, os.Chmod(stuck, 0o500))
