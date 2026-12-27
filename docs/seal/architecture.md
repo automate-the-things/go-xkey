@@ -84,7 +84,7 @@ commands above, each against a tpm2-strategy barrier, and the explicit
 |---|---|---|
 | 1. Policy auto-unseal | A policy carries the auto-unseal mark and the TPM releases the password sealed under it | Barrier unseals with no password; logged as success |
 | 2. Direct TPM unseal | A `tpm2` barrier created without a password | The TPM releases the root key on its own |
-| 3. Password | Anything else | Password is required (flag, file, environment, or interactive prompt, depending on the command) |
+| 3. Password | Anything else | Password is required (flag, file, environment, or interactive prompt, depending on the command; in the GUI, the unseal dialog of the dashboard) |
 
 Step 3 does not open a `tpm2` barrier in a headless command: only `xkey
 barrier unseal` and the GUI accept the password for it. On a `software`

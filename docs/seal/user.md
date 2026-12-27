@@ -147,7 +147,7 @@ degrading: on a `tpm2` barrier, `xkey extension serve` and `xkey fido2` log a
 warning naming the refusal, then retry a direct TPM unseal with an empty
 password, which a barrier made by `xkey barrier init` refuses, so the command
 stops with an error. They do not fall back to the barrier password; only
-`xkey barrier unseal` accepts it. This is something an operator will notice,
+`xkey barrier unseal` and the GUI accept it. This is something an operator will notice,
 not something that quietly stops protecting the barrier. The check is the
 TPM's: xKey never compares PCRs itself.
 
