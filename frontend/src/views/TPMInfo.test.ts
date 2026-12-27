@@ -37,6 +37,36 @@ afterEach(() => {
   delete (window as any).go;
 });
 
+describe('TPMInfo PCR bank', () => {
+  it('no second bank can be chosen while a bank loads', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard({ writeText });
+    let reply: (pcrs: unknown[]) => void = () => {};
+    const held = new Promise<unknown[]>((resolve) => { reply = resolve; });
+    const getPCRs = vi.fn((bank: string) =>
+      bank === 'sha1' ? held : Promise.resolve([{ index: 7, digest: 'aa' }]));
+    (window as any).go.services.TPMService.GetPCRs = getPCRs;
+
+    const view = render(TPMInfo);
+    await fireEvent.change(await waitFor(() => view.getByRole('combobox')), { target: { value: 'sha1' } });
+    await waitFor(() => expect(getPCRs).toHaveBeenLastCalledWith('sha1'));
+
+    // The view shows a spinner in place of the selector and the button.
+    expect(view.getByText('Loading PCR values...')).toBeTruthy();
+    expect(view.queryByRole('combobox')).toBeNull();
+    expect(view.queryByText('Export')).toBeNull();
+
+    reply([{ index: 7, digest: 'bb' }]);
+    const bank = await waitFor(() => view.getByRole('combobox') as HTMLSelectElement);
+    expect(bank.value).toBe('sha1');
+    await fireEvent.click(view.getByText('Export'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(writeText.mock.calls[0][0])).toEqual([
+      { index: 7, bank: 'sha1', digest: 'bb', description: 'Secure Boot State' },
+    ]);
+  });
+});
+
 describe('TPMInfo PCR export', () => {
   it('copies the digests with the name of their bank', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
