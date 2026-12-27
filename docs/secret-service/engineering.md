@@ -1,6 +1,6 @@
 # Secret Service — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -38,7 +38,8 @@ dismissed — the daemon still runs and still reports every collection
 | Interface | Object path shape | Backed by |
 |---|---|---|
 | `org.freedesktop.Secret.Service` | `/org/freedesktop/secrets` | `Daemon` itself |
-| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder (`default` for `""`); `<folder>` is the URL-escaped name, which is a valid D-Bus path only when the folder name consists of ASCII letters, digits and `_`; with any other character, `/` included, the export fails |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<name>` or `/org/freedesktop/secrets/collection/_/_<encoded>` | one per `pkg/staticpw` folder, see "Collection paths" below |
+| `org.freedesktop.Secret.Collection` (alias) | `/org/freedesktop/secrets/aliases/<alias>` | the collection the alias names; an alias that is no valid path element has no object, but `ReadAlias` answers it |
 | `org.freedesktop.Secret.Item` | `<collection path>/<hex password ID>` | one `StaticPassword` |
 | `org.freedesktop.Secret.Session` | `/org/freedesktop/secrets/session/<n>` | `SessionInfo` |
 | `org.freedesktop.Secret.Prompt` | `/org/freedesktop/secrets/prompt/<n>` | `PromptInfo` |
@@ -48,9 +49,48 @@ default collection, and everything else (existing folders/items on an
 already-unsealed barrier, or newly created ones) via `exportCollection` /
 `exportItem`, which are idempotent (safe to call more than once for the same
 path — godbus replaces the handler rather than erroring). The export of
-existing folders and items stops at the first error, which is only logged;
-items come after all folders, so one folder that cannot be exported leaves
-every existing item without an object.
+existing folders and items logs a failure and goes on with the next one.
+
+### Collection paths
+
+`PathMapper.CollectionPathFromFolder` (`mapping.go`) gives each folder one
+path. The first rule that fits applies:
+
+| Folder | Path below `/org/freedesktop/secrets/collection/` |
+|---|---|
+| the default folder (`DefaultCollectionFolder`; the root folder unless configured) | `default` |
+| a folder that a `CollectionFolderMap` name stands for | that name |
+| a name of only ASCII letters, digits and `_` that is not `default`, `login` or a `CollectionFolderMap` name | the folder name |
+| every other folder | `_/_<encoded>` |
+
+`<encoded>` keeps ASCII letters and digits and writes every other byte, `_`
+included, as `_` and two lower-case hex digits. So `Work Passwords` is
+`_/_Work_20Passwords`, `Work/Mail` is `_/_Work_2fMail`, and the root folder,
+when another folder is the default, is `_/_`. Two folders never share a path,
+and the extra `_` element keeps an encoded path apart from a plain name.
+
+An earlier version used other paths, and a change of the configuration
+changes them too. A path from before the upgrade can therefore name another
+folder now. A client must not keep a path across an upgrade; it reads
+`Collections` or `ReadAlias` again.
+
+### Aliases and deletion
+
+An alias object must never reach a collection other than the one its client
+was told, because a `Delete` through it would remove the wrong passwords.
+`aliasMu` covers every step below.
+
+- **A new target is stored first and served second.** While the store writes,
+  and after a failed write, the alias reaches its old target.
+- **`SetAlias` accepts only a path that is served**: the path of a folder in
+  `Collections`, or the path of an existing alias. It does not read an alias
+  path as a folder name.
+- **`Collection.Delete` moves the aliases last**: folder marker and items,
+  audit record, aliases, objects. If a step fails, every path still serves the
+  same folder and a second `Delete` completes the work. Items that were
+  deleted before the failure stay deleted.
+- **The root folder and the default folder are permanent.** `Delete` removes
+  their items; the objects and the aliases stay.
 
 **While sealed, nothing beyond the default collection can be exported**:
 `pkg/staticpw`'s `List`/`ListFolders` themselves fail against a sealed
@@ -135,15 +175,16 @@ client that wrote `protocol`/`host`/`username` via `CreateItem` (as
 
 `aliasStore` (`service.go`) is a local, unexported interface —
 `SetAlias(name, folder string) error` / `GetAlias(name string) (string,
-bool, error)` — that `Daemon.ReadAlias`/`SetAlias` probe for via a type
-assertion on the `xkms.StaticPasswordStore` they were constructed with.
+bool, error)` — that the daemon probes for via a type assertion on the
+`xkms.StaticPasswordStore` it was constructed with. The daemon stores all
+aliases as one record, and still reads the one-record-per-alias form of an
+earlier version.
 Implemented by `staticpw.DAOStore` (the canonical store, which xkey always
 opens over its barrier backend); a `Store` implementation that lacks it
 (in-memory test doubles, or the scoped store) simply cannot
 persist an alias — `SetAlias` still succeeds (it is not an error to lack
-optional persistence) but the mapping does not survive a restart, and
-`ReadAlias` falls back to `PathMapper.FolderFromAlias`'s built-in
-default/login/`CollectionFolderMap` heuristics.
+optional persistence) and the alias works until the daemon stops, but it does
+not survive a restart.
 
 ## Errors
 
@@ -156,10 +197,7 @@ specific names to decide whether to retry after a prompt:
 | Sentinel(s) | D-Bus error name |
 |---|---|
 | `ErrCollectionLocked` | `org.freedesktop.Secret.Error.IsLocked` |
-| `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
-
-`ErrCollectionNotFound` is declared in `errors.go` but no code path returns
-it today.
+| `ErrCollectionNotFound` (`SetAlias` with a path that is not served), `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
 
 ## Known limitations
 

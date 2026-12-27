@@ -96,13 +96,18 @@ secret-tool clear service myservice username me
 ## What "collections" mean here
 
 A folder in xkey's password manager (see
-[`../password/user.md`](../password/user.md)) is a Secret Service "collection"
-if its name has only the letters `A`-`Z` and `a`-`z`, digits and `_`. One
-folder with any other name (a space, `-`, `.`, an accent, or a nested folder)
-stops the export at startup: the daemon logs `failed to export existing
-collections`, and the folders after it and all existing items are not exported.
+[`../password/user.md`](../password/user.md)) is a Secret Service "collection",
+whatever its name: spaces, accents and nested folders work too. In the D-Bus
+path of such a folder, each special character is written as a code, for example
+`Work_20Passwords` for `Work Passwords`.
+
+After an upgrade of xkey, an old path can name another folder. If you wrote a
+collection path into a script or a tool's settings, look it up again: read
+`Collections`, or call `ReadAlias`, and use the path you get.
+
 The default collection (what most tools use when they do not ask for one by
-name) is the root folder. Passwords the app saved in the barrier are visible to
+name) is the root folder. If a tool deletes the default collection, its
+passwords are deleted, but the collection stays. Passwords the app saved in the barrier are visible to
 Secret Service clients: this is the same store, viewed through a different
 protocol, not a separate copy. Passwords added with `xkey password add`, or
 saved in the app before `xkey barrier init`, are in a separate store and are
