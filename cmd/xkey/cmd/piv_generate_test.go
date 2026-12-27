@@ -16,8 +16,13 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -87,4 +92,195 @@ func TestRunPivGenerate_RunsUnderTheCommandContext(t *testing.T) {
 	require.NotEmpty(t, cert.Subject.OrganizationalUnit)
 	require.Equal(t, tenant, cert.Subject.OrganizationalUnit[0],
 		"the certificate carries the tenant from the command's context")
+}
+
+// slotStateForTest returns the public key and the certificate in slot 9a.
+func slotStateForTest(t *testing.T) (crypto.PublicKey, []byte) {
+	t.Helper()
+	signer, err := pivSlotSigner(t.Context(), PIVBackendSoftware, xkms.PIVSlotAuthentication)
+	require.NoError(t, err)
+	cert, err := slotCertForTest(t)
+	require.NoError(t, err)
+	return signer.Public(), cert.Raw
+}
+
+// regenerateForTest runs "piv generate 9a" with input as its standard input
+// and flags as name and value pairs.
+func regenerateForTest(t *testing.T, input io.Reader, flags ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	cmd, out := newPIVGenerateTestCmd(t)
+	var errOut bytes.Buffer
+	cmd.SetErr(&errOut)
+	cmd.SetIn(input)
+	for i := 0; i < len(flags); i += 2 {
+		require.NoError(t, setFlagForTest(t, cmd.Flags(), flags[i], flags[i+1]))
+	}
+	err = runPivGenerate(cmd, []string{string(xkms.PIVSlotAuthentication)})
+	return out.String(), errOut.String(), err
+}
+
+// failingReader is a standard input that cannot be read.
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, os.ErrClosed }
+
+func TestRunPivGenerate_OccupiedSlot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		input    io.Reader
+		flags    []string
+		replaced bool
+		asked    bool
+		wantErr  error
+	}{
+		"y":                       {input: strings.NewReader("y\n"), asked: true, replaced: true},
+		"YES without a line end":  {input: strings.NewReader(" YES"), asked: true, replaced: true},
+		"no":                      {input: strings.NewReader("n\n"), asked: true},
+		"empty line":              {input: strings.NewReader("\n"), asked: true},
+		"other word":              {input: strings.NewReader("yep\n"), asked: true},
+		"end of input":            {input: strings.NewReader(""), asked: true, wantErr: ErrPIVReplaceNotConfirmed},
+		"closed input":            {input: failingReader{}, asked: true, wantErr: ErrPIVReplaceNotConfirmed},
+		"force":                   {input: strings.NewReader("n\n"), flags: []string{"force", "true"}, replaced: true},
+		"ca-signed":               {input: strings.NewReader("y\n"), flags: []string{"output-format", "ca-signed"}, wantErr: ErrPIVCASignedUnsupported},
+		"ca-signed with force":    {input: strings.NewReader(""), flags: []string{"output-format", "ca-signed", "force", "true"}, wantErr: ErrPIVCASignedUnsupported},
+		"csr leaves stdout clean": {input: strings.NewReader("y\n"), flags: []string{"output-format", "public-key"}, asked: true, replaced: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withFilePIVStorage(t)
+			_, stderr, err := regenerateForTest(t, failingReader{})
+			require.NoError(t, err, "an empty slot is filled without a question")
+			require.Empty(t, stderr)
+			oldKey, oldCert := slotStateForTest(t)
+
+			stdout, stderr, err := regenerateForTest(t, tc.input, tc.flags...)
+			require.ErrorIs(t, err, tc.wantErr)
+
+			if tc.replaced {
+				newKey, err := pivSlotSigner(t.Context(), PIVBackendSoftware, xkms.PIVSlotAuthentication)
+				require.NoError(t, err)
+				require.False(t, publicKeysEqual(oldKey, newKey.Public()), "the key is replaced")
+			} else {
+				newKey, newCert := slotStateForTest(t)
+				require.True(t, publicKeysEqual(oldKey, newKey), "the key is unchanged")
+				require.Equal(t, oldCert, newCert, "the certificate is unchanged")
+				require.Empty(t, stdout)
+			}
+			if tc.asked {
+				require.Contains(t, stderr, "Key: ECDSA P-256")
+				require.Contains(t, stderr, "Certificate: CN=")
+				require.Contains(t, stderr, "[y/N]")
+				require.NotContains(t, stdout, "[y/N]")
+			} else {
+				require.Empty(t, stderr)
+			}
+			if errors.Is(tc.wantErr, ErrPIVReplaceNotConfirmed) {
+				require.ErrorContains(t, err, "--force")
+			}
+		})
+	}
+}
+
+// A certificate without a key fills the slot too: generation replaces it.
+func TestRunPivGenerate_CertificateAloneIsAsked(t *testing.T) {
+	withFilePIVStorage(t)
+	old := pivTestCert(t, "imported")
+	storeSlotCertForTest(t, old)
+
+	_, stderr, err := regenerateForTest(t, strings.NewReader(""))
+	require.ErrorIs(t, err, ErrPIVReplaceNotConfirmed)
+	require.Contains(t, stderr, "CN=imported")
+	require.NotContains(t, stderr, "Key:")
+
+	got, err := slotCertForTest(t)
+	require.NoError(t, err)
+	require.Equal(t, old.Raw, got.Raw)
+}
+
+// A key without its certificate, as the csr format leaves it, is asked for.
+func TestRunPivGenerate_KeyAloneIsAsked(t *testing.T) {
+	withFilePIVStorage(t)
+	want := signCSRForTest(t, generatePIVSlotForTest(t, "csr")).PublicKey
+
+	_, stderr, err := regenerateForTest(t, strings.NewReader(""))
+	require.ErrorIs(t, err, ErrPIVReplaceNotConfirmed)
+	require.Contains(t, stderr, "Key: ECDSA P-256")
+	require.NotContains(t, stderr, "Certificate:")
+
+	signer, err := pivSlotSigner(t.Context(), PIVBackendSoftware, xkms.PIVSlotAuthentication)
+	require.NoError(t, err)
+	require.True(t, publicKeysEqual(want, signer.Public()))
+}
+
+// A key store that cannot be read does not say that the slot is empty, and
+// --force does not make it say so.
+func TestRunPivGenerate_FailedLookupLeavesTheSlot(t *testing.T) {
+	for _, force := range []string{"false", "true"} {
+		t.Run("force="+force, func(t *testing.T) {
+			withFilePIVStorage(t)
+			home := os.Getenv("HOME")
+			generatePIVSlotForTest(t, "csr")
+			old := pivTestCert(t, "old-key")
+			storeSlotCertForTest(t, old)
+			breakKeyStoreForTest(t, home)
+
+			_, stderr, err := regenerateForTest(t, strings.NewReader("y\n"), "force", force)
+			var cause *os.PathError
+			require.ErrorAs(t, err, &cause)
+			require.NotErrorIs(t, err, ErrPIVReplaceNotConfirmed)
+			require.Empty(t, stderr)
+
+			got, err := slotCertForTest(t)
+			require.NoError(t, err)
+			require.Equal(t, old.Raw, got.Raw)
+		})
+	}
+}
+
+func TestRunPivGenerate_TPM2IsRefused(t *testing.T) {
+	dir := withFilePIVStorage(t)
+	loadedConfig.PIV.Backend = string(PIVBackendTPM2)
+
+	stdout, stderr, err := regenerateForTest(t, strings.NewReader("y\n"), "force", "true")
+	require.ErrorIs(t, err, ErrPIVTPM2KeyGeneration)
+	require.Empty(t, stdout)
+	require.Empty(t, stderr)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, files, "nothing is stored")
+}
+
+// Only a token's positive word that a slot is empty lets generation go on
+// without a question.
+func TestLookUpPIVSlot_PKCS11(t *testing.T) {
+	inSlot := newTokenKeyForTest(t, "auth", "9a")
+	misnamed := newTokenKeyForTest(t, "piv-9a", "9c")
+
+	for name, tc := range map[string]struct {
+		token   *fakePIVToken
+		want    crypto.PublicKey
+		wantErr error
+	}{
+		"listed key":                        {token: &fakePIVToken{listed: []tokenKey{inSlot}, hasSlots: true}, want: inSlot.signer.Public()},
+		"unlisted key":                      {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true}, want: inSlot.signer.Public()},
+		"empty slot":                        {token: &fakePIVToken{hasSlots: true}},
+		"empty token without slots":         {token: &fakePIVToken{}},
+		"key not found in an occupied slot": {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true, slotErr: errTokenNoKeyForTest}, wantErr: errTokenForTest},
+		"token failure":                     {token: &fakePIVToken{hasSlots: true, slotErr: errTokenForTest}, wantErr: errTokenForTest},
+		"keys cannot be listed":             {token: &fakePIVToken{hasSlots: true, listErr: errTokenForTest}, wantErr: errTokenForTest},
+		"another slot's key has the name":   {token: &fakePIVToken{listed: []tokenKey{misnamed}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withFilePIVStorage(t)
+			storage, err := createPIVStorage(mustBuildPIVConfig(t, nil), discardLogger())
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, storage.Close()) })
+			useTokenForTest(t, tc.token)
+
+			held, err := lookUpPIVSlot(t.Context(), PIVBackendPKCS11, storage, xkms.PIVSlotAuthentication)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.want == nil, held.empty())
+			if tc.want != nil {
+				require.True(t, publicKeysEqual(tc.want, held.key))
+			}
+		})
+	}
 }
