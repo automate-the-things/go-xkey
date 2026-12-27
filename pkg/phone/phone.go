@@ -658,18 +658,19 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 				return b.abandonConnect(ctx, bleTransport, err)
 			}
 
-			// ErrDBusStaleObject means the device was removed from BlueZ.
-			// A fresh scan should find the device at a new address.
+			// ErrDBusStaleObject means the BlueZ object of the device is
+			// broken; the transport cleared it unless it holds a bond. A
+			// fresh scan should find the device again.
 			if errors.Is(err, ErrDBusStaleObject) {
-				b.log.Info("stale D-Bus object removed, will re-scan for device")
+				b.log.Info("stale D-Bus object, will re-scan for device")
 				if attempt < maxRetries {
 					continue
 				}
 				return err
 			}
 
-			// Other errors: force-remove and retry with fresh scan
-			// Force-remove to clear stale D-Bus state from failed connection
+			// Other errors: clear stale D-Bus state from the failed
+			// connection and retry with a fresh scan
 			if attempt < maxRetries {
 				if disconnectErr := bleTransport.DisconnectAndRemove(); disconnectErr != nil {
 					b.log.Warn("failed to disconnect and remove BLE device", "address", address, "error", disconnectErr)
@@ -687,11 +688,10 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 				return b.abandonConnect(ctx, bleTransport, err)
 			}
 
-			// Use DisconnectAndRemove to force-remove the device from BlueZ.
-			// This is critical: a timed-out BLE write goroutine can leave a pending
-			// D-Bus operation that blocks all future writes with "In Progress".
-			// Removing the device from BlueZ invalidates all cached GATT handles
-			// and stale D-Bus state, allowing a fresh connection with clean objects.
+			// A timed-out BLE write goroutine can leave a pending D-Bus
+			// operation that blocks all future writes with "In Progress".
+			// DisconnectAndRemove drops the device from BlueZ, with its cached
+			// GATT handles and stale D-Bus state, unless it may hold a bond.
 			if disconnectErr := bleTransport.DisconnectAndRemove(); disconnectErr != nil {
 				b.log.Warn("failed to disconnect and remove BLE device", "address", address, "error", disconnectErr)
 			}
