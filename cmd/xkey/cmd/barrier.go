@@ -224,6 +224,31 @@ func assembleBarrierStrategy(id xkms.StrategyID, dataDir string) (xkms.SealingSt
 	}
 }
 
+// assembleCloudKMSStrategy builds the sealing strategy of a cloud KMS backend.
+// The backend does not close the metadata storage it was given, so the
+// returned io.Closer closes the backend and then the storage. Both are closed
+// here when the strategy cannot be built.
+func assembleCloudKMSStrategy(ctx context.Context, id xkms.StrategyID, store xkms.StoreType, backend xkms.KeyProvider, metaStorage io.Closer) (xkms.SealingStrategy, io.Closer, error) {
+	closer := barrierClosers{backend, metaStorage}
+	strategy, err := xkms.BuildCloudKMSStrategy(ctx, id, store, backend)
+	if err != nil {
+		return nil, nil, &BarrierError{Operation: "build_strategy", Err: errors.Join(err, closer.Close())}
+	}
+	return strategy, closer, nil
+}
+
+// barrierClosers closes all its members in order and joins their errors.
+type barrierClosers []io.Closer
+
+// Close closes every member, also after one of them failed.
+func (c barrierClosers) Close() error {
+	var err error
+	for _, closer := range c {
+		err = errors.Join(err, closer.Close())
+	}
+	return err
+}
+
 // makeBarrierStorage makes the barrier's storage in dataDir, also when the
 // login store of `xkey auth login` is there already, and refuses a directory
 // that holds anything else. It does nothing when dataDir does not exist.

@@ -255,3 +255,70 @@ func TestNormalizeAmbientSecret_ConfiguredValuePassesThrough(t *testing.T) {
 	got := normalizeAmbientSecret(sv)
 	require.Same(t, sv, got)
 }
+
+// cloudKMSProviderFake is a cloud KMS backend that already holds the seal key,
+// or that fails to look it up with keyErr. Like the real ones, its Close does
+// not close the storage it was given.
+type cloudKMSProviderFake struct {
+	xkms.KeyProvider
+	keyErr error
+	closes int
+}
+
+func (p *cloudKMSProviderFake) GetSymmetricKey(context.Context, *xkms.KeyAttributes) (xkms.SymmetricKey, error) {
+	return nil, p.keyErr
+}
+
+func (p *cloudKMSProviderFake) GenerateSymmetricKey(context.Context, *xkms.KeyAttributes) (xkms.SymmetricKey, error) {
+	return nil, errors.New("unexpected key generation")
+}
+
+func (p *cloudKMSProviderFake) SymmetricEncrypter(context.Context, *xkms.KeyAttributes) (xkms.SymmetricEncrypter, error) {
+	return nil, errors.New("unexpected encrypter")
+}
+
+func (p *cloudKMSProviderFake) Seal(context.Context, []byte, *xkms.SealOptions) (*xkms.SealedData, error) {
+	return nil, errors.New("unexpected seal")
+}
+
+func (p *cloudKMSProviderFake) Unseal(context.Context, *xkms.SealedData, *xkms.UnsealOptions) ([]byte, error) {
+	return nil, errors.New("unexpected unseal")
+}
+
+func (p *cloudKMSProviderFake) CanSeal() bool { return true }
+
+func (p *cloudKMSProviderFake) Close() error {
+	p.closes++
+	return nil
+}
+
+// TestBuildAWSKMSBarrierStrategy_ClosesMetadataStorage tests the last step of
+// every cloud KMS builder with the AWS KMS strategy: it needs no build tag and
+// no provider.
+func TestBuildAWSKMSBarrierStrategy_ClosesMetadataStorage(t *testing.T) {
+	t.Run("built", func(t *testing.T) {
+		provider := &cloudKMSProviderFake{}
+		storage := &countingStorage{StorageBackend: xkms.NewStorageMemory(), closeErr: errors.New("close failed")}
+
+		strategy, closer, err := assembleCloudKMSStrategy(t.Context(), xkms.StrategyAWSKMS, xkms.StoreAWSKMS, provider, storage)
+		require.NoError(t, err)
+		assert.Equal(t, xkms.StrategyAWSKMS, strategy.ID())
+		assert.Zero(t, storage.closes, "the strategy still needs its storage")
+
+		require.ErrorIs(t, closer.Close(), storage.closeErr)
+		assert.Equal(t, 1, provider.closes)
+		assert.Equal(t, 1, storage.closes)
+	})
+
+	t.Run("not built", func(t *testing.T) {
+		provider := &cloudKMSProviderFake{keyErr: errors.New("access denied")}
+		storage := &countingStorage{StorageBackend: xkms.NewStorageMemory()}
+
+		strategy, closer, err := assembleCloudKMSStrategy(t.Context(), xkms.StrategyAWSKMS, xkms.StoreAWSKMS, provider, storage)
+		require.ErrorIs(t, err, provider.keyErr)
+		assert.Nil(t, strategy)
+		assert.Nil(t, closer)
+		assert.Equal(t, 1, provider.closes)
+		assert.Equal(t, 1, storage.closes)
+	})
+}
