@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — User Guide
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Set up the barrier
@@ -197,11 +197,28 @@ One line is printed per policy branch, and the command exits with an error
 when the policy is not satisfied.
 
 If the new boot state is trusted (you made the update deliberately), unseal
-once with the password and re-approve the policy — nothing is re-sealed:
+once with the password and seal it again under a new policy. A PCR policy
+cannot be re-approved from the current PCR values:
 
 ```bash
-xkey tpm policy update boot-policy
+xkey barrier unseal                                    # asks for the barrier password
 ```
+
+```bash
+xkey tpm policy create boot-policy-2 --pcrs 0,2,4,7    # captures the new values
+```
+
+```bash
+xkey tpm policy auto-unseal boot-policy-2              # asks for the password and seals it again
+```
+
+```bash
+xkey tpm policy delete boot-policy                     # when nothing else is bound to it
+```
+
+On an xkmsd with a reference signer, a planned update can be approved before
+it happens, from the update's signed CoRIM; then nothing is sealed again. See
+[cli.md](cli.md#examples).
 
 If it isn't trusted, leave the policy as-is: auto-unseal keeps refusing
 until someone investigates, which is the intended fail-safe behavior. To
