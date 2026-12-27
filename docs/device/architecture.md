@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — Architecture
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -88,11 +88,11 @@ command: `list`, `unpair`, `status`, `relay`, `enroll`, `connect` and
 `device_enroll.go`, `device_share_policy.go`) carry no `ble` build
 constraint. Most phone-pairing verbs compile instead from a `//go:build !ble`
 stub (`cmd/xkey/cmd/device_pair_stub.go` and its siblings) that registers the
-same flags — so `--help` looks identical either way — and returns
+same flags — so `--help` lists the same flags either way — and returns
 `ErrDeviceBLEUnavailable` when run. `attest-device` and `enroll-phone` have no
 stub: a binary built without the tag does not have them. This is a compile-time capability split,
-not a runtime feature flag: there is no way to detect at runtime which set a
-given `xkey` binary was built with other than trying the command.
+not a runtime feature flag. `go version -m <binary>` prints the `-tags` a
+binary was built with.
 
 ## Trust boundaries
 

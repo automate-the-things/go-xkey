@@ -1,6 +1,6 @@
 # Phone Backend — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this does
@@ -35,9 +35,9 @@ sudo xkey fido2 --backend phone
 
 This needs root or access to `/dev/uhid`. If a barrier was initialized
 when you paired the phone, the stored pairing key is sealed, and this
-command unseals it only from the `XKEY_BARRIER_PASSWORD` environment
-variable (its `--barrier-password-*` flags are not used for this). Set the
-password in the environment and keep it through `sudo`:
+command needs the barrier password to unseal it. Pass
+`--barrier-password-stdin` or `--barrier-password-file`, or set
+`XKEY_BARRIER_PASSWORD` in the environment and keep it through `sudo`:
 
 ```
 sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone
@@ -89,7 +89,7 @@ every flag, including `--device` and `--allow-sync`; the config key
 | Symptom | Likely cause |
 |---|---|
 | `xkey fido2 --backend phone` fails immediately with a BLE-support error | Built without `-tags ble` |
-| "device not found in paired devices" | `--phone-device` does not match any name or address in your paired devices; run `xkey device list` |
+| `device '<name>' not found in paired devices` | `--phone-device` does not match any name or address in your paired devices; run `xkey device list` |
 | Pairing refuses with "barrier password required" | A barrier is initialized on this host and no password was given. Pass `--barrier-password-stdin` or `--barrier-password-file` to `xkey device pair`, or set `XKEY_BARRIER_PASSWORD`. In the GUI, unlock the barrier first. `xkey barrier unseal` only checks the password; it does not leave the barrier open for later commands |
 | Connection drops when the phone's Bluetooth address changes | Expected on Android — it rotates its BLE address periodically; xkey rescans and updates the saved address automatically |
 

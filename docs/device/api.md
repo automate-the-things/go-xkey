@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — API
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No REST, gRPC or MCP transport surface of its own. The phone side has a
@@ -39,8 +39,10 @@ program in this module can import directly (payload encode/decode, terminal
 QR rendering, screen scanning) — there is no separate SDK facade for them,
 and none is needed since they have no network or IPC surface of their own.
 
-`device enroll`'s only outbound call is to the xkmsd certificate authority,
-through the same `agent.CAService` / `*agent.XKMSdCA` client
+`device enroll` makes two outbound connections: to the xkmsd certificate
+authority, and then a TLS handshake with the master to confirm that it accepts
+the certificate. It reaches the certificate authority through the same
+`agent.CAService` / `*agent.XKMSdCA` client
 [agent/api.md](../agent/api.md) documents for the master side
 (`pkg/agent/xkmsd_ca.go`). It reuses that client rather than defining a
 second one.
