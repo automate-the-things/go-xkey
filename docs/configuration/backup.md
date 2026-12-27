@@ -1,6 +1,6 @@
 # xkey backup
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: `xkey backup` (`cmd/xkey/cmd/backup.go`, `backup_device.go`) and the envelope format (`pkg/backup/`). It spans the trust store, OATH and password stores, so it sits here rather than in one feature folder.
 
 Encrypted backup and restore of xkey data: trust store certificates, OATH
@@ -62,12 +62,11 @@ A wrong password or key fails with
 
 By default the commands read and write the stores under the xkey data
 directory: `XKEY_DATA_DIR`, else `$XKEY_HOME/data`, normally `~/.xkey/data`.
-The xkey GUI uses the second when the barrier is not active, and does not
-read `XKEY_DATA_DIR`. The OATH store is
+The xkey GUI resolves the same directory. The OATH store is
 barrier-aware: when a barrier is initialized, `create`, `restore` and the
 device verbs open the barrier-encrypted OATH store, unsealed with
-`--barrier-password-stdin`, `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD` (`cmd/xkey/cmd/backup.go:630`):
+`--barrier-password-stdin`, `--barrier-password-file`,
+`XKEY_BARRIER_PASSWORD` or a terminal prompt (`cmd/xkey/cmd/backup.go:630`):
 
 | Category | Default location | Override |
 |----------|------------------|----------|
