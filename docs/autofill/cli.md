@@ -47,14 +47,15 @@ xkey extension uninstall chrome --profile-dir ~/agents/agent-a/chrome-profile
 
 ## `xkey extension status`
 
-Table of manifest installation status per browser (Chromium derivatives
-listed individually).
+Table of manifest installation status per detected browser (each Chromium
+and Firefox derivative is listed on its own line). A browser with no
+configuration directory is not listed.
 
 ```bash
 xkey extension status
 # BROWSER    INSTALLED  PATH
-# chrome     yes        ~/.config/google-chrome/NativeMessagingHosts/com.automatethethings.xkey.json
-# firefox    no         ~/.mozilla/native-messaging-hosts/com.automatethethings.xkey.json
+# Chrome     yes        /home/alice/.config/google-chrome/NativeMessagingHosts/com.automatethethings.xkey.json
+# Firefox    no         /home/alice/.mozilla/native-messaging-hosts/com.automatethethings.xkey.json
 ```
 
 ## `xkey extension host` (hidden; invoked by the browser)
@@ -151,9 +152,10 @@ authentication lets `--no-auth` turn it off, unless it sets
 (`ErrServeNoAuthRefused`); start without the flag.
 
 The global `--socket` defaults to `$XKEY_HOME/run/xkey.sock` when `XKEY_HOME`
-is set, otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without
+is set (a path too long for a Unix socket moves to a short `xkey-<hash>`
+directory in the runtime directory), otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without
 `XDG_RUNTIME_DIR` it uses a per-user directory: `/run/user/$SUDO_UID` under
-sudo, `$TMPDIR` on macOS, `~/.xkey/run` elsewhere. It never falls back to a
+sudo, `$TMPDIR` on macOS (`~/Library/Caches` when it is unset), `~/.xkey/run` elsewhere. It never falls back to a
 shared directory such as `/tmp` (`pkg/ipc/socket.go`). The `XKEY_IPC_SOCKET`
 environment variable overrides all of these.
 

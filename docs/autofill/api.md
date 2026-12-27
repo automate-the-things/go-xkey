@@ -90,6 +90,7 @@ Handled in `extension/src/background.ts` and `popup.ts` outside that union:
 | Message | From → to | Answer |
 |---|---|---|
 | `unlock` | popup → background | `unlock_result` |
+| `pairing_submit` (the request is in the union) | popup → background | `pairing_ok` or `pairing_failed` |
 | `pairing_cancel` | popup → background | `pairing_cancelled` |
 | `vault_unlock_key_factor` | content script → background | `vault_unlock_result` |
 | `fill_from_popup` | popup → content script | none |

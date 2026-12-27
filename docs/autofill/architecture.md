@@ -107,7 +107,8 @@ The orchestrator. Beyond the search/get/TOTP flow, it also owns:
 - **CTAP2 challenge-response authentication** for `GetCredential`, gated by
   `AutoFillPolicy.RequireAuthentication` (or an enterprise policy forcing
   it on): `ensureRegistered` registers (once, persisted to
-  `registration.json`) or loads a discoverable CTAP2 credential under RP ID
+  `registration.json` by the GUI; `serve` keeps no such file and registers
+  again after each start) or loads a discoverable CTAP2 credential under RP ID
   `xkey-autofill` on the same virtual authenticator that powers the USB
   FIDO2 device; `authenticateWithCTAP2` then asks it for an assertion (PIN
   hash supplied internally, so the extension never sees it; user presence,
@@ -119,7 +120,7 @@ The orchestrator. Beyond the search/get/TOTP flow, it also owns:
   per-instance in-memory ignore list (`sync.Map`) suppresses repeated prompts
   for a domain.
 - **Enterprise policy overrides** (`EnterpriseExtensionPolicy`): an SO can
-  force-enable/disable the extension, force `RequireAuthentication` or
+  disable the extension, force `RequireAuthentication` or
   audit logging on, and set domain allow/block lists that layer on top of
   (and always win over) the user's own policy. `UserCanConfigure` governs
   whether the user may change any setting at all
