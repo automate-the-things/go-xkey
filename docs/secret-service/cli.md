@@ -1,6 +1,6 @@
 # Secret Service — CLI
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, verb `secret-service` (`cmd/xkey/cmd/secret_service.go`).
@@ -23,13 +23,15 @@ process needs to inspect, the same shape as `xkey extension serve`.
 | `--barrier-password-stdin` | bool | `false` | Read the barrier password from standard input, once, at startup. After a client locks the store, it cannot be unlocked again without a restart; use `--barrier-password-file` with a regular file or `XKEY_BARRIER_PASSWORD` for that |
 | `--barrier-password-file` | string | — | Path to a file containing the barrier password |
 
-Password resolution order (identical to `xkey barrier unseal`):
+Password resolution order:
 `--barrier-password-stdin`, then `--barrier-password-file`, then
 `XKEY_BARRIER_PASSWORD`. At startup nothing else is tried. When a client's
 `Unlock` opens a `Prompt` and none of those yields a password, the daemon
 falls back to `readBarrierPassword`: an interactive `term.ReadPassword`
 prompt when standard input is a terminal, otherwise the first line of piped
-standard input.
+standard input. A password file that cannot be read, or an empty standard
+input with `--barrier-password-stdin`, makes the `Unlock` fail without a
+prompt.
 
 Under FIPS 140 mode (`GODEBUG=fips140=on`, `GODEBUG=fips140=only` or a
 `GOFIPS140` build),
