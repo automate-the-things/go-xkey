@@ -160,8 +160,22 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 		return ErrDeviceNotFound
 	}
 
-	// Check grace period unless force is set
-	if !force && !isDeviceAttestationRequired(device, cfg.AttestationPolicy) {
+	// Check grace period unless force is set. A period given with
+	// --set-grace-period is saved here too, but it can only shorten the window
+	// this check uses: a device whose current period has run out is attested,
+	// however long the new period is.
+	updated := *device
+	if setGracePeriod > 0 {
+		updated.AttestationGracePeriod = Duration(setGracePeriod)
+	}
+	if !force && !isDeviceAttestationRequired(device, cfg.AttestationPolicy) &&
+		!isDeviceAttestationRequired(&updated, cfg.AttestationPolicy) {
+		if setGracePeriod > 0 {
+			*device = updated
+			if err := saveAttestedDevice(cfg, device); err != nil {
+				return err
+			}
+		}
 		remaining := timeRemaining(device, cfg.AttestationPolicy)
 		timeSinceLastAttestation := time.Since(device.LastDeviceAttestationTime)
 		fmt.Printf("Device \"%s\" was attested %s ago.\n", device.Name, formatAttestationDuration(timeSinceLastAttestation))
@@ -377,17 +391,8 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 		device.AttestationGracePeriod = Duration(setGracePeriod)
 	}
 
-	// Find and update the device in the config
-	for i := range cfg.Devices {
-		if cfg.Devices[i].Address == device.Address {
-			cfg.Devices[i] = *device
-			break
-		}
-	}
-
-	// Save updated configuration
-	if err := saveDevicesConfig(cfg); err != nil {
-		return &SentinelCauseError{Sentinel: ErrDeviceConfigSaveFailed, Cause: err}
+	if err := saveAttestedDevice(cfg, device); err != nil {
+		return err
 	}
 
 	// Display results
@@ -413,6 +418,21 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 }
 
 // truncateBootHash truncates a hex hash for display, showing first and last parts.
+// saveAttestedDevice puts the device record back into the configuration and
+// saves it.
+func saveAttestedDevice(cfg *DevicesConfig, device *PairedDevice) error {
+	for i := range cfg.Devices {
+		if cfg.Devices[i].Address == device.Address {
+			cfg.Devices[i] = *device
+			break
+		}
+	}
+	if err := saveDevicesConfig(cfg); err != nil {
+		return &SentinelCauseError{Sentinel: ErrDeviceConfigSaveFailed, Cause: err}
+	}
+	return nil
+}
+
 func truncateBootHash(hash string) string {
 	if len(hash) <= 20 {
 		return hash
