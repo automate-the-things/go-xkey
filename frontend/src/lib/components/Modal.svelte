@@ -7,13 +7,15 @@
   export let title: string = '';
   export let maxWidth: string = '480px';
   export let persistent: boolean = false;
+  // Blocks every way to close the dialog here, the X button too. Set it only
+  // while an operation runs that the user must not leave.
+  export let busy: boolean = false;
 
   // Sent when the user closes the dialog here, not when the parent sets `open`.
   const dispatch = createEventDispatcher<{ close: void }>();
 
   function close(): void {
-    // The key handler is on the window, so it also runs while the dialog is closed.
-    if (!open) return;
+    if (!open || busy) return;
     open = false;
     dispatch('close');
   }
@@ -45,7 +47,7 @@
     >
       <div class="modal-header">
         <h2 id="modal-title" class="text-title-large modal-title">{title}</h2>
-        <button class="modal-close" on:click={close} aria-label="Close dialog">
+        <button class="modal-close" on:click={close} disabled={busy} aria-label="Close dialog">
           <Icon path={mdiClose} size={20} />
         </button>
       </div>
@@ -111,8 +113,13 @@
     flex-shrink: 0;
   }
 
-  .modal-close:hover {
+  .modal-close:hover:not(:disabled) {
     background-color: var(--color-surface-variant);
+  }
+
+  .modal-close:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .modal-body {

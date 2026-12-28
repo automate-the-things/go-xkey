@@ -28,4 +28,22 @@ describe('TPMInstallDialog', () => {
     expect(onComplete).toHaveBeenCalledOnce();
     expect(view.queryByRole('dialog')).toBeNull();
   });
+
+  it('the X button closes only when no operation runs', async () => {
+    let finish: () => void = () => {};
+    const call = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    (window as any).go = { services: { TPMService: { Install: call } } };
+    const view = render(TPMInstallDialog, { props: { open: true } });
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Install' }));
+    await waitFor(() => expect(call).toHaveBeenCalledOnce());
+
+    await fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+    expect(view.getByText(/Do not close this dialog/)).toBeInTheDocument();
+
+    finish();
+    await waitFor(() => view.getByRole('button', { name: 'Done' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+    await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+  });
 });

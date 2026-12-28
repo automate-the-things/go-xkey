@@ -5,7 +5,7 @@ import Modal from './Modal.svelte';
 
 afterEach(cleanup);
 
-function renderModal(props: { open: boolean; persistent?: boolean }) {
+function renderModal(props: { open: boolean; persistent?: boolean; busy?: boolean }) {
   const onClose = vi.fn();
   const view = render(Modal, { props: { title: 'Test dialog', ...props }, events: { close: onClose } });
   return { view, onClose };
@@ -47,6 +47,18 @@ describe('Modal close event', () => {
     await view.rerender({ open: false });
     expect(view.queryByRole('dialog')).not.toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(closers)('is not sent by $name while the dialog is busy', async ({ act }) => {
+    const { view, onClose } = renderModal({ open: true, busy: true });
+    await act();
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await view.rerender({ busy: false });
+    await act();
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('is sent only by the X button of a persistent dialog', async () => {
