@@ -150,6 +150,7 @@ test('failed refresh clears the code', async () => {
     await popup.tick();
     assert.equal(popup.el('totp-code').textContent, '');
     assert.equal(popup.el('totp-timer').textContent, 'Could not refresh the code');
+    assert.equal(popup.el('totp-copy').disabled, true);
     assert.equal(popup.activeIntervals, 0);
   }
 });
@@ -169,6 +170,66 @@ test('a late failed refresh leaves the code of another account', async () => {
   await popup.settle();
   assert.equal(popup.el('totp-code').textContent, '777 888');
   assert.equal(popup.activeIntervals, 1);
+});
+
+test('an expired code is gone while its refresh is open', async () => {
+  let requests = 0;
+  let answer: (reply: unknown) => void = () => {};
+  const popup = await openWithCode(() => {
+    requests++;
+    return new Promise((resolve) => {
+      answer = resolve;
+    });
+  });
+  assert.equal(popup.el('totp-copy').disabled, false);
+  for (let second = 0; second < 3; second++) {
+    await popup.tick();
+    assert.equal(popup.el('totp-code').textContent, '');
+    assert.equal(popup.el('totp-timer').textContent, 'Refreshing the code');
+    assert.equal(popup.el('totp-copy').disabled, true);
+  }
+  assert.equal(requests, 1);
+
+  answer({ type: 'totp_result', data: { ...oldCode, code: '654321', time_left: 30 } });
+  await popup.settle();
+  assert.equal(popup.el('totp-code').textContent, '654 321');
+  assert.equal(popup.el('totp-copy').disabled, false);
+});
+
+test('a late successful refresh leaves the code of another account', async () => {
+  let answer: (reply: unknown) => void = () => {};
+  const popup = await openWithCode((msg) =>
+    msg.id === 'a1'
+      ? new Promise((resolve) => {
+          answer = resolve;
+        })
+      : { type: 'totp_result', data: { ...oldCode, code: '777888', time_left: 20, account_id: 'b2' } },
+  );
+  await popup.tick();
+  await popup.page.handleTOTP('b2');
+  answer({ type: 'totp_result', data: { ...oldCode, code: '654321', time_left: 30 } });
+  await popup.settle();
+  assert.equal(popup.el('totp-code').textContent, '777 888');
+  assert.equal(popup.el('totp-timer').textContent, '20s remaining');
+  assert.equal(popup.el('totp-copy').disabled, false);
+  assert.equal(popup.activeIntervals, 1);
+});
+
+test('a refresh does not discard the account chosen before it', async () => {
+  let answer: (reply: unknown) => void = () => {};
+  const popup = await openWithCode((msg) =>
+    msg.id === 'b2'
+      ? new Promise((resolve) => {
+          answer = resolve;
+        })
+      : { type: 'totp_result', data: { ...oldCode, code: '654321', time_left: 30 } },
+  );
+  const chosen = popup.page.handleTOTP('b2');
+  await popup.tick();
+  assert.equal(popup.el('totp-code').textContent, '654 321');
+  answer({ type: 'totp_result', data: { ...oldCode, code: '777888', time_left: 20, account_id: 'b2' } });
+  await chosen;
+  assert.equal(popup.el('totp-code').textContent, '777 888');
 });
 
 test('successful refresh shows the next code', async () => {
