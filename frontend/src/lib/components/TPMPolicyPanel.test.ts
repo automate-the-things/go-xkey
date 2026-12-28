@@ -1,7 +1,9 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
 import TPMPolicyPanel from './TPMPolicyPanel.svelte';
+import { notificationsState } from '$lib/stores/notifications';
 
 /**
  * TPMPolicyPanel drives TPMPolicyService (and, for local barrier auto-unseal,
@@ -320,6 +322,21 @@ describe('TPMPolicyPanel details', () => {
     expect(view.queryByTestId('branch-current-reference')).toBeNull();
   });
 
+  it('a failed file read clears busy', async () => {
+    const { tpm, view } = await renderLoaded();
+    await fireEvent.click(view.getByLabelText('Details of boot'));
+    const input = await waitFor(() => view.getByLabelText('Reference values for branch current') as HTMLInputElement);
+    const read = vi.fn().mockRejectedValue(new Error('unreadable'));
+    const file = corimFile([]);
+    Object.defineProperty(file, 'arrayBuffer', { value: read });
+    await fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await waitFor(() => expect(get(notificationsState).items.map((n) => n.message)).toContain('Failed to read "boot.corim"'));
+    await waitFor(() => expect(input).not.toBeDisabled());
+    expect(tpm.UpdateBranch).not.toHaveBeenCalled();
+  });
+
   it('shows the reference values a verified branch is approved for', async () => {
     const { tpm, view } = await renderLoaded();
     tpm.VerifyPolicy.mockResolvedValue({
@@ -338,6 +355,6 @@ describe('TPMPolicyPanel details', () => {
  */
 function corimFile(bytes: number[]): File {
   const file = new File([new Uint8Array(bytes)], 'boot.corim');
-  Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array(bytes).buffer });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array(bytes).buffer, configurable: true });
   return file;
 }
