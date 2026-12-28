@@ -307,6 +307,10 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 			if background && autoRefresh > 0 {
 				return &SentinelCauseError{Sentinel: ErrAWSSessionNotStored, Cause: err}
 			}
+			// A barrier that does not open is a refusal, not a storage fault.
+			if errors.Is(err, ErrBarrierStoreOpenFailed) {
+				return err
+			}
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: failed to store session: %v\n", err)
 		} else {
 			saveRefreshToken = awsRefreshTokenSaver(store, session.RefreshToken)
