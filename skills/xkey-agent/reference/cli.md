@@ -2699,7 +2699,7 @@ Usage: `xkey tpm iak csr [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm iak export
 
@@ -2761,8 +2761,10 @@ Usage: `xkey tpm idevid csr [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--model` | string |  | Device model name in the request (default: the configured model) |
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--serial` | string |  | Device serial number in the request (default: the configured serial) |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm idevid csr export
 
