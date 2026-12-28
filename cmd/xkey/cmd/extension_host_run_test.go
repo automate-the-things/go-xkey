@@ -16,8 +16,12 @@ package cmd
 import (
 	"bytes"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -95,4 +99,58 @@ func TestRunExtensionHost_UnusablePairingDirectory(t *testing.T) {
 	err := runExtensionHost(newExtensionHostTestCmd(t, false), nil)
 	require.ErrorIs(t, err, ErrExtensionHostFailed)
 	assert.ErrorContains(t, err, "cannot create pairing directory")
+}
+
+// TestRunExtensionHost_SignalIsCleanEnd proves a signal ends a host that
+// waits for the browser without an error, neither returned nor logged.
+func TestRunExtensionHost_SignalIsCleanEnd(t *testing.T) {
+	root := withIsolatedExtensionHome(t)
+	t.Setenv("XKEY_DATA_DIR", filepath.Join(t.TempDir(), "data"))
+
+	stdinR, stdinW, err := os.Pipe()
+	require.NoError(t, err)
+	previous := os.Stdin
+	os.Stdin = stdinR
+	t.Cleanup(func() {
+		os.Stdin = previous
+		_ = stdinW.Close()
+		_ = stdinR.Close()
+	})
+
+	// Catch the signal here too: it must never end the test process, also
+	// when it comes before or after the host listens for it.
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGTERM)
+	defer signal.Stop(caught)
+
+	self, err := os.FindProcess(os.Getpid())
+	require.NoError(t, err)
+	done := make(chan struct{})
+	var sender sync.WaitGroup
+	sender.Go(func() {
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		giveUp := time.After(10 * time.Second)
+		for {
+			select {
+			case <-done:
+				return
+			case <-giveUp:
+				// End of input ends the host with an error.
+				_ = stdinW.Close()
+				return
+			case <-tick.C:
+				_ = self.Signal(syscall.SIGTERM)
+			}
+		}
+	})
+	err = runExtensionHost(newExtensionHostTestCmd(t, true), nil)
+	close(done)
+	sender.Wait()
+	require.NoError(t, err)
+
+	log, err := os.ReadFile(filepath.Join(root, "logs", "native-host.log"))
+	require.NoError(t, err)
+	assert.Contains(t, string(log), "native messaging host stopped")
+	assert.NotContains(t, string(log), `"level":"ERROR"`)
 }
