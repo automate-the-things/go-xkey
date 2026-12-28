@@ -1,5 +1,21 @@
+<script context="module" lang="ts">
+  // The Escape action of each open dialog, the last opened one at the end.
+  const openDialogs: (() => void)[] = [];
+
+  // Escape is for the dialog on top only. Each Modal listens on the window, so
+  // one event arrives here more than once: the first call marks it as handled.
+  // A control in the dialog that used Escape itself has marked it as well.
+  function handleKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    const escapeTop = openDialogs[openDialogs.length - 1];
+    if (!escapeTop) return;
+    e.preventDefault();
+    escapeTop();
+  }
+</script>
+
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import Icon from './Icon.svelte';
   import { mdiClose } from '$lib/utils/icons';
 
@@ -20,26 +36,32 @@
     dispatch('close');
   }
 
-  function handleBackdrop(): void {
+  // The backdrop and Escape do not close a persistent dialog.
+  function dismiss(): void {
     if (!persistent) close();
   }
 
-  function handleKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Escape' && !persistent) close();
+  function track(isOpen: boolean): void {
+    const index = openDialogs.indexOf(dismiss);
+    if (isOpen && index < 0) openDialogs.push(dismiss);
+    if (!isOpen && index >= 0) openDialogs.splice(index, 1);
   }
+
+  $: track(open);
+  onDestroy(() => track(false));
 </script>
 
 <svelte:window on:keydown={handleKeydown} />
 
 {#if open}
   <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-  <div class="modal-backdrop" on:click={handleBackdrop} on:keydown role="presentation">
+  <div class="modal-backdrop" on:click={dismiss} on:keydown role="presentation">
     <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
     <div
       class="modal-surface"
       style="max-width: {maxWidth}"
       on:click|stopPropagation
-      on:keydown|stopPropagation
+      on:keydown|stopPropagation={handleKeydown}
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"

@@ -72,3 +72,79 @@ describe('Modal close event', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Escape in a focused control of a dialog', () => {
+  // Puts an input in the body of the open dialog, as a slot does.
+  function focusInput(): HTMLInputElement {
+    const input = document.createElement('input');
+    (document.querySelector('.modal-body') as HTMLElement).append(input);
+    input.focus();
+    return input;
+  }
+
+  it('closes the dialog once', async () => {
+    const { view, onClose } = renderModal({ open: true });
+    await fireEvent.keyDown(focusInput(), { key: 'Escape' });
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ persistent: true }, { busy: true }])('does not close a dialog with %o', async (props) => {
+    const { view, onClose } = renderModal({ open: true, ...props });
+    await fireEvent.keyDown(focusInput(), { key: 'Escape' });
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not close the dialog when the control used the key itself', async () => {
+    const { view, onClose } = renderModal({ open: true });
+    const input = focusInput();
+    input.addEventListener('keydown', (e) => e.preventDefault());
+    await fireEvent.keyDown(input, { key: 'Escape' });
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('Escape with a nested dialog', () => {
+  function renderNested(innerProps: { persistent?: boolean } = {}) {
+    const outer = renderModal({ open: true });
+    const outerInput = document.createElement('input');
+    const outerBody = document.querySelector('.modal-body') as HTMLElement;
+    outerBody.append(outerInput);
+    const innerClose = vi.fn();
+    render(
+      Modal,
+      { target: outerBody, props: { open: true, title: 'Inner dialog', ...innerProps }, events: { close: innerClose } },
+    );
+    const innerButton = outerBody.querySelector('.modal-close') as HTMLElement;
+    return { outerClose: outer.onClose, innerClose, outerInput, innerButton };
+  }
+
+  const targets = [
+    { name: 'the window', pick: () => window },
+    { name: 'the inner dialog', pick: (n: ReturnType<typeof renderNested>) => n.innerButton },
+    { name: 'the outer dialog', pick: (n: ReturnType<typeof renderNested>) => n.outerInput },
+  ];
+
+  it.each(targets)('closes only the inner one from $name, then the outer one', async ({ pick }) => {
+    const nested = renderNested();
+    await fireEvent.keyDown(pick(nested), { key: 'Escape' });
+    await waitFor(() => expect(document.querySelectorAll('.modal-surface')).toHaveLength(1));
+    expect(nested.innerClose).toHaveBeenCalledTimes(1);
+    expect(nested.outerClose).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(document.querySelector('.modal-surface')).toBeNull());
+    expect(nested.innerClose).toHaveBeenCalledTimes(1);
+    expect(nested.outerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes no dialog when the inner one is persistent', async () => {
+    const nested = renderNested({ persistent: true });
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(document.querySelectorAll('.modal-surface')).toHaveLength(2);
+    expect(nested.innerClose).not.toHaveBeenCalled();
+    expect(nested.outerClose).not.toHaveBeenCalled();
+  });
+});
