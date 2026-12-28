@@ -123,10 +123,7 @@ func TestSoftwarePIV_StartsTheSoftwareBackendOnly(t *testing.T) {
 	loadedConfig.TPM.Device = filepath.Join(t.TempDir(), "no-tpm")
 	cert := signCSRForTest(t, generatePIVSlotForTest(t, "csr"))
 
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logs := captureDefaultLog(t)
 
 	require.NoError(t, importForTest(t, cert))
 	assert.NotContains(t, logs.String(), "failed to initialize backend")

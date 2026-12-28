@@ -153,6 +153,55 @@ func TestAppLockService_InactivityLockDoesNotSpendTPMRetries(t *testing.T) {
 			"TPM PIN backend, which locks out after three failures")
 }
 
+// TestStopAutoLock_EndsTheTimerForGood stops an armed timer and then takes
+// every path that arms one: none starts a timer, and the app stays unlocked.
+func TestStopAutoLock_EndsTheTimerForGood(t *testing.T) {
+	svc, barrierSvc, _, locked := divergedInstall(t)
+	timer := func() *time.Timer {
+		svc.autoLockMu.Lock()
+		defer svc.autoLockMu.Unlock()
+		return svc.autoLockTimer
+	}
+
+	svc.SetAutoLockMinutes(15)
+	armed := timer()
+	require.NotNil(t, armed)
+
+	StopAutoLock(svc)
+	assert.False(t, armed.Stop(), "the armed timer must already be stopped")
+	assert.Nil(t, timer())
+
+	svc.autoLockUnit.Store(int64(time.Millisecond))
+	for name, reset := range map[string]func(){
+		"SetAutoLockMinutes": func() { svc.SetAutoLockMinutes(1) },
+		"RecordActivity":     svc.RecordActivity,
+		"AutoUnlock":         svc.AutoUnlock,
+		"second stop":        func() { StopAutoLock(svc) },
+	} {
+		reset()
+		assert.Nil(t, timer(), name)
+	}
+
+	// A timer function that was already running when the service stopped.
+	svc.autoLockNow(1)
+	assert.False(t, svc.IsLocked())
+	assert.False(t, barrierSvc.sealCalled)
+	assert.Empty(t, locked)
+}
+
+// TestStopAutoLock_LeavesTheManualLock proves a stopped service still locks
+// and unlocks on request.
+func TestStopAutoLock_LeavesTheManualLock(t *testing.T) {
+	svc, barrierSvc, _, _ := divergedInstall(t)
+	StopAutoLock(svc)
+
+	require.NoError(t, svc.Lock())
+	assert.True(t, svc.IsLocked())
+	assert.True(t, barrierSvc.sealCalled)
+	require.NoError(t, svc.Unlock(barrierCredential))
+	assert.False(t, svc.IsLocked())
+}
+
 // TestAppLockService_ManualLockSealsBarrier covers the lock button, which
 // reaches the same Lock method. A lock the user asked for explicitly must
 // protect at least as much as the automatic one.
