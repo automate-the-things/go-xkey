@@ -229,7 +229,10 @@
       addNotification('error', error || `Failed to update branch "${branch}" of "${name}"`);
       return;
     }
-    details = result;
+    // The user can close the dialog, or open another policy, before the answer.
+    if (details?.name === name) {
+      details = result;
+    }
     addNotification('success', `Branch "${branch}" of "${name}" updated from signed reference values and re-approved`);
     await load();
   }

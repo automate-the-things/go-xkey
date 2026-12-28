@@ -340,6 +340,27 @@ describe('TPMPolicyPanel details', () => {
     expect(view.getByTestId('policy-details')).toHaveTextContent('approved at epoch 4');
   });
 
+  it('a late branch update does not open the closed details again', async () => {
+    const { tpm, view, answer } = await holdBranchUpdate();
+    await fireEvent.click(view.getByLabelText('Close dialog'));
+    expect(view.queryByTestId('policy-details')).toBeNull();
+
+    answer();
+    await expectBranchUpdateReported(tpm.ListPolicies);
+    expect(view.queryByTestId('policy-details')).toBeNull();
+  });
+
+  it('a late branch update does not replace the details of another policy', async () => {
+    const { tpm, view, answer } = await holdBranchUpdate();
+    await fireEvent.click(view.getByLabelText('Details of kernel'));
+    await waitFor(() => expect(view.getByTestId('policy-details')).toHaveTextContent('kernel and initrd'));
+
+    answer();
+    await expectBranchUpdateReported(tpm.ListPolicies);
+    expect(view.getByTestId('policy-details')).toHaveTextContent('kernel and initrd');
+    expect(view.getByRole('dialog', { name: 'Policy kernel' })).toBeInTheDocument();
+  });
+
   it('keeps the details when the server refuses the reference values', async () => {
     const { tpm, view } = await renderLoaded();
     tpm.UpdateBranch.mockRejectedValue(new Error('tpmpolicy: invalid reference values: verify the signed CoRIM'));
@@ -378,6 +399,33 @@ describe('TPMPolicyPanel details', () => {
       .toHaveTextContent('Branch next: PCRs changed: 7; approval current; approved for reference values boot-image-v2, sha256 abcd'));
   });
 });
+
+/**
+ * holdBranchUpdate starts an update of branch current of boot from its details
+ * dialog. The backend answers when the test calls answer.
+ */
+async function holdBranchUpdate() {
+  notificationsState.set({ items: [] });
+  const { tpm, view } = await renderLoaded('local', [platform, boot, kernel]);
+  let answer: () => void = () => {};
+  const held = new Promise<unknown>((resolve) => {
+    answer = () => resolve({ ...boot, epoch: 4 });
+  });
+  tpm.GetPolicy.mockImplementation(async (name: string) => (name === 'kernel' ? kernel : boot));
+  tpm.UpdateBranch.mockReturnValue(held);
+  await fireEvent.click(view.getByLabelText('Details of boot'));
+  const input = await waitFor(() => view.getByLabelText('Reference values for branch current') as HTMLInputElement);
+  await fireEvent.change(input, { target: { files: [corimFile([0xd2, 0x84])] } });
+  await waitFor(() => expect(tpm.UpdateBranch).toHaveBeenCalledOnce());
+  return { tpm, view, answer };
+}
+
+/** expectBranchUpdateReported waits for the notification and the second load of the list. */
+async function expectBranchUpdateReported(listPolicies: unknown): Promise<void> {
+  await waitFor(() => expect(listPolicies).toHaveBeenCalledTimes(2));
+  expect(get(notificationsState).items.map((n) => n.message))
+    .toContain('Branch "current" of "boot" updated from signed reference values and re-approved');
+}
 
 /**
  * corimFile is a picked CoRIM file of bytes. Its arrayBuffer is defined
