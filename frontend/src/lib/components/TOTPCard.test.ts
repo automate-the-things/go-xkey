@@ -86,6 +86,8 @@ describe('TOTPCard: copy', () => {
   it('starts no timer when the answer comes after the card is gone', async () => {
     const { answers, unmount } = renderCard();
     await fireEvent.click(copyButton());
+    // The short timer that rendering or clicking left ends before the count.
+    await pass();
     unmount();
     const before = vi.getTimerCount();
     answers[0](true);
@@ -96,6 +98,8 @@ describe('TOTPCard: copy', () => {
   it('stops the timer of the confirmation when the card goes away', async () => {
     const { answers, unmount } = renderCard();
     await fireEvent.click(copyButton());
+    // The short timer that rendering or clicking left ends before the count.
+    await pass();
     const before = vi.getTimerCount();
     answers[0](true);
     await pass();
