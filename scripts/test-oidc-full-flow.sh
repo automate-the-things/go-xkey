@@ -92,8 +92,8 @@ echo ""
 
 # Wait for the login process to complete
 echo "4. Waiting for login flow to complete..."
-wait $LOGIN_PID
-LOGIN_EXIT=$?
+LOGIN_EXIT=0
+wait "$LOGIN_PID" || LOGIN_EXIT=$?
 
 echo ""
 echo "5. Login output:"

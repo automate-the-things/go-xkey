@@ -2,6 +2,9 @@ import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { get } from 'svelte/store';
+import { connectionState } from '$lib/stores/connection';
+import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import OIDCServerCredentials from './OIDCServerCredentials.svelte';
 
 /**
@@ -51,6 +54,23 @@ function installMock(connected = true, credentials: unknown[] = [active, relogin
   return svc;
 }
 
+interface Deferred {
+  promise: Promise<unknown>;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+}
+
+/** A backend answer that the test gives when it is ready. */
+function deferred(): Deferred {
+  let resolve: Deferred['resolve'] = () => {};
+  let reject: Deferred['reject'] = () => {};
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 async function type(id: string, value: string) {
   await fireEvent.input(document.getElementById(id) as HTMLInputElement, { target: { value } });
 }
@@ -64,8 +84,36 @@ async function renderLoaded() {
 
 const codexRef = { tenant_id: '', scope: 'tenant', owner: '', name: 'codex' };
 
+/** The answer to a device login start that waits for the user. */
+function pendingLogin(userCode: string) {
+  return {
+    ...active, status: 'pending',
+    device_login: {
+      user_code: userCode, verification_uri: 'https://auth.example.com/device',
+      interval_seconds: 5, expires_at: '2099-01-01T00:00:00Z',
+    },
+  };
+}
+
+function rowButton(view: { getByTestId: (id: string) => HTMLElement }, credential: string, label: string): HTMLButtonElement {
+  const row = within(view.getByTestId(`server-cred-${credential}`));
+  return row.getByText(label).closest('button') as HTMLButtonElement;
+}
+
+function errorMessages(): string[] {
+  return get(notifications).filter((n) => n.type === 'error').map((n) => n.message);
+}
+
+/** Lets the component handle an answer that must change nothing. */
+async function settle() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await tick();
+}
+
 afterEach(() => {
   cleanup();
+  clearAllNotifications();
+  connectionState.update((state) => ({ ...state, state: 'disconnected' }));
   delete (window as any).go;
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -221,6 +269,181 @@ describe('OIDCServerCredentials', () => {
     await fireEvent.click(view.getByText('Close'));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(svc.PollServerDeviceLogin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['success', (poll: Deferred) => poll.resolve({ ...active })],
+    ['pending', (poll: Deferred) => poll.resolve({ ...active, status: 'pending', device_login: { user_code: 'OLD-CODE', verification_uri: 'https://old.example.com/device', interval_seconds: 1, expires_at: '2099-01-01T00:00:00Z' } })],
+    ['failure', (poll: Deferred) => poll.reject('old login failed')],
+  ])('an old poll does not touch a new login (%s)', async (_name, answer) => {
+    const { svc, view } = await renderLoaded();
+    vi.useFakeTimers();
+    const poll = deferred();
+    svc.PollServerDeviceLogin
+      .mockReturnValueOnce(poll.promise)
+      .mockResolvedValue({ ...active, status: 'pending' });
+    const login = within(view.getByTestId('server-cred-codex')).getByText('Device login');
+    await fireEvent.click(login);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
+    await fireEvent.click(view.getByText('Close'));
+    await fireEvent.click(login);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.StartServerDeviceLogin).toHaveBeenCalledTimes(2);
+
+    answer(poll);
+    await vi.advanceTimersByTimeAsync(4900);
+    await tick();
+    expect(view.getByTestId('device-user-code')).toHaveTextContent('ABCD-1234');
+    expect(view.getByTestId('device-status')).toHaveTextContent('pending');
+    // The new login still polls, once, at its own interval.
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not poll when it is left while a device login starts', async () => {
+    const { svc, view } = await renderLoaded();
+    vi.useFakeTimers();
+    const start = deferred();
+    svc.StartServerDeviceLogin.mockReturnValue(start.promise);
+    await fireEvent.click(within(view.getByTestId('server-cred-codex')).getByText('Device login'));
+    view.unmount();
+    start.resolve({
+      ...active, status: 'pending',
+      device_login: { user_code: 'ABCD-1234', verification_uri: 'https://auth.example.com/device', interval_seconds: 5, expires_at: '2099-01-01T00:00:00Z' },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(svc.PollServerDeviceLogin).not.toHaveBeenCalled();
+  });
+
+  describe('overlapping device logins', () => {
+    const answers: [string, (start: Deferred) => void][] = [
+      ['success', (start) => start.resolve(pendingLogin('OLD-CODE'))],
+      ['error', (start) => start.reject('old start failed')],
+    ];
+
+    it.each(answers)('a late start of another credential changes nothing (%s)', async (_name, answer) => {
+      const { svc, view } = await renderLoaded();
+      const older = deferred();
+      const newer = deferred();
+      svc.StartServerDeviceLogin.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+      await fireEvent.click(rowButton(view, 'mine', 'Device login'));
+      expect(svc.StartServerDeviceLogin).toHaveBeenCalledTimes(2);
+
+      answer(older);
+      await settle();
+      expect(rowButton(view, 'mine', 'Device login')).toBeDisabled();
+      expect(view.queryByTestId('device-login')).toBeNull();
+      expect(errorMessages()).toEqual([]);
+
+      newer.resolve(pendingLogin('NEW-CODE'));
+      await waitFor(() => expect(view.getByTestId('device-user-code')).toHaveTextContent('NEW-CODE'));
+      expect(rowButton(view, 'mine', 'Device login')).toBeEnabled();
+    });
+
+    it.each(answers)('a late start changes nothing after the newer login is shown (%s)', async (_name, answer) => {
+      const { svc, view } = await renderLoaded();
+      const older = deferred();
+      svc.StartServerDeviceLogin
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValueOnce(pendingLogin('NEW-CODE'));
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+      await fireEvent.click(rowButton(view, 'mine', 'Device login'));
+      await waitFor(() => expect(view.getByTestId('device-user-code')).toHaveTextContent('NEW-CODE'));
+
+      answer(older);
+      await settle();
+      expect(view.getByTestId('device-user-code')).toHaveTextContent('NEW-CODE');
+      expect(errorMessages()).toEqual([]);
+    });
+
+    it.each(answers)('a late start of the same credential changes nothing (%s)', async (_name, answer) => {
+      const { svc, view } = await renderLoaded();
+      const older = deferred();
+      const newer = deferred();
+      svc.StartServerDeviceLogin.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+      // A finished refresh enables the button of the credential again.
+      await fireEvent.click(rowButton(view, 'codex', 'Refresh'));
+      await waitFor(() => expect(svc.ListServerCredentials).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(rowButton(view, 'codex', 'Device login')).toBeEnabled());
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+      expect(svc.StartServerDeviceLogin).toHaveBeenCalledTimes(2);
+
+      answer(older);
+      await settle();
+      expect(rowButton(view, 'codex', 'Device login')).toBeDisabled();
+      expect(view.queryByTestId('device-login')).toBeNull();
+      expect(errorMessages()).toEqual([]);
+
+      newer.resolve(pendingLogin('NEW-CODE'));
+      await waitFor(() => expect(view.getByTestId('device-user-code')).toHaveTextContent('NEW-CODE'));
+      expect(rowButton(view, 'codex', 'Device login')).toBeEnabled();
+    });
+
+    it('a start does not enable the button of a running refresh', async () => {
+      const { svc, view } = await renderLoaded();
+      const start = deferred();
+      const refresh = deferred();
+      svc.StartServerDeviceLogin.mockReturnValueOnce(start.promise);
+      svc.RefreshServerCredential.mockReturnValueOnce(refresh.promise);
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+      await fireEvent.click(rowButton(view, 'mine', 'Refresh'));
+
+      start.resolve(pendingLogin('ABCD-1234'));
+      await waitFor(() => expect(view.getByTestId('device-user-code')).toHaveTextContent('ABCD-1234'));
+      expect(rowButton(view, 'mine', 'Refresh')).toBeDisabled();
+    });
+
+    it.each(answers)('a start that was left at a disconnect enables its button again (%s)', async (_name, answer) => {
+      connectionState.update((state) => ({ ...state, state: 'connected' }));
+      const { svc, view } = await renderLoaded();
+      const start = deferred();
+      svc.StartServerDeviceLogin.mockReturnValueOnce(start.promise);
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+
+      svc.Connected.mockResolvedValue(false);
+      connectionState.update((state) => ({ ...state, state: 'disconnected' }));
+      await waitFor(() => expect(view.queryByTestId('server-cred-codex')).toBeNull());
+      svc.Connected.mockResolvedValue(true);
+      connectionState.update((state) => ({ ...state, state: 'connected' }));
+      await waitFor(() => expect(view.getByTestId('server-cred-codex')).toBeInTheDocument());
+      expect(rowButton(view, 'codex', 'Device login')).toBeDisabled();
+
+      answer(start);
+      await waitFor(() => expect(rowButton(view, 'codex', 'Device login')).toBeEnabled());
+      expect(view.queryByTestId('device-login')).toBeNull();
+      expect(errorMessages()).toEqual([]);
+    });
+
+    it.each([
+      ['refused', (start: Deferred) => start.reject('start failed'), 'start failed'],
+      ['without a device login', (start: Deferred) => start.resolve({ ...active }), 'The server started no device login'],
+    ])('the current start reports its error (%s)', async (_name, answer, message) => {
+      const { svc, view } = await renderLoaded();
+      const start = deferred();
+      svc.StartServerDeviceLogin.mockReturnValueOnce(start.promise);
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+      answer(start);
+      await waitFor(() => expect(errorMessages()).toEqual([message]));
+      expect(rowButton(view, 'codex', 'Device login')).toBeEnabled();
+    });
+  });
+
+  it('does not poll again when it is left during a poll', async () => {
+    const { svc, view } = await renderLoaded();
+    vi.useFakeTimers();
+    const poll = deferred();
+    svc.PollServerDeviceLogin.mockReturnValue(poll.promise);
+    await fireEvent.click(within(view.getByTestId('server-cred-codex')).getByText('Device login'));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
+    view.unmount();
+    poll.resolve({ ...active, status: 'pending' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
   });
 
   it('reports an expired device login and stops polling', async () => {
