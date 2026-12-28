@@ -89,7 +89,14 @@ func (c *contextReader) Read(p []byte) (int, error) {
 	}()
 	select {
 	case <-c.ctx.Done():
-		return 0, c.ctx.Err()
+		// select picks at random when both are ready: a read that ended
+		// before the cancellation still counts, above all a failed one.
+		select {
+		case res := <-done:
+			return copy(p, res.data), res.err
+		default:
+			return 0, c.ctx.Err()
+		}
 	case res := <-done:
 		return copy(p, res.data), res.err
 	}
@@ -125,10 +132,16 @@ func NewHostWithIO(ipcSocketPath string, logger *slog.Logger, stdin io.Reader, s
 //
 // A cancelled context ends Run even while it waits for the next message; the
 // read of stdin that is still pending then is abandoned, so a Host runs once.
+// Run then returns the error of the context, which is a clean end and not a
+// failure: a handshake cut off by it leaves no failed audit entry.
 func (h *Host) Run(ctx context.Context) error {
 	h.stdin = &contextReader{ctx: ctx, r: h.stdin}
 
 	if err := h.handshake(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			h.logger.Info("native messaging host stopped before the end of the handshake")
+			return ctxErr
+		}
 		if auditErr := h.logHostEvent(audit.OpExtensionHandshake, false, err, nil); auditErr != nil {
 			return auditErr
 		}

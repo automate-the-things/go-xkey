@@ -425,6 +425,11 @@ func runExtensionHost(cmd *cobra.Command, args []string) (err error) {
 
 	host := nativemsg.NewHost(socketPath, logger, pairing)
 	if err := host.Run(ctx); err != nil {
+		// A signal is the normal way to stop the host.
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			logger.Info("native messaging host stopped")
+			return nil
+		}
 		logger.Error("native messaging host exited with error", "error", err)
 		return &SentinelCauseError{Sentinel: ErrExtensionHostFailed, Cause: err}
 	}
