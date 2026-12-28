@@ -51,6 +51,23 @@ function installMock(connected = true, credentials: unknown[] = [active, relogin
   return svc;
 }
 
+interface Deferred {
+  promise: Promise<unknown>;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+}
+
+/** A backend answer that the test gives when it is ready. */
+function deferred(): Deferred {
+  let resolve: Deferred['resolve'] = () => {};
+  let reject: Deferred['reject'] = () => {};
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 async function type(id: string, value: string) {
   await fireEvent.input(document.getElementById(id) as HTMLInputElement, { target: { value } });
 }
@@ -221,6 +238,66 @@ describe('OIDCServerCredentials', () => {
     await fireEvent.click(view.getByText('Close'));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(svc.PollServerDeviceLogin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['success', (poll: Deferred) => poll.resolve({ ...active })],
+    ['pending', (poll: Deferred) => poll.resolve({ ...active, status: 'pending', device_login: { user_code: 'OLD-CODE', verification_uri: 'https://old.example.com/device', interval_seconds: 1, expires_at: '2099-01-01T00:00:00Z' } })],
+    ['failure', (poll: Deferred) => poll.reject('old login failed')],
+  ])('an old poll does not touch a new login (%s)', async (_name, answer) => {
+    const { svc, view } = await renderLoaded();
+    vi.useFakeTimers();
+    const poll = deferred();
+    svc.PollServerDeviceLogin
+      .mockReturnValueOnce(poll.promise)
+      .mockResolvedValue({ ...active, status: 'pending' });
+    const login = within(view.getByTestId('server-cred-codex')).getByText('Device login');
+    await fireEvent.click(login);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
+    await fireEvent.click(view.getByText('Close'));
+    await fireEvent.click(login);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(svc.StartServerDeviceLogin).toHaveBeenCalledTimes(2);
+
+    answer(poll);
+    await vi.advanceTimersByTimeAsync(4900);
+    await tick();
+    expect(view.getByTestId('device-user-code')).toHaveTextContent('ABCD-1234');
+    expect(view.getByTestId('device-status')).toHaveTextContent('pending');
+    // The new login still polls, once, at its own interval.
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not poll when it is left while a device login starts', async () => {
+    const { svc, view } = await renderLoaded();
+    vi.useFakeTimers();
+    const start = deferred();
+    svc.StartServerDeviceLogin.mockReturnValue(start.promise);
+    await fireEvent.click(within(view.getByTestId('server-cred-codex')).getByText('Device login'));
+    view.unmount();
+    start.resolve({
+      ...active, status: 'pending',
+      device_login: { user_code: 'ABCD-1234', verification_uri: 'https://auth.example.com/device', interval_seconds: 5, expires_at: '2099-01-01T00:00:00Z' },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(svc.PollServerDeviceLogin).not.toHaveBeenCalled();
+  });
+
+  it('does not poll again when it is left during a poll', async () => {
+    const { svc, view } = await renderLoaded();
+    vi.useFakeTimers();
+    const poll = deferred();
+    svc.PollServerDeviceLogin.mockReturnValue(poll.promise);
+    await fireEvent.click(within(view.getByTestId('server-cred-codex')).getByText('Device login'));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
+    view.unmount();
+    poll.resolve({ ...active, status: 'pending' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(svc.PollServerDeviceLogin).toHaveBeenCalledTimes(1);
   });
 
   it('reports an expired device login and stops polling', async () => {
