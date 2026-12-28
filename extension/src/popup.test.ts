@@ -28,8 +28,8 @@ class FakeElement {
     if (!known.includes(listener)) known.push(listener);
   }
 
-  dispatch(type: string): void {
-    for (const listener of this.listeners[type] ?? []) listener({});
+  dispatch(type: string, event: unknown = {}): void {
+    for (const listener of this.listeners[type] ?? []) listener(event);
   }
 
   focus(): void {}
@@ -113,6 +113,46 @@ test('pairing section enables the input', async () => {
   assert.equal(popup.el('pairing-section').style.display, 'block');
   assert.equal(input.disabled, false);
   assert.equal(input.value, '');
+});
+
+test('one press sends one request after a second start', async () => {
+  let locked = false;
+  const sent: string[] = [];
+  const popup = new Popup((msg) => {
+    sent.push(msg.type);
+    if (msg.type === 'pairing_submit') return { type: 'pairing_ok' };
+    if (msg.type === 'unlock') return { type: 'unlock_result', success: false };
+    return locked
+      ? { type: 'status_result', data: { available: true, app_locked: true } }
+      : { type: 'pairing_status', required: true };
+  });
+  const count = (type: string): number => sent.filter((name) => name === type).length;
+  await popup.open();
+  const input = popup.el('pairing-code');
+
+  for (const press of [
+    () => input.dispatch('keydown', { key: 'Enter' }),
+    () => popup.el('pairing-submit').dispatch('click'),
+  ]) {
+    sent.length = 0;
+    input.value = '123456';
+    press();
+    await popup.settle();
+    assert.equal(count('pairing_submit'), 1);
+    await popup.runTimeouts(); // starts the popup again
+  }
+  sent.length = 0;
+  input.value = '123456';
+  input.dispatch('keydown', { key: 'Enter' });
+  await popup.settle();
+  assert.equal(count('pairing_submit'), 1);
+
+  locked = true;
+  await popup.runTimeouts();
+  popup.el('unlock-pin').value = '0000';
+  popup.el('unlock-pin').dispatch('keydown', { key: 'Enter' });
+  await popup.settle();
+  assert.equal(count('unlock'), 1);
 });
 
 const oldCode = { code: '123456', time_left: 1, period: 30, account_id: 'a1', issuer: 'Example' };

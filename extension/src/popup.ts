@@ -68,10 +68,6 @@ function escapeHtml(str: string): string {
 // ---------------------------------------------------------------------------
 
 async function init(): Promise<void> {
-  // Wire up pairing submit handler.
-  initPairing();
-  initUnlock();
-
   // Determine current tab domain.
   let domain = '';
   try {
@@ -755,4 +751,7 @@ async function handleConnect(): Promise<void> {
 // Entry point
 // ---------------------------------------------------------------------------
 
+// The listeners are added once; init runs again after a pairing or an unlock.
+initPairing();
+initUnlock();
 init();
