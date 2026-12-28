@@ -436,16 +436,15 @@ describe('OIDCServerCredentials', () => {
     type View = {
       getByTestId: (id: string) => HTMLElement;
       getByText: (text: string) => HTMLElement;
-      getAllByText: (text: string) => HTMLElement[];
+      getByRole: (role: string) => HTMLElement;
     };
     type Method = 'RefreshServerCredential' | 'CopyServerAccessToken' | 'CreateServerCredential'
       | 'ImportServerTokens' | 'DeleteServerCredential';
     type Action = { name: string; method: Method; open: (view: View) => Promise<void>; button: (view: View) => HTMLButtonElement };
 
-    /** The submit button of the open dialog, which comes after the page. */
+    /** The submit button of the open dialog, never a button of the page with the same label. */
     function submitButton(view: View, label: string): HTMLButtonElement {
-      const labels = view.getAllByText(label);
-      return labels[labels.length - 1].closest('button') as HTMLButtonElement;
+      return within(view.getByRole('dialog')).getByText(label).closest('button') as HTMLButtonElement;
     }
 
     const rowActions: Action[] = [
@@ -475,9 +474,9 @@ describe('OIDCServerCredentials', () => {
         },
       },
     ];
-    const answers: { result: string; answer: (call: Deferred) => void; errors: string[] }[] = [
-      { result: 'success', answer: (call) => call.resolve({ ...active }), errors: [] },
-      { result: 'error', answer: (call) => call.reject('refused'), errors: ['refused'] },
+    const answers: { result: string; answer: (call: Deferred) => void; errors: string[]; closesDialog: boolean }[] = [
+      { result: 'success', answer: (call) => call.resolve({ ...active }), errors: [], closesDialog: true },
+      { result: 'error', answer: (call) => call.reject('refused'), errors: ['refused'], closesDialog: false },
     ];
     const withAnswers = (actions: Action[]) => actions.flatMap((action) => answers.map((a) => ({ ...action, ...a })));
 
@@ -535,7 +534,7 @@ describe('OIDCServerCredentials', () => {
       await waitFor(() => expect(rowButton(view, 'codex', 'Refresh')).toBeEnabled());
     });
 
-    it.each(withAnswers([...rowActions, ...dialogActions]))('a $name that ends alone clears its own state ($result)', async ({ method, open, button, answer }) => {
+    it.each(withAnswers([...rowActions, ...dialogActions]))('a $name that ends alone clears its own state ($result)', async ({ method, open, button, answer, closesDialog }) => {
       const { svc, view } = await renderLoaded();
       const call = deferred();
       svc[method].mockReturnValueOnce(call.promise);
@@ -547,8 +546,11 @@ describe('OIDCServerCredentials', () => {
       answer(call);
       await settle();
       await waitFor(() => expect(view.getByTestId('server-cred-codex')).toBeInTheDocument());
-      // A success closes the dialog: open it again to see its button.
-      await open(view);
+      // A success closes the dialog: open it again to see its button. After an
+      // error the dialog is still open, with the button that was busy.
+      if (closesDialog) {
+        await open(view);
+      }
       await waitFor(() => expect(button(view)).toBeEnabled());
     });
   });
