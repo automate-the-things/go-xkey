@@ -157,17 +157,29 @@ EOF
 cat >"${work:?}/scripts/aws-oidc-login.sh" <<EOF
 #!/bin/sh
 case \${OIDC_EMAIL:-} in
-*+*) PATH="\$FAKE_SPECIAL:\$PATH" ;;
+*+*)
+	PATH="\$FAKE_SPECIAL:\$PATH"
+	dirname "\$AWS_SHARED_CREDENTIALS_FILE" >"\${FAKE_SEEN:?}"
+	ls "\$(dirname "\$AWS_SHARED_CREDENTIALS_FILE")" >>"\${FAKE_SEEN:?}"
+	;;
 esac
 exec "$root/scripts/aws-oidc-login.sh"
 EOF
 chmod +x "$work/fails/aws" "$work/keeps/tr" "$work/scripts/aws-oidc-login.sh"
+
+# Its temporary folder is one of mktemp, beside a folder that is not its own.
+mkdir -p "$work/tmp/neighbour"
+echo keep >"${work:?}/tmp/neighbour/file"
+export TMPDIR="$work/tmp" FAKE_SEEN="$work/seen"
+only_neighbour() { [ "$(ls -A "$work/tmp")" = neighbour ] && [ -s "$work/tmp/neighbour/file" ]; }
+seen() { grep -q -- "$1" "$FAKE_SEEN"; }
 
 export FAKE_SPECIAL="$work/fails"
 run test-aws-oidc-login.sh
 check "aws login: an aws that exits 1 fails the script" [ "$rc" -ne 0 ]
 check "aws login: an aws that exits 1 shows its error" shows "fake aws error"
 check "aws login: an aws that exits 1 is not reported as passed" not shows "PASSED"
+check "aws login: a failure removes the temporary folder and nothing else" only_neighbour
 
 export FAKE_SPECIAL="$work/keeps"
 run test-aws-oidc-login.sh
@@ -177,6 +189,16 @@ export FAKE_SPECIAL="$bin"
 run test-aws-oidc-login.sh
 check "aws login: the real script passes" [ "$rc" -eq 0 ]
 check "aws login: the real script says so" shows "PASSED"
+check "aws login: the temporary folder is one of mktemp" seen "^$work/tmp/tmp\\.[^/]*\$"
+check "aws login: the output of the login is shown indented" shows "     Role ARN: arn:aws:iam::"
+check "aws login: the output of the login is not written to a file" not seen '^output$'
+check "aws login: the end removes the temporary folder and nothing else" only_neighbour
+
+TMPDIR="$work/none"
+run test-aws-oidc-login.sh
+check "aws login: no temporary folder fails the script" [ "$rc" -ne 0 ]
+check "aws login: no temporary folder is not reported as passed" not shows "PASSED"
+TMPDIR="$work/tmp"
 
 # test-exec.sh: every value xkey always sets, and the JSON payload on stdin.
 in=$work/payload

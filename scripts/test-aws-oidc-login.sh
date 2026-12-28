@@ -8,12 +8,12 @@
 
 set -e
 
-TEST_DIR="/tmp/aws-oidc-test-$$"
+TEST_DIR="$(mktemp -d)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AWS_SCRIPT="$SCRIPT_DIR/aws-oidc-login.sh"
 
 cleanup() {
-    rm -rf "$TEST_DIR"
+    rm -rf -- "${TEST_DIR:?}"
 }
 trap cleanup EXIT
 
@@ -102,8 +102,7 @@ OUTPUT=$("$AWS_SCRIPT" 2>&1) || {
 }
 
 echo "   Script output:"
-printf '%s\n' "$OUTPUT" > "$TEST_DIR/output"
-sed 's/^/   /' "$TEST_DIR/output"
+printf '%s\n' "$OUTPUT" | sed 's/^/   /'
 echo ""
 
 # Verify credentials file was created
