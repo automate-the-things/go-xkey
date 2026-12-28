@@ -279,9 +279,10 @@ describe('OATH view: delete', () => {
   });
 
   it('late older reply does not replace a newer code', async () => {
-    // The clock stands still, so both requests are made in the same period.
+    // The clock stands still and both accounts have a period of 60 seconds, so
+    // both requests are made in the same period.
     vi.useFakeTimers({ now: 1_200_000_000, toFake: ['Date'] });
-    const oath = installMock([backendAccount('Okta')]);
+    const oath = installMock([backendAccount('Okta', { period: 60 })]);
     const replies: ((code: unknown) => void)[] = [];
     oath.GenerateTOTP.mockImplementation(() => new Promise((resolve) => { replies.push(resolve); }));
     render(OATH);
@@ -291,9 +292,9 @@ describe('OATH view: delete', () => {
     const card = await findCard('Okta');
     await waitFor(() => expect(replies).toHaveLength(2));
 
-    replies[1]({ code: '222222', time_left: 30, period: 30, account_id: 'Okta' });
+    replies[1]({ code: '222222', time_left: 60, period: 60, account_id: 'Okta' });
     await waitFor(() => expect(card).toHaveTextContent('222 222'));
-    replies[0]({ code: '111111', time_left: 30, period: 30, account_id: 'Okta' });
+    replies[0]({ code: '111111', time_left: 60, period: 60, account_id: 'Okta' });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(card).toHaveTextContent('222 222');
   });
