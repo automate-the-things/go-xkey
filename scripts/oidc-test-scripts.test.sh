@@ -33,7 +33,13 @@ run() { # run SCRIPT: it reads $in, its output goes to $out, its exit code to $r
 cat >"${bin:?}/curl" <<'EOF'
 #!/bin/sh
 case "$*" in
-*/callback\?*) echo "Authentication Successful" ;;
+*/callback\?*)
+	case ${FAKE_CALLBACK:-} in
+	fails) echo "fake curl error" >&2; exit 7 ;;
+	refused) echo "fake refusal" ;;
+	*) echo "Authentication Successful" ;;
+	esac
+	;;
 */default/token*) cat "$FAKE_TOKENS" ;;
 esac
 EOF
@@ -46,8 +52,14 @@ chmod +x "$bin/curl" "$bin/sleep"
 # test-oidc-full-flow.sh: the exit code of xkey, and its output.
 cat >"${work:?}/xkey" <<'EOF'
 #!/bin/sh
-echo "http://localhost:8080/default/authorize?state=fake-state&x=1"
+echo "${FAKE_XKEY_URL-http://localhost:8080/default/authorize?state=fake-state&x=1}"
 echo "fake xkey output"
+if [ -n "${FAKE_XKEY_HANGS:-}" ]; then
+	[ "$FAKE_XKEY_HANGS" != stubborn ] || trap '' TERM
+	/bin/sleep 30 &
+	printf '%s\n' "$$" "$!" >"${FAKE_PIDS:?}"
+	wait
+fi
 while [ $# -gt 0 ]; do
 	[ "$1" != --token-store ] || store=$2
 	shift
@@ -68,6 +80,67 @@ export FAKE_XKEY_RC=0
 run test-oidc-full-flow.sh
 check "full flow: a login that works passes" [ "$rc" -eq 0 ]
 check "full flow: a login that works says so" shows "PASSED"
+
+# The flow stops while the login still runs, or after it ended by itself.
+# The cases run side by side, each with its own files, and are checked after.
+gone() { # gone: no process of the login of this case is left (a zombie is not)
+	for try in 1 2 3 4 5 6 7 8 9 10; do
+		left=
+		while read -r pid; do
+			case $(ps -o stat= -p "$pid") in '' | Z*) ;; *) left=$pid ;; esac
+		done <"${FAKE_PIDS:?}"
+		[ -n "$left" ] || return 0
+		/bin/sleep 0.1
+	done
+	echo "process $left is left after try $try"
+	return 1
+}
+states="ended:3 hangs:143 stubborn:137"
+files() { # files CASE STATE: the files of one run
+	out=$work/flow-$1-$2.out
+	FAKE_PIDS=$work/flow-$1-$2.pids
+	export FAKE_PIDS
+}
+start() { # start CASE: run the flow once for each state of the login
+	for state in $states; do
+		(
+			state=${state%:*}
+			files "$1" "$state"
+			: >"${FAKE_PIDS:?}"
+			FAKE_XKEY_RC=3
+			FAKE_XKEY_HANGS=$state
+			[ "$state" != ended ] || FAKE_XKEY_HANGS=
+			export FAKE_XKEY_RC FAKE_XKEY_HANGS
+			run test-oidc-full-flow.sh
+			echo "$rc" >"${out:?}.rc"
+		) &
+	done
+}
+stops() { # stops CASE ERROR: the flow failed with ERROR, in each state of the login
+	for state in $states; do
+		code=${state#*:}
+		state=${state%:*}
+		files "$1" "$state"
+		what_ran="full flow: $1, login $state"
+		check "$what_ran: the script fails" [ "$(cat "$out.rc")" -ne 0 ]
+		check "$what_ran: the error is shown" shows "ERROR: $2"
+		check "$what_ran: the output of xkey is shown" shows "fake xkey output"
+		check "$what_ran: the exit code is shown" shows "exited with code $code"
+		[ "$state" = ended ] || check "$what_ran: the login did run" [ -s "$FAKE_PIDS" ]
+		check "$what_ran: no process is left" gone
+	done
+}
+FAKE_CALLBACK=fails start curl-fails
+FAKE_CALLBACK=refused start callback-refused
+FAKE_XKEY_URL="http://localhost:8080/default/authorize?x=1" start no-state
+FAKE_XKEY_URL="no URL" start no-url
+wait
+stops curl-fails "Callback failed: curl exited with code 7"
+stops callback-refused "Callback failed: fake refusal"
+stops no-state "Could not extract state"
+stops no-url "Could not extract authorization URL"
+unset FAKE_CALLBACK FAKE_XKEY_URL
+out=$work/out
 
 # test-aws-oidc-login.sh: the script it tests is the real one, but for the
 # special email address its aws or its tr can be a stand-in that misbehaves.
