@@ -24,6 +24,8 @@
   let executing = false;
   let saving = false;
   let result: OIDCExecResult | null = null;
+  // The provider the last script ran for, which can differ from the selected one.
+  let resultProvider = '';
   let showEnvRef = false;
   let savedScripts: OIDCSavedScript[] = [];
   let loadingScripts = false;
@@ -60,6 +62,7 @@
     if (!selectedProvider) return;
     executing = true;
     result = null;
+    resultProvider = selectedProvider;
 
     if (sourceMode === 'paste') {
       if (!script.trim()) return;
@@ -124,10 +127,11 @@
     if (!selectedProvider) return;
     executing = true;
     result = null;
+    resultProvider = selectedProvider;
     const path = await callBackend<string>('OIDCService', 'GetSavedScriptPath', s.file_name);
     if (path) {
       result = await callBackend<OIDCExecResult>(
-        'OIDCService', 'ExecuteScriptFile', selectedProvider, path
+        'OIDCService', 'ExecuteScriptFile', resultProvider, path
       );
     }
     executing = false;
@@ -256,6 +260,7 @@
             </span>
           {/if}
         </div>
+        <span class="text-body-small">Provider: {resultProvider}</span>
 
         {#if result.stdout}
           <div class="output-block">
