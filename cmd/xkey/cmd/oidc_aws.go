@@ -67,6 +67,11 @@ var (
 	// could not be stored: the worker would load an older session, or none.
 	ErrAWSSessionNotStored = errors.New("aws: background refresh not started, failed to store session")
 
+	// ErrAWSBackgroundNeedsSessionStore indicates a --background refresh
+	// asked for together with an empty --session-store: the worker reads the
+	// session this login stores, and an empty value stores none.
+	ErrAWSBackgroundNeedsSessionStore = errors.New("aws: --background with --auto-refresh needs a session store, --session-store is empty")
+
 	// ErrAWSExpirationParseFailed indicates the AWS token response's
 	// credential expiration could not be parsed.
 	ErrAWSExpirationParseFailed = errors.New("aws: failed to parse credential expiration")
@@ -201,6 +206,11 @@ func writeAWSLoginSummary(out io.Writer, region, profile, accessKeyID string, ex
 func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, crossDevice, noBrowser bool, output, credentialsFile, execCmd string, autoRefresh int, sessionStore string, sessionStoreExplicit bool, background bool, logFile, providerName string, callback oidc.Callback) error {
 	if region == "" {
 		return ErrAWSMissingRegion
+	}
+	// The worker refreshes the session this login stores, so without a store
+	// it would load an older session, or none.
+	if background && autoRefresh > 0 && sessionStore == "" {
+		return ErrAWSBackgroundNeedsSessionStore
 	}
 	sessionStoreOverride := ""
 	if sessionStoreExplicit {
