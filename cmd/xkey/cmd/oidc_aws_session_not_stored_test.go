@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -117,4 +118,87 @@ func TestRunOIDCAWS_EmptySessionStoreStoresNothing(t *testing.T) {
 			assert.Error(t, err, "no session is stored")
 		})
 	}
+}
+
+// TestAWSLogin_UnopenedBarrierFails covers a login whose session belongs in
+// an initialized barrier that does not open: the command fails in every mode,
+// run directly or through a saved provider, and starts no worker.
+func TestAWSLogin_UnopenedBarrierFails(t *testing.T) {
+	modes := []struct {
+		name  string
+		flags map[string]string
+	}{
+		{name: "foreground"},
+		{name: "foreground auto-refresh", flags: map[string]string{"auto-refresh": "60"}},
+		{name: "background without auto-refresh", flags: map[string]string{"background": "true"}},
+		{name: "background", flags: map[string]string{"background": "true", "auto-refresh": "60"}},
+	}
+	// No case opens the barrier, so all of them share one.
+	home := isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	initTestOATHBarrier(t, home, "correct-password")
+	passwords := map[string]string{"wrong password": "wrong-password", "missing password": ""}
+
+	for _, mode := range modes {
+		for passwordName, password := range passwords {
+			for _, viaProvider := range []bool{false, true} {
+				name := mode.name + "/" + passwordName + "/direct"
+				if viaProvider {
+					name = mode.name + "/" + passwordName + "/provider"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Setenv("XKEY_BARRIER_PASSWORD", password)
+					withLaunchBrowser(t, nil)
+					workerArgs := withStandInWorker(t)
+					withRefreshLoopStopped(t)
+					h := newAWSLoginHarness(t, awsTokenHandler("EXAMPLEACCESSKEY", "refresh-new"))
+
+					var err error
+					if viaProvider {
+						provider := awsDevProvider(t)
+						provider.AWSSessionStore = ""
+						_, err = awsProviderLogin(t, h, provider, mode.flags)
+					} else {
+						cmd := awsFlagCmd(t, h, filepath.Join(t.TempDir(), "credentials"), mode.flags)
+						err = finishAWSLogin(t, h, func() error { return runOIDCAWS(cmd, nil) })
+					}
+
+					assert.ErrorIs(t, err, ErrBarrierStoreOpenFailed)
+					assert.ErrorIs(t, err, ErrAWSSessionStoreFailed)
+					assert.Empty(t, *workerArgs, "no worker starts")
+				})
+			}
+		}
+	}
+}
+
+// TestRunOIDCAWS_OtherStoreFaultOnlyWarns pins that a foreground login whose
+// session store cannot be opened for a reason other than the barrier still
+// succeeds.
+func TestRunOIDCAWS_OtherStoreFaultOnlyWarns(t *testing.T) {
+	isolatedBackupHome(t)
+	withLaunchBrowser(t, nil)
+	h := newAWSLoginHarness(t, awsTokenHandler("EXAMPLEACCESSKEY", "refresh-new"))
+	dir := t.TempDir()
+	credentialsFile := filepath.Join(dir, "credentials")
+	blocker := filepath.Join(dir, "blocker")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	store := filepath.Join(blocker, "session")
+
+	cmd := awsFlagCmd(t, h, credentialsFile, map[string]string{"session-store": store})
+	_, err := openAWSSessionStore(cmd, store)
+	require.ErrorIs(t, err, ErrAWSSessionStoreFailed)
+
+	stderr, err := os.Create(filepath.Join(dir, "stderr"))
+	require.NoError(t, err)
+	previous := os.Stderr
+	os.Stderr = stderr
+	err = finishAWSLogin(t, h, func() error { return runOIDCAWS(cmd, nil) })
+	os.Stderr = previous
+	require.NoError(t, stderr.Close())
+	require.NoError(t, err)
+	printed, err := os.ReadFile(stderr.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(printed), "Warning: failed to store session")
+	assert.FileExists(t, credentialsFile)
 }
