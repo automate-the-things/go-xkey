@@ -95,7 +95,7 @@ function pendingLogin(userCode: string) {
   };
 }
 
-function rowButton(view: ReturnType<typeof render>, credential: string, label: string): HTMLButtonElement {
+function rowButton(view: { getByTestId: (id: string) => HTMLElement }, credential: string, label: string): HTMLButtonElement {
   const row = within(view.getByTestId(`server-cred-${credential}`));
   return row.getByText(label).closest('button') as HTMLButtonElement;
 }
