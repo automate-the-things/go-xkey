@@ -556,6 +556,7 @@ func TestHeadlessHandler_HandleUnlock_WrongPIN(t *testing.T) {
 	// Unlock with any PIN should fail because there's no user PIN configured.
 	pinSvc := services.NewPINService()
 	appLockSvc := services.NewAppLockService(pinSvc, nil)
+	t.Cleanup(func() { services.StopAutoLock(appLockSvc) })
 	appLockSvc.LockForStartup()
 
 	h := &headlessHandler{appLockSvc: appLockSvc}

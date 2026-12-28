@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Card from './Card.svelte';
   import Icon from './Icon.svelte';
   import ProgressRing from './ProgressRing.svelte';
@@ -16,7 +17,8 @@
   export let onNextCode: ((accountId: string) => void) | null = null;
   /** True while the next HOTP code is being made. */
   export let busy: boolean = false;
-  export let onCopy: ((code: string) => void) | null = null;
+  /** Copies the code, and answers whether that worked. */
+  export let onCopy: ((code: string) => Promise<boolean>) | null = null;
   export let onDelete: ((accountId: string) => void) | null = null;
 
   let copied = false;
@@ -29,13 +31,28 @@
   $: isLow = !hotp && timeRemaining <= 5;
   $: initial = account.issuer ? account.issuer.charAt(0).toUpperCase() : '?';
 
-  function handleCopy(): void {
-    if (!code) return;
-    onCopy?.(code);
-    copied = true;
+  // The number of the newest copy. An answer to an older one is dropped.
+  let lastCopy = 0;
+
+  /** Takes back the confirmation, and drops the answer of a running copy. */
+  function resetCopy(): void {
+    lastCopy++;
+    copied = false;
     if (copyTimeout) clearTimeout(copyTimeout);
+    copyTimeout = null;
+  }
+
+  async function handleCopy(): Promise<void> {
+    if (!code || !onCopy) return;
+    resetCopy();
+    const copy = lastCopy;
+    const ok = await onCopy(code);
+    if (!ok || copy !== lastCopy) return;
+    copied = true;
     copyTimeout = setTimeout(() => { copied = false; }, 2000);
   }
+
+  onDestroy(resetCopy);
 
   function handleDelete(): void {
     if (!confirmDelete) {
