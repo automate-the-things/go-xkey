@@ -1423,6 +1423,11 @@ func TestRunTPMInstall_ProvisionedSimulator(t *testing.T) {
 		assert.Equal(t, []uint{0, 7}, sim.goldenPCRs)
 		_, err := sim.tpm.IDevIDAttributes()
 		assert.NoError(t, err, "install creates the IDevID")
+		assert.True(t, result.IDevIDCreated)
+		assert.True(t, result.EKPreserved)
+		assert.False(t, result.EKCreated)
+		assert.False(t, result.SRKCreated, "the SRK was there before the install")
+		assert.False(t, result.IAKCreated, "the IAK was there before the install")
 	})
 
 	t.Run("second run reports the existing installation", func(t *testing.T) {
@@ -1430,6 +1435,10 @@ func TestRunTPMInstall_ProvisionedSimulator(t *testing.T) {
 		assert.True(t, result.Success)
 		assert.Equal(t, "TPM is already fully installed with all xKey keys", result.Message)
 		assert.True(t, result.EKPreserved)
+		assert.False(t, result.EKCreated)
+		assert.False(t, result.SRKCreated)
+		assert.False(t, result.IAKCreated)
+		assert.False(t, result.IDevIDCreated)
 	})
 }
 
