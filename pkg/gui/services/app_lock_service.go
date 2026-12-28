@@ -145,6 +145,7 @@ type AppLockService struct {
 	lockOnScreenLock atomic.Bool
 	autoLockTimer    *time.Timer
 	autoLockMu       sync.Mutex
+	autoLockStopped  bool // guarded by autoLockMu; set once by StopAutoLock
 	emitFunc         func(string, any)
 	pinSvc           *PINService
 	barrierSvc       barrierUnsealer
@@ -829,6 +830,9 @@ func (s *AppLockService) resetAutoLockTimer() {
 	s.autoLockMu.Lock()
 	defer s.autoLockMu.Unlock()
 
+	if s.autoLockStopped {
+		return
+	}
 	if s.autoLockTimer != nil {
 		s.autoLockTimer.Stop()
 	}
@@ -845,8 +849,16 @@ func (s *AppLockService) resetAutoLockTimer() {
 
 // autoLockNow is the body the inactivity timer runs when it fires. It is a
 // named method so a regression test can exercise the inactivity lock through
-// the same code the timer executes.
+// the same code the timer executes. After StopAutoLock it does nothing, so a
+// timer that fired just before the stop does not lock a service that ended.
 func (s *AppLockService) autoLockNow(mins int32) {
+	s.autoLockMu.Lock()
+	stopped := s.autoLockStopped
+	s.autoLockMu.Unlock()
+	if stopped {
+		return
+	}
+
 	switch err := s.Lock(); {
 	case err == nil:
 		s.log.Info("app auto-locked after inactivity", "minutes", mins)
@@ -858,6 +870,20 @@ func (s *AppLockService) autoLockNow(mins int32) {
 		s.log.Warn("app auto-locked after inactivity, barrier not sealed",
 			"minutes", mins, "error", err)
 	}
+}
+
+// StopAutoLock ends the inactivity timer of svc for good: call it when the
+// process or command that owns svc shuts down. No later unlock, activity or
+// timeout change starts the timer again. It does not change the lock state,
+// and calling it more than once is safe.
+//
+// It is a function, not a method of AppLockService: Wails binds every
+// exported method of the service to the window.
+func StopAutoLock(svc *AppLockService) {
+	svc.autoLockMu.Lock()
+	svc.autoLockStopped = true
+	svc.autoLockMu.Unlock()
+	svc.stopAutoLockTimer()
 }
 
 // stopAutoLockTimer cancels the auto-lock timer.
