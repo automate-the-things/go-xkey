@@ -107,10 +107,12 @@ test('pairing section enables the input', async () => {
   popup.el('pairing-submit').dispatch('click');
   await popup.settle();
   assert.equal(input.disabled, true, 'a successful pairing disables the input');
+  assert.equal(popup.el('pairing-success').style.display, 'block');
 
   // The popup starts again after the pairing and is asked to pair once more.
   await popup.runTimeouts();
   assert.equal(popup.el('pairing-section').style.display, 'block');
+  assert.equal(popup.el('pairing-success').style.display, 'none');
   assert.equal(input.disabled, false);
   assert.equal(input.value, '');
 });

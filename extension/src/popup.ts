@@ -437,6 +437,10 @@ function showPairingSection(): void {
   if (credentialsList) credentialsList.style.display = 'none';
   if (totpSection) totpSection.style.display = 'none';
 
+  // The message of an earlier pairing does not belong to this one.
+  const successEl = document.getElementById('pairing-success');
+  if (successEl) successEl.style.display = 'none';
+
   // Update status to show pairing state.
   const dot = getEl('status-dot');
   const text = getEl('status-text');
