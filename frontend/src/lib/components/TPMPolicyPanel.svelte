@@ -536,7 +536,7 @@
   </svelte:fragment>
 </Modal>
 
-<Modal open={verification !== null} title="Verify {verification?.name ?? ''}" maxWidth="480px">
+<Modal open={verification !== null} title="Verify {verification?.name ?? ''}" maxWidth="480px" on:close={() => (verification = null)}>
   {#if verification}
     <div class="form" data-testid="verify-result">
       <p class="text-body-medium">
@@ -560,7 +560,7 @@
   </svelte:fragment>
 </Modal>
 
-<Modal open={details !== null} title="Policy {details?.name ?? ''}" maxWidth="600px">
+<Modal open={details !== null} title="Policy {details?.name ?? ''}" maxWidth="600px" on:close={() => (details = null)}>
   {#if details}
     <div class="form" data-testid="policy-details">
       {#if details.description}<p class="text-body-medium">{details.description}</p>{/if}

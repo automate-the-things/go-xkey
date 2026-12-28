@@ -24,6 +24,8 @@ const pinOnly = {
   auto_unseal: false, object_count: 0, index: 0x01500001,
 };
 
+const kernel = { ...boot, name: 'kernel', description: 'kernel and initrd', index: 0x01500002 };
+
 function installMock(mode: 'local' | 'server', policies: unknown[] = [platform, boot]) {
   const tpm = {
     GetStatus: vi.fn().mockResolvedValue({ available: true, mode, scope: mode === 'local' ? 'system' : '' }),
@@ -208,6 +210,21 @@ describe('TPMPolicyPanel', () => {
     expect(tpm.VerifyPolicy).toHaveBeenCalledWith('boot');
   });
 
+  it('verifies another policy after the X button closed the result', async () => {
+    const { tpm, view } = await renderLoaded('local', [platform, boot, kernel]);
+    tpm.VerifyPolicy.mockImplementation(async (name: string) => ({
+      name, match: true, approved: true, branches: [{ name: `${name}-branch`, match: true, approved: true }],
+    }));
+    await fireEvent.click(within(view.getByTestId('policy-row-boot')).getByText('Verify'));
+    await waitFor(() => expect(view.getByTestId('verify-result')).toHaveTextContent('Branch boot-branch'));
+    await fireEvent.click(view.getByLabelText('Close dialog'));
+    expect(view.queryByTestId('verify-result')).toBeNull();
+
+    await fireEvent.click(within(view.getByTestId('policy-row-kernel')).getByText('Verify'));
+    await waitFor(() => expect(view.getByTestId('verify-result')).toHaveTextContent('Branch kernel-branch'));
+    expect(view.getByRole('dialog', { name: 'Verify kernel' })).toBeInTheDocument();
+  });
+
   it('lists the objects bound to a policy', async () => {
     const { view } = await renderLoaded();
     await fireEvent.click(view.getByLabelText('Objects bound to boot'));
@@ -281,6 +298,19 @@ describe('TPMPolicyPanel details', () => {
     expect(rows[1]).toHaveTextContent('7bb');
     expect(view.queryByTestId('branch-current-reference')).toBeNull();
     expect(view.queryByLabelText('Reference values for branch recovery')).toBeNull();
+  });
+
+  it('opens the details of another policy after the X button closed the dialog', async () => {
+    const { tpm, view } = await renderLoaded('local', [platform, boot, kernel]);
+    tpm.GetPolicy.mockImplementation(async (name: string) => (name === 'kernel' ? kernel : boot));
+    await fireEvent.click(view.getByLabelText('Details of boot'));
+    await waitFor(() => expect(view.getByTestId('policy-details')).toHaveTextContent('firmware and Secure Boot'));
+    await fireEvent.click(view.getByLabelText('Close dialog'));
+    expect(view.queryByTestId('policy-details')).toBeNull();
+
+    await fireEvent.click(view.getByLabelText('Details of kernel'));
+    await waitFor(() => expect(view.getByTestId('policy-details')).toHaveTextContent('kernel and initrd'));
+    expect(view.getByRole('dialog', { name: 'Policy kernel' })).toBeInTheDocument();
   });
 
   it('updates the named branch from a signed CoRIM and shows its reference', async () => {
