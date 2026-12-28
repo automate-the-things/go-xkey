@@ -125,8 +125,31 @@ for name in PROVIDER ISSUER CLIENT_ID SUBJECT ACCESS_TOKEN ID_TOKEN EXPIRES_AT E
 	eval "OIDC_$name=\$saved"
 done
 
-OIDC_REFRESH_TOKEN='' run test-exec.sh
+# A token of the payload that differs from the variable of the same name.
+for name in access id refresh; do
+	printf '%s\n' "$payload" | jq -c --arg name "${name}_token" '.[$name] = "fake-other"' >"${in:?}"
+	run test-exec.sh
+	check "exec: another $name token in the payload fails the script" [ "$rc" -ne 0 ]
+	check "exec: another $name token in the payload is named" shows "ERROR: the ${name}_token of the payload"
+	check "exec: another $name token in the payload is not shown" not shows "fake-"
+done
+
+# A login without a refresh token: the payload has none, the variable is empty
+# or not set.
+printf '%s\n' "$payload" | jq -c 'del(.refresh_token)' >"${in:?}"
+run test-exec.sh
+check "exec: a refresh token in the environment only fails the script" [ "$rc" -ne 0 ]
+saved=$OIDC_REFRESH_TOKEN
+OIDC_REFRESH_TOKEN=''
+run test-exec.sh
 check "exec: a login without a refresh token passes" [ "$rc" -eq 0 ]
+unset OIDC_REFRESH_TOKEN
+run test-exec.sh
+check "exec: a login with no refresh token variable passes" [ "$rc" -eq 0 ]
+printf '%s\n' "$payload" >"${in:?}"
+run test-exec.sh
+check "exec: a refresh token in the payload only fails the script" [ "$rc" -ne 0 ]
+export OIDC_REFRESH_TOKEN="$saved"
 
 for bad in '' 'not json' '{"issuer":"i","client_id":"c","access_token":"fake-access"}' \
 	'{"issuer":"other","client_id":"c","access_token":"fake-access","id_token":"fake-id"}'; do
