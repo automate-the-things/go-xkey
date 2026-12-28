@@ -212,6 +212,12 @@ describe('OATH view: copy', () => {
     return get(notifications).map((n) => [n.type, n.message]);
   }
 
+  /** Checks, after the card has the answer, that it confirms no copy. */
+  async function expectNoConfirmation(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole('button', { name: 'Copy code' })).not.toHaveTextContent('Copied');
+  }
+
   afterEach(() => {
     delete (navigator as any).clipboard;
   });
@@ -222,19 +228,23 @@ describe('OATH view: copy', () => {
     await copyWith({ writeText });
     expect(writeText.mock.calls).toEqual([['123456']]);
     expect(shown()).toEqual([]);
+    await expectNoConfirmation();
 
     finish();
     await waitFor(() => expect(shown()).toEqual([['success', 'Code copied to clipboard']]));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy code' })).toHaveTextContent('Copied'));
   });
 
   it('copy failure shows an error', async () => {
     await copyWith({ writeText: vi.fn().mockRejectedValue(new Error('denied')) });
     await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+    await expectNoConfirmation();
   });
 
   it('a missing clipboard shows an error', async () => {
     await copyWith(undefined);
     await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+    await expectNoConfirmation();
   });
 });
 
