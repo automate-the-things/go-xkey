@@ -82,8 +82,6 @@ func (f *failingDevIDTPM) DeleteIDevIDCertificate(hierarchyAuth []byte) error {
 	return f.sharedTPM.DeleteIDevIDCertificate(hierarchyAuth)
 }
 
-// withFailingDevIDTPM makes the tpm subcommands open sim through a
-// failingDevIDTPM, which fails nothing until a field is set.
 func (f *failingDevIDTPM) IAKCertificate() (*x509.Certificate, error) {
 	if f.lookupCertErr != nil {
 		return nil, f.lookupCertErr
@@ -98,6 +96,8 @@ func (f *failingDevIDTPM) IDevIDCertificate() (*x509.Certificate, error) {
 	return f.sharedTPM.IDevIDCertificate()
 }
 
+// withFailingDevIDTPM makes the tpm subcommands open sim through a
+// failingDevIDTPM, which fails nothing until a field is set.
 func withFailingDevIDTPM(t *testing.T, sim *provisionedSimulator) *failingDevIDTPM {
 	t.Helper()
 	f := &failingDevIDTPM{sharedTPM: newSharedTPM(t, sim.tpm)}
