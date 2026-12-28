@@ -1445,11 +1445,13 @@ lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 .PHONY: extension-build-selftest
-## extension-build-selftest: Prove extension/build.sh packs the code in src/ as it is now into the Firefox package and leaves the Chrome build alone (stand-ins, needs node, no network)
+## extension-build-selftest: Prove extension/build.sh packs the code in src/ as it is now into the Firefox package and leaves the Chrome build alone; test-web runs it first (stand-ins, needs node, no network)
+# Not one of the lint-gates: their toolchain image has no node, and the job that
+# runs test-web does.
 extension-build-selftest:
 	@./scripts/extension-build.test.sh
 
-lint-gates: extension-build-selftest
+test-web: extension-build-selftest
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
 # excluded xkey/, so this is the first gosec gate over this tree.
