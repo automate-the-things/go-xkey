@@ -241,7 +241,7 @@
     try {
       cards = await SecurityFactorService.enumeratePIVCards();
     } catch (err) {
-      failure = err instanceof Error ? err.message : String(err);
+      failure = (err as Error).message;
     }
     if (load !== newestPIVLoad) return;
     pivCards = cards;
