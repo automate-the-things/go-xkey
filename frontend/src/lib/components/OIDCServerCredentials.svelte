@@ -36,6 +36,9 @@
   let loading = false;
   let loadError = '';
   let busy = '';
+  // Counts the runs of all actions: tells the owner of busy from an older run,
+  // also from one of the same action on the same credential.
+  let busyRuns = 0;
 
   // Create dialog
   let showCreate = false;
@@ -72,8 +75,6 @@
   // Counts the stops: an answer from before the last stop belongs to a login
   // that is over, also when the dialog is open again for a new one.
   let pollStops = 0;
-  // Counts the starts: tells two logins of the same credential apart.
-  let deviceStarts = 0;
 
   // Delete dialog
   let deleteTarget: OIDCServerCredentialInfo | null = null;
@@ -96,6 +97,20 @@
 
   function keyOf(c: OIDCServerCredentialRef): string {
     return `${c.scope}/${c.owner ?? ''}/${c.name}`;
+  }
+
+  /**
+   * startBusy makes action the owner of busy. The returned function ends the
+   * run: it clears busy only when no newer run has taken it over.
+   */
+  function startBusy(action: string): () => void {
+    const run = ++busyRuns;
+    busy = action;
+    return () => {
+      if (run === busyRuns) {
+        busy = '';
+      }
+    };
   }
 
   /** refresh re-checks the connection and reloads the list while connected. */
@@ -173,11 +188,11 @@
       scopes,
       device_authorization_endpoint: createDeviceEndpoint.trim(),
     };
-    busy = 'create';
+    const endBusy = startBusy('create');
     const { result, error } = await callBackendWithError<OIDCServerCredentialInfo>(
       SERVICE, 'CreateServerCredential', { scope: createScope, name: createName.trim() }, config,
     );
-    busy = '';
+    endBusy();
     if (error || !result) {
       createError = error ?? 'Failed to create the credential.';
       return;
@@ -235,9 +250,9 @@
       );
     }
     clearImportSecrets();
-    busy = 'import';
+    const endBusy = startBusy('import');
     const { result, error } = await call;
-    busy = '';
+    endBusy();
     if (error || !result) {
       importError = error ?? 'Failed to import the login.';
       return;
@@ -253,15 +268,9 @@
     stopPolling();
     const stops = pollStops;
     const ref = refOf(c);
-    const start = ++deviceStarts;
-    const action = `device:${keyOf(ref)}`;
-    busy = action;
+    const endBusy = startBusy(`device:${keyOf(ref)}`);
     const { result, error } = await callBackendWithError<OIDCServerCredentialInfo>(SERVICE, 'StartServerDeviceLogin', ref);
-    // Only the action that owns busy clears it. A newer login of the same
-    // credential has the same value, so the start is compared as well.
-    if (start === deviceStarts && busy === action) {
-      busy = '';
-    }
+    endBusy();
     if (stops !== pollStops) {
       return;
     }
@@ -329,9 +338,9 @@
   // --- Row actions ---
 
   async function refreshCredential(c: OIDCServerCredentialInfo): Promise<void> {
-    busy = `refresh:${keyOf(c)}`;
+    const endBusy = startBusy(`refresh:${keyOf(c)}`);
     const { result, error } = await callBackendWithError<OIDCServerCredentialInfo>(SERVICE, 'RefreshServerCredential', refOf(c));
-    busy = '';
+    endBusy();
     if (error || !result) {
       addNotification('error', error ?? `Failed to refresh "${c.name}"`);
       return;
@@ -341,9 +350,9 @@
   }
 
   async function copyToken(c: OIDCServerCredentialInfo): Promise<void> {
-    busy = `copy:${keyOf(c)}`;
+    const endBusy = startBusy(`copy:${keyOf(c)}`);
     const { ok, error } = await callBackendVoidWithError(SERVICE, 'CopyServerAccessToken', refOf(c));
-    busy = '';
+    endBusy();
     if (!ok) {
       addNotification('error', error ?? `Failed to copy the access token of "${c.name}"`);
       return;
@@ -359,9 +368,9 @@
   async function submitDelete(): Promise<void> {
     if (!deleteTarget) return;
     const target = deleteTarget;
-    busy = 'delete';
+    const endBusy = startBusy('delete');
     const { ok, error } = await callBackendVoidWithError(SERVICE, 'DeleteServerCredential', refOf(target));
-    busy = '';
+    endBusy();
     if (!ok) {
       addNotification('error', error ?? `Failed to delete "${target.name}"`);
       return;

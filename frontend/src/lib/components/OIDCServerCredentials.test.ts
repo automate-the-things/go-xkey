@@ -432,6 +432,129 @@ describe('OIDCServerCredentials', () => {
     });
   });
 
+  describe('the owner of the busy state', () => {
+    type View = {
+      getByTestId: (id: string) => HTMLElement;
+      getByText: (text: string) => HTMLElement;
+      getByRole: (role: string) => HTMLElement;
+    };
+    type Method = 'RefreshServerCredential' | 'CopyServerAccessToken' | 'CreateServerCredential'
+      | 'ImportServerTokens' | 'DeleteServerCredential';
+    type Action = { name: string; method: Method; open: (view: View) => Promise<void>; button: (view: View) => HTMLButtonElement };
+
+    /** The submit button of the open dialog, never a button of the page with the same label. */
+    function submitButton(view: View, label: string): HTMLButtonElement {
+      return within(view.getByRole('dialog')).getByText(label).closest('button') as HTMLButtonElement;
+    }
+
+    const rowActions: Action[] = [
+      { name: 'refresh', method: 'RefreshServerCredential', open: async () => {}, button: (view) => rowButton(view, 'codex', 'Refresh') },
+      { name: 'copy', method: 'CopyServerAccessToken', open: async () => {}, button: (view) => rowButton(view, 'codex', 'Copy token') },
+    ];
+    const dialogActions: Action[] = [
+      {
+        name: 'create', method: 'CreateServerCredential', button: (view) => submitButton(view, 'Create'),
+        open: async (view) => {
+          await fireEvent.click(view.getByText('Add server credential'));
+          await type('server-cred-name', 'new');
+        },
+      },
+      {
+        name: 'import', method: 'ImportServerTokens', button: (view) => submitButton(view, 'Import'),
+        open: async (view) => {
+          await fireEvent.click(view.getByText('Import login'));
+          await type('server-import-name', 'claude');
+          await type('server-import-access', 'token');
+        },
+      },
+      {
+        name: 'delete', method: 'DeleteServerCredential', button: (view) => submitButton(view, 'Delete'),
+        open: async (view) => {
+          await fireEvent.click(rowButton(view, 'codex', 'Delete'));
+        },
+      },
+    ];
+    const answers: { result: string; answer: (call: Deferred) => void; errors: string[]; closesDialog: boolean }[] = [
+      { result: 'success', answer: (call) => call.resolve({ ...active }), errors: [], closesDialog: true },
+      { result: 'error', answer: (call) => call.reject('refused'), errors: ['refused'], closesDialog: false },
+    ];
+    const withAnswers = (actions: Action[]) => actions.flatMap((action) => answers.map((a) => ({ ...action, ...a })));
+
+    it.each(withAnswers(rowActions))('a late $name leaves a device login busy ($result)', async ({ method, button, answer, errors }) => {
+      const { svc, view } = await renderLoaded();
+      const late = deferred();
+      const start = deferred();
+      svc[method].mockReturnValueOnce(late.promise);
+      svc.StartServerDeviceLogin.mockReturnValueOnce(start.promise);
+      await fireEvent.click(button(view));
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+
+      answer(late);
+      await settle();
+      await waitFor(() => expect(rowButton(view, 'codex', 'Device login')).toBeDisabled());
+      expect(errorMessages()).toEqual(errors);
+
+      start.resolve(pendingLogin('NEW-CODE'));
+      await waitFor(() => expect(rowButton(view, 'codex', 'Device login')).toBeEnabled());
+      expect(view.getByTestId('device-user-code')).toHaveTextContent('NEW-CODE');
+    });
+
+    it.each(withAnswers(dialogActions))('a late $name of a closed dialog leaves a device login busy ($result)', async ({ method, open, button, answer }) => {
+      const { svc, view } = await renderLoaded();
+      const late = deferred();
+      svc[method].mockReturnValueOnce(late.promise);
+      svc.StartServerDeviceLogin.mockReturnValueOnce(deferred().promise);
+      await open(view);
+      await fireEvent.click(button(view));
+      expect(svc[method]).toHaveBeenCalledTimes(1);
+      await fireEvent.click(view.getByLabelText('Close dialog'));
+      await fireEvent.click(rowButton(view, 'codex', 'Device login'));
+
+      answer(late);
+      await settle();
+      await waitFor(() => expect(rowButton(view, 'codex', 'Device login')).toBeDisabled());
+    });
+
+    it.each(answers)('a late refresh leaves a newer refresh of the same credential busy ($result)', async ({ answer }) => {
+      const { svc, view } = await renderLoaded();
+      const older = deferred();
+      const newer = deferred();
+      svc.RefreshServerCredential.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      await fireEvent.click(rowButton(view, 'codex', 'Refresh'));
+      // Another action takes the busy state, so the button is enabled again.
+      await fireEvent.click(rowButton(view, 'codex', 'Copy token'));
+      await fireEvent.click(rowButton(view, 'codex', 'Refresh'));
+      expect(svc.RefreshServerCredential).toHaveBeenCalledTimes(2);
+
+      answer(older);
+      await settle();
+      await waitFor(() => expect(rowButton(view, 'codex', 'Refresh')).toBeDisabled());
+
+      newer.resolve({ ...active });
+      await waitFor(() => expect(rowButton(view, 'codex', 'Refresh')).toBeEnabled());
+    });
+
+    it.each(withAnswers([...rowActions, ...dialogActions]))('a $name that ends alone clears its own state ($result)', async ({ method, open, button, answer, closesDialog }) => {
+      const { svc, view } = await renderLoaded();
+      const call = deferred();
+      svc[method].mockReturnValueOnce(call.promise);
+      await open(view);
+      await fireEvent.click(button(view));
+      expect(svc[method]).toHaveBeenCalledTimes(1);
+      expect(button(view)).toBeDisabled();
+
+      answer(call);
+      await settle();
+      await waitFor(() => expect(view.getByTestId('server-cred-codex')).toBeInTheDocument());
+      // A success closes the dialog: open it again to see its button. After an
+      // error the dialog is still open, with the button that was busy.
+      if (closesDialog) {
+        await open(view);
+      }
+      await waitFor(() => expect(button(view)).toBeEnabled());
+    });
+  });
+
   it('does not poll again when it is left during a poll', async () => {
     const { svc, view } = await renderLoaded();
     vi.useFakeTimers();
