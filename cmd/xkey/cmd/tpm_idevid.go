@@ -340,10 +340,8 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 	// handle. The certificate stored for the old one cannot be made again, so it
 	// goes last: a failed create must leave it.
 	if idevidCreateForce {
-		if _, certErr := tpm.IDevIDCertificate(); certErr == nil {
-			if err := tpm.DeleteIDevIDCertificate([]byte(tpmCfg.hierarchyAuth)); err != nil {
-				return &SentinelCauseError{Sentinel: ErrIDevIDCertRemove, Cause: err}
-			}
+		if err := removeReplacedCert(tpm.IDevIDCertificate, tpm.DeleteIDevIDCertificate); err != nil {
+			return &SentinelCauseError{Sentinel: ErrIDevIDCertRemove, Cause: err}
 		}
 	}
 

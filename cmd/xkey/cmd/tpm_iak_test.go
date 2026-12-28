@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,6 +39,7 @@ type failingDevIDTPM struct {
 	sharedTPM
 	iakAttrsErr   error
 	createErr     error
+	lookupCertErr error
 	deleteCertErr error
 	// request is the certificate request the last CreateIDevID returned.
 	request *xkms.TCG_CSR_IDEVID
@@ -82,6 +84,20 @@ func (f *failingDevIDTPM) DeleteIDevIDCertificate(hierarchyAuth []byte) error {
 
 // withFailingDevIDTPM makes the tpm subcommands open sim through a
 // failingDevIDTPM, which fails nothing until a field is set.
+func (f *failingDevIDTPM) IAKCertificate() (*x509.Certificate, error) {
+	if f.lookupCertErr != nil {
+		return nil, f.lookupCertErr
+	}
+	return f.sharedTPM.IAKCertificate()
+}
+
+func (f *failingDevIDTPM) IDevIDCertificate() (*x509.Certificate, error) {
+	if f.lookupCertErr != nil {
+		return nil, f.lookupCertErr
+	}
+	return f.sharedTPM.IDevIDCertificate()
+}
+
 func withFailingDevIDTPM(t *testing.T, sim *provisionedSimulator) *failingDevIDTPM {
 	t.Helper()
 	f := &failingDevIDTPM{sharedTPM: newSharedTPM(t, sim.tpm)}
@@ -130,6 +146,71 @@ func emptyHandleError(t *testing.T, sim *provisionedSimulator) error {
 	_, err := sim.tpm.KeyAttributes(0x8101FFF0)
 	require.Error(t, err)
 	return err
+}
+
+// TestTPMIAKCreate_ForceCertificateLookup: only a confirmed absence of the old
+// certificate lets a forced create skip its removal.
+func TestTPMIAKCreate_ForceCertificateLookup(t *testing.T) {
+	t.Run("the lookup fails", func(t *testing.T) {
+		sim := withProvisionedSimulatorTPM(t)
+		withIAKCert(t, sim)
+		withFailingDevIDTPM(t, sim).lookupCertErr = errDevIDStep
+		setVar(t, &iakCreateTemplate, "rsa-pss")
+		setVar(t, &iakCreateForce, true)
+
+		stdout, _, err := runTPMSubcommand(runIAKCreate)
+		assert.ErrorIs(t, err, ErrIAKCertRemove)
+		assert.ErrorIs(t, err, errDevIDStep)
+		assert.NotContains(t, stdout, "IAK created successfully")
+	})
+
+	for name, certHandle := range map[string]uint32{
+		"no certificate at the index": iakTestCertHandle,
+		"no index configured":         0,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim := withProvisionedSimulatorTPM(t)
+			sim.tpm.Config().IAK.CertHandle = certHandle
+			// A removal would fail the command.
+			withFailingDevIDTPM(t, sim).deleteCertErr = errDevIDStep
+			setVar(t, &iakCreateTemplate, "rsa-pss")
+			setVar(t, &iakCreateForce, true)
+
+			stdout, _, err := runTPMSubcommand(runIAKCreate)
+			require.NoError(t, err)
+			assert.Contains(t, stdout, "IAK created successfully")
+		})
+	}
+
+	t.Run("the certificate is present", func(t *testing.T) {
+		sim := withProvisionedSimulatorTPM(t)
+		withIAKCert(t, sim)
+		withFailingDevIDTPM(t, sim)
+		setVar(t, &iakCreateTemplate, "rsa-pss")
+		setVar(t, &iakCreateForce, true)
+
+		_, _, err := runTPMSubcommand(runIAKCreate)
+		require.NoError(t, err)
+		_, err = sim.tpm.IAKCertificate()
+		assert.ErrorIs(t, err, tpm2.TPMRCHandle, "the old certificate is still at its index")
+	})
+}
+
+// TestIsNoCertificate covers the answers of a certificate store, which the
+// simulator TPM does not have.
+func TestIsNoCertificate(t *testing.T) {
+	for _, err := range []error{
+		tpm2.TPMRCHandle,
+		xkms.ErrTPMIAKCertNotFound,
+		xkms.ErrTPMIDevIDCertNotFound,
+		xkms.ErrTPMCertStoreNotConfigured,
+		xkms.ErrTPMNotConfigured,
+	} {
+		assert.True(t, isNoCertificate(err), "%v", err)
+	}
+	for _, err := range []error{nil, errDevIDStep, tpm2.TPMRCAuthFail} {
+		assert.False(t, isNoCertificate(err), "%v", err)
+	}
 }
 
 func TestTPMIAKCreate_ForceStepFailures(t *testing.T) {
