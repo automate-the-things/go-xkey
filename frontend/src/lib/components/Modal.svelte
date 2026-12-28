@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { createEventDispatcher } from 'svelte';
   import Icon from './Icon.svelte';
   import { mdiClose } from '$lib/utils/icons';
 
@@ -7,16 +8,22 @@
   export let maxWidth: string = '480px';
   export let persistent: boolean = false;
 
+  // Sent when the user closes the dialog here, not when the parent sets `open`.
+  const dispatch = createEventDispatcher<{ close: void }>();
+
+  function close(): void {
+    // The key handler is on the window, so it also runs while the dialog is closed.
+    if (!open) return;
+    open = false;
+    dispatch('close');
+  }
+
   function handleBackdrop(): void {
-    if (!persistent) {
-      open = false;
-    }
+    if (!persistent) close();
   }
 
   function handleKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Escape' && !persistent) {
-      open = false;
-    }
+    if (e.key === 'Escape' && !persistent) close();
   }
 </script>
 
@@ -38,7 +45,7 @@
     >
       <div class="modal-header">
         <h2 id="modal-title" class="text-title-large modal-title">{title}</h2>
-        <button class="modal-close" on:click={() => (open = false)} aria-label="Close dialog">
+        <button class="modal-close" on:click={close} aria-label="Close dialog">
           <Icon path={mdiClose} size={20} />
         </button>
       </div>
