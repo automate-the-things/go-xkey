@@ -68,7 +68,7 @@ look identical: a token with no Security Officer at all
 
 `VendorCmdSetSOPIN` carries no `pinUvAuthParam` because there is nothing yet to
 authenticate against. `InitializeToken` bounds that trust-on-first-use window
-with CTAP 2.1 §6.9's own two conditions — accepted only within
+with the two conditions that CTAP 2.3 §6.6 sets for `authenticatorReset` — accepted only within
 `Config.TokenInitWindow` (10 s) of power-up, and requiring user presence. The
 offline CLI path (`xkey fido2 init-token`) constructs the authenticator itself,
 so neither bound constrains it; `cli.md` records what does.
