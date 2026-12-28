@@ -64,6 +64,10 @@ var (
 	// --access-token, or with both.
 	ErrOIDCImportSource = errors.New("oidc: import needs exactly one of --codex-auth or --access-token")
 
+	// ErrOIDCImportStdinTwice is returned by import when both --access-token
+	// and --refresh-token are "-": standard input holds one token.
+	ErrOIDCImportStdinTwice = errors.New("oidc: only one of --access-token and --refresh-token can be read from standard input")
+
 	// ErrOIDCDeviceLoginExpired is returned when a device login is not
 	// approved before it expires.
 	ErrOIDCDeviceLoginExpired = errors.New("oidc: the device login was not approved in time")
@@ -267,8 +271,13 @@ func oidcServerDeviceLogin(ctx context.Context, client transport.Client, ref *tr
 	writeLine(out, "Open "+uri)
 	writeLine(out, "and enter the code: "+login.UserCode)
 
-	ctx, cancel := context.WithDeadline(ctx, login.ExpiresAt)
-	defer cancel()
+	// A provider may leave out when the login expires. The polls then go on
+	// until the provider ends the login or the caller stops.
+	if !login.ExpiresAt.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, login.ExpiresAt)
+		defer cancel()
+	}
 	interval := time.Duration(login.IntervalSeconds) * time.Second
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
@@ -441,12 +450,16 @@ func oidcImportedTokens(cmd *cobra.Command) (*transport.OIDCCredentialTokens, er
 		}
 		return xkms.CodexAuthTokens(auth), nil
 	}
+	refresh := commandFlagString(cmd, "refresh-token")
+	if access == "-" && refresh == "-" {
+		return nil, ErrOIDCImportStdinTwice
+	}
 	accessToken, err := readSecretFlag(cmd, access)
 	if err != nil {
 		return nil, err
 	}
 	tokens := &transport.OIDCCredentialTokens{AccessToken: accessToken}
-	if refresh := commandFlagString(cmd, "refresh-token"); refresh != "" {
+	if refresh != "" {
 		if tokens.RefreshToken, err = readSecretFlag(cmd, refresh); err != nil {
 			return nil, err
 		}
