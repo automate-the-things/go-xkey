@@ -27,4 +27,21 @@ describe('TPMProvisionKeyDialog', () => {
     expect(onComplete).toHaveBeenCalledOnce();
     expect(view.queryByRole('dialog')).toBeNull();
   });
+
+  it('the X button closes only when no operation runs', async () => {
+    let finish: () => void = () => {};
+    const call = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    (window as any).go = { services: { TPMService: { ProvisionIAK: call } } };
+    const view = render(TPMProvisionKeyDialog, { props: { open: true, keyType: 'IAK' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Provision IAK' }));
+    await waitFor(() => expect(call).toHaveBeenCalledOnce());
+
+    await fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+    expect(view.getByText(/Do not close this dialog/)).toBeInTheDocument();
+
+    finish();
+    await waitFor(() => view.getByRole('button', { name: 'Done' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+    await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+  });
 });

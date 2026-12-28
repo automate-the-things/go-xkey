@@ -31,4 +31,25 @@ describe('TPMProvisionDialog', () => {
     expect(onComplete).toHaveBeenCalledOnce();
     expect(view.queryByRole('dialog')).toBeNull();
   });
+
+  it('the X button closes only when no operation runs', async () => {
+    let finish: () => void = () => {};
+    const call = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    (window as any).go = { services: { TPMService: { Provision: call } } };
+    const view = render(TPMProvisionDialog, { props: { open: true } });
+    for (const input of view.container.querySelectorAll('input')) {
+      await fireEvent.input(input, { target: { value: 'test-owner-auth' } });
+    }
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Provision' }));
+    await waitFor(() => expect(call).toHaveBeenCalledOnce());
+
+    await fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+    expect(view.getByText(/Do not close this dialog/)).toBeInTheDocument();
+
+    finish();
+    await waitFor(() => view.getByRole('button', { name: 'Done' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Close dialog' }));
+    await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+  });
 });

@@ -137,9 +137,25 @@ export const SecurityFactorService = {
 
 // ---- store actions --------------------------------------------------------
 
+// The number of the newest load, and of the changes made to the list here.
+let newestLoad = 0;
+let listChanges = 0;
+
+/**
+ * Loads the factors of the user. A reply that a newer load has overtaken is
+ * dropped, and that load ends the loading state. A reply that a change to
+ * the list has overtaken can be older than the change, so it is read again.
+ */
 export async function loadFactors(userID: string): Promise<void> {
+  const load = ++newestLoad;
   factorState.update((s) => ({ ...s, loading: true, error: null }));
-  const result = await SecurityFactorService.list(userID);
+  let result: ListFactorsResponse | null;
+  let changesBefore: number;
+  do {
+    changesBefore = listChanges;
+    result = await SecurityFactorService.list(userID);
+    if (load !== newestLoad) return;
+  } while (changesBefore !== listChanges);
   if (!result) {
     factorState.update((s) => ({
       ...s,
@@ -156,6 +172,7 @@ export async function loadFactors(userID: string): Promise<void> {
 }
 
 export function updateFactorLabel(factorID: string, label: string): void {
+  listChanges++;
   factorState.update((s) => ({
     ...s,
     factors: s.factors.map((f) => (f.id === factorID ? { ...f, label } : f)),
@@ -163,6 +180,7 @@ export function updateFactorLabel(factorID: string, label: string): void {
 }
 
 export function markFactorRevoked(factorID: string): void {
+  listChanges++;
   factorState.update((s) => ({
     ...s,
     factors: s.factors.map((f) =>
