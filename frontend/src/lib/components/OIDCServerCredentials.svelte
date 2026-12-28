@@ -69,6 +69,11 @@
   let deviceError = '';
   let showDevice = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  // Counts the stops: an answer from before the last stop belongs to a login
+  // that is over, also when the dialog is open again for a new one.
+  let pollStops = 0;
+  // Counts the starts: tells two logins of the same credential apart.
+  let deviceStarts = 0;
 
   // Delete dialog
   let deleteTarget: OIDCServerCredentialInfo | null = null;
@@ -246,10 +251,20 @@
 
   async function startDeviceLogin(c: OIDCServerCredentialInfo): Promise<void> {
     stopPolling();
+    const stops = pollStops;
     const ref = refOf(c);
-    busy = `device:${keyOf(ref)}`;
+    const start = ++deviceStarts;
+    const action = `device:${keyOf(ref)}`;
+    busy = action;
     const { result, error } = await callBackendWithError<OIDCServerCredentialInfo>(SERVICE, 'StartServerDeviceLogin', ref);
-    busy = '';
+    // Only the action that owns busy clears it. A newer login of the same
+    // credential has the same value, so the start is compared as well.
+    if (start === deviceStarts && busy === action) {
+      busy = '';
+    }
+    if (stops !== pollStops) {
+      return;
+    }
     if (error || !result?.device_login) {
       addNotification('error', error ?? 'The server started no device login');
       return;
@@ -268,6 +283,7 @@
   }
 
   function stopPolling(): void {
+    pollStops++;
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -284,8 +300,9 @@
       deviceStatus = 'expired';
       return;
     }
+    const stops = pollStops;
     const { result, error } = await callBackendWithError<OIDCServerCredentialInfo>(SERVICE, 'PollServerDeviceLogin', deviceRef);
-    if (!showDevice) {
+    if (stops !== pollStops) {
       return;
     }
     if (error || !result) {
