@@ -536,6 +536,90 @@ func TestAWSCredentialsHandler_EditsOwnProfile(t *testing.T) {
 	}
 }
 
+func TestAWSCredentialsHandler_IndentedHeader(t *testing.T) {
+	const (
+		oldKeys = "aws_access_key_id = OLD\naws_secret_access_key = OLD\n"
+		newKeys = "aws_access_key_id = " + realAccessKeyID + "\naws_secret_access_key = NEW_SECRET\n"
+	)
+	tests := []struct {
+		name, content, want string
+	}{
+		{
+			name:    "inside a value of another profile",
+			content: "[prod]\nnote =\n  [work]\n  aws_access_key_id = X\n",
+			want:    "[prod]\nnote =\n  [work]\n  aws_access_key_id = X\n[work]\n" + newKeys,
+		},
+		{
+			name:    "inside a value after a blank line",
+			content: "[prod]\nnote = a\n\n  [work]\n  aws_access_key_id = X\n",
+			want:    "[prod]\nnote = a\n\n  [work]\n  aws_access_key_id = X\n[work]\n" + newKeys,
+		},
+		{
+			name:    "inside a value after comments",
+			content: "[prod]\nnote = a\n# one\n  ; two\n\t[work]\n\taws_access_key_id = X\n",
+			want:    "[prod]\nnote = a\n# one\n  ; two\n\t[work]\n\taws_access_key_id = X\n[work]\n" + newKeys,
+		},
+		{
+			name:    "deeper than an indented key",
+			content: "[prod]\n  note =\n    [work]\n  output = json\n",
+			want:    "[prod]\n  note =\n    [work]\n  output = json\n[work]\n" + newKeys,
+		},
+		{
+			name:    "no key before it in its section",
+			content: "[prod]\n# empty\n  [work]\n" + oldKeys,
+			want:    "[prod]\n# empty\n  [work]\n" + newKeys,
+		},
+		{
+			name:    "a key only in the section before",
+			content: "[test]\noutput = json\n[prod]\n  [work]\n" + oldKeys,
+			want:    "[test]\noutput = json\n[prod]\n  [work]\n" + newKeys,
+		},
+		{
+			name:    "a key before the first section",
+			content: "output = json\n  [work]\n" + oldKeys,
+			want:    "output = json\n  [work]\n" + newKeys,
+		},
+		{
+			name:    "as deep as the last key",
+			content: "[prod]\n  output = json\n  [work]\n" + oldKeys,
+			want:    "[prod]\n  output = json\n  [work]\n" + newKeys,
+		},
+		{
+			name:    "under an unmanaged key of the written profile",
+			content: "[work]\nnote =\n  [x]\n  aws_access_key_id = X\n" + oldKeys,
+			want:    "[work]\nnote =\n  [x]\n  aws_access_key_id = X\n" + newKeys,
+		},
+		{
+			name:    "under an old value of a managed key",
+			content: "[work]\naws_access_key_id =\n  [x]\n  OLD\naws_secret_access_key = OLD\naws_session_token = OLD\n  [x\noutput = json\n",
+			want:    "[work]\n" + newKeys + "output = json\n",
+		},
+		{
+			// With its indentation the header would continue the last
+			// key added above it.
+			name:    "opens a profile after keys added to the written one",
+			content: "[work]\n  output = json\n\n  [prod] # main\n  aws_access_key_id = PROD_KEY\n",
+			want:    "[work]\n  output = json\n" + newKeys + "\n[prod] # main\n  aws_access_key_id = PROD_KEY\n",
+		},
+		{
+			name:    "opens a profile after an empty written one",
+			content: "[work]\n\t[prod]\n\taws_access_key_id = PROD_KEY\n",
+			want:    "[work]\n" + newKeys + "[prod]\n\taws_access_key_id = PROD_KEY\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := login(t, "work", "", tt.content)
+			if got != tt.want {
+				t.Errorf("credentials file =\n%q\nwant\n%q", got, tt.want)
+			}
+			if again := login(t, "work", "", got); again != got {
+				t.Errorf("second login changed the file to\n%q\nwant\n%q", again, got)
+			}
+		})
+	}
+}
+
 func TestAWSCredentialsHandler_UnreadableFile(t *testing.T) {
 	// A directory in place of the file fails to read on every platform and
 	// for every user, root included.
