@@ -15,8 +15,14 @@
   const shown = request;
 
   const answers = {
-    approve: { method: 'ApproveTouchRequestByName', noun: 'approval' },
-    deny: { method: 'DenyTouchRequestByName', noun: 'denial' },
+    approve: {
+      noun: 'approval',
+      send: (name: string) => callBackendWithError<boolean>('FIDO2DeviceService', 'ApproveTouchRequestByName', name),
+    },
+    deny: {
+      noun: 'denial',
+      send: (name: string) => callBackendWithError<boolean>('FIDO2DeviceService', 'DenyTouchRequestByName', name),
+    },
   };
 
   let answering = false;
@@ -28,8 +34,8 @@
   async function answer(kind: keyof typeof answers): Promise<void> {
     if (!shown || answering) return;
     answering = true;
-    const { method, noun } = answers[kind];
-    const { result, error } = await callBackendWithError<boolean>('FIDO2DeviceService', method, shown.request);
+    const { send, noun } = answers[kind];
+    const { result, error } = await send(shown.request);
     // The backend sends fido2:touch_resolved, which closes the prompt.
     if (result) return;
 
