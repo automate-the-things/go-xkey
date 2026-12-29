@@ -106,6 +106,8 @@ func TestProveLiveness_ExchangeTransportFailure(t *testing.T) {
 	var gotResp *pairingproto.Response
 	var gotErr error
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{
 			RequireLiveAttestation: true,
 			LiveAttest:             callThroughExchange(&gotResp, &gotErr),
@@ -130,6 +132,8 @@ func TestProveLiveness_ExchangeUndecryptableResponse(t *testing.T) {
 	var gotResp *pairingproto.Response
 	var gotErr error
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{
 			RequireLiveAttestation: true,
 			LiveAttest:             callThroughExchange(&gotResp, &gotErr),
@@ -156,6 +160,8 @@ func TestProveLiveness_ExchangeMalformedResponseJSON(t *testing.T) {
 	var gotResp *pairingproto.Response
 	var gotErr error
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{
 			RequireLiveAttestation: true,
 			LiveAttest:             callThroughExchange(&gotResp, &gotErr),
@@ -186,6 +192,8 @@ func TestProveLiveness_ExchangeSuccessRoundTrip(t *testing.T) {
 	var gotResp *pairingproto.Response
 	var gotErr error
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{
 			RequireLiveAttestation: true,
 			LiveAttest:             callThroughExchange(&gotResp, &gotErr),
