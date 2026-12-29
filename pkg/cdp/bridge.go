@@ -607,10 +607,11 @@ func (b *Bridge) dropConnection(ctx context.Context) {
 // way in other goroutines end first, with an error, and a credential that is
 // being saved reaches the sink before Close returns. All of that together takes
 // no longer than the limit of one call; a sink that needs more is logged and
-// left to finish on its own. When an operation is not
-// over by then, or the teardown fails, Close ends the connection of the client,
-// because Chrome removes the virtual authenticator with its session. The bridge
-// and the client cannot be used again after that.
+// left to finish on its own.
+//
+// When an operation is not over by then, or the teardown fails, Close ends the
+// connection of the client, because Chrome removes the virtual authenticator
+// with its session. The bridge and the client cannot be used again after that.
 func (b *Bridge) Close() error {
 	if b.client == nil {
 		return nil // Start refuses to run without a client.
