@@ -1176,10 +1176,11 @@ func (t *BLETransport) ConnectedAddress() string {
 // state that would interfere with BLE connections. This checks if the device is known
 // to BlueZ and has characteristics of a stale classic BT cache (many SDP service UUIDs
 // but no active BLE GATT connection). Such entries cause D-Bus errors when trying to
-// connect via BLE and must be removed to allow fresh discovery.
-func (t *BLETransport) CleanStaleBlueZEntry(address string) {
+// connect via BLE and must be removed to allow fresh discovery. It reports
+// whether it removed the entry: the device has to be scanned again then.
+func (t *BLETransport) CleanStaleBlueZEntry(address string) bool {
 	if address == "" {
-		return
+		return false
 	}
 
 	// No connect may trust the entry between its removal and the end of its
@@ -1190,12 +1191,12 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 	// Check if BlueZ knows about this device
 	output, err := t.bluetoothctl("info", address)
 	if err != nil {
-		return // Device not known to BlueZ, nothing to clean
+		return false // Device not known to BlueZ, nothing to clean
 	}
 
 	outputStr := string(output)
 	if contains(outputStr, "not available") {
-		return // Device not in BlueZ cache
+		return false // Device not in BlueZ cache
 	}
 
 	// Check if this is a classic BT entry (has many SDP UUIDs from classic pairing)
@@ -1209,27 +1210,29 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 		contains(outputStr, "00001105-0000-1000-8000-00805f9b34fb")
 
 	if !hasClassicBT {
-		return // Not a classic BT entry, leave it alone
+		return false // Not a classic BT entry, leave it alone
 	}
 
 	// Check if currently connected - don't remove connected devices
 	if contains(outputStr, "Connected: yes") {
-		return
+		return false
 	}
 
 	// Removing an entry deletes its bond keys. Keep any entry BlueZ reports
 	// as paired or bonded, and any entry whose pairing state the output does
 	// not state: only an entry reported as neither paired nor bonded is stale.
 	if !blueZEntryUnpaired(outputStr) {
-		return
+		return false
 	}
 
-	t.log.Info("removing stale classic Bluetooth cache entry before scan",
+	t.log.Info("removing stale classic Bluetooth cache entry before connecting",
 		"address", address)
 	if err := t.removeBlueZDevice(address); err != nil {
 		t.log.Warn("failed to remove stale BlueZ device", "address", address, "error", err)
+		return false
 	}
 	t.sleep(500 * time.Millisecond)
+	return true
 }
 
 // blueZEntryUnpaired reports whether bluetoothctl info output states the
