@@ -652,7 +652,7 @@ func (b *PhoneKeyBackend) connectLink(ctx context.Context) error {
 
 	// Nothing left over from a lost session may still use the transport, or
 	// it would take the handshake's messages.
-	releaseLink, err := b.claimLink()
+	releaseLink, err := b.claimLink(ctx)
 	if err != nil {
 		return err
 	}
@@ -852,16 +852,25 @@ func withContextError(ctx context.Context, cause error) error {
 // message router has finished and no direct exchange is running. The caller
 // then has the link to itself until it calls the returned function. A write
 // that outlived its request is the transport's to wait for, before it
-// connects again. Must be called without b.mu; both waits are bounded.
-func (b *PhoneKeyBackend) claimLink() (func(), error) {
-	if err := b.joinLostRouter(); err != nil {
+// connects again. Each of the two waits ends after routerShutdownTimeout, and
+// at once when ctx is done: claimLink then returns the error of ctx and the
+// link stays free. Must be called without b.mu.
+func (b *PhoneKeyBackend) claimLink(ctx context.Context) (func(), error) {
+	if err := b.joinLostRouter(ctx); err != nil {
 		return nil, err
 	}
 	timer := time.NewTimer(routerShutdownTimeout)
 	defer timer.Stop()
 	select {
 	case b.directSlot <- struct{}{}:
-		return func() { <-b.directSlot }, nil
+		release := func() { <-b.directSlot }
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-timer.C:
 		b.log.Error("cannot reconnect: a request of the lost session is still running")
 		return nil, ErrConnectionFailed
@@ -1225,20 +1234,33 @@ func (b *PhoneKeyBackend) stopRouterLocked() {
 	b.live.end()
 }
 
-// joinLostRouter waits for the router of a lost session to finish. The
-// stopped router stays in b.router until a new one replaces it, so Close still
-// accounts for it. Must be called without b.mu.
-func (b *PhoneKeyBackend) joinLostRouter() error {
+// joinLostRouter waits for the router of a lost session to finish, or until
+// ctx is done. The stopped router stays in b.router until a new one replaces
+// it, so Close still accounts for it. Must be called without b.mu.
+func (b *PhoneKeyBackend) joinLostRouter(ctx context.Context) error {
 	b.mu.Lock()
 	router := b.router
 	b.stopRouterLocked()
 	b.mu.Unlock()
 
-	if router != nil && !router.Join(routerShutdownTimeout) {
-		b.log.Error("cannot reconnect: the lost session's message router is still running")
-		return ErrConnectionFailed
+	if router == nil {
+		return nil
 	}
-	return nil
+
+	// Join knows no context. When ctx ends first it goes on by itself, for
+	// the rest of its timeout at most.
+	joined := make(chan bool, 1)
+	go func() { joined <- router.Join(routerShutdownTimeout) }()
+	select {
+	case ok := <-joined:
+		if !ok {
+			b.log.Error("cannot reconnect: the lost session's message router is still running")
+			return ErrConnectionFailed
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // resumeRoutingLocked replaces a lost session's router with one for the new
