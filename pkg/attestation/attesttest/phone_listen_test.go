@@ -549,3 +549,32 @@ func TestFrameConn_ReadsReplyAndReportsBrokenFrames(t *testing.T) {
 	_, err = c.SendAndReceive(context.Background(), []byte{0x01})
 	require.Error(t, err)
 }
+
+func TestFrameConn_TellsACutFrameFromACleanClose(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sent []byte
+		want error
+	}{
+		{"closed before a header", nil, io.EOF},
+		{"closed inside the header", []byte{0x00}, io.ErrUnexpectedEOF},
+		{"closed after the header", []byte{0x00, 0x05}, io.ErrUnexpectedEOF},
+		{"closed inside the payload", []byte{0x00, 0x05, 0xAA}, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			c := &frameConn{conn: a}
+			defer func() { require.NoError(t, c.Close()) }()
+			go func() {
+				if len(tc.sent) > 0 {
+					_, _ = b.Write(tc.sent)
+				}
+				_ = b.Close()
+			}()
+
+			payload, err := c.Receive(context.Background())
+			require.Equal(t, tc.want, err)
+			require.Nil(t, payload)
+		})
+	}
+}

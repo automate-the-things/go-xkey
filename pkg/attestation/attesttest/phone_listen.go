@@ -12,6 +12,7 @@ package attesttest
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -169,7 +170,7 @@ func (c *frameConn) Send(ctx context.Context, m []byte) error {
 }
 
 // Receive reads one frame. A connection closed cleanly before a frame starts
-// is io.EOF.
+// is io.EOF; one closed inside a frame is io.ErrUnexpectedEOF.
 func (c *frameConn) Receive(ctx context.Context) ([]byte, error) {
 	if err := c.conn.SetReadDeadline(deadline(ctx)); err != nil {
 		return nil, err
@@ -180,6 +181,10 @@ func (c *frameConn) Receive(ctx context.Context) ([]byte, error) {
 	}
 	payload := make([]byte, binary.BigEndian.Uint16(header[:]))
 	if _, err := io.ReadFull(c.conn, payload); err != nil {
+		if errors.Is(err, io.EOF) {
+			// The header promised a payload, so this is no clean close.
+			return nil, io.ErrUnexpectedEOF
+		}
 		return nil, err
 	}
 	return payload, nil
