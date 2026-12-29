@@ -41,6 +41,25 @@ the injected function's own error return is propagated unchanged (e.g. a
 `*BarrierError` from `cmd/xkey/cmd/barrier_cloudkms_<provider>.go` naming
 what failed building the backend).
 
+The barrier records whether its password is the user PIN:
+
+```go
+type BarrierPINBinding int // BarrierPINBindingAbsent, BarrierPINBindingUserPIN, BarrierPINBindingOwnPassword
+func ReadBarrierPINBinding(ctx context.Context, store xkms.StorageBackend) (BarrierPINBinding, error)
+func WriteBarrierPINBinding(ctx context.Context, store xkms.StorageBackend, binding BarrierPINBinding) error
+```
+
+The record is the key `barrier/pin_binding` in the barrier's own store
+(`GetBackend()` of an unsealed barrier), so it is encrypted and cannot be read
+while the barrier is sealed. Its value is exactly
+`{"version":1,"binding":"user-pin"}` or `{"version":1,"binding":"own-password"}`
+and holds no credential. A missing key, or a service that holds no barrier, is
+`BarrierPINBindingAbsent`. Every other value or read error, and a sealed
+barrier, is `ErrBarrierBindingUnreadable`, never absent. Both are functions,
+not `BarrierService` methods, because Wails binds every exported service method
+to the frontend. Setup, the PIN change and the barrier password change do not
+use the record yet.
+
 ## Exported surface: cloud KMS barrier strategies
 
 `pkg/config` (`barrier_cloud.go`):
@@ -300,6 +319,8 @@ TPM it opened on success so the caller decides the connection's lifetime
 | `cmd.ErrLocalTPMPoliciesOpenFailed` | The CLI could not open the local TPM policy service (no TPM, an unprovisioned one, or its registry) |
 | `cmd.ErrBarrierStoreTPMUnavailable` | `openBarrierBackend`'s direct-unseal fallback found no TPM |
 | `*services.ErrBarrierStrategyUnavailable` (error type, carries `Strategy`) | `SetTPMSealerFunc`/`SetExternalStrategyFunc` was not called (or, for TPM2, returned nil/`!CanSeal()`) before an `Unseal`/`Initialize` needing it |
+| `services.ErrBarrierBindingUnreadable` | The barrier's `barrier/pin_binding` record cannot be read (the barrier is sealed, or its store failed) or holds an unknown value |
+| `services.ErrBarrierCredentialNotVerified` | For a credential change on a barrier bound to the user PIN whose current credential does not open it; nothing returns it yet |
 | `config.ErrBarrierCloudKMSConfigInvalid` | A cloud KMS barrier strategy's persisted config is missing a required field or pairs a credential field partially |
 | `cmd.ErrBarrierConfigNotLoaded` | `xkey barrier init --strategy aws_kms\|gcp_kms\|azure_kv\|vault` ran before the unified config was loaded (defensive; not reachable through normal CLI startup) |
 | `go-xkms/sdk/go.ErrUnresolvedSecretURI` | A cloud KMS strategy's explicit `*SecretValue` credential field names a reference xkey has no resolver for |
@@ -332,6 +353,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 | File | Tags | Covers |
 |---|---|---|
 | `pkg/gui/services/barrier_auto_unseal_test.go` | (none) | `BarrierAutoUnsealService` without a TPM: unavailable service, argument validation, missing barrier |
+| `pkg/gui/services/barrier_service_test.go` (`TestBarrierService_PINBinding_*`) | (none) | The `barrier/pin_binding` record over a real barrier: absent on a new barrier and with no barrier, both flags after a seal and through a second service, unknown values and a sealed barrier unreadable, only the fixed bytes stored |
 | `pkg/gui/services/tpm_policy_simulator_test.go` | `tpm_simulator` | Against a real simulator TPM: the TPM releases the barrier password under the policy, refuses it after a PCR change (`ErrBarrierAutoUnsealRefused`), releases it again after `UpdatePolicy`; a moved mark fails closed; a wrong password surfaces as `ErrBarrierAutoUnsealFailed`; the local policy lifecycle with keys (see `go-xkms/docs/tpm-policies`) |
 | `cmd/xkey/cmd/tpm_policy_test.go`, `tpm_policy_simulator_test.go` | (none) / `tpm_simulator` | `xkey tpm policy` in server mode over a fake server and in local mode over the simulator (through `useTPMSimulator`), including `auto-unseal` sealing the barrier password; `tryBarrierPolicyAutoUnseal` failing with `ErrLocalTPMPoliciesOpenFailed` without a (provisioned) TPM |
 | `cmd/xkey/cmd/barrier_cli_test.go`, `extension_serve_test.go`, `fido2_*_test.go` (except `fido2_tpm2_backend_simulator_test.go`) | (none) | CLI flag parsing, non-TPM barrier flows, extension-serve/fido2 wiring |
