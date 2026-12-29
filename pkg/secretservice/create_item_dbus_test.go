@@ -209,3 +209,94 @@ func TestItemServiceName(t *testing.T) {
 		assert.Equal(t, tc.want, got, strings.Join([]string{tc.name, tc.title}, "/"))
 	}
 }
+
+// TestCreateItem_ReplaceByReportedAttributes passes the attributes an item
+// reports back to CreateItem: it is still one item, and the attributes it was
+// created with find it as well, before and after a change of its label.
+func TestCreateItem_ReplaceByReportedAttributes(t *testing.T) {
+	for name, attrs := range map[string]map[string]string{
+		"explicit":        {"host": "example.com", "username": "alice", "url": "https://example.com"},
+		"without any":     nil,
+		"derived by name": {"service": "imap", "xdg:schema": "org.example.Mail"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newBusClient(t, newAliasStore(t))
+			item := c.mustCreateItem(t, defaultPath, "Mail", attrs, "1", false)
+			reported := func() map[string]string {
+				got, ok := c.property(t, item, ItemInterface, "Attributes").(map[string]string)
+				require.True(t, ok)
+				return got
+			}
+			before := reported()
+
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Mail", before, "2", true))
+			assert.Equal(t, before, reported())
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Mail", attrs, "3", true))
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Post", before, "4", true))
+			assert.Equal(t, before, reported())
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Post", attrs, "5", true))
+
+			assert.Equal(t, "5", c.secret(t, item))
+			assert.Equal(t, []dbus.ObjectPath{item}, c.property(t, defaultPath, CollectionInterface, "Items"))
+		})
+	}
+}
+
+// TestCreateItem_ReplacePrefersTheStoredAttributes has one item whose stored
+// attributes are what another item reports: the first is the one meant.
+func TestCreateItem_ReplacePrefersTheStoredAttributes(t *testing.T) {
+	c := newBusClient(t, newAliasStore(t))
+	derived := c.mustCreateItem(t, defaultPath, "Mail", nil, "derived", false)
+	reported, ok := c.property(t, derived, ItemInterface, "Attributes").(map[string]string)
+	require.True(t, ok)
+	stored := c.mustCreateItem(t, defaultPath, "Other", reported, "stored", false)
+
+	assert.Equal(t, stored, c.mustCreateItem(t, defaultPath, "Mail", reported, "new", true))
+	assert.Equal(t, "derived", c.secret(t, derived))
+	assert.Equal(t, "new", c.secret(t, stored))
+}
+
+// TestItemLabel_KeepsTheService changes labels, and the attributes, of items
+// whose service name depends on their title, and of older entries where a
+// title would start to change it. The service stays, also after a restart.
+func TestItemLabel_KeepsTheService(t *testing.T) {
+	store := newAliasStore(t)
+	require.NoError(t, store.CreateFolder("Work"))
+	for _, pw := range []*xkms.StaticPassword{
+		{Name: "Mail", FolderPath: "Work", Password: "s"},
+		{Name: "Mail (2)", Title: "Mail", FolderPath: "Work", Password: "s", Attributes: map[string]string{"k": "v"}},
+		{Name: "Bank (2)", FolderPath: "Work", Password: "s"},
+	} {
+		require.NoError(t, store.Add(pw))
+	}
+	c := newBusClient(t, store)
+	collection := c.mapper.CollectionPathFromFolder("Work")
+	set := func(item dbus.ObjectPath, property string, value any) {
+		t.Helper()
+		require.NoError(t, c.call(item, DBusPropertiesInterface+".Set",
+			[]any{ItemInterface, property, dbus.MakeVariant(value)}))
+	}
+
+	for name, service := range map[string]string{"Mail": "Mail", "Mail (2)": "Mail", "Bank (2)": "Bank (2)"} {
+		t.Run(name, func(t *testing.T) {
+			item := c.mapper.ItemPathFromPassword(collection, xkms.GenerateStaticPasswordID(name, "Work"))
+			attributes := func(c *busClient) any { return c.property(t, item, ItemInterface, "Attributes") }
+			before := attributes(c)
+			assert.Contains(t, c.search(t, collection, map[string]string{"service": service}), item)
+
+			for _, label := range []string{"Bank", "Post", "Mail", "Post", ""} {
+				set(item, "Label", label)
+				assert.Equal(t, before, attributes(c), "after the label %q", label)
+			}
+			set(item, "Label", "Post")
+			assert.Equal(t, "Post", c.itemLabel(t, item))
+			assert.Contains(t, c.search(t, collection, map[string]string{"service": service}), item)
+			assert.Equal(t, before, attributes(newBusClient(t, store)))
+
+			set(item, "Attributes", map[string]string{"new": "value"})
+			assert.Equal(t, map[string]string{
+				"new": "value", "service": service, "xdg:schema": "org.freedesktop.Secret.Generic",
+			}, attributes(c))
+		})
+	}
+}

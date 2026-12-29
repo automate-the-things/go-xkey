@@ -37,18 +37,19 @@ func TestDaemon_CreateCollection_StoreFailure(t *testing.T) {
 	assert.Contains(t, dbusErr.Error(), errStoreUnavailable.Error())
 }
 
-// TestDaemon_CreateCollection_AliasPersistenceFailureIsNotFatal proves a
-// failure to persist an alias (a best-effort warn-logged path) never fails
-// CreateCollection itself: the collection was created either way.
-func TestDaemon_CreateCollection_AliasPersistenceFailureIsNotFatal(t *testing.T) {
+// TestDaemon_CreateCollection_AliasPersistenceFailureFailsTheCall proves a
+// failure to persist the alias is returned: the client asked for a collection
+// it can find under that alias.
+func TestDaemon_CreateCollection_AliasPersistenceFailureFailsTheCall(t *testing.T) {
 	store := newErrStore()
 	store.setAliasErr = errStoreUnavailable
 	d := newBusDaemon(t, store).Daemon
 
 	collectionPath, promptPath, dbusErr := d.CreateCollection(nil, "custom")
-	require.Nil(t, dbusErr)
+	require.NotNil(t, dbusErr)
+	assert.Contains(t, dbusErr.Error(), errStoreUnavailable.Error())
 	assert.Equal(t, dbus.ObjectPath("/"), promptPath)
-	assert.Equal(t, d.mapper.CollectionPathFromFolder("custom"), collectionPath)
+	assert.Equal(t, dbus.ObjectPath("/"), collectionPath)
 }
 
 // TestDaemon_CreateCollection_AuditWriteFailureFailsTheCall covers the
@@ -114,13 +115,13 @@ func TestDaemon_SearchItems_AuditWriteFailureFailsTheCall(t *testing.T) {
 	assert.Contains(t, dbusErr.Error(), errAuditSinkDown.Error())
 }
 
-// TestDaemon_SetAlias_StoreFailure covers as.SetAlias's own error return,
-// distinct from CreateCollection's best-effort warn-and-continue handling
-// of the same failure.
+// TestDaemon_SetAlias_StoreFailure covers the store's error return when the
+// alias of an existing collection is written.
 func TestDaemon_SetAlias_StoreFailure(t *testing.T) {
 	store := newErrStore()
 	store.setAliasErr = errStoreUnavailable
 	d := newBusDaemon(t, store).Daemon
+	require.NoError(t, store.CreateFolder("Work"))
 
 	dbusErr := d.SetAlias("custom", d.mapper.CollectionPathFromFolder("Work"))
 	require.NotNil(t, dbusErr)
