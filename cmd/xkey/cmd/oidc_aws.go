@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -125,6 +126,9 @@ Examples:
   # Output credentials as JSON
   xkey oidc aws --region us-east-1 --output json
 
+  # Keep the key that proves possession of the session in the TPM
+  xkey oidc aws --region us-east-1 --dpop-key tpm
+
   # Auto-refresh credentials (runs in foreground)
   xkey oidc aws --region us-east-1 --auto-refresh 840
 
@@ -149,6 +153,11 @@ func runOIDCAWS(cmd *cobra.Command, args []string) error {
 		return runAWSBackgroundWorker(cmd, args)
 	}
 
+	keyKind, err := awsDPoPKeyFromFlag(cmd)
+	if err != nil {
+		return err
+	}
+
 	region, _ := cmd.Flags().GetString("region")
 	profile, _ := cmd.Flags().GetString("profile")
 	crossDevice, _ := cmd.Flags().GetBool("cross-device")
@@ -166,7 +175,7 @@ func runOIDCAWS(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	return runAWSLogin(cmd, cmd.OutOrStdout(), region, profile, crossDevice, noBrowser, output, credentialsFile, execCmd, autoRefresh, sessionStore, cmd.Flags().Changed("session-store"), background, logFile, "", callback)
+	return runAWSLoginWithKey(cmd, cmd.OutOrStdout(), region, profile, crossDevice, noBrowser, output, credentialsFile, execCmd, autoRefresh, sessionStore, cmd.Flags().Changed("session-store"), background, logFile, "", callback, keyKind)
 }
 
 // writeAWSLoginSummary prints the outcome of a successful AWS login. The
@@ -183,7 +192,12 @@ func writeAWSLoginSummary(out io.Writer, region, profile, accessKeyID string, ex
 	_, _ = fmt.Fprintf(out, "  Time remaining: %s\n", formatDuration(time.Until(expiration)))
 }
 
-// runAWSLogin is the core AWS login implementation that can be called from both
+// runAWSLogin is runAWSLoginWithKey with a software key.
+func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, crossDevice, noBrowser bool, output, credentialsFile, execCmd string, autoRefresh int, sessionStore string, sessionStoreExplicit bool, background bool, logFile, providerName string, callback oidc.Callback) error {
+	return runAWSLoginWithKey(cmd, out, region, profile, crossDevice, noBrowser, output, credentialsFile, execCmd, autoRefresh, sessionStore, sessionStoreExplicit, background, logFile, providerName, callback, aws.KeyKindSoftware)
+}
+
+// runAWSLoginWithKey is the core AWS login implementation that can be called from both
 // the aws subcommand and from provider-based login. The interactive OIDC
 // dance itself (DPoP key, PKCE, callback listener, code exchange) lives in
 // the shared aws.Login; this function is a thin caller that adds the CLI's
@@ -198,7 +212,10 @@ func writeAWSLoginSummary(out io.Writer, region, profile, accessKeyID string, ex
 // the operator actually asked for sessionStore (an --session-store flag set
 // on the command, or a provider's saved AWSSessionStore configuration),
 // false when it is only the flag's or provider's unconfigured default.
-func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, crossDevice, noBrowser bool, output, credentialsFile, execCmd string, autoRefresh int, sessionStore string, sessionStoreExplicit bool, background bool, logFile, providerName string, callback oidc.Callback) error {
+//
+// keyKind says what holds the DPoP key. A login with a hardware key fails when
+// its session cannot be stored, and every such login that fails deletes its key.
+func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile string, crossDevice, noBrowser bool, output, credentialsFile, execCmd string, autoRefresh int, sessionStore string, sessionStoreExplicit bool, background bool, logFile, providerName string, callback oidc.Callback, keyKind aws.KeyKind) error {
 	if region == "" {
 		return ErrAWSMissingRegion
 	}
@@ -235,10 +252,26 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		_, _ = fmt.Fprintln(out, "Waiting for authorization...")
 	}
 
+	// A hardware login is of no use without its stored session, so its store
+	// is opened before the key is made and before the browser step.
+	var store *awsCLISessionStore
+	var err error
+	if keyKind != aws.KeyKindSoftware && sessionStore != "" {
+		if store, err = openAWSSessionStore(cmd, sessionStoreOverride); err != nil {
+			return &SentinelCauseError{Sentinel: ErrAWSHardwareSessionNotStored, Cause: err}
+		}
+	}
+	loginKey, err := newAWSLoginKey(cmd, keyKind)
+	if err != nil {
+		return err
+	}
+	defer loginKey.close()
+
 	result, err := awsLogin(context.Background(), aws.LoginOptions{
 		Region:      region,
 		CrossDevice: crossDevice,
 		Callback:    callback,
+		KeyHolder:   loginKey.holder,
 	}, onAuthURL)
 	if err != nil {
 		switch {
@@ -273,6 +306,7 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		return &SentinelCauseError{Sentinel: ErrAWSExpirationParseFailed, Cause: err}
 	}
 	writeAWSLoginSummary(out, region, profile, creds.AccessKeyID, expiration)
+	_, _ = fmt.Fprintf(out, "  DPoP key:       %s\n", keyKind)
 
 	// Store session for refresh (if refresh token available). The foreground
 	// refresh saves to this same store, so a barrier is unsealed only once; it
@@ -289,11 +323,16 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		if err := setAWSSessionKey(&session, result); err != nil {
 			return err
 		}
-		store, err := openAWSSessionStore(cmd, sessionStoreOverride)
+		if store == nil {
+			store, err = openAWSSessionStore(cmd, sessionStoreOverride)
+		}
 		if err == nil {
-			err = store.Save(session)
+			err = loginKey.save(store, session)
 		}
 		if err != nil {
+			if loginKey.isHardware() {
+				return &SentinelCauseError{Sentinel: ErrAWSHardwareSessionNotStored, Cause: err}
+			}
 			if background && autoRefresh > 0 {
 				return &SentinelCauseError{Sentinel: ErrAWSSessionNotStored, Cause: err}
 			}
@@ -757,6 +796,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	_, _ = fmt.Fprintf(logWriter, "  Region: %s\n", region)
 	_, _ = fmt.Fprintf(logWriter, "  Profile: %s\n", profile)
 	_, _ = fmt.Fprintf(logWriter, "  Refresh interval: %d seconds\n", autoRefresh)
+	_, _ = fmt.Fprintf(logWriter, "  DPoP key: %s\n", cmp.Or(session.DPoPKeyKind, string(aws.KeyKindSoftware)))
 	if execCmd != "" {
 		_, _ = fmt.Fprintf(logWriter, "  Exec command: %s\n", execCmd)
 	}
@@ -800,6 +840,7 @@ func init() {
 	oidcAWSCmd.Flags().String("exec", "", "Execute script after login (for --output exec)")
 	oidcAWSCmd.Flags().Int("auto-refresh", 0, "Auto-refresh interval in seconds (0 to disable)")
 	oidcAWSCmd.Flags().String("session-store", "~/.xkey/aws-session", "Directory of an unencrypted AWS session store (bypasses the barrier when set)")
+	registerAWSDPoPKeyFlag(oidcAWSCmd.Flags())
 	oidcAWSCmd.Flags().Bool("background", false, "Run auto-refresh in background (requires --auto-refresh)")
 	oidcAWSCmd.Flags().String("log-file", "", "Log file for background refresh (default: ~/.xkey/logs/aws-{region}.log)")
 
