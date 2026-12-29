@@ -42,7 +42,9 @@ const (
 // stalledSetupReaches proves that a console setup which stalls at a step ends
 // at the setup bound. The bound also covers the work before that step, which a
 // slow machine may not finish in time, so the bound doubles until an attempt
-// reaches the step. Every attempt must end with the bound's deadline error. The
+// reaches the step. Every attempt must fail within its limit, and the one that
+// reaches the step must fail with the bound's deadline error. An earlier one
+// may report the timeout of the dial or the handshake it was in instead. The
 // text is compared here because the MCP client does not wrap its cause; an
 // attempt whose error keeps the chain checks that itself.
 //
@@ -57,6 +59,11 @@ func stalledSetupReaches(t *testing.T, step string, attempt func(t *testing.T, l
 			sshConsoleRemoteTimeout = bound
 			var err error
 			reached, err = attempt(t, bound+setupBoundMargin)
+			require.Error(t, err)
+			if !reached {
+				t.Logf("the setup ended before it reached %s: %v", step, err)
+				return
+			}
 			require.ErrorContains(t, err, context.DeadlineExceeded.Error())
 		})
 		if !ok || reached {
@@ -146,9 +153,9 @@ func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
 		err = openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
 			host: host, port: port, user: "bob", keyScope: "user", keyName: "laptop",
 		}, limit)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
 		select {
 		case <-sessionSeen:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
 			return true, err
 		default:
 			return false, err

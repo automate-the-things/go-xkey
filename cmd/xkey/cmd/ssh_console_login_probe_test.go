@@ -64,7 +64,10 @@ func TestOpenSSHConsole_StalledLoginProbeEndsAtTheBound(t *testing.T) {
 		err := openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
 			host: "server.example.test", port: 22, user: "bob", keyScope: "user", keyName: "laptop",
 		}, limit)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		return accepted.Load() > 0, err
+		reached := accepted.Load() > 0
+		if reached {
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		}
+		return reached, err
 	})
 }
