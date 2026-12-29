@@ -554,6 +554,10 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 	var connectErr error
 
 	for attempt := 1; attempt <= connectRetries; attempt++ {
+		// Granting the trust takes a while, and the adapter knows no context.
+		if err := endedContextError(ctx); err != nil {
+			return err
+		}
 		t.log.Debug("connection attempt", "attempt", attempt, "address", address)
 
 		device, connectErr = t.adapter.Connect(addr)
@@ -563,10 +567,10 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 
 		// The recovery below removes BlueZ entries. An attempt whose context
 		// ended is over, whatever the adapter reported, and removes nothing.
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if err := endedContextError(ctx); err != nil {
 			t.log.Debug("connection attempt ended with its context",
 				"address", address, "error", connectErr)
-			return errors.Join(ErrTimeout, ctxErr)
+			return err
 		}
 
 		// Check if this is a BlueZ D-Bus stale object error
@@ -606,6 +610,9 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 				t.log.Warn("failed to stop scan", "error", stopErr)
 			}
 			t.refreshBlueZDevice(address)
+			if err := endedContextError(ctx); err != nil {
+				return err
+			}
 			if err := t.grantTrustLocked(address); err != nil {
 				t.log.Warn("failed to trust BlueZ device", "address", address, "error", err)
 			}
@@ -971,22 +978,48 @@ func (t *BLETransport) endWrite() {
 }
 
 // drainWrites waits until no write of an earlier connection is running, for
-// writeDrainTimeout or until the deadline of ctx. The caller must have
-// advanced connEpoch, so that no further write starts.
+// writeDrainTimeout or until ctx is done. It returns an error when ctx is done,
+// also when no write is left. The caller must have advanced connEpoch, so that
+// no further write starts.
 func (t *BLETransport) drainWrites(ctx context.Context) error {
-	timeout, timeoutErr := t.writeDrainTimeout, ErrConnectionFailed
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < timeout {
-		timeout, timeoutErr = time.Until(deadline), errors.Join(ErrTimeout, context.DeadlineExceeded)
+	t.writesMu.Lock()
+	inFlight := t.writes.InFlight()
+	t.writesMu.Unlock()
+	if inFlight == 0 {
+		return endedContextError(ctx)
 	}
 
-	t.writesMu.Lock()
-	defer t.writesMu.Unlock()
-	if t.writes.Wait(&t.writesMu, timeout) {
-		return nil
+	// The wait cannot be interrupted. When ctx ends first it goes on by
+	// itself, for the rest of the timeout at most.
+	timeout := t.writeDrainTimeout
+	drained := make(chan bool, 1)
+	go func() {
+		t.writesMu.Lock()
+		defer t.writesMu.Unlock()
+		drained <- t.writes.Wait(&t.writesMu, timeout)
+	}()
+
+	select {
+	case ok := <-drained:
+		if !ok {
+			t.log.Error("cannot reconnect: a Bluetooth write of the previous connection is still running; "+
+				"if this persists, restart the bluetooth service", "in_flight", inFlight)
+			return ErrConnectionFailed
+		}
+	case <-ctx.Done():
+		t.log.Debug("connect ended while a write of the previous connection was still running",
+			"in_flight", inFlight)
 	}
-	t.log.Error("cannot reconnect: a Bluetooth write of the previous connection is still running; "+
-		"if this persists, restart the bluetooth service", "in_flight", t.writes.InFlight())
-	return timeoutErr
+	return endedContextError(ctx)
+}
+
+// endedContextError returns the error of a connect whose ctx is done, and nil
+// while ctx is not.
+func endedContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ErrTimeout, err)
+	}
+	return nil
 }
 
 // Receive waits for a complete response message.
