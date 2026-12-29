@@ -412,7 +412,7 @@ With `tpm`, xkey never uses a software key instead:
 
 - When the TPM does not open, or has no Platform SRK, the login fails before the browser opens. It also fails there when the session store does not open, because the key is of no use without its session. `--session-store` names another directory.
 - A refresh opens the key by its name. When the TPM cannot use the key, the refresh fails, sends no request to AWS, and writes no credentials.
-- A login that replaces a stored session deletes the TPM key of that session. The key of a login that failed or was stopped is deleted too, at the latest by the next login with `--dpop-key tpm`.
+- A login that replaces a stored session tries to delete the TPM key of that session, and a login that fails tries to delete its own key. When a deletion fails, xkey prints a warning with the name of the key. The next login with `--dpop-key tpm` tries to delete the key of a login that was stopped. A login that stops just before its session is stored can leave a key that no later login deletes, and xkey prints no message about it. The old session then stays stored and keeps its key.
 - `xkey oidc logout` does not remove an AWS session, so its key stays in the TPM until the next login replaces the session.
 
 **After an update of the firmware, the Secure Boot state or the kernel.** The TPM uses the key only while the machine boots as it did when the Platform SRK was enrolled. After a change, the session has ended, and the TPM also makes no new key until the Platform SRK is enrolled again. An enrolled Platform SRK is replaced only by these steps:
