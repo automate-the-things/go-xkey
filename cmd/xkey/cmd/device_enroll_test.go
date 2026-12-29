@@ -32,6 +32,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -539,6 +540,81 @@ func TestDeviceEnroll_ReenrollReplacesPair(t *testing.T) {
 	_, err = tls.LoadX509KeyPair(filepath.Join(certDir, deviceEnrollCertFile), keyPath)
 	require.NoError(t, err)
 	requireNoEnrollBackups(t, certDir)
+}
+
+// holdEnrollLock takes the lock of an enrollment into certDir.
+func holdEnrollLock(t *testing.T, certDir string) *fido2StoreLock {
+	t.Helper()
+	file, err := createFIDO2StoreLockFile(filepath.Join(certDir, deviceEnrollLockFile))
+	require.NoError(t, err)
+	lock, err := holdLockFile(file, certDir, ErrDeviceEnrollInUse)
+	require.NoError(t, err)
+	return lock
+}
+
+// readEnrollDir returns the content and the mode of every file in dir.
+func readEnrollDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	files := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		require.NoError(t, err)
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		require.NoError(t, err)
+		files[entry.Name()] = info.Mode().String() + " " + string(data)
+	}
+	return files
+}
+
+func TestDeviceEnroll_RefusedWhileAnotherRuns(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	require.NoError(t, enrollForTest(t))
+	certDir := mustAgentCertDir(t)
+	// The backup of the enrollment that holds the lock must stay too.
+	backup := filepath.Join(certDir, deviceEnrollKeyFile+deviceEnrollBackupSuffix)
+	require.NoError(t, os.WriteFile(backup, []byte("backup"), 0600))
+
+	lock := holdEnrollLock(t, certDir)
+	before := readEnrollDir(t, certDir)
+	err := enrollForTest(t)
+	require.ErrorIs(t, err, ErrDeviceEnrollInUse)
+	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
+	assert.Contains(t, err.Error(), certDir)
+	assert.Equal(t, before, readEnrollDir(t, certDir))
+
+	require.NoError(t, lock.release())
+	require.NoError(t, enrollForTest(t))
+	assert.NotEqual(t, before, readEnrollDir(t, certDir))
+}
+
+func TestDeviceEnroll_FreesTheLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+
+	require.NoError(t, enrollForTest(t))
+	certDir := mustAgentCertDir(t)
+	require.NoError(t, holdEnrollLock(t, certDir).release(), "after a good enrollment")
+
+	certPath := filepath.Join(certDir, deviceEnrollCertFile)
+	require.NoError(t, os.Remove(certPath))
+	require.NoError(t, os.Mkdir(certPath, 0700))
+	require.ErrorIs(t, enrollForTest(t), ErrDeviceEnrollNotRegularFile)
+	require.NoError(t, holdEnrollLock(t, certDir).release(), "after a failed enrollment")
+}
+
+func TestDeviceEnroll_LockFileCannotBeOpened(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	certDir := mustAgentCertDir(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(certDir, deviceEnrollLockFile), 0700))
+
+	err := enrollForTest(t)
+	require.ErrorIs(t, err, ErrAgentCertWriteFailed)
+	require.ErrorIs(t, err, syscall.EISDIR)
+	assert.NoFileExists(t, filepath.Join(certDir, deviceEnrollKeyFile))
 }
 
 // TestWriteDeviceEnrollment_RestoresAfterPartialWrite fails the second write,
