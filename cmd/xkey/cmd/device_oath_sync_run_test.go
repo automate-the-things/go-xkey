@@ -441,6 +441,56 @@ func TestRunOATHPush_PhoneFailures(t *testing.T) {
 	}
 }
 
+// TestRunOATHPush_RejectedReply pins that a reply without an RPC error is a
+// stored credential only when it decodes and says Success: push fails with
+// ErrOATHPushFailed, and sync reports the credential and counts 0 pushed.
+func TestRunOATHPush_RejectedReply(t *testing.T) {
+	isolatedBackupHome(t)
+	pairTestDevice(t, "Test Phone")
+	storePath := seedOATHStore(t, "GitHub")
+
+	tests := []struct {
+		name   string
+		reply  any
+		detail string
+	}{
+		{
+			name:   "success is false",
+			reply:  &pairingproto.LocalOATHAddResult{Success: false},
+			detail: "the phone did not store the credential",
+		},
+		{
+			name:   "malformed reply",
+			reply:  "not an object",
+			detail: "failed to decode push result",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := phoneOATHList()
+			results[pairingproto.MethodLocalOATHAdd] = tt.reply
+
+			useFakeTransport(t, &fakeDeviceTransport{results: results})
+			pushCmd := oathSyncTestCmd(t, storePath)
+			err := runOATHPush(pushCmd, []string{"GitHub"})
+			require.ErrorIs(t, err, ErrOATHPushFailed)
+			require.ErrorContains(t, err, tt.detail)
+			pushOutput := pushCmd.OutOrStdout().(*bytes.Buffer).String()
+			assert.NotContains(t, pushOutput, "pushed successfully")
+			assert.NotContains(t, pushOutput, "Credential ID:")
+
+			transport := &fakeDeviceTransport{results: results}
+			useFakeTransport(t, transport)
+			syncCmd := oathSyncTestCmd(t, storePath)
+			require.NoError(t, runOATHSync(syncCmd, nil), "a refused credential is reported, not fatal")
+			require.Equal(t, []string{"GitHub"}, pushedOATHNames(t, transport))
+			syncOutput := syncCmd.OutOrStdout().(*bytes.Buffer).String()
+			assert.Contains(t, syncOutput, "Error: "+tt.detail)
+			assert.Contains(t, syncOutput, "Sync complete: 0 pushed, 0 pulled")
+		})
+	}
+}
+
 func TestRunOATHPull_ImportsOnlyNewCredentials(t *testing.T) {
 	isolatedBackupHome(t)
 	pairTestDevice(t, "Test Phone")

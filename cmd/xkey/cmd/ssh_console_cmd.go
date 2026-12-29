@@ -189,9 +189,6 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	host, user, port := r.host, r.user, r.port
-	keyScope, keyOwner := r.keyScope, r.keyOwner
-	identity, local := r.identity, r.local
 
 	// Initial terminal size + type.
 	rows, cols := 24, 80
@@ -206,22 +203,14 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	consoleCfg := sshsdk.ConsoleConfig{Term: termType, Rows: rows, Cols: cols}
 
 	var cons sshsdk.ConsoleSession
-	if local {
+	if r.local {
 		signers, rerr := sshsdk.ResolveLocalSigners(context.Background(), sshsdk.LocalKeySelector{
-			Identity: identity, Alias: r.alias, Host: host,
+			Identity: r.identity, Alias: r.alias, Host: r.host,
 		}, os.Getenv("SSH_AUTH_SOCK"))
 		if rerr != nil {
 			return rerr
 		}
-		hostKeys, closeHostKeys, herr := xkeyHostKeyStore(cmd)
-		if herr != nil {
-			return herr
-		}
-		defer closeHostKeys()
-		cons, err := sshsdk.OpenConsoleWithSigners(context.Background(), signers, sshsdk.ConsoleRequest{
-			Host: host, Port: port, User: user,
-			HostKeys: hostKeys, Scope: keyScope, Owner: keyOwner,
-		}, consoleCfg)
+		cons, err = openLocalSSHConsole(cmd, r, signers, consoleCfg)
 		if err != nil {
 			return err
 		}
@@ -235,8 +224,31 @@ func runSSHConsole(cmd *cobra.Command, args []string) error {
 	return runConsoleSession(cons, fd)
 }
 
-// sshConsoleRemoteTimeout bounds the remote key lookup and handshake
-// signing of a server-backed console (a variable so tests can shorten it).
+// openLocalSSHConsole opens a console authenticated by the caller's own SSH
+// keys. The dial through the shell request runs under sshConsoleRemoteTimeout,
+// and the pin store is released as soon as the handshake has used it, so a
+// second command on the same xkey home can open it while this shell runs.
+func openLocalSSHConsole(cmd *cobra.Command, r sshConsoleResolved, signers []gossh.Signer, cfg sshsdk.ConsoleConfig) (sshsdk.ConsoleSession, error) {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hostKeys, closeHostKeys, err := xkeyHostKeyStore(cmd)
+	if err != nil {
+		return nil, err
+	}
+	defer closeHostKeys()
+	setupCtx, cancel := context.WithTimeout(ctx, sshConsoleRemoteTimeout)
+	defer cancel()
+	return sshsdk.OpenConsoleWithSigners(setupCtx, signers, sshsdk.ConsoleRequest{
+		Host: r.host, Port: r.port, User: r.user,
+		HostKeys: hostKeys, Scope: r.keyScope, Owner: r.keyOwner,
+	}, cfg)
+}
+
+// sshConsoleRemoteTimeout bounds the setup of a console: the dial and
+// handshake, and for a server-backed key also the remote key lookup and
+// signing (a variable so tests can shorten it).
 var sshConsoleRemoteTimeout = 30 * time.Second
 
 // openSSHConsole opens the console for a managed (xkey-held) key r names.

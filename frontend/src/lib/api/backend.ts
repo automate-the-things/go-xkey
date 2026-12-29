@@ -1168,6 +1168,8 @@ export interface RemoteCertificateInfo {
   is_expired: boolean;
   fingerprint: string;
   pem: string;
+  /** Set when the backend could not be read: the entry is not a certificate. */
+  error?: string;
 }
 
 // PKCS#11 Token Management Types
