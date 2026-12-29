@@ -74,7 +74,7 @@ func isolateAppEnv(t *testing.T) {
 func TestNewApp_NilConfig_ConstructsFullyWiredApp(t *testing.T) {
 	isolateAppEnv(t)
 
-	app := offWails(NewApp(nil))
+	app := offWails(t, NewApp(nil))
 
 	require.NotNil(t, app)
 	assert.Equal(t, DefaultGUIConfig(), app.config)
@@ -114,7 +114,7 @@ func TestNewApp_CustomConfig_AppliesSettingsToServices(t *testing.T) {
 	cfg.SealerBackend = "tpm2"
 	cfg.ClipboardTimeout = 42
 
-	app := offWails(NewApp(cfg))
+	app := offWails(t, NewApp(cfg))
 
 	assert.Same(t, cfg, app.config)
 	assert.Equal(t, "tpm2", app.sealService.DefaultBackend(),
@@ -134,7 +134,7 @@ func TestNewApp_CorruptBrowserConfig_ResetsAndRetries(t *testing.T) {
 
 	var app *App
 	require.NotPanics(t, func() {
-		app = offWails(NewApp(nil))
+		app = offWails(t, NewApp(nil))
 	})
 	require.NotNil(t, app.browserService, "browser service must be constructed after resetting the corrupt config")
 	assert.Equal(t, services.BrowserSystem, app.browserService.GetConfig().DefaultBrowser,
@@ -152,7 +152,7 @@ func TestNewApp_CorruptBrowserConfig_ResetsAndRetries(t *testing.T) {
 func TestApp_Shutdown_FullyWiredApp_Idempotent(t *testing.T) {
 	isolateAppEnv(t)
 
-	app := offWails(NewApp(nil))
+	app := offWails(t, NewApp(nil))
 
 	done := make(chan struct{})
 	go func() {
@@ -260,7 +260,7 @@ func TestApp_Startup_FirstRunHeadless(t *testing.T) {
 	cfg.AppLockOnScreenLock = false
 	cfg.SetupComplete = false
 
-	app := offWails(NewApp(cfg))
+	app := offWails(t, NewApp(cfg))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -448,7 +448,7 @@ func TestApp_StartupReturningUser_BarrierNeverInitialized_WaitsForPassword(t *te
 	cfg.AutoTray = false
 	cfg.AutoUnsealEnabled = false
 
-	app := offWails(NewApp(cfg))
+	app := offWails(t, NewApp(cfg))
 	require.Nil(t, app.ctx)
 
 	app.startupReturningUser(context.Background())
@@ -498,7 +498,7 @@ func startReturningUserApp(t *testing.T, localAppAccess bool) (*App, string) {
 	cfg.FIDO2AuthenticatorEnabled = false
 	cfg.LocalAppAccessEnabled = localAppAccess
 
-	app := offWails(NewApp(cfg))
+	app := offWails(t, NewApp(cfg))
 	ctx, cancel := context.WithCancel(context.Background())
 	app.ctx = ctx
 	t.Cleanup(xkmssdk.Reset)
