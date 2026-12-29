@@ -131,6 +131,11 @@ func (l *awsLoginKey) save(store *awsCLISessionStore, session AWSStoredSession) 
 		}
 	}
 	if err := store.Save(session); err != nil {
+		if l.keys != nil && l.keys.unsaved != "" {
+			// No session holds the key now. The note names it again, in case
+			// close cannot delete it.
+			err = errors.Join(err, l.keys.recordLogin(l.keys.unsaved))
+		}
 		return err
 	}
 	if l.keys != nil {
@@ -156,7 +161,7 @@ func (l *awsLoginKey) deleteReplaced(replaced *AWSStoredSession) {
 			return
 		}
 	}
-	keys.deleteLoginKey(context.Background(), replaced.DPoPKeyRef, l.warnings)
+	keys.deleteReplacedKey(context.Background(), replaced.DPoPKeyRef, l.warnings)
 }
 
 // awsNewProofKeyClient is awsNewClient for a key held by hardware. Only tests

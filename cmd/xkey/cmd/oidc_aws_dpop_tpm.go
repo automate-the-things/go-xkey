@@ -63,8 +63,9 @@ var (
 const awsTPMTimeout = time.Minute
 
 // awsTPMLoginsDir is the directory, in the data directory, that holds one file
-// for each login whose TPM key no session holds yet. The file has the name of
-// the key and contains the process ID of the login.
+// for each TPM key of a login that no stored session holds: not yet, or no
+// longer. The file has the name of the key and contains the process ID of the
+// login that made the key or replaced its session.
 const awsTPMLoginsDir = "oidc-aws-dpop-logins"
 
 // awsTPMDevice is an open TPM with its key store.
@@ -293,7 +294,8 @@ func (s *awsTPMSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) 
 	})
 }
 
-// recordLogin notes that this process makes the key under name for a login.
+// recordLogin notes that no stored session holds the key under name, which this
+// process made for a login or took from the session that a login replaced.
 func (k *awsTPMKeys) recordLogin(name string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	write := func() error {
@@ -322,8 +324,8 @@ func (k *awsTPMKeys) forgetLogin(name string) error {
 	return nil
 }
 
-// deleteAbandoned deletes the keys of logins whose process ended before a
-// session held the key. The key of a login that still runs is left alone, and
+// deleteAbandoned deletes the keys that have a note of a login whose process
+// ended: no session held the key yet, or its deletion failed. The key of a login that still runs is left alone, and
 // so is every key that was given to a session, wherever that is stored.
 func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
@@ -348,7 +350,8 @@ func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 
 // deleteLoginKey deletes the key under name and the note of its login. A key
 // that cannot be deleted is named in a warning and keeps its note, so that the
-// next login tries again.
+// next login tries again. The key store reports no error for a key it does not
+// have, so the note of a key that is already gone is removed too.
 func (k *awsTPMKeys) deleteLoginKey(ctx context.Context, name string, warnings io.Writer) {
 	err := k.DeleteKey(ctx, name)
 	if err == nil {
@@ -357,6 +360,23 @@ func (k *awsTPMKeys) deleteLoginKey(ctx context.Context, name string, warnings i
 	if err != nil {
 		_, _ = fmt.Fprintf(warnings, "Warning: failed to delete the DPoP key %s from the TPM: %v\n", name, err)
 	}
+}
+
+// deleteReplacedKey deletes the key under name, whose session is no longer
+// stored. It notes the key first, so that a later login tries again if this
+// deletion fails. A note that cannot be written does not stop the deletion.
+func (k *awsTPMKeys) deleteReplacedKey(ctx context.Context, name string, warnings io.Writer) {
+	noteErr := k.recordLogin(name)
+	if noteErr == nil {
+		k.deleteLoginKey(ctx, name, warnings)
+		return
+	}
+	if err := k.DeleteKey(ctx, name); err != nil {
+		_, _ = fmt.Fprintf(warnings, "Warning: failed to delete the DPoP key %s from the TPM: %v\n", name, errors.Join(err, noteErr))
+		return
+	}
+	// The failed write can have left an empty note.
+	_ = k.forgetLogin(name)
 }
 
 // discardUnsaved deletes the login key unless a stored session holds it.
