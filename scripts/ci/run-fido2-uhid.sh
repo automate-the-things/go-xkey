@@ -116,16 +116,22 @@ check() { # <log>
   return "$bad"
 }
 
-# download_modules COMMAND...: fetch the modules of go.mod through COMMAND,
-# which sets the environment of the tests, before any test runs. The tests
-# build xkey, and a reset connection to the proxy in that build reads as a
-# failed test. A try continues from what the last one left in the module
-# cache; the time limit ends a try whose connection hangs.
+# download_modules COMMAND...: fetch the modules that the job compiles through
+# COMMAND, which sets the environment of the tests, before any test runs. The
+# tests build xkey, and a reset connection to the proxy in that build reads as
+# a failed test. go list fetches what it needs to load the packages: those of
+# the tests with their tag, and those of xkey with the tag in GOFLAGS, as the
+# tests build it. A module that only another platform or another test suite
+# uses is not fetched. A try continues from what the last one left in the
+# module cache; the time limit is for both lists and ends a try whose
+# connection hangs.
 download_modules() {
-  local try tries=4
+  local try tries=4 lists
+  lists='go list -deps -test -tags=integration ./test/integration/fido2/ >/dev/null &&
+    go list -deps ./cmd/xkey >/dev/null'
   for ((try = 1; try <= tries; try++)); do
-    if as_root "$@" timeout 180 go mod download; then return 0; fi
-    echo "go mod download failed (try $try of $tries)"
+    if as_root "$@" timeout 180 sh -c "$lists"; then return 0; fi
+    echo "the module download failed (try $try of $tries)"
     if [ "$try" -lt "$tries" ]; then sleep 10; fi
   done
   echo "::error::the Go modules could not be downloaded in $tries tries: no FIDO2 daemon test ran"

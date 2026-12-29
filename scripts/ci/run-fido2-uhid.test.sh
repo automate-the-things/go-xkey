@@ -154,7 +154,7 @@ section "test: what go gets through sudo"
 # do (buildCliBinary), `go test` starts the `go build` of the daemon with the
 # environment it has; that one writes its own to build-env.
 { result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
-stub go "if [ \"\$1\" = mod ]; then env >'$WORK/mod-env'; exit; fi
+stub go "if [ \"\$1\" = list ]; then echo \"go \$*\" >>'$WORK/lists'; env >'$WORK/mod-env'; exit; fi
 if [ \"\$1\" = build ]; then env >'$WORK/build-env'; exit; fi
 env >'$WORK/env'
 go build -o xkey ./cmd/xkey
@@ -164,6 +164,7 @@ runtests() {
 	: >"${WORK:?}/env"
 	: >"${WORK:?}/build-env"
 	: >"${WORK:?}/mod-env"
+	: >"${WORK:?}/lists"
 	: >"${WORK:?}/calls"
 	OUT=$(env -u GOTOOLCHAIN "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" test 2>&1)
 	RC=$?
@@ -172,6 +173,8 @@ runtests() {
 var() { grep "^$1=" "$WORK/${2:-env}" || echo "no $1"; }
 runtests GOTOOLCHAIN=local GOPROXY=https://proxy.example,direct GOCACHE=/user/cache GOMODCACHE=/user/mod GOPATH=/user/go EXAMPLE_TOKEN=x
 eq "three passed tests pass" 0 "$RC"
+eq "it downloads for the tests and for xkey only" "go list -deps -test -tags=integration ./test/integration/fido2/,go list -deps ./cmd/xkey" "$(paste -s -d, "$WORK/lists")"
+eq "the download has the tag of the xkey build" "GOFLAGS=-buildvcs=false -tags=codec_json" "$(var GOFLAGS mod-env)"
 eq "PATH reaches go" "PATH=$STUBS:$PATH" "$(var PATH)"
 eq "GOFLAGS reaches go" "GOFLAGS=-buildvcs=false -tags=codec_json" "$(var GOFLAGS)"
 eq "GOTOOLCHAIN of the job reaches go" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN)"
@@ -196,7 +199,7 @@ has "it reports the skip" "::error::a FIDO2 daemon test was skipped"
 section "test: go fails and all three tests passed"
 # As when the package fails after its tests, in TestMain or by its timeout.
 { result PASS "$R"; result PASS "$M"; result PASS "$G"; echo FAIL; } >"${LOG:?}"
-stub go "[ \"\$1\" != mod ] || exit 0
+stub go "[ \"\$1\" != list ] || exit 0
 cat '$LOG'
 exit 1"
 runtests
@@ -217,7 +220,7 @@ echo \$((end - 1)) >'$WORK/end'
 exit 124"
 # limits prints the limit of each try and the length of each wait, in order.
 limits() { paste -s -d, "$WORK/limits"; }
-stub go "if [ \"\$1\" != mod ]; then echo tests >>'$WORK/calls'; cat '$LOG'; exit; fi
+stub go "if [ \"\$1\" != list ]; then echo tests >>'$WORK/calls'; cat '$LOG'; exit; fi
 left=\$(cat '$WORK/left')
 [ \"\$left\" -gt 0 ] || exit 0
 echo \$((left - 1)) >'$WORK/left'
@@ -230,7 +233,7 @@ echo 2 >"${WORK:?}/left"
 : >"${WORK:?}/limits"
 runtests
 eq "two failed downloads and a good one pass" 0 "$RC"
-has "it reports the failed try" "go mod download failed (try 2 of 4)"
+has "it reports the failed try" "the module download failed (try 2 of 4)"
 eq "it waits after each failed try" 2 "$(times sleep)"
 eq "each try has 180 seconds, each wait is 10" "timeout 180,sleep 10,timeout 180,sleep 10,timeout 180" "$(limits)"
 eq "the tests run once" 1 "$(times tests)"
@@ -239,10 +242,10 @@ echo 0 >"${WORK:?}/left"
 : >"${WORK:?}/limits"
 runtests
 eq "a try that timeout ends and a good one pass" 0 "$RC"
-has "it reports the ended try" "go mod download failed (try 1 of 4)"
+has "it reports the ended try" "the module download failed (try 1 of 4)"
 hasnt "it reports no other try" "(try 2 of 4)"
 eq "the second try has the same limit" "timeout 180,sleep 10,timeout 180" "$(limits)"
-eq "go runs for the second try and for the tests" 2 "$(times go)"
+eq "go runs for both lists of the second try and for the tests" 3 "$(times go)"
 eq "the tests run after the second try" 1 "$(times tests)"
 echo 9 >"${WORK:?}/left"
 : >"${WORK:?}/limits"
@@ -253,6 +256,11 @@ eq "it stops after four tries" 4 "$(times go)"
 eq "it waits between the tries only" "timeout 180,sleep 10,timeout 180,sleep 10,timeout 180,sleep 10,timeout 180" "$(limits)"
 eq "no test runs" 0 "$(times tests)"
 hasnt "it blames no test" "did not pass"
+stub go "case \"\$*\" in *./cmd/xkey) exit 1 ;; list*) exit 0 ;; esac
+echo tests >>'$WORK/calls'; cat '$LOG'"
+runtests
+fails "a failed download for xkey alone fails" "$RC"
+eq "no test runs then" 0 "$(times tests)"
 
 # The job in ci.yml and what CI Gate makes of its result. The awk programs keep
 # to what every awk reads: an old mawk has no {n,m} and no [:space:].
