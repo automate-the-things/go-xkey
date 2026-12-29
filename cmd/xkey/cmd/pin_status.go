@@ -195,6 +195,7 @@ func readPINStatusFromDisk() (pinStatusInfo, string, error) {
 		}
 		return pinStatusInfo{}, dataDir, err
 	}
+	defer svc.Close()
 
 	info := pinStatusInfo{
 		StorePresent: true,

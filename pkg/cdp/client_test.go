@@ -513,6 +513,66 @@ func TestClient_Close(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// TestClient_CloseDuringCall pins that a call whose answer never came fails
+// when the client closes. Close ends the read loop and closes the channel the
+// call waits on, so both can be ready at once, and neither may read as an
+// empty answer.
+func TestClient_CloseDuringCall(t *testing.T) {
+	const rounds = 100
+
+	received := make(chan struct{}, 1)
+	srv := newTestWSServer(t, func([]byte) []byte {
+		received <- struct{}{}
+		return nil
+	})
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	for round := range rounds {
+		client := connectTestClient(t, wsURL)
+
+		result := make(chan error, 1)
+		go func() {
+			_, err := client.send(context.Background(), "WebAuthn.enable", nil)
+			result <- err
+		}()
+		<-received
+		require.NoError(t, client.Close())
+
+		require.ErrorIs(t, <-result, ErrCDPConnectionFailed, "round %d", round)
+	}
+}
+
+// TestClient_ClosedPendingChannelIsAnError pins the half of
+// TestClient_CloseDuringCall the scheduler decides there: the closed channel
+// is the only one that is ready.
+func TestClient_ClosedPendingChannelIsAnError(t *testing.T) {
+	received := make(chan struct{}, 1)
+	srv := newTestWSServer(t, func([]byte) []byte {
+		received <- struct{}{}
+		return nil
+	})
+	defer srv.Close()
+	client := connectTestClient(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	defer client.Close()
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.send(context.Background(), "WebAuthn.enable", nil)
+		result <- err
+	}()
+	<-received
+
+	client.mu.Lock()
+	for id, ch := range client.pending {
+		close(ch)
+		delete(client.pending, id)
+	}
+	client.mu.Unlock()
+
+	require.ErrorIs(t, <-result, ErrCDPConnectionFailed)
+}
+
 // --- discoverWebSocketURL tests ---
 
 func TestDiscoverWebSocketURL_Success(t *testing.T) {
@@ -529,7 +589,7 @@ func TestDiscoverWebSocketURL_Success(t *testing.T) {
 	var port int
 	fmt.Sscanf(parts[1], "%d", &port)
 
-	url, err := discoverWebSocketURL(host, port)
+	url, err := discoverWebSocketURL(context.Background(), host, port)
 	require.NoError(t, err)
 	assert.Equal(t, "ws://127.0.0.1:9222/devtools/browser/abc", url)
 }
@@ -547,13 +607,13 @@ func TestDiscoverWebSocketURL_MissingURL(t *testing.T) {
 	var port int
 	fmt.Sscanf(parts[1], "%d", &port)
 
-	_, err := discoverWebSocketURL(host, port)
+	_, err := discoverWebSocketURL(context.Background(), host, port)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPWebSocketURLNotFound))
 }
 
 func TestDiscoverWebSocketURL_ConnectionRefused(t *testing.T) {
-	_, err := discoverWebSocketURL("127.0.0.1", 1) // Port 1 is unlikely to be open.
+	_, err := discoverWebSocketURL(context.Background(), "127.0.0.1", 1) // Port 1 is unlikely to be open.
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPVersionFetchFailed))
 }
@@ -570,7 +630,7 @@ func TestDiscoverWebSocketURL_InvalidJSON(t *testing.T) {
 	var port int
 	fmt.Sscanf(parts[1], "%d", &port)
 
-	_, err := discoverWebSocketURL(host, port)
+	_, err := discoverWebSocketURL(context.Background(), host, port)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPResponseParseFailed))
 }

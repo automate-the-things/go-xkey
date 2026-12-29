@@ -57,6 +57,7 @@ func runPINResetLockout(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer svc.Close()
 
 	// Prompt for SO PIN.
 	soPIN, err := readPIN(out, "Enter SO PIN: ")

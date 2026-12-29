@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -38,6 +39,11 @@ import (
 // params object. Handlers run on the read loop goroutine and must not block.
 type EventHandler func(method string, params json.RawMessage)
 
+// callTimeout bounds each exchange with Chrome: connecting to it, one CDP
+// call, and the teardown of a bridge. A Chrome that does not answer within it
+// is treated as not answering at all.
+const callTimeout = 10 * time.Second
+
 // Client connects to Chrome's debugging WebSocket and controls the WebAuthn domain.
 type Client struct {
 	conn         *websocket.Conn
@@ -48,6 +54,21 @@ type Client struct {
 	done         chan struct{}
 	eventMu      sync.RWMutex
 	eventHandler EventHandler
+
+	// writeMu serializes the calls' writes: the connection supports only one
+	// writer of messages at a time.
+	writeMu sync.Mutex
+
+	// timeout replaces callTimeout in tests. Zero means callTimeout.
+	timeout time.Duration
+}
+
+// limit is the time one exchange with Chrome may take.
+func (c *Client) limit() time.Duration {
+	if c.timeout > 0 {
+		return c.timeout
+	}
+	return callTimeout
 }
 
 // OnEvent registers a handler for unsolicited CDP events. Passing nil clears
@@ -133,12 +154,21 @@ type addAuthenticatorResult struct {
 
 // NewClient connects to Chrome's debugging port, discovers the WebSocket
 // URL via /json/version, and establishes a persistent WebSocket connection.
+// It fails when Chrome has not answered within callTimeout.
 func NewClient(host string, port int, logger *slog.Logger) (*Client, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	return newClient(ctx, host, port, logger)
+}
+
+// newClient is NewClient within the limit of ctx, which ends with the
+// connection's setup and does not bound the connection itself.
+func newClient(ctx context.Context, host string, port int, logger *slog.Logger) (*Client, error) {
 	if fips140.Enforced() {
 		return nil, ErrCDPFIPSUnsupported
 	}
 
-	wsURL, err := discoverWebSocketURL(host, port)
+	wsURL, err := discoverWebSocketURL(ctx, host, port)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +176,7 @@ func NewClient(host string, port int, logger *slog.Logger) (*Client, error) {
 	logger.Info("connecting to Chrome DevTools", slog.String("url", wsURL))
 
 	dialer := websocket.DefaultDialer
-	conn, _, err := dialer.Dial(wsURL, nil)
+	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrCDPConnectionFailed, Cause: err}
 	}
@@ -167,17 +197,17 @@ func NewClient(host string, port int, logger *slog.Logger) (*Client, error) {
 // Chrome's /json endpoint. The WebAuthn domain is only available on page
 // targets, not the browser-level target returned by /json/version.
 // If no page targets exist, a new blank tab is created via PUT /json/new.
-func discoverWebSocketURL(host string, port int) (string, error) {
+func discoverWebSocketURL(ctx context.Context, host string, port int) (string, error) {
 	baseURL := fmt.Sprintf("http://%s:%d", host, port)
 
 	// Try to find an existing page target.
-	wsURL, err := findPageTarget(baseURL)
+	wsURL, err := findPageTarget(ctx, baseURL)
 	if err == nil {
 		return wsURL, nil
 	}
 
 	// No page targets found — create a blank tab.
-	wsURL, err = createBlankTarget(baseURL)
+	wsURL, err = createBlankTarget(ctx, baseURL)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrCDPWebSocketURLNotFound,
 			Cause: &WrappedError{Msg: "no page targets and failed to create one", Err: err}}
@@ -187,8 +217,13 @@ func discoverWebSocketURL(host string, port int) (string, error) {
 }
 
 // findPageTarget queries /json for the first available page target.
-func findPageTarget(baseURL string) (string, error) {
-	resp, err := http.Get(baseURL + "/json")
+func findPageTarget(ctx context.Context, baseURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/json", nil)
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrCDPRequestFailed, Cause: err}
+	}
+
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrCDPVersionFetchFailed, Cause: err}
 	}
@@ -215,8 +250,8 @@ func findPageTarget(baseURL string) (string, error) {
 
 // createBlankTarget creates a new blank tab via PUT /json/new and returns
 // its page-level WebSocket URL.
-func createBlankTarget(baseURL string) (string, error) {
-	req, err := http.NewRequest(http.MethodPut, baseURL+"/json/new?about:blank", nil)
+func createBlankTarget(ctx context.Context, baseURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, baseURL+"/json/new?about:blank", nil)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrCDPRequestFailed, Cause: err}
 	}
@@ -305,8 +340,11 @@ func (c *Client) dispatchEvent(method string, params json.RawMessage) {
 }
 
 // send dispatches a CDP method call and waits for the corresponding response.
-// It respects context cancellation for timeout and shutdown.
+// It ends when ctx does, and at the latest after the client's limit.
 func (c *Client) send(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.limit())
+	defer cancel()
+
 	id := c.nextID.Add(1)
 
 	req := cdpRequest{
@@ -328,11 +366,11 @@ func (c *Client) send(ctx context.Context, method string, params interface{}) (j
 
 	c.logger.Debug("CDP send", slog.String("method", method), slog.Int64("id", id))
 
-	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+	if err := c.write(ctx, data); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return nil, &SentinelCauseError{Sentinel: ErrCDPWriteFailed, Cause: err}
+		return nil, err
 	}
 
 	select {
@@ -341,7 +379,11 @@ func (c *Client) send(ctx context.Context, method string, params interface{}) (j
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return nil, &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: ctx.Err()}
-	case resp := <-ch:
+	case resp, ok := <-ch:
+		if !ok {
+			// Close gave up on this call: there is no answer.
+			return nil, ErrCDPConnectionFailed
+		}
 		if resp.Error != nil {
 			return nil, &DetailError{Err: ErrCDPProtocolError, Detail: fmt.Sprintf(": code=%d message=%s", resp.Error.Code, resp.Error.Message)}
 		}
@@ -349,6 +391,26 @@ func (c *Client) send(ctx context.Context, method string, params interface{}) (j
 	case <-c.done:
 		return nil, ErrCDPConnectionFailed
 	}
+}
+
+// write sends one message, waiting for its turn and for the connection no
+// longer than ctx allows. A call whose time is up before its turn comes writes
+// nothing: a write that times out leaves the connection unusable.
+func (c *Client) write(ctx context.Context, data []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: err}
+	}
+	deadline, _ := ctx.Deadline()
+	if err := c.conn.SetWriteDeadline(deadline); err != nil {
+		return &SentinelCauseError{Sentinel: ErrCDPWriteFailed, Cause: err}
+	}
+	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+		return &SentinelCauseError{Sentinel: ErrCDPWriteFailed, Cause: err}
+	}
+	return nil
 }
 
 // Enable activates the WebAuthn domain in Chrome DevTools.
@@ -466,9 +528,11 @@ func (c *Client) Disable(ctx context.Context) error {
 
 // Close gracefully shuts down the WebSocket connection and stops the read loop.
 func (c *Client) Close() error {
-	err := c.conn.WriteMessage(
+	// A control message may be written while a call is writing its own.
+	err := c.conn.WriteControl(
 		websocket.CloseMessage,
 		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+		time.Now().Add(c.limit()),
 	)
 	if err != nil {
 		c.logger.Warn("CDP close write failed", slog.String("error", err.Error()))
