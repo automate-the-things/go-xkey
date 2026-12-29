@@ -872,6 +872,7 @@ type fido2Device struct {
 	notifier        notify.Notifier
 	defaultPassword string
 	cdpBridge       *cdp.Bridge
+	cdpClient       *cdp.Client // the connection of cdpBridge
 
 	// captureMu serializes persistCapturedCredential: the event loop of the CDP
 	// client and the shutdown sweep can both report the same credential.
@@ -1263,6 +1264,7 @@ func (d *fido2Device) initSupplementarySubsystems(ctx context.Context) {
 				}
 			} else {
 				d.cdpBridge = bridge
+				d.cdpClient = cdpClient
 				// Sync existing (including previously CDP-captured) credentials
 				// into the Chrome virtual authenticator.
 				d.syncCredentialsToCDP(ctx)
@@ -1442,6 +1444,16 @@ func (d *fido2Device) Close() error {
 			errs = append(errs, err)
 		}
 		d.cdpBridge = nil
+	}
+
+	// Close the connection to Chrome, which the bridge uses until it is closed.
+	// Its read loop can still be saving a credential, so this comes before the
+	// storage closes.
+	if d.cdpClient != nil {
+		if err := d.cdpClient.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		d.cdpClient = nil
 	}
 
 	// Close IPC server first (stops accepting new touch commands)

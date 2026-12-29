@@ -615,11 +615,24 @@ func (c *Client) disconnect(deadline time.Time) error {
 }
 
 // Close gracefully shuts down the WebSocket connection and stops the read loop.
+// It waits no longer than the client's limit, and returns an error when the
+// read loop is not over by then because an event handler has not returned. A
+// further Close only waits for the read loop.
 func (c *Client) Close() error {
-	closeErr := c.disconnect(time.Now().Add(c.limit()))
+	limit := c.limit()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
 
-	// Wait for the read loop to exit.
-	<-c.done
+	// A peer that stops reading leaves the read loop half of the time to end.
+	closeErr := c.disconnect(time.Now().Add(limit / 2))
+
+	var loopErr error
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+		loopErr = &SentinelCauseError{Sentinel: ErrCDPRequestTimeout,
+			Cause: &WrappedError{Msg: "an event handler is still running", Err: ctx.Err()}}
+	}
 
 	// Drain any remaining pending requests.
 	c.mu.Lock()
@@ -630,9 +643,9 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 
 	if closeErr != nil {
-		return &SentinelCauseError{Sentinel: ErrCDPConnectionFailed, Cause: closeErr}
+		closeErr = &SentinelCauseError{Sentinel: ErrCDPConnectionFailed, Cause: closeErr}
 	}
-	return nil
+	return errors.Join(closeErr, loopErr)
 }
 
 // MarshalRequest serializes a CDP request to JSON. Exported for testing
