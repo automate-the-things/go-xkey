@@ -14,9 +14,12 @@ package phone
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
@@ -185,30 +188,34 @@ func TestPhoneKeyBackend_ConnectBLE_EndedContextKeepsTheBond(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			desktopSide, phoneSide := newPipeTransports()
-			fake := &fakeBLETransport{inner: desktopSide, scanResults: []ScanResult{{Address: "AA:BB:CC:DD:EE:FF"}}}
-			backend, err := NewPhoneKeyBackendWithTransport(&PhoneKeyBackendConfig{
-				TrustNewDevices: true,
-				Logger:          slog.New(slog.DiscardHandler),
-			}, &ctxBLETransport{fake})
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = backend.Close() })
+			// The fake clock moves only when every goroutine waits, so the
+			// deadline cannot pass before the handshake is sent.
+			synctest.Test(t, func(t *testing.T) {
+				desktopSide, phoneSide := newPipeTransports()
+				fake := &fakeBLETransport{inner: desktopSide, scanResults: []ScanResult{{Address: "AA:BB:CC:DD:EE:FF"}}}
+				backend, err := NewPhoneKeyBackendWithTransport(&PhoneKeyBackendConfig{
+					TrustNewDevices: true,
+					Logger:          slog.New(slog.DiscardHandler),
+				}, &ctxBLETransport{fake})
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = backend.Close() })
 
-			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- backend.Connect(ctx) }()
-			waitFor(t, phoneSide.recvCh, "the handshake") // the phone stays silent
-			if tc.cancel {
-				cancel()
-			}
+				ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- backend.Connect(ctx) }()
+				waitFor(t, phoneSide.recvCh, "the handshake") // the phone stays silent
+				if tc.cancel {
+					cancel()
+				}
 
-			require.ErrorIs(t, waitFor(t, done, "Connect"), tc.want)
-			_, attempts, _, removes := fake.snapshot()
-			assert.Len(t, attempts, 1, "an ended connect must not be retried")
-			assert.Zero(t, removes, "an ended connect must not remove the BlueZ entry")
-			assert.Empty(t, fake.ConnectedAddress(), "the abandoned link must be disconnected")
-			assert.False(t, backend.IsConnected())
+				require.ErrorIs(t, waitFor(t, done, "Connect"), tc.want)
+				_, attempts, _, removes := fake.snapshot()
+				assert.Len(t, attempts, 1, "an ended connect must not be retried")
+				assert.Zero(t, removes, "an ended connect must not remove the BlueZ entry")
+				assert.Empty(t, fake.ConnectedAddress(), "the abandoned link must be disconnected")
+				assert.False(t, backend.IsConnected())
+			})
 		})
 	}
 }
@@ -400,28 +407,61 @@ func TestPhoneKeyBackend_CancelledRoutedRequest_IsCheckedBeforeTheNextOne(t *tes
 	}
 }
 
+// quietTCPTransport is a TCP transport whose next reads can be given a short
+// limit. The handshake and the requests keep the transport's own limit, so
+// they do not depend on the speed of the host.
+type quietTCPTransport struct {
+	*pairing.TCPTransport
+	countdown atomic.Int32  // above 1: short reads are left; 1: the next read reports
+	survived  chan struct{} // gets a value when a read follows the last short one
+}
+
+// limitReads gives the next n reads the short limit. Call it before the
+// message router starts to read.
+func (q *quietTCPTransport) limitReads(n int32) { q.countdown.Store(n + 1) }
+
+// Receive reads with the short limit while limited reads are left. The limit
+// is a context deadline, which the transport sets on the socket as it does its
+// own, so the read ends with the same timeout.
+func (q *quietTCPTransport) Receive(ctx context.Context) ([]byte, error) {
+	if q.countdown.Load() <= 1 {
+		if q.countdown.CompareAndSwap(1, 0) {
+			q.survived <- struct{}{}
+		}
+		return q.TCPTransport.Receive(ctx)
+	}
+	limited, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	message, err := q.TCPTransport.Receive(limited)
+	if errors.Is(err, pairingproto.ErrTimeout) {
+		q.countdown.Add(-1)
+	}
+	return message, err
+}
+
 // newTCPBackend returns a backend connected to phone at addr over a real
-// loopback socket, and its transport. Reads time out after readTimeout.
-func newTCPBackend(t *testing.T, device *attesttest.Phone, addr string, readTimeout time.Duration) *PhoneKeyBackend {
+// loopback socket, and its transport.
+func newTCPBackend(t *testing.T, device *attesttest.Phone, addr string) (*PhoneKeyBackend, *quietTCPTransport) {
 	t.Helper()
 	tcp, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
 		Address:          addr,
 		ConnectTimeout:   5 * time.Second,
-		OperationTimeout: readTimeout,
+		OperationTimeout: 5 * time.Second,
 		Logger:           slog.New(slog.DiscardHandler),
 		TCPEnabled:       true,
 	})
 	require.NoError(t, err)
+	link := &quietTCPTransport{TCPTransport: tcp, survived: make(chan struct{}, 1)}
 	backend, err := NewPhoneKeyBackendWithTransport(&PhoneKeyBackendConfig{
 		ExpectedRemoteStatic: device.StaticPublicKey(),
 		OperationTimeout:     5 * time.Second,
 		Logger:               slog.New(slog.DiscardHandler),
-	}, tcp)
+	}, link)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
-	require.NoError(t, tcp.Connect(context.Background()))
+	require.NoError(t, link.Connect(context.Background()))
 	require.NoError(t, backend.Connect(context.Background()))
-	return backend
+	return backend, link
 }
 
 // TestPhoneKeyBackend_TCP_RedialsAfterALostConnection restarts a phone that
@@ -434,7 +474,7 @@ func TestPhoneKeyBackend_TCP_RedialsAfterALostConnection(t *testing.T) {
 	t.Parallel()
 	device := attesttest.NewPhone(t, nil)
 	before := device.Listen(context.Background(), t)
-	backend := newTCPBackend(t, device, before.Addr(), 5*time.Second)
+	backend, _ := newTCPBackend(t, device, before.Addr())
 	handle, _, err := backend.GenerateCredentialKey(pairingproto.COSEAlgES256, []byte("tcp-cred"))
 	require.NoError(t, err)
 
@@ -461,11 +501,11 @@ func TestPhoneKeyBackend_TCP_IdleRoutedSessionStaysUp(t *testing.T) {
 	t.Parallel()
 	device := attesttest.NewPhone(t, nil)
 	listener := device.Listen(context.Background(), t)
-	const readTimeout = 100 * time.Millisecond
-	backend := newTCPBackend(t, device, listener.Addr(), readTimeout)
+	backend, link := newTCPBackend(t, device, listener.Addr())
+	link.limitReads(3)
 	require.NoError(t, backend.EnableBidirectional(nopRequestHandler{}))
 
-	time.Sleep(3 * readTimeout)
+	waitFor(t, link.survived, "a read after three read timeouts")
 
 	require.True(t, backend.IsConnected())
 	_, _, err := backend.GenerateCredentialKey(pairingproto.COSEAlgES256, []byte("idle-cred"))
@@ -483,7 +523,7 @@ func TestPhoneKeyBackend_ConcurrentOperationsSurviveARestart(t *testing.T) {
 	t.Parallel()
 	device := attesttest.NewPhone(t, nil)
 	before := device.Listen(context.Background(), t)
-	backend := newTCPBackend(t, device, before.Addr(), 5*time.Second)
+	backend, _ := newTCPBackend(t, device, before.Addr())
 	handle, _, err := backend.GenerateCredentialKey(pairingproto.COSEAlgES256, []byte("many-cred"))
 	require.NoError(t, err)
 	before.Stop()
