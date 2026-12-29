@@ -29,6 +29,52 @@ func boundConsoleSetup(t *testing.T) {
 	t.Cleanup(func() { sshConsoleRemoteTimeout = saved })
 }
 
+// The bounds stalledSetupReaches tries, and the time past the bound a setup
+// may take to return. The ceiling plus the margin stays below the 30 s that
+// the connect and the login probe allow themselves, so only the setup bound
+// can end an attempt in time.
+const (
+	firstSetupBound   = 300 * time.Millisecond
+	setupBoundCeiling = 10 * time.Second
+	setupBoundMargin  = 10 * time.Second
+)
+
+// stalledSetupReaches proves that a console setup which stalls at a step ends
+// at the setup bound. The bound also covers the work before that step, which a
+// slow machine may not finish in time, so the bound doubles until an attempt
+// reaches the step. Every attempt must fail within its limit, and the one that
+// reaches the step must fail with the bound's deadline error. An earlier one
+// may report the timeout of the dial or the handshake it was in instead. The
+// text is compared here because the MCP client does not wrap its cause; an
+// attempt whose error keeps the chain checks that itself.
+//
+// attempt builds fresh stalled state on the t it is given, opens the console
+// with openConsoleWithin under limit, and reports whether the step was reached.
+func stalledSetupReaches(t *testing.T, step string, attempt func(t *testing.T, limit time.Duration) (bool, error)) {
+	t.Helper()
+	for bound := firstSetupBound; ; bound = min(2*bound, setupBoundCeiling) {
+		reached := false
+		ok := t.Run(bound.String(), func(t *testing.T) {
+			boundConsoleSetup(t)
+			sshConsoleRemoteTimeout = bound
+			var err error
+			reached, err = attempt(t, bound+setupBoundMargin)
+			require.Error(t, err)
+			if !reached {
+				t.Logf("the setup ended before it reached %s: %v", step, err)
+				return
+			}
+			require.ErrorContains(t, err, context.DeadlineExceeded.Error())
+		})
+		if !ok || reached {
+			return
+		}
+		if bound == setupBoundCeiling {
+			t.Fatalf("console setup never reached %s within %v", step, bound)
+		}
+	}
+}
+
 // openConsoleWithin runs openSSHConsole and fails unless it returns an
 // error within limit.
 func openConsoleWithin(t *testing.T, cmd *cobra.Command, r sshConsoleResolved, limit time.Duration) error {
@@ -55,35 +101,33 @@ func openConsoleWithin(t *testing.T, cmd *cobra.Command, r sshConsoleResolved, l
 // An xkmsd endpoint that accepts requests and never answers (MCP init,
 // health) fails console startup within the setup bound.
 func TestOpenSSHConsole_StalledServerEndpointEndsAtTheBound(t *testing.T) {
-	withCLIHome(t)
-	boundConsoleSetup(t)
-	stop := make(chan struct{})
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		select {
-		case <-stop:
-		case <-r.Context().Done():
-		}
-	}))
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(stop) })
-	isolateXKMSdEndpoint(t)
-	t.Setenv(envXKMSdURL, "mcp://"+srv.Listener.Addr().String())
+	stalledSetupReaches(t, "the endpoint", func(t *testing.T, limit time.Duration) (bool, error) {
+		withCLIHome(t)
+		stop := make(chan struct{})
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			select {
+			case <-stop:
+			case <-r.Context().Done():
+			}
+		}))
+		t.Cleanup(srv.Close)
+		t.Cleanup(func() { close(stop) })
+		isolateXKMSdEndpoint(t)
+		t.Setenv(envXKMSdURL, "mcp://"+srv.Listener.Addr().String())
 
-	openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
-		host: "server.example.test", port: 22, user: "bob", keyScope: "user", keyName: "laptop",
-	}, 10*time.Second)
-	require.NotZero(t, requests.Load(), "console setup never reached the endpoint")
+		err := openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
+			host: "server.example.test", port: 22, user: "bob", keyScope: "user", keyName: "laptop",
+		}, limit)
+		return requests.Load() > 0, err
+	})
 }
 
 // An SSH target that completes the handshake and then never answers the
 // session, pty or shell requests fails console startup within the setup
 // bound.
 func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
-	withCLIHome(t)
-	boundConsoleSetup(t)
-
 	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	signer, err := gossh.NewSignerFromKey(clientKey)
@@ -99,22 +143,24 @@ func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
 	}
 	t.Cleanup(func() { sshConnectClient = saved })
 
-	host, port, hostPub, sessionSeen := stalledSSHServer(t)
-	hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
-	require.NoError(t, err)
-	require.NoError(t, hostKeys.Add(context.Background(), xkmssdk.SSHPinFromPublicKey(host, xkmssdk.SSHScopeUser, "local", hostPub, "test")))
-	closeHostKeys()
-	err = openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
-		host: host, port: port, user: "bob", keyScope: "user", keyName: "laptop",
-	}, 10*time.Second)
-	// The bound must be what ended the setup, after the target received the
-	// session request, not an earlier handshake or authentication failure.
-	select {
-	case <-sessionSeen:
-	default:
-		t.Fatal("console setup ended before the target received the session request")
-	}
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	stalledSetupReaches(t, "the target's session request", func(t *testing.T, limit time.Duration) (bool, error) {
+		withCLIHome(t)
+		host, port, hostPub, sessionSeen := stalledSSHServer(t)
+		hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
+		require.NoError(t, err)
+		require.NoError(t, hostKeys.Add(context.Background(), xkmssdk.SSHPinFromPublicKey(host, xkmssdk.SSHScopeUser, "local", hostPub, "test")))
+		closeHostKeys()
+		err = openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
+			host: host, port: port, user: "bob", keyScope: "user", keyName: "laptop",
+		}, limit)
+		select {
+		case <-sessionSeen:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			return true, err
+		default:
+			return false, err
+		}
+	})
 }
 
 // stalledSSHServer accepts SSH handshakes and then ignores every channel

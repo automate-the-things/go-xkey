@@ -17,6 +17,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
@@ -142,4 +143,172 @@ func TestBuildLaunchArgsIsolatedProfileUncreatable(t *testing.T) {
 			assert.NotContains(t, args, "https://kms.example.com", "no URL is passed when the profile cannot be prepared")
 		})
 	}
+}
+
+// flakyNSSDB is a real NSS database writer that refuses the certificates
+// whose label is in refuse.
+type flakyNSSDB struct {
+	nssdbWriter
+	refuse map[string]bool
+}
+
+func (w *flakyNSSDB) AddTrustedCA(cert *x509.Certificate, label string) error {
+	if w.refuse[label] {
+		return os.ErrPermission
+	}
+	return w.nssdbWriter.AddTrustedCA(cert, label)
+}
+
+// refuseCerts makes the service's database writes fail for the given
+// certificates until allow is called. opens counts the opened writers.
+func refuseCerts(svc *SecureBrowserService, certs ...*x509.Certificate) (opens *int, allow func()) {
+	refuse := make(map[string]bool)
+	for _, cert := range certs {
+		refuse[expectedCertLabel(cert)] = true
+	}
+	opens = new(int)
+	open := svc.openNSSDB
+	svc.openNSSDB = func(dir string) (nssdbWriter, error) {
+		*opens++
+		writer, err := open(dir)
+		if err != nil {
+			return nil, err
+		}
+		return &flakyNSSDB{nssdbWriter: writer, refuse: refuse}, nil
+	}
+	return opens, func() { clear(refuse) }
+}
+
+func TestLaunchBrowserBlankPage(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for _, browser := range []string{"/usr/bin/google-chrome", "/usr/bin/firefox"} {
+		t.Run(filepath.Base(browser), func(t *testing.T) {
+			svc, _ := newTestSecureBrowserService(t, []*x509.Certificate{testSecureBrowserCA(t, "Blank CA")})
+			var recorded [][]string
+			svc.execCommand = fakeExecCommand(&recorded, &sync.Mutex{})
+
+			_, err := svc.LaunchBrowserWithOptions(browser, "about:blank", LaunchOptions{})
+			require.NoError(t, err)
+			require.Len(t, recorded, 1)
+			assert.Equal(t, "about:blank", recorded[0][len(recorded[0])-1])
+		})
+	}
+}
+
+func TestLaunchBrowserRefusesOtherLocalPages(t *testing.T) {
+	for _, url := range []string{"file:///etc/hosts", "about:config", "about:blank#x", "ABOUT:BLANK", " about:blank"} {
+		t.Run(url, func(t *testing.T) {
+			svc, _ := newTestSecureBrowserService(t, []*x509.Certificate{testSecureBrowserCA(t, "Refused CA")})
+			var recorded [][]string
+			svc.execCommand = fakeExecCommand(&recorded, &sync.Mutex{})
+
+			_, err := svc.LaunchBrowserWithOptions("/usr/bin/firefox", url, LaunchOptions{})
+			require.ErrorIs(t, err, ErrSecureBrowserInvalidURL)
+			assert.Empty(t, recorded, "a refused URL starts nothing")
+		})
+	}
+}
+
+func TestLaunchBrowserCountsWrittenCertificates(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	for family, browser := range map[nativemsg.Browser]string{
+		nativemsg.BrowserChrome:  "/usr/bin/google-chrome",
+		nativemsg.BrowserFirefox: "/usr/bin/firefox",
+	} {
+		t.Run(string(family), func(t *testing.T) {
+			refused := testSecureBrowserCA(t, "Refused CA")
+			certs := []*x509.Certificate{refused, testSecureBrowserCA(t, "CA 2"), testSecureBrowserCA(t, "CA 3")}
+			svc, _ := newTestSecureBrowserService(t, certs)
+			opens, allow := refuseCerts(svc, refused)
+			dir, ok := svc.targetNSSDBDir(family)
+			require.True(t, ok)
+
+			result, err := svc.LaunchBrowser(browser, "https://example.com")
+			require.NoError(t, err, "the browser starts after a partial write")
+			assert.Equal(t, 2, result.CertCount)
+			assert.Len(t, nssdbCertLabels(t, dir), 2)
+			_, err = svc.readTrustHash(family)
+			require.ErrorIs(t, err, os.ErrNotExist, "a partial write stores no hash")
+
+			allow()
+			result, err = svc.LaunchBrowser(browser, "https://example.com")
+			require.NoError(t, err)
+			assert.Equal(t, 3, result.CertCount)
+			assert.Equal(t, 2, *opens, "the second launch writes again")
+			assert.Len(t, nssdbCertLabels(t, dir), 3)
+			hash, err := svc.readTrustHash(family)
+			require.NoError(t, err)
+			assert.Equal(t, computeTrustHash(certs), hash)
+
+			result, err = svc.LaunchBrowser(browser, "https://example.com")
+			require.NoError(t, err)
+			assert.Equal(t, 3, result.CertCount, "unchanged certificates are all in the database")
+			assert.Equal(t, 2, *opens, "nothing changed, so the writer is not opened")
+		})
+	}
+}
+
+func TestLaunchFirefoxSharedModeCountsNoCertificates(t *testing.T) {
+	svc, _ := newTestSecureBrowserService(t, []*x509.Certificate{testSecureBrowserCA(t, "Shared CA")})
+	config := svc.browserService.GetConfig()
+	config.FirefoxProfileMode = ProfileModeShared
+	require.NoError(t, svc.browserService.SetConfig(config))
+	opens, _ := refuseCerts(svc)
+
+	// The second launch takes the path for unchanged certificates.
+	for range 2 {
+		result, err := svc.LaunchBrowser("/usr/bin/firefox", "https://example.com")
+		require.NoError(t, err)
+		assert.Equal(t, ProfileModeShared, result.Mode)
+		assert.Zero(t, result.CertCount)
+	}
+	assert.Zero(t, *opens)
+}
+
+func TestRebuildPartialWriteRemovesStoredHash(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	refused := testSecureBrowserCA(t, "Refused CA")
+	svc, _ := newTestSecureBrowserService(t, []*x509.Certificate{refused, testSecureBrowserCA(t, "CA 2")})
+	families := []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox}
+
+	// The hash of a complete sync of the same certificates is on disk.
+	require.NoError(t, svc.Rebuild())
+	for _, family := range families {
+		_, err := svc.readTrustHash(family)
+		require.NoError(t, err)
+	}
+
+	_, allow := refuseCerts(svc, refused)
+	require.NoError(t, svc.Rebuild(), "a partial write is logged, not returned")
+	for _, family := range families {
+		_, err := svc.readTrustHash(family)
+		assert.ErrorIs(t, err, os.ErrNotExist, "%s must be written again", family)
+	}
+
+	allow()
+	require.NoError(t, svc.Rebuild())
+	for _, family := range families {
+		_, err := svc.readTrustHash(family)
+		assert.NoError(t, err)
+	}
+}
+
+func TestPartialWriteReportsUnremovableHash(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+	refused := testSecureBrowserCA(t, "Refused CA")
+	svc, _ := newTestSecureBrowserService(t, []*x509.Certificate{refused})
+	refuseCerts(svc, refused)
+	blocked := svc.trustHashPath(nativemsg.BrowserChrome)
+	require.NoError(t, os.MkdirAll(filepath.Join(blocked, "occupied"), 0o700))
+
+	_, err := svc.LaunchBrowser("/usr/bin/google-chrome", "https://example.com")
+	assert.ErrorIs(t, err, ErrSecureBrowserHashWrite)
 }

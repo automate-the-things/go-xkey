@@ -15,6 +15,7 @@ package qrscan
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -184,17 +185,43 @@ func TestScanScreen_CaptureFailureOnOneDisplayIsSkipped(t *testing.T) {
 	assert.Equal(t, 1, results[0].DisplayIndex)
 }
 
-// TestScanScreen_AllDisplaysCaptureFailureYieldsNoQRCode pins the outer
-// refusal when every display's capture fails: the sweep completes with zero
-// results rather than surfacing the underlying capture error directly.
-func TestScanScreen_AllDisplaysCaptureFailureYieldsNoQRCode(t *testing.T) {
+// TestScan_AllCapturesFail pins that a sweep in which no display could be
+// captured says so and keeps the cause: no image was searched, so it must not
+// claim that no QR code was found.
+func TestScan_AllCapturesFail(t *testing.T) {
 	withCaptureFailure(t, 2)
 
-	scanner := NewScanner()
-	results, err := scanner.ScanScreen(-1)
+	results, err := NewScanner().ScanScreen(-1)
 
-	assert.ErrorIs(t, err, ErrNoQRCodeFound)
+	require.ErrorIs(t, err, ErrScreenCaptureFailed)
+	assert.NotErrorIs(t, err, ErrNoQRCodeFound)
+	assert.ErrorContains(t, err, "withCaptureFailure: capture failed")
 	assert.Nil(t, results)
+}
+
+// TestScan_OneCaptureFailsAndOneDisplayIsEmpty pins that a sweep that searched
+// at least one display reports no QR code, whichever display failed.
+func TestScan_OneCaptureFailsAndOneDisplayIsEmpty(t *testing.T) {
+	for failing := range 2 {
+		t.Run(fmt.Sprintf("display %d fails", failing), func(t *testing.T) {
+			withFakeDisplays(t, blankImage(100), blankImage(100))
+			capture, calls := captureRect, 0
+			captureRect = func(rect image.Rectangle) (*image.RGBA, error) {
+				calls++
+				if calls-1 == failing {
+					return nil, errors.New("display capture failed")
+				}
+				return capture(rect)
+			}
+
+			results, err := NewScanner().ScanScreen(-1)
+
+			require.ErrorIs(t, err, ErrNoQRCodeFound)
+			assert.NotErrorIs(t, err, ErrScreenCaptureFailed)
+			assert.Equal(t, 2, calls, "every display must be tried")
+			assert.Nil(t, results)
+		})
+	}
 }
 
 // TestScanScreen_SpecificDisplayCaptureFailurePropagates pins that, unlike

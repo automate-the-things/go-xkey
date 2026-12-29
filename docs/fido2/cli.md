@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — CLI
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. This page covers the verbs this folder owns: `xkey touch`,

@@ -864,12 +864,13 @@ func keyListingFailure(slot string, certNotFound bool, listErr error) error {
 // public-key or CSR output formats), the certificate deletion is a no-op
 // but the underlying key is still removed so the slot becomes fully empty.
 // On this computer pivslot chooses the key: a key that states another slot is
-// never deleted, and when several keys fit, nothing is.
+// never deleted, and when several keys fit, nothing is. An invalid slot is
+// refused before anything is listed or deleted.
 func (s *PIVService) DeleteCertificate(slot string) error {
-	if slot == "" {
-		return ErrPIVInvalidSlot
-	}
 	slot = strings.ToLower(slot)
+	if err := xkms.ValidatePIVSlot(xkms.PIVSlot(slot)); err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("pivcert: delete slot %q", slot), Err: ErrPIVInvalidSlot}
+	}
 
 	if client := s.remoteClient(); client != nil {
 		backend := s.GetBackend()

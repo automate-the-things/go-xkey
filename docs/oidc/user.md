@@ -1,6 +1,6 @@
 # OIDC — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Log in to a standard OIDC provider
@@ -56,7 +56,8 @@ xkey oidc refresh             # rotate the access token using the stored refresh
 
 A session established with `--provider <name>` (a provider that skips
 `.well-known` discovery) must be refreshed with `--provider <name>` too, so
-`refresh` knows which manual endpoints to use.
+`refresh` knows which manual endpoints to use. The same is true for a client
+that has a secret: `refresh` reads the secret from the saved provider.
 
 ## Keep the session fresh automatically
 
@@ -99,12 +100,29 @@ environment variables (`OIDC_ACCESS_TOKEN`, `OIDC_REFRESH_TOKEN`,
 ## AWS Console login
 
 `xkey oidc aws` is a separate, DPoP-based flow for AWS Console native login;
-it keeps its own session store (`--session-store`) holding the DPoP private
-key and refresh token, but follows the identical barrier-or-fallback
+it keeps its own session store (`--session-store`) holding the refresh token
+and the DPoP private key, or only the name of the key when the TPM holds it.
+The store follows the identical barrier-or-fallback
 behavior described above: barrier-encrypted when `xkey barrier init` has
 been run, an unencrypted file with one warning otherwise, and an explicit
 `--session-store <dir>` bypassing the barrier entirely. See
 [cli.md](cli.md#xkey-oidc-aws).
+
+By default the DPoP key is a software key. To make it in this machine's TPM,
+which it cannot leave, enroll the Platform SRK once and log in with
+`--dpop-key tpm`:
+
+```bash
+xkey oidc aws --region us-east-1 --dpop-key tpm
+```
+
+`xkey oidc providers add --type aws` takes the same flag and saves the choice.
+When the TPM is missing or has no Platform SRK, the login fails before the
+browser opens. xkey does not use a software key instead. After a change of the
+firmware, the Secure Boot state or the kernel, the TPM can refuse the key. The
+session has then ended, and you must log in again. For the setup and the steps
+after such a change, see
+[The DPoP key in the TPM](cli.md#the-dpop-key-in-the-tpm).
 
 ## Using a specific directory instead of the barrier
 

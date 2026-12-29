@@ -78,9 +78,8 @@ func TestSealService_SealData_NVRAMStorageType(t *testing.T) {
 	req := validSealRequest()
 	req.StorageType = string(StorageTypeNVRAM)
 	entry, err := svc.SealData(req)
-	require.NoError(t, err)
-	require.NotNil(t, entry)
-	assert.Equal(t, string(StorageTypeNVRAM), entry.StorageType)
+	require.ErrorIs(t, err, ErrSealInvalidStorageType)
+	assert.Nil(t, entry)
 }
 
 // ---------------------------------------------------------------------------
@@ -115,13 +114,13 @@ func TestSealService_SealData_StorageTypePersisted(t *testing.T) {
 	svc.SetBackend(backend, "sealed/")
 
 	req := validSealRequest()
-	req.StorageType = string(StorageTypeNVRAM)
+	req.StorageType = string(StorageTypeDisk)
 	entry, err := svc.SealData(req)
 	require.NoError(t, err)
 
 	loaded, loadErr := svc.loadBlobByID(entry.ID)
 	require.NoError(t, loadErr)
-	assert.Equal(t, string(StorageTypeNVRAM), loaded.StorageType)
+	assert.Equal(t, string(StorageTypeDisk), loaded.StorageType)
 }
 
 // ---------------------------------------------------------------------------
@@ -157,15 +156,23 @@ func TestSealService_ListBlobs_StorageTypeInEntries(t *testing.T) {
 	backend := xkms.NewStorageMemory()
 	svc.SetBackend(backend, "sealed/")
 
+	// A blob as an older version left it: recorded as "nvram", with no NV index.
 	req := validSealRequest()
-	req.StorageType = string(StorageTypeNVRAM)
-	_, err := svc.SealData(req)
+	entry, err := svc.SealData(req)
 	require.NoError(t, err)
+	blob, err := svc.loadBlobByID(entry.ID)
+	require.NoError(t, err)
+	blob.StorageType = string(StorageTypeNVRAM)
+	require.NoError(t, svc.saveBlob(blob))
 
 	entries, listErr := svc.ListBlobs()
 	require.NoError(t, listErr)
 	require.Len(t, entries, 1)
 	assert.Equal(t, string(StorageTypeNVRAM), entries[0].StorageType)
+
+	unsealed, err := svc.UnsealData(entries[0].ID, "")
+	require.NoError(t, err)
+	assert.Equal(t, req.Data, unsealed)
 }
 
 func TestSealService_ListBlobs_EmptyBackend(t *testing.T) {
@@ -431,18 +438,18 @@ func TestSealService_FullRoundTrip_Backend(t *testing.T) {
 	req := &SealRequest{
 		Label:       "round-trip",
 		Data:        base64.StdEncoding.EncodeToString([]byte("secret-data")),
-		StorageType: string(StorageTypeNVRAM),
+		StorageType: string(StorageTypeDisk),
 	}
 	entry, err := svc.SealData(req)
 	require.NoError(t, err)
-	assert.Equal(t, string(StorageTypeNVRAM), entry.StorageType)
+	assert.Equal(t, string(StorageTypeDisk), entry.StorageType)
 
 	// List.
 	entries, listErr := svc.ListBlobs()
 	require.NoError(t, listErr)
 	require.Len(t, entries, 1)
 	assert.Equal(t, entry.ID, entries[0].ID)
-	assert.Equal(t, string(StorageTypeNVRAM), entries[0].StorageType)
+	assert.Equal(t, string(StorageTypeDisk), entries[0].StorageType)
 
 	// Unseal.
 	result, unsealErr := svc.UnsealData(entry.ID, "")

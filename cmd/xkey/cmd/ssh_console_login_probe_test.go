@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 )
@@ -51,17 +54,20 @@ func stalledTLSListener(t *testing.T) (string, *atomic.Int32) {
 // completes the TLS handshake fails the console at the setup bound, not at
 // the probe's own longer allowance.
 func TestOpenSSHConsole_StalledLoginProbeEndsAtTheBound(t *testing.T) {
-	withCLIHome(t)
-	boundConsoleSetup(t)
-	isolateXKMSdEndpoint(t)
-	storeLogin(t, &tokenstore.TokenEntry{ServerURL: "https://x:1", ServerID: "id", Token: "t"})
-	addr, accepted := stalledTLSListener(t)
-	t.Setenv(envXKMSdURL, "https://"+addr)
+	stalledSetupReaches(t, "the server probe", func(t *testing.T, limit time.Duration) (bool, error) {
+		withCLIHome(t)
+		isolateXKMSdEndpoint(t)
+		storeLogin(t, &tokenstore.TokenEntry{ServerURL: "https://x:1", ServerID: "id", Token: "t"})
+		addr, accepted := stalledTLSListener(t)
+		t.Setenv(envXKMSdURL, "https://"+addr)
 
-	openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
-		host: "server.example.test", port: 22, user: "bob", keyScope: "user", keyName: "laptop",
-	}, 5*time.Second)
-	if accepted.Load() == 0 {
-		t.Fatal("console setup never probed the server")
-	}
+		err := openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
+			host: "server.example.test", port: 22, user: "bob", keyScope: "user", keyName: "laptop",
+		}, limit)
+		reached := accepted.Load() > 0
+		if reached {
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		}
+		return reached, err
+	})
 }

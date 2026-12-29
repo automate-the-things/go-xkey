@@ -1,6 +1,6 @@
 # xhome - Unified Path Resolution
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `xhome` package's home and data-directory resolution, cited from `pkg/xhome/xhome.go`; cross-cutting, no feature folder.
 
 The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Every component -- CLI, GUI, LUKS, barrier, config loader -- resolves paths through a single `Home` value so that the data directory is never hard-coded in multiple places.
@@ -138,9 +138,11 @@ func ResetRoot()           // Clear the override
 
 ## CLI Data Directory Chain
 
-The `xkey` CLI never hard-codes `~/.xkey/data`. Every command group that
-persists state resolves the data directory through one chain in
-`cmd/xkey/cmd/datadir.go`, then appends its own feature segment:
+The `xkey` CLI never hard-codes `~/.xkey/data`. The command groups in the second
+table below resolve the data directory through one chain in
+`cmd/xkey/cmd/datadir.go`, then append their own feature segment. `xkey fido2
+--storage barrier` does not use the chain for its barrier: it opens the one in
+`Home.DataDir()`.
 
 | Priority | Source | Notes |
 |----------|--------|-------|
@@ -217,9 +219,11 @@ When the binary detects this marker in its own directory, it uses that directory
 | Error | Description |
 |-------|-------------|
 | `ErrHomeNotResolved` | No strategy found a valid directory |
-| `ErrRootNotDirectory` | Resolved path exists but is not a directory |
-| `ErrRootNotAccessible` | Resolved directory cannot be read |
+| `ErrRootNotDirectory` | Resolved path exists but is not a directory. Declared, but no code returns it |
+| `ErrRootNotAccessible` | Resolved directory cannot be read. Declared, but no code returns it |
 | `ResolveError` | Wraps a failed resolution attempt with strategy name, path, and underlying error |
+| `ErrLoginStoreConflict` | The login store was not moved, because its new name is taken |
+| `ForeignEntriesError` | The data directory cannot become xKey storage, because it holds more than the login store |
 
 ## Usage Examples
 

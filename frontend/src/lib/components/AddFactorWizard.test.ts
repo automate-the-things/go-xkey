@@ -15,6 +15,7 @@ function installMock() {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   delete (window as any).go;
 });
 
@@ -82,5 +83,106 @@ describe('AddFactorWizard PIV cards', () => {
     expect(await view.findByRole('button', { name: 'Read certificate from card' })).toBeInTheDocument();
     expect(view.getByLabelText('Step 2 of 4')).toBeInTheDocument();
     expect(svc.EnumeratePIVCards).toHaveBeenCalledTimes(1);
+  });
+
+  const replacePIV = { open: true, userId: 'u-1', rotateFactorId: 'f-1', rotateFactorType: 'piv' as const };
+  const noCards = 'No PIV cards detected.';
+  const readError = 'read PIV slots: reader is gone';
+
+  interface HeldLoad {
+    reply: (cards: (typeof card)[]) => void;
+    fail: () => void;
+  }
+
+  /** Holds each load of the cards until the test answers it. */
+  function holdLoads(): HeldLoad[] {
+    const loads: HeldLoad[] = [];
+    installMock().EnumeratePIVCards.mockImplementation(() => new Promise((resolve, reject) => {
+      loads.push({ reply: resolve, fail: () => reject(readError) });
+    }));
+    return loads;
+  }
+
+  /** Lets the wizard handle an answer that must change nothing. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('shows the read error and not an empty list', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installMock().EnumeratePIVCards.mockRejectedValue(readError);
+    const view = render(AddFactorWizard, { props: replacePIV });
+
+    expect(await view.findByRole('alert')).toHaveTextContent(readError);
+    expect(view.queryByText(noCards)).not.toBeInTheDocument();
+    expect(view.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  });
+
+  it('shows the card and no error after a successful refresh', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installMock().EnumeratePIVCards.mockRejectedValueOnce(readError);
+    const view = render(AddFactorWizard, { props: replacePIV });
+
+    await fireEvent.click(await view.findByRole('button', { name: 'Refresh' }));
+
+    expect(await view.findByRole('button', { name: 'Read certificate from card' })).toBeInTheDocument();
+    expect(view.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows that there are no cards when the list is empty', async () => {
+    installMock().EnumeratePIVCards.mockResolvedValue([]);
+    const view = render(AddFactorWizard, { props: replacePIV });
+
+    expect(await view.findByText(noCards)).toBeInTheDocument();
+    expect(view.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('drops the late error of a load from before the wizard was reopened', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loads = holdLoads();
+    const view = render(AddFactorWizard, { props: replacePIV });
+    await view.rerender({ open: false });
+    await view.rerender({ open: true });
+    expect(loads).toHaveLength(2);
+
+    loads[0].fail();
+    await settle();
+    expect(view.queryByRole('alert')).not.toBeInTheDocument();
+    expect(view.queryByText(noCards)).not.toBeInTheDocument();
+
+    loads[1].reply([card]);
+    expect(await view.findByRole('button', { name: 'Read certificate from card' })).toBeInTheDocument();
+  });
+
+  it('drops the late cards of a load that a newer load has overtaken', async () => {
+    const loads = holdLoads();
+    const view = render(AddFactorWizard, { props: { open: true, userId: 'u-1' } });
+    await fireEvent.click(view.getByRole('radio', { name: 'PIV Smartcard' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Back' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    expect(loads).toHaveLength(2);
+
+    loads[1].reply([]);
+    expect(await view.findByText(noCards)).toBeInTheDocument();
+    loads[0].reply([card]);
+    await settle();
+    expect(view.getByText(noCards)).toBeInTheDocument();
+  });
+
+  it('drops the late error of a load from before the wizard was closed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loads = holdLoads();
+    const view = render(AddFactorWizard, { props: replacePIV });
+    await view.rerender({ open: false });
+    loads[0].fail();
+    await settle();
+
+    // The wizard now adds a factor: the old error must not be there.
+    await view.rerender({ open: true, rotateFactorId: undefined, rotateFactorType: undefined });
+    await fireEvent.click(view.getByRole('radio', { name: 'PIV Smartcard' }));
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    expect(loads).toHaveLength(2);
+    loads[1].reply([]);
+    expect(await view.findByText(noCards)).toBeInTheDocument();
+    expect(view.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

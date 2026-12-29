@@ -352,6 +352,29 @@ describe('PIV view slots that the selected backend did not report', () => {
       expect(view.queryByTestId(`piv-slot-action-${id}`)).not.toBeInTheDocument();
     }
   });
+
+  it('offers no write while the choice of the service is not known, and offers it after a choice', async () => {
+    const { piv } = installMock('software', ['software', 'token-a']);
+    piv.GetBackend.mockRejectedValue(new Error('no answer'));
+    piv.GetSlots.mockResolvedValue([slot('9a', false), slot('9c', true), slot('f9', false)]);
+    const view = await openPage(piv, 'software');
+    await waitFor(() => expect(view.getByTestId('piv-slot-card-9A')).toBeInTheDocument());
+    expect(get(pivBackend)).toBe('');
+    for (const id of ['9A', '9C', '9D', '9E', 'F9']) {
+      expect(view.getByTestId(`piv-slot-card-${id}`)).toBeInTheDocument();
+      expect(view.queryByTestId(`piv-slot-action-${id}`)).not.toBeInTheDocument();
+      expect(view.queryByTestId(`piv-slot-import-${id}`)).not.toBeInTheDocument();
+    }
+    expect(view.queryByText('Empty slot')).not.toBeInTheDocument();
+    expect(view.queryByTestId('action-menu-kebab')).not.toBeInTheDocument();
+
+    await fireEvent.click(view.getByRole('button', { name: 'software' }));
+    await waitFor(() => expect(view.getByTestId('piv-slot-action-9A')).toHaveTextContent('Generate Key'));
+    expect(piv.SetBackend).toHaveBeenCalledWith('software');
+    expect(view.getByTestId('piv-slot-action-F9')).toHaveTextContent('Generate Key');
+    expect(view.getByTestId('piv-slot-import-F9')).toBeInTheDocument();
+    expect(view.getByTestId('action-menu-kebab')).toBeInTheDocument();
+  });
 });
 
 describe('PIV view dialogs over a new load of the slots', () => {

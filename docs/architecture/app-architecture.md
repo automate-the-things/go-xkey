@@ -130,7 +130,7 @@ SO login triggers HMAC verification. The result is cached in an atomic bool for 
 - `policyVerified` (`atomic.Bool`): HMAC verified this session
 - `tamperDetected` (`atomic.Bool`): HMAC mismatch detected
 
-Its bound methods are `LoginUser`, `LoginSO`, `Logout`, `SetModeUser`, `GetMode`, `IsEnterpriseMode`, `IsPolicyVerified`, `IsTamperDetected` and `SetVerifiedPolicyHandler`.
+Its bound methods are `LoginUser`, `LoginSO`, `Logout`, `SetModeUser`, `GetMode`, `IsEnterpriseMode`, `IsPolicyVerified`, `IsTamperDetected`, `SetVerifiedPolicyHandler` and `SetContext`.
 
 ## Policy Integrity
 

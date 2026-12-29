@@ -31,6 +31,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/sshstore"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -560,7 +561,8 @@ func firstNonEmpty(vals ...string) string {
 // stable $HOME still function.
 func resolveXKeySSHDataDir() (string, error) {
 	if resolvedHome != nil {
-		return resolvedHome.DataDir(), nil
+		dataDir := resolvedHome.DataDir()
+		return dataDir, xhome.RestoreLoginStore(dataDir)
 	}
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {

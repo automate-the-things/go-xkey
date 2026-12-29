@@ -132,8 +132,10 @@ func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 		return dbusNoSuchObjectError(err)
 	}
 
-	pw.Password = string(value)
-	if err := d.store.Update(pw); err != nil {
+	// A copy, so a failed write leaves the store's own entry alone.
+	entry := *pw
+	entry.Password = string(value)
+	if err := d.store.Update(&entry); err != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, err, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
 		}
@@ -208,10 +210,13 @@ func (i *itemObject) Set(iface, property string, value dbus.Variant) *dbus.Error
 		return dbusIsLockedError(ErrCollectionLocked)
 	}
 
-	pw, err := d.store.Get(i.passwordID)
+	stored, err := d.store.Get(i.passwordID)
 	if err != nil {
 		return dbusNoSuchObjectError(err)
 	}
+	// A copy: the store may have returned its own entry, and Update still
+	// has to find the former title there (see serviceNameStore).
+	pw := *stored
 
 	switch property {
 	case "Label":
@@ -232,7 +237,7 @@ func (i *itemObject) Set(iface, property string, value dbus.Variant) *dbus.Error
 		return dbus.MakeFailedError(ErrPropertyNotFound)
 	}
 
-	if err := d.store.Update(pw); err != nil {
+	if err := d.store.Update(&pw); err != nil {
 		return dbus.MakeFailedError(err)
 	}
 	return nil

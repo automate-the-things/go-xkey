@@ -25,12 +25,14 @@ import (
 )
 
 // exportStoredCollection and exportStoredItem are the export steps
-// exportExistingCollections runs per folder and per entry. They are seams,
+// exportExistingCollections runs per folder and per entry, and
+// exportAliasObject is the one that serves an alias. They are seams,
 // the same pattern as dialBus (service.go): every path PathMapper builds is
 // valid, so a test has no other way to make a single export fail.
 var (
-	exportStoredCollection = (*Daemon).exportCollection
+	exportStoredCollection = (*Daemon).exportCollectionLocked
 	exportStoredItem       = (*Daemon).exportItem
+	exportAliasObject      = (*Daemon).exportCollectionAt
 )
 
 // collectionObject implements org.freedesktop.Secret.Collection and
@@ -52,12 +54,19 @@ type collectionObject struct {
 // second registration. The default collection is also served on
 // aliases/default, unless that alias points at another collection.
 func (d *Daemon) exportCollection(folder string) (dbus.ObjectPath, error) {
+	d.aliasMu.Lock()
+	defer d.aliasMu.Unlock()
+	return d.exportCollectionLocked(folder)
+}
+
+// exportCollectionLocked is exportCollection for callers that hold aliasMu.
+func (d *Daemon) exportCollectionLocked(folder string) (dbus.ObjectPath, error) {
 	path := d.mapper.CollectionPathFromFolder(folder)
 	if err := d.exportCollectionAt(folder, path); err != nil {
 		return "", err
 	}
 	if folder == d.config.DefaultCollectionFolder {
-		if err := d.exportDefaultAlias(); err != nil {
+		if err := d.exportDefaultAliasLocked(); err != nil {
 			return "", err
 		}
 	}
@@ -100,8 +109,8 @@ func (d *Daemon) unexportCollection(path dbus.ObjectPath, itemPaths []dbus.Objec
 	}
 }
 
-// exportExistingCollections exports the default collection plus one object
-// per persisted folder, and one item object per stored password within each.
+// exportExistingCollections exports one object per collection, the aliases,
+// and one item object per stored password.
 // Called from Start once the barrier is unsealed (either already unsealed
 // when the daemon starts, or after a Prompt-driven Unlock): while sealed,
 // staticpw.Store cannot enumerate anything (folders and passwords are
@@ -110,17 +119,9 @@ func (d *Daemon) unexportCollection(path dbus.ObjectPath, itemPaths []dbus.Objec
 // unconditionally. A folder or item that cannot be exported is logged and
 // skipped, so it never hides the others.
 func (d *Daemon) exportExistingCollections() error {
-	folders, err := d.store.ListFolders()
-	if err != nil {
-		return &WrappedError{Msg: "failed to list folders", Err: err}
+	if err := d.exportStoredCollections(); err != nil {
+		return err
 	}
-	for _, folder := range folders {
-		if _, err := exportStoredCollection(d, folder); err != nil {
-			d.logger.Warn("failed to export collection, skipping it",
-				slog.String("folder", folder), slog.String("error", err.Error()))
-		}
-	}
-	d.restoreAliases(folders)
 
 	passwords, err := d.store.List()
 	if err != nil {
@@ -138,11 +139,35 @@ func (d *Daemon) exportExistingCollections() error {
 	return nil
 }
 
-// Delete removes the collection: every item directly in its folder, the
-// folder marker itself (RemoveFolder is a no-op for the default folder,
-// which has none), and the exported D-Bus objects. It never returns a
-// prompt: deleting an already-unlocked collection needs no further
-// confirmation from this daemon's client.
+// exportStoredCollections exports every collection and restores the aliases.
+// It holds aliasMu from reading the folders to the last export, so what it
+// serves is never older than a change made by a client at the same time.
+func (d *Daemon) exportStoredCollections() error {
+	d.aliasMu.Lock()
+	defer d.aliasMu.Unlock()
+	folders, err := d.collectionFolders()
+	if err != nil {
+		return &WrappedError{Msg: "failed to list folders", Err: err}
+	}
+	for _, folder := range folders {
+		if _, err := exportStoredCollection(d, folder); err != nil {
+			d.logger.Warn("failed to export collection, skipping it",
+				slog.String("folder", folder), slog.String("error", err.Error()))
+		}
+	}
+	d.restoreAliasesLocked(folders)
+	return nil
+}
+
+// Delete removes the collection. It never returns a prompt: deleting an
+// already-unlocked collection needs no further confirmation from this
+// daemon's client.
+//
+// A client may repeat a call that failed, on the same path. So as long as
+// Delete can fail, that path keeps serving this collection: the aliases move
+// or go away last, after the audit record is written, and all at once. The
+// root folder and the default folder are permanent (see permanentFolder):
+// they lose their items and stay served, with their aliases.
 func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	d := c.daemon
 	if d.barrier.IsSealed() {
@@ -152,7 +177,18 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		return "/", dbusIsLockedError(ErrCollectionLocked)
 	}
 
-	passwords, err := d.store.ListByFolderDirect(c.folder)
+	d.aliasMu.Lock()
+	defer d.aliasMu.Unlock()
+
+	itemCount, err := c.deleteContents()
+	if err == nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": itemCount}); auditErr != nil {
+			return "/", dbus.MakeFailedError(auditErr)
+		}
+		if !d.permanentFolder(c.folder) {
+			err = d.dropAliasesOfLocked(c.folder)
+		}
+	}
 	if err != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, err, map[string]any{"folder": c.folder}); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
@@ -160,36 +196,45 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		return "/", dbus.MakeFailedError(err)
 	}
 
-	itemPaths := make([]dbus.ObjectPath, 0, len(passwords))
-	for _, pw := range passwords {
-		if delErr := d.store.Delete(pw.ID); delErr != nil {
-			d.logger.Warn("collection delete: failed to delete item",
-				slog.String("folder", c.folder), slog.String("id", pw.ID), slog.String("error", delErr.Error()))
-			continue
-		}
-		itemPaths = append(itemPaths, d.mapper.ItemPathFromPassword(c.path, pw.ID))
+	signal := ".CollectionChanged"
+	if !d.permanentFolder(c.folder) {
+		signal = ".CollectionDeleted"
+		d.unexportCollection(c.path, nil)
 	}
-
-	if c.folder != "" {
-		if err := d.store.RemoveFolder(c.folder); err != nil {
-			if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, err, map[string]any{"folder": c.folder}); auditErr != nil {
-				return "/", dbus.MakeFailedError(auditErr)
-			}
-			return "/", dbus.MakeFailedError(err)
-		}
-	}
-
-	d.dropAliasesOf(c.folder)
-	d.unexportCollection(c.path, itemPaths)
-
-	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+".CollectionDeleted", c.path); emitErr != nil {
-		d.logger.Warn("failed to emit CollectionDeleted signal", slog.String("error", emitErr.Error()))
-	}
-
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": len(itemPaths)}); auditErr != nil {
-		return "/", dbus.MakeFailedError(auditErr)
+	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+signal, c.path); emitErr != nil {
+		d.logger.Warn("failed to emit collection signal",
+			slog.String("signal", signal), slog.String("error", emitErr.Error()))
 	}
 	return "/", nil
+}
+
+// deleteContents removes the stored folder (the root folder has no record to
+// remove) and every item directly in it, with the item objects, and returns
+// the number of items removed. The folder goes first: it does not hold the
+// items, so when it cannot be removed nothing is lost. An item that cannot be
+// deleted, such as a read-only one, is logged and kept.
+func (c *collectionObject) deleteContents() (int, error) {
+	d := c.daemon
+	passwords, err := d.store.ListByFolderDirect(c.folder)
+	if err != nil {
+		return 0, err
+	}
+	if c.folder != "" {
+		if err := d.store.RemoveFolder(c.folder); err != nil {
+			return 0, err
+		}
+	}
+	removed := 0
+	for _, pw := range passwords {
+		if err := d.store.Delete(pw.ID); err != nil {
+			d.logger.Warn("collection delete: failed to delete item",
+				slog.String("folder", c.folder), slog.String("id", pw.ID), slog.String("error", err.Error()))
+			continue
+		}
+		removed++
+		d.unexportItem(d.mapper.ItemPathFromPassword(c.path, pw.ID))
+	}
+	return removed, nil
 }
 
 // SearchItems searches only within this collection's folder.
@@ -294,7 +339,7 @@ func (c *collectionObject) storeItem(label string, attrs map[string]string, valu
 	d.itemMu.Lock()
 	defer d.itemMu.Unlock()
 
-	existing, err := c.findItem(label, attrs)
+	existing, err := c.findItem(label, attrs, replace)
 	if err != nil {
 		return "", false, err
 	}
@@ -310,7 +355,11 @@ func (c *collectionObject) storeItem(label string, attrs map[string]string, valu
 	}
 
 	pw.Password = value
-	pw.Attributes = attrs
+	if !update || !maps.Equal(ItemAttributesFromPassword(pw), attrs) {
+		// An item found by the attributes it reports keeps the ones it was
+		// created with, so those still find it.
+		pw.Attributes = attrs
+	}
 	if v, ok := attrs["username"]; ok {
 		pw.Username = v
 	}
@@ -338,26 +387,32 @@ func (c *collectionObject) storeItem(label string, attrs map[string]string, valu
 
 // findItem returns the item of this collection whose stored attributes equal
 // attrs, or nil. Without attributes the label has to match as well, since an
-// empty set says nothing about which item is meant. When several items
-// match, one with the same label comes first, then the lowest ID.
-func (c *collectionObject) findItem(label string, attrs map[string]string) (*xkms.StaticPassword, error) {
+// empty set says nothing about which item is meant. With reported, an item
+// also matches by all the attributes it reports to clients, the derived ones
+// included. When several items match, one whose stored attributes match comes
+// first, then one with the same label, then the lowest ID.
+func (c *collectionObject) findItem(label string, attrs map[string]string, reported bool) (*xkms.StaticPassword, error) {
 	passwords, err := c.daemon.store.ListByFolderDirect(c.folder)
 	if err != nil {
 		return nil, err
 	}
 	var found *xkms.StaticPassword
+	var foundRank int
 	for _, pw := range passwords {
+		rank := 0
 		sameLabel := pw.DisplayTitle() == label
-		if !maps.Equal(pw.Attributes, attrs) || (len(attrs) == 0 && !sameLabel) {
-			continue
+		if !sameLabel {
+			rank = 1
 		}
-		if found != nil {
-			foundLabel := found.DisplayTitle() == label
-			if (foundLabel && !sameLabel) || (foundLabel == sameLabel && found.ID < pw.ID) {
+		if !maps.Equal(explicitAttributes(pw), attrs) || (len(attrs) == 0 && !sameLabel) {
+			if !reported || !maps.Equal(ItemAttributesFromPassword(pw), attrs) {
 				continue
 			}
+			rank += 2
 		}
-		found = pw
+		if found == nil || rank < foundRank || (rank == foundRank && pw.ID < found.ID) {
+			found, foundRank = pw, rank
+		}
 	}
 	return found, nil
 }

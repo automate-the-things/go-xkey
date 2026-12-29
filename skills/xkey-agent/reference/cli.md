@@ -1512,6 +1512,7 @@ Usage: `xkey oidc aws [flags]`
 | `--callback-port` | int | 0 | Port of the default redirect URL (default: oidc.callback_port, 8085) |
 | `--credentials-file` | string | ~/.aws/credentials | Path to AWS credentials file |
 | `--cross-device` | bool | false | Enable cross-device authentication flow |
+| `--dpop-key` | string | software | What holds the DPoP key of the AWS login: software, tpm or phone (phone is not available yet) |
 | `--exec` | string |  | Execute script after login (for --output exec) |
 | `--log-file` | string |  | Log file for background refresh (default: ~/.xkey/logs/aws-{region}.log) |
 | `--no-browser` | bool | false | Don't open browser, print URL instead |
@@ -1608,6 +1609,7 @@ Usage: `xkey oidc providers add [flags]`
 | `--cross-device` | bool | false | Enable AWS cross-device authentication |
 | `--device-endpoint` | string |  | server credential device authorization endpoint |
 | `--device-style` | string |  | server credential device login protocol: rfc8628 (default) or openai |
+| `--dpop-key` | string | software | What holds the DPoP key of the AWS login: software, tpm or phone (phone is not available yet) |
 | `--exec` | string |  | Script to execute after login |
 | `--issuer` | string |  | OIDC provider issuer URL (required for type=oidc) |
 | `--jwks-uri` | string |  | Manual JWKS URI (skips discovery; requires --authorization-endpoint and --token-endpoint) |
@@ -2699,7 +2701,7 @@ Usage: `xkey tpm iak csr [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm iak export
 
@@ -2761,8 +2763,10 @@ Usage: `xkey tpm idevid csr [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--model` | string |  | Device model name in the request (default: the configured model) |
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--serial` | string |  | Device serial number in the request (default: the configured serial) |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm idevid csr export
 

@@ -196,7 +196,8 @@
   }
 </script>
 
-<Modal bind:open title="Generate PIV Key" maxWidth="520px">
+<!-- Esc or a click outside must not drop a running generation or a PEM that is shown nowhere else. -->
+<Modal bind:open title="Generate PIV Key" maxWidth="520px" persistent={busy}>
   <div class="generate-form" data-testid="piv-generate-dialog">
     <!-- Slot / Backend info -->
     <div class="form-info">
