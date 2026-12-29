@@ -4,7 +4,8 @@
 # passes only a log that shows each of the three tests passed, and names the
 # test that did not. It also proves `install` stops at a wrong hash and
 # refuses a fido2-token of another version, and that `test` gives go the
-# variables it needs and fails when go or the log does, with stubs in place of go, sudo and every tool that
+# variables it needs, tries the module download again and fails when go or
+# the log does, with stubs in place of go, sudo and every tool that
 # downloads, builds or installs. Last, it reads ci.yml: the job's tier, masks
 # and calls of the script, and CI Gate's verdict on a skipped job. No uhid device, no network, no root.
 set -uo pipefail
@@ -153,7 +154,8 @@ section "test: what go gets through sudo"
 # do (buildCliBinary), `go test` starts the `go build` of the daemon with the
 # environment it has; that one writes its own to build-env.
 { result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
-stub go "if [ \"\$1\" = build ]; then env >'$WORK/build-env'; exit; fi
+stub go "if [ \"\$1\" = mod ]; then env >'$WORK/mod-env'; exit; fi
+if [ \"\$1\" = build ]; then env >'$WORK/build-env'; exit; fi
 env >'$WORK/env'
 go build -o xkey ./cmd/xkey
 cat '$LOG'"
@@ -161,6 +163,8 @@ cat '$LOG'"
 runtests() {
 	: >"${WORK:?}/env"
 	: >"${WORK:?}/build-env"
+	: >"${WORK:?}/mod-env"
+	: >"${WORK:?}/calls"
 	OUT=$(env -u GOTOOLCHAIN "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" test 2>&1)
 	RC=$?
 }
@@ -173,7 +177,10 @@ eq "GOFLAGS reaches go" "GOFLAGS=-buildvcs=false -tags=codec_json" "$(var GOFLAG
 eq "GOTOOLCHAIN of the job reaches go" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN)"
 eq "go test fetches from the proxy only, not the caller's" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY)"
 eq "the build of the daemon does too" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY build-env)"
+eq "the download of the modules does too" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY mod-env)"
+eq "GOTOOLCHAIN of the job reaches the download" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN mod-env)"
 eq "HOME is root's" "HOME=/root" "$(var HOME)"
+eq "the download fills root's module cache" "HOME=/root" "$(var HOME mod-env)"
 for t in GOCACHE GOMODCACHE GOPATH EXAMPLE_TOKEN; do eq "$t of the user does not reach go" "no $t" "$(var "$t")"; done
 runtests
 eq "without GOTOOLCHAIN the tests pass too" 0 "$RC"
@@ -189,11 +196,38 @@ has "it reports the skip" "::error::a FIDO2 daemon test was skipped"
 section "test: go fails and all three tests passed"
 # As when the package fails after its tests, in TestMain or by its timeout.
 { result PASS "$R"; result PASS "$M"; result PASS "$G"; echo FAIL; } >"${LOG:?}"
-stub go "cat '$LOG'
+stub go "[ \"\$1\" != mod ] || exit 0
+cat '$LOG'
 exit 1"
 runtests
 fails "test fails" "$RC"
 for t in "$R" "$M" "$G"; do has "its log shows $t" "passed: $t"; done
+
+section "test: the download of the modules fails"
+# go fails its first downloads, as many as the file says, and then passes.
+{ result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
+stub sleep
+stub go "if [ \"\$1\" != mod ]; then echo tests >>'$WORK/calls'; cat '$LOG'; exit; fi
+left=\$(cat '$WORK/left')
+[ \"\$left\" -gt 0 ] || exit 0
+echo \$((left - 1)) >'$WORK/left'
+echo 'read: connection reset by peer' >&2
+exit 1"
+# times NAME: how often the last run called it.
+times() { grep -cx "$1" "$WORK/calls"; }
+echo 2 >"${WORK:?}/left"
+runtests
+eq "two failed downloads and a good one pass" 0 "$RC"
+has "it reports the failed try" "go mod download failed (try 2 of 4)"
+eq "it waits after each failed try" 2 "$(times sleep)"
+eq "the tests run once" 1 "$(times tests)"
+echo 9 >"${WORK:?}/left"
+runtests
+fails "a download that never passes fails" "$RC"
+has "it names the download" "::error::the Go modules could not be downloaded in 4 tries: no FIDO2 daemon test ran"
+eq "it stops after four tries" 4 "$(times go)"
+eq "no test runs" 0 "$(times tests)"
+hasnt "it blames no test" "did not pass"
 
 # The job in ci.yml and what CI Gate makes of its result. The awk programs keep
 # to what every awk reads: an old mawk has no {n,m} and no [:space:].
