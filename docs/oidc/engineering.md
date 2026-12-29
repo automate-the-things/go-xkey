@@ -173,12 +173,26 @@ such as `credential_process`, which AWS tooling executes. So:
   directory (`fsutil.WriteFileAtomic`). A failure before the rename removes the temporary file and
   leaves the target untouched. A pre-existing file with a looser mode ends
   up `0600`. The directory is created `0700` when missing.
-- **Merge semantics:** the handler's profile section is replaced
-  wholesale; every other profile and its keys are kept. Comments and blank
-  lines are not preserved. Output is deterministic: profiles in name order,
-  and within a profile the known keys (`aws_access_key_id`,
-  `aws_secret_access_key`, `aws_session_token`, `region`,
-  `aws_credential_expiration`) first, then any other keys in name order.
+- **A login edits the text of the file and changes only its own keys.**
+  `setCredentialsProfile` replaces the managed keys (`awsKeyOrder`:
+  `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`,
+  `region`, `aws_credential_expiration`) in the handler's profile. A managed
+  key with no new value, such as an old session token, is removed. Every
+  other line stays byte for byte the same, in that profile too: comments,
+  blank lines, unknown keys, continuation lines, line endings and the order
+  of the profiles.
+  - A header may have white space or a comment (`#` or `;`) after the `]`.
+  - A managed key is replaced where it stands, as a whole line: a comment
+    after the value, and indented lines that continue it, go with the old
+    value. A repeated or indented managed key is removed. Keys that are then
+    missing are added after the last key of the profile, in the order above.
+  - A profile that is not in the file is added at the end, after a line
+    break when the last line has none.
+  - When the file has the same profile twice, every copy gets the new
+    credentials, so a reader that merges the copies and a reader that takes
+    one of them both find them. The copies are not joined: the AWS CLI
+    refuses a file with a repeated profile, before the login and after it,
+    until the user removes one.
 - The path is the handler's `CredentialsPath` (`--credentials-file`) with
   a leading `~/` expanded against `$HOME`; `AWS_SHARED_CREDENTIALS_FILE` is
   not consulted.
