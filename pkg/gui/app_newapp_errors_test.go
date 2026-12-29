@@ -98,7 +98,7 @@ func TestNewApp_BlockedSealDirectoryDegrades(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "sealed"), nil, 0o600))
 	logs := captureDefaultLog(t)
 
-	app := NewApp(nil)
+	app := offWails(NewApp(nil))
 
 	require.NotNil(t, app.sealService, "the seal service must still be constructed")
 	assert.True(t, logs.Contains("failed to create seal storage directory"))
@@ -112,7 +112,7 @@ func TestNewApp_ConfiguredAutofillPolicyApplied(t *testing.T) {
 	cfg.AutoFillPolicy = xkmssdk.DefaultAutoFillPolicy()
 	cfg.AutoFillPolicy.MaxFillsPerMinute = 7
 
-	app := NewApp(cfg)
+	app := offWails(NewApp(cfg))
 
 	assert.Equal(t, 7, app.autofillService.GetPolicy().MaxFillsPerMinute)
 }
@@ -127,7 +127,7 @@ func TestNewApp_InvalidAutofillPolicyKeepsDefault(t *testing.T) {
 	cfg.AutoFillPolicy = xkmssdk.DefaultAutoFillPolicy()
 	cfg.AutoFillPolicy.MaxFillsPerMinute = -1
 
-	app := NewApp(cfg)
+	app := offWails(NewApp(cfg))
 
 	assert.Equal(t, xkmssdk.DefaultAutoFillPolicy().MaxFillsPerMinute,
 		app.autofillService.GetPolicy().MaxFillsPerMinute)
@@ -143,7 +143,7 @@ func TestNewApp_UnopenableLoginStoreLeavesNoLogin(t *testing.T) {
 	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
 	t.Setenv("XKEY_HOME", blocked)
 
-	app := NewApp(nil)
+	app := offWails(NewApp(nil))
 
 	entry, err := app.loginTokens.Load(t.Context(), "https://xkms.example.test")
 	assert.ErrorIs(t, err, errLoginStoreUnavailable)

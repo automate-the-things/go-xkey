@@ -136,13 +136,9 @@ func TestApp_InitializeDataDir_PropagatesError(t *testing.T) {
 	assert.False(t, app.dataDirInit)
 }
 
-// PostUnlockInitialize's success path is deliberately NOT covered here: past
-// initializeDataDir it emits frontend events, and a plain-Go test App has no
-// Wails context to emit them on. With a.ctx set to any non-Wails
-// context.Context (context.Background(), a context.WithValue, etc.) the
-// EmitEvent call reaches wailsapp/wails/v2/pkg/runtime.getEvents, which calls
-// log.Fatalf (i.e. os.Exit(1)) when the context carries no "events" value --
-// fatal to the whole test binary, not a recoverable per-test failure.
+// PostUnlockInitialize's success path is not covered here: past
+// initializeDataDir it emits frontend events, and the App of these tests has
+// no window runtime. Tests of that path take a recording window (offWails).
 
 // TestApp_PostUnlockInitialize_PropagatesError verifies PostUnlockInitialize
 // returns the initializeDataDir error and does not proceed to

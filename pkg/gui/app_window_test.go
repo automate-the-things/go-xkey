@@ -119,6 +119,17 @@ func exitRecorder() (func(int), <-chan int) {
 }
 
 // windowedApp is a fully wired App started on a recording window.
+// offWails gives an App that NewApp built a recording window and an exit
+// recorder, and returns it. NewApp wires the Wails runtime and os.Exit: with a
+// context that is not Wails' own, any window call or event, also one from a
+// goroutine that outlives its test, ends the whole test program through
+// log.Fatalf. Every test that uses such an App must therefore go through here.
+func offWails(app *App) *App {
+	app.ui = &recordingWindow{}
+	app.exit, _ = exitRecorder()
+	return app
+}
+
 func windowedApp(t *testing.T) (*App, *recordingWindow, <-chan int) {
 	t.Helper()
 	return onRecordingWindow(t, newWiredApp(t))
