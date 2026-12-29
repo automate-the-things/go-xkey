@@ -259,7 +259,7 @@ XKEY_STATIC_PASSWORD="$DB_PASS" xkey password add --name DatabaseProd --title "P
 xkey password list                  # values masked
 xkey password list --source disk --show-passwords
 xkey password get [name]            # prints only the value, for piping
-xkey password remove --force [name...]
+xkey password remove --force [name...]  # exits with an error if any name was not removed
 xkey password status
 ```
 
@@ -403,10 +403,10 @@ xkey tpm ek export --output ek.pem                   # --ec for the EC EK; ek sh
 xkey tpm ek backup --output <dir>
 xkey tpm ek restore --input ek.pem
 xkey tpm iak create --template ecc256
-xkey tpm iak csr --subject "CN=device-001" --output iak.csr
+xkey tpm iak csr --output iak.csr
 xkey tpm iak export --output iak.pem                 # iak show prints key and cert
 xkey tpm idevid create --model <model> --serial <serial>
-xkey tpm idevid csr --subject "CN=device-001" --output idevid.csr
+xkey tpm idevid csr --model <model> --serial <serial> --output idevid.csr
 xkey tpm idevid csr export --organization Example --output idevid.csr
 xkey tpm idevid cert import --cert idevid.pem
 xkey tpm idevid export --output idevid.pem           # idevid show prints key and cert
@@ -420,7 +420,7 @@ TPM group flags are `--device`, `--hierarchy-auth` and `-o json`. Named TPM poli
 xkey tpm policy create <name> --pcrs 0,7 --bank sha256   # values are read from the TPM
 xkey tpm policy list                                     # object counts per policy
 xkey tpm policy verify <name>                            # exits non-zero when the PCRs changed
-xkey tpm policy update <name>                            # re-capture + re-approve after a known-good update (no re-key)
+xkey tpm policy update <name> --branch <b> --reference-values <f.corim>   # set a branch from a signed CoRIM (no re-key); a PCR policy is refused without them
 xkey tpm policy revoke <name>
 xkey tpm policy objects <name>
 xkey tpm policy delete <name>                            # refused, listing them, while objects are bound

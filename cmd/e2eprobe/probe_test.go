@@ -298,3 +298,71 @@ func TestProbe_FailsWhenTheHandshakeFails(t *testing.T) {
 		t.Fatalf("probe output = %q, want the handshake failure", out.String())
 	}
 }
+
+// Over USB both store status requests follow the conformance families on the
+// same session, without params, and are reported.
+func TestProbeWith_USBSendsBothStoreStatusRequests(t *testing.T) {
+	staticKey, ok := noiseStaticKey(t)
+	if !ok {
+		return
+	}
+	conformant := answerAs(withStoreStatus(conformantPhone(t)))
+	var requests []*pairingproto.Request
+	answer := func(req *pairingproto.Request) ([]byte, error) {
+		requests = append(requests, req)
+		return conformant(req)
+	}
+	probeEnd, phoneEnd := newPipePair()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- serve(ctx, phoneEnd, answer) }()
+	var out bytes.Buffer
+
+	passed := probeWith(ctx, probeEnd, staticKey, slog.New(slog.DiscardHandler), &out, true)
+
+	if err := <-served; err != nil {
+		t.Fatalf("phone side: %v", err)
+	}
+	if !passed {
+		t.Fatalf("probe failed against a conformant phone:\n%s", out.String())
+	}
+	want := []string{"PasswordStoreStatus", "SealStoreStatus"}
+	if len(requests) <= len(want) || requests[0].Method != "pairing.confirm" {
+		t.Fatalf("the conformance families did not run first: %d requests", len(requests))
+	}
+	sent := map[string]int{}
+	for _, req := range requests {
+		sent[req.Method]++
+	}
+	for i, req := range requests[len(requests)-len(want):] {
+		if req.Method != want[i] || sent[want[i]] != 1 {
+			t.Fatalf("request %d from the end is %s, %s sent %d times", len(want)-i, req.Method, want[i], sent[want[i]])
+		}
+		if req.Params != nil {
+			t.Fatalf("%s was sent with params %v", req.Method, req.Params)
+		}
+		if !strings.Contains(out.String(), "[PASS] "+want[i]) {
+			t.Fatalf("probe output lacks %s:\n%s", want[i], out.String())
+		}
+	}
+}
+
+// A TCP run sends neither request and does not report them, even to a phone
+// that would answer.
+func TestProbe_TCPRunSendsNoStoreStatusRequest(t *testing.T) {
+	ph := withStoreStatus(conformantPhone(t))
+	passed, out, ok := runProbe(t, answerAs(ph))
+	if !ok {
+		return
+	}
+
+	if !passed {
+		t.Fatalf("probe failed against a conformant phone:\n%s", out)
+	}
+	for _, method := range []string{"PasswordStoreStatus", "SealStoreStatus"} {
+		if ph.called(method) || strings.Contains(out, method) {
+			t.Fatalf("a TCP run sent or reported %s:\n%s", method, out)
+		}
+	}
+}

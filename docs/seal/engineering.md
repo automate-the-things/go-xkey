@@ -83,13 +83,15 @@ never inspects whether a `*SecretValue` resolves. Every error is
 `*config.DetailError` wrapping the sentinel
 `config.ErrBarrierCloudKMSConfigInvalid` (`errors.go`), naming the specific
 field. `Config.Barrier.CloudKMS` (`BarrierSection`, `config.go`) is the
-section `xkey barrier init` writes, with `config.Save`, to
-`~/.config/xkey/xkey.yaml` (the desktop app's file), and that `xkey barrier
-unseal`/`extension serve` read from the config the CLI loaded: `--config`,
-else `<home>/config.yaml`, else `/etc/xkey/xkey.yaml` (`initConfig`,
-`root.go`). They find the saved settings only with
-`--config ~/.config/xkey/xkey.yaml` or after the settings are copied into
-the CLI's file.
+section `xkey barrier init` writes with `saveBarrierConfig`
+(`barrier_init.go`) to the file the CLI reads: `--config`, else
+`<home>/config.yaml`. `xkey barrier unseal`/`extension serve` read it from the
+config the CLI loaded: `--config`, else `<home>/config.yaml`, else
+`/etc/xkey/xkey.yaml` (`initConfig`, `root.go`). `saveBarrierConfig` loads the
+file without the environment (`config.LoadFromPathForEdit`,
+`config.LoadFromHomeForEdit`), so no `XKEY_*` value is written, and it changes
+only the barrier settings. A file that cannot be loaded is an error and stays
+as it is.
 
 `BarrierAWSKMSConfig.KeyID` is the one field `Validate` does
 NOT format-check: an existing CMK's key ID, key ARN, alias, or alias ARN to
@@ -224,16 +226,16 @@ imported by anything outside the CLI:
 
 ```go
 // barrier_auto_unseal.go
-func openLocalTPMPolicies(logger *slog.Logger, dataDir, device string, useSimulator bool) (*localtpm.Host, error)
-func tryBarrierPolicyAutoUnseal(ctx context.Context, logger *slog.Logger, barrierSvc *services.BarrierService, dataDir string, strategy xkms.StrategyID, tpmDevice string, tpmSimulator bool) (bool, io.Closer, error)
+func openLocalTPMPolicies(logger *slog.Logger, dataDir, device string) (*localtpm.Host, error)
+func tryBarrierPolicyAutoUnseal(ctx context.Context, logger *slog.Logger, barrierSvc *services.BarrierService, dataDir string, strategy xkms.StrategyID, tpmDevice string) (bool, io.Closer, error)
 
 // extension_serve.go
-func probeTPMModule(logger *slog.Logger, dataDir, device string, useSimulator bool) (xkms.TrustedPlatformModule, io.Closer)
-func probeTPMSealer(logger *slog.Logger, dataDir, device string, useSimulator bool) (xkms.Sealer, io.Closer) // narrows probeTPMModule to Sealer
+func probeTPMModule(logger *slog.Logger, dataDir, device string) (xkms.TrustedPlatformModule, io.Closer)
+func probeTPMSealer(logger *slog.Logger, dataDir, device string) (xkms.Sealer, io.Closer) // narrows probeTPMModule to Sealer
 
 // barrier_store.go
-func openBarrierBackend(password, dataDir, tpmDevice string, tpmSimulator bool) (xkms.StorageBackend, error)
-func unsealTPM2BarrierService(barrierSvc *services.BarrierService, dataDir, tpmDevice string, tpmSimulator bool) error
+func openBarrierBackend(password, dataDir, tpmDevice string) (xkms.StorageBackend, error)
+func unsealTPM2BarrierService(barrierSvc *services.BarrierService, dataDir, tpmDevice string) error
 ```
 
 `tryBarrierPolicyAutoUnseal` is the one function every headless caller
@@ -273,7 +275,8 @@ TPM it opened on success so the caller decides the connection's lifetime
   `newTPM2`, `openLocalTPMDevice` and `openLocalTPMHost` with openers that set
   `UseSimulator`, and the `pkg/gui/services` tests set `UseSimulator` on the
   TPM configuration they open. The CLI binary the integration tests build has
-  no `tpm_simulator` tag and reaches a software TPM (swtpm) by its device path.
+  no `tpm_simulator` tag and reaches a software TPM (swtpm) by its socket path,
+  its `tcp://host:port` address or its device path.
 - **The in-process TPM simulator allows only one
   simulator instance open per process at a time** (`simulator.Get`'s
   package-wide lock in `go-tpm-tools`) and starts every fresh instance
@@ -308,6 +311,9 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 |---|---|
 | `ErrSealTPMNotAvailable`, `ErrSealBackendNotFound`, `ErrSealPolicyRequiresTPM` | Sealer/backend resolution failures; a TPM policy on a non-TPM backend |
 | `ErrSealBlobNotFound`, `ErrSealBlobBackendIDMissing` | A sealed blob record is missing, or lacks the required `backend_id` (rejected, never defaulted) |
+| `ErrSealObjectLeft` | A sealed object stays, or may stay, on the TPM after a failed seal or after its record was deleted; the error names the object |
+| `ErrAppConfigEventFailed` | The configuration was saved and the change is in effect, but its audit event was not written |
+| `ErrSealStorageFailed`, `ErrSealUnmarshalFailed` | The blob storage cannot be read, listed or written; a sealed blob record cannot be decoded |
 | `ErrSealPasswordRequired`, `ErrSealPolicyMismatch` | A non-TPM blob's password is missing or wrong (the TPM checks a tpm2 blob's password itself) |
 | `ErrAutoUnsealNotConfigured`, `ErrAutoUnsealUnsealFailed`, `ErrAutoUnsealMountFailed`, `ErrAutoUnsealResealFailed` | LUKS-volume auto-unseal (`AutoUnsealService`) |
 
@@ -317,9 +323,9 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 |---|---|---|
 | Data directory | `--data-dir` flag (where the command has one) → `XKEY_DATA_DIR` → `~/.xkey/data` (`resolveDataDir`, `datadir.go`) | Roots the barrier, the TPM policy registry and tenant object blobs (`tpm-policies`), the TPM key store (`tpm`), and PIN state |
 | TPM policy registry | `<data dir>/tpm-policies`, opened with `state.storage_engine` (default `file`) | Outside the barrier, so boot-time auto-unseal can read it; the GUI and CLI open the same stores |
-| TPM device | `--tpm-device` flag → `TPM_DEVICE_PATH` env → `/dev/tpmrm0` (`resolveTPMDevice`, `extension_serve.go`) | A software TPM (swtpm) is named by its socket path, for example `/run/swtpm/swtpm.sock`; no flag or setting selects the in-memory simulator |
+| TPM device | `--tpm-device` flag → `TPM_DEVICE_PATH` env → `/dev/tpmrm0` (`resolveTPMDevice`, `extension_serve.go`) | A software TPM (swtpm) is named by its socket path, for example `/run/swtpm/swtpm.sock`, its address `tcp://host:port`, or its device path; no flag or setting selects the in-memory simulator |
 | Barrier password | `--barrier-password-stdin` flag → `--barrier-password-file` → `XKEY_BARRIER_PASSWORD` env → interactive prompt (terminal only) (`resolveBarrierPassword`) | Not consulted when auto-unseal succeeds, or for a cloud-KMS-strategy barrier |
-| Cloud KMS connection settings | `xkey barrier init --strategy <id> --<provider>-...` flags, saved to `Config.Barrier.CloudKMS.<Provider>` in `~/.config/xkey/xkey.yaml` | Read by `unseal`/`extension serve` from the config the CLI loaded, so they need `--config ~/.config/xkey/xkey.yaml` or the settings copied into `<home>/config.yaml`; never re-specified as flags |
+| Cloud KMS connection settings | `xkey barrier init --strategy <id> --<provider>-...` flags, saved to `Config.Barrier.CloudKMS.<Provider>` in the `--config` file, else `<home>/config.yaml` | Read by `unseal`/`extension serve` from the config the CLI loaded; never re-specified as flags |
 
 ## Tests
 
@@ -332,6 +338,7 @@ Sealed-blob store (`SealService`/`AutoUnsealService`, GUI-only):
 | `pkg/config/barrier_cloud_test.go` | (none) | `BarrierAWSKMSConfig`/`BarrierGCPKMSConfig`/`BarrierAzureKVConfig`/`BarrierVaultConfig.Validate()` — required fields, credential-field pairing; `TestBarrierCloudKMSConfig_SecretValueRoundTrip` — a `*SecretValue` reference survives `Save`→`Load` intact |
 | `pkg/config/load_test.go`, `load_partial_test.go`, `save_test.go` | (none) | Pre-existing config-loader suite, re-run by this feature: `secretValueDecodeHookFunc`/`stringToWeakSliceHookFunc` (`load.go`) must not regress a `*SecretValue`-free `Load()`/`Save()` round trip or an env-var override (`TestLoadFromPath_EnvOverride`) |
 | `cmd/xkey/cmd/barrier_cloudkms_test.go` | (none) | `resolveBarrierCloudSecrets` (nil field skipped, unclaimed reference fails), `buildCloudKMSBarrierStrategy`'s "not compiled in" error, `persistBarrierCloudKMSConfig` (no-op for non-cloud strategies, missing-config error, a full init→save→reload round trip including `KeyID`), `--aws-key-id` flag registration |
+| `cmd/xkey/cmd/barrier_init_test.go` | (none) | `barrier init` and the config file: a second process builds the cloud strategy from the saved settings (`TestBarrierInit_SecondProcessBuildsTheCloudStrategy`), a required setting from the environment (`TestBarrierInit_RequiredSettingFromTheEnvironment`), only the given settings change (`TestBarrierInit_KeepsCloudKMSConfig`) |
 | `pkg/config/barrier_cloud_test.go` | (none) | (also) `TestBarrierAWSKMSConfig_KeyIDRoundTrip` — `KeyID` survives `Save`→`Load` intact; `TestBarrierAWSKMSConfig_Validate_KeyIDNotCheckedHere` — `Validate` accepts any `KeyID` value, format checking is `awskms.Config.Validate`'s job |
 | `pkg/gui/services/barrier_cloudkms_test.go` | (none) | `assembleStrategy`'s cloud KMS branch: unavailable without `SetExternalStrategyFunc`, a full Initialize→Seal→Unseal round trip via `go-xkms/sdk/go.NewCloudKMSStrategy` over a mock sealer, injected-function error propagation |
 | `go-xkms/pkg/seal/cloud_provision_test.go` (root module) | `awskms gcpkms azurekv vault` | `EnsureSealKey`/`BuildCloudKMSStrategy` against a generic mock `types.KeyProvider`, all four strategy IDs; `TestEnsureSealKey_AWSKMSOperatorKeyNotFoundFailsClosed` — an operator-configured key that resolves not-found fails closed with `ErrOperatorSealKeyNotFound` instead of falling through to `GenerateSymmetricKey` |

@@ -15,6 +15,7 @@ package luks
 
 import (
 	"errors"
+	"strings"
 
 	sdkluks "github.com/jeremyhahn/go-xkms/sdk/go/luks"
 )
@@ -43,6 +44,10 @@ var (
 	// already mounted. It is sdkluks.ErrAlreadyMounted to errors.Is.
 	ErrVolumeAlreadyMounted = sdkluks.ErrAlreadyMounted
 
+	// ErrContainerInBackup reports that a new backup would replace the
+	// directory that holds the container.
+	ErrContainerInBackup = errors.New("luks: the encrypted container lies in the old backup, move it out first")
+
 	ErrPassphraseMismatch = errors.New("luks: passphrase confirmation mismatch")
 	ErrPermissionDenied   = errors.New("luks: permission denied (requires root)")
 )
@@ -62,6 +67,37 @@ func (volumeAlreadyExistsError) Error() string {
 // Is reports sdkluks.ErrVolumeAlreadyExists as this error's identity.
 func (volumeAlreadyExistsError) Is(target error) bool {
 	return target == sdkluks.ErrVolumeAlreadyExists
+}
+
+// DataLeftError names the plaintext files and directories that could not be
+// moved or removed after their data was copied into the volume.
+type DataLeftError struct {
+	Paths []string
+	Err   error
+}
+
+// Error implements the error interface.
+func (e *DataLeftError) Error() string {
+	return "luks: plaintext data is left at " + strings.Join(e.Paths, ", ") + ": " + e.Err.Error()
+}
+
+// Unwrap returns the joined causes.
+func (e *DataLeftError) Unwrap() error {
+	return e.Err
+}
+
+// add records that path is left because of err.
+func (e *DataLeftError) add(path string, err error) {
+	e.Paths = append(e.Paths, path)
+	e.Err = errors.Join(e.Err, err)
+}
+
+// orNil returns e, or nil when nothing is left.
+func (e *DataLeftError) orNil() error {
+	if len(e.Paths) == 0 {
+		return nil
+	}
+	return e
 }
 
 // MessageError is a typed error that carries a preformatted message. It

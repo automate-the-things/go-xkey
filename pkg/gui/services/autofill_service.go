@@ -577,6 +577,10 @@ func (s *AutoFillService) UpdateCredential(id, domain, username, password string
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	// The entry is read, checked and written as one change of the store, so it
+	// cannot overlap with a folder rename or an edit in the app.
+	s.passwordSvc.changeMu.Lock()
+	defer s.passwordSvc.changeMu.Unlock()
 
 	entries, err := s.passwordSvc.ListPasswords()
 	if err != nil {
@@ -670,7 +674,7 @@ func (s *AutoFillService) addCredential(pw staticpw.StaticPassword, stored int) 
 			pw.Name = fmt.Sprintf("%s %d", name, n)
 		}
 		candidate := pw
-		err := s.passwordSvc.store.Add(&candidate)
+		err := s.passwordSvc.addEntry(&candidate)
 		if !errors.Is(err, staticpw.ErrPasswordExists) || n > stored {
 			return err
 		}

@@ -22,6 +22,7 @@ func c704cBrowserHome(t *testing.T) string {
 	isolateDataDirSources(t)
 	root := t.TempDir()
 	t.Setenv(xhome.EnvHome, root)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	viper.Set("trust.store_path", "")
 	t.Cleanup(func() { viper.Set("trust.store_path", "") })
 	return root

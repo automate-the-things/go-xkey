@@ -3,7 +3,7 @@
 > **Status: REFERENCE** · Last verified: 2026-12-23
 > The `xkey.yaml` schema, defaults and loader, from `pkg/config`; cross-cutting, no feature folder.
 
-xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:29-49`; defaults are `DefaultConfig()` (`config.go:421`).
+xKey uses a single YAML configuration file that merges all subsystem settings (CLI, GUI, FIDO2, TPM, policy, etc.) into one location. The schema is the `Config` struct in `pkg/config/config.go:29-49`; defaults are `DefaultConfig()` in the same file.
 
 ## File Locations
 
@@ -15,8 +15,9 @@ The CLI and the desktop app read different files:
 | Desktop app | `~/.config/xkey/xkey.yaml`; `/etc/xkey/xkey.yaml`; built-in defaults |
 
 One exception: `xkey fido2` and `xkey extension serve` read their `fido2.*`
-keys with `Load()`, the desktop app's order (`cmd/xkey/cmd/fido2.go:579`,
-`extension_serve.go:600`). They take `fido2.*` from
+keys with `Load()`, the desktop app's order (`buildFIDO2Config` in
+`cmd/xkey/cmd/fido2.go`, `initHeadlessAuthenticator` in
+`extension_serve.go`). They take `fido2.*` from
 `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, and from the
 `XKEY_FIDO2_*` variables; a `fido2:` section in the `--config` file or in the
 home's `config.yaml` has no effect on them.
@@ -31,9 +32,14 @@ exist is an error before the command runs.
 
 `xkey config init` writes a default file to the `--config` path or, without
 it, to the desktop app's path, `~/.config/xkey/xkey.yaml`. `xkey barrier
-init`, when it saves cloud KMS or PKCS#11 settings, always writes to
-`~/.config/xkey/xkey.yaml` and ignores `--config` (`config.Save`,
-`pkg/config/save.go`). `xkey config show`
+init`, when it saves cloud KMS or PKCS#11 settings, writes to the file the CLI
+reads: the `--config` file when the flag is given, otherwise the home's
+`config.yaml`. Only `barrier.cloud_kms` and `barrier.pkcs11` change, and a
+value that comes only from an `XKEY_` variable is not saved, so later commands
+need that variable too. If the home has no `config.yaml`, the new file starts
+from `/etc/xkey/xkey.yaml` or the defaults. A file that cannot be loaded is an
+error and is left as it was. The desktop app's file is written only when
+`--config` names it (`saveBarrierConfig`, `cmd/xkey/cmd/barrier_init.go`). `xkey config show`
 prints the values the CLI loaded, in the CLI's order above; only its header
 names a path, the `--config` file or else `~/.config/xkey/xkey.yaml`, which
 need not be the file the values came from (`cmd/xkey/cmd/config.go`,
@@ -167,8 +173,9 @@ backends:
 Of a `local[]` entry with `category: tpm2`, `tpm2.device` names the TPM
 device in the `tpm2` backend configuration the desktop app and the
 `xkey password` commands start their local xkms key store with
-(`Config.KeyBackendConfigs`). A software TPM (swtpm) is named by its device
-path in `tpm2.device`. An old simulator key (`backend.tpm2.simulator`,
+(`Config.KeyBackendConfigs`). A software TPM (swtpm) is named here by its
+socket path (`*.sock`) or its device path; this key store does not open a
+`tcp://host:port` address. An old simulator key (`backend.tpm2.simulator`,
 `backends.local[i].tpm2.simulator`, `tpm.simulator` or
 `XKEY_BACKEND_TPM2_SIMULATOR`) is ignored with a warning that names it.
 
@@ -193,7 +200,7 @@ fido2:
 ```
 
 `attestation` is the only FIDO2 key with a built-in default
-(`config.go:446`). `xkey fido2` reads `storage`, `storage_path`,
+(`DefaultConfig()`). `xkey fido2` reads `storage`, `storage_path`,
 `device_name` and `attestation`, and `xkey extension serve` reads
 `attestation`, from the desktop app's file (see [File Locations](#file-locations)).
 
@@ -265,6 +272,8 @@ TCP pairing transport. While it is false, `xkey device relay` and
 given (see [phone/architecture.md](../phone/architecture.md#tcp-is-off-by-default)). Both
 read the key from the active xKey home's `config.yaml` (`XKEY_HOME`), and the
 probe also refuses, flag or not, when that configuration cannot be loaded.
+A sealed enterprise policy can refuse TCP despite the key and the flag (see
+[enterprise-mode.md](enterprise-mode.md#phone-pairing-and-sync)).
 
 ### xkmsd
 
@@ -430,16 +439,18 @@ state:
 ```
 
 `storage_engine` selects the go-qrdb storage engine of the desktop app's
-local stores (`pkg/gui/app.go:749`). The CLI reads it only for the TPM policy
-registry (`cmd/xkey/cmd/barrier_auto_unseal.go:50`) and the SSH store
-(`ssh.go:456`); it opens its other stores (barrier, FIDO2, auth, OIDC tokens)
-with the file engine whatever the key says (`barrier.go:240`, `fido2.go:1684`,
-`auth.go:1142`, `oidc_token_store.go:352`).
+local stores (`storageEngineKind` in `pkg/gui/app.go`). The CLI reads it only
+for the TPM policy registry (`openEngineStore` in
+`cmd/xkey/cmd/barrier_auto_unseal.go`) and the SSH store
+(`xkeySSHStorageEngineKind` in `ssh.go`); it opens its other stores (barrier,
+FIDO2, auth, OIDC tokens) with the file engine whatever the key says
+(`createBarrier`, `createFIDO2Storage`, `openServerRegistry`,
+`openOIDCTokenStore`).
 
 Loaded, but no code reads it: `state.storage_type` and `state.mode`.
 `Validate()` checks only that `state.mode` is `personal` or `enterprise`.
 `state.setup_complete` and `state.barrier_initialized` are only written, by the
-desktop app's setup wizard (`pkg/gui/services/setup_wizard_service.go:1571`);
+desktop app's setup wizard (`pkg/gui/services/setup_wizard_service.go`);
 no code reads them back.
 
 - `file` (default) — one flat file per key under the data directory
@@ -478,7 +489,7 @@ device:
 
 ## Validation Rules
 
-`Config.Validate()` (`config.go:530`) enforces:
+`Config.Validate()` (`pkg/config/config.go`) enforces:
 
 - `log.level` must be one of: trace, debug, info, warn, error (`trace` logs
   as `info`, `cmd/xkey/cmd/root.go:347`)

@@ -23,7 +23,7 @@ files. Most have a matching `//go:build !ble` stub: `device attest`,
 one untagged `*_flags.go` file, so the flag sets cannot drift. The stub
 keeps the same `Use` and flags, tells the reader to build with
 `-tags ble` in its long help, and returns `ErrDeviceBLEUnavailable`
-(`device.go:37`) from `RunE` (`device_pair_stub.go` and siblings).
+(`device.go:38`) from `RunE` (`device_pair_stub.go` and siblings).
 
 `device attest-device` (`device_attest_device.go`) and
 `device enroll-phone` (`device_enroll_phone.go`) are `ble`-only and have
@@ -75,8 +75,8 @@ one is initialized → enable the adapter → scan for the xKey GATT service
 (first result, or the `--device` match) → BLE-connect
 → Noise XX handshake → verify hardware attestation → save the pairing
 record. `pairingTransport` is an injection seam
-(`newBLEPairingTransport` wires the real `phone.NewBLETransport` in
-production) so the command can be driven in tests without a radio.
+(`openPairingPhoneLink` opens the real `phone.NewBLETransport` in a
+release build) so the command can be driven in tests without a radio.
 
 ## `xkey device scan` — central: discovery only
 

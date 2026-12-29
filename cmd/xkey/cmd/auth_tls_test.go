@@ -30,6 +30,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +38,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/serverid"
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
@@ -45,8 +48,60 @@ import (
 // authTLSFixture is a TLS test server plus the CA that issued its certificate.
 type authTLSFixture struct {
 	server *httptest.Server
+	conns  *tlsConnLog
 	caPEM  []byte
 	caCert *x509.Certificate
+}
+
+// tlsConnLog records what a test server sees below HTTP: its connections, and
+// the client certificates received in the handshakes, also in one that never
+// carries a request.
+type tlsConnLog struct {
+	mu          sync.Mutex
+	opened      int
+	closed      int
+	clientCerts [][]byte
+}
+
+// attach makes srv, which is not started yet, record to l.
+func (l *tlsConnLog) attach(srv *httptest.Server) {
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		switch state {
+		case http.StateNew:
+			l.opened++
+		case http.StateClosed:
+			l.closed++
+		}
+	}
+	srv.TLS.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if len(rawCerts) > 0 {
+			l.clientCerts = append(l.clientCerts, rawCerts[0])
+		}
+		return nil
+	}
+}
+
+func (l *tlsConnLog) openedCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.opened
+}
+
+// allClosed reports whether there was a connection and none is open.
+func (l *tlsConnLog) allClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.opened > 0 && l.opened == l.closed
+}
+
+func (l *tlsConnLog) presentedCerts() [][]byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([][]byte(nil), l.clientCerts...)
 }
 
 // newAuthTLSFixture starts an HTTPS server on 127.0.0.1 serving /health, with
@@ -116,11 +171,14 @@ func newAuthTLSFixtureServing(t *testing.T, handler http.HandlerFunc) *authTLSFi
 		ClientAuth:   tls.RequestClientCert,
 		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}},
 	}
+	conns := &tlsConnLog{}
+	conns.attach(srv)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
 	return &authTLSFixture{
 		server: srv,
+		conns:  conns,
 		caPEM:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
 		caCert: caCert,
 	}
@@ -381,15 +439,15 @@ func TestSessionLoginClient_UsesTrustStoreWhenUnpinned(t *testing.T) {
 	fixture := newAuthTLSFixture(t)
 	seedAuthTrustStore(t, fixture.caCert)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
-		URL:  fixture.server.URL,
-		Name: fixture.server.URL,
-	}, "")
-	require.NoError(t, err)
-	require.NotNil(t, client)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+
+	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
+		URL:  fixture.server.URL,
+		Name: fixture.server.URL,
+	}, fixture.server.URL, "")
+	require.NoError(t, err)
+	require.NotNil(t, client)
 
 	pair, err := client.Refresh(ctx, "a-refresh-token")
 	require.NoError(t, err,
@@ -406,17 +464,14 @@ func TestSessionLoginClient_UnpinnedWithoutTheCARejects(t *testing.T) {
 	unrelated := newAuthTLSFixture(t)
 	seedAuthTrustStore(t, unrelated.caCert)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
-		URL:  fixture.server.URL,
-		Name: fixture.server.URL,
-	}, "")
-	require.NoError(t, err)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err = client.Refresh(ctx, "a-refresh-token")
-	assert.Error(t, err,
+	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
+		URL:  fixture.server.URL,
+		Name: fixture.server.URL,
+	}, fixture.server.URL, "")
+	assert.ErrorIs(t, err, ErrAuthConnectFailed,
 		"a store that does not contain the issuing CA must not verify the server")
 }
 
@@ -434,15 +489,15 @@ func TestSessionLoginClient_PinnedEntryStaysPinned(t *testing.T) {
 	pin, err := xkms.ComputeSPKIPin(fixture.server.Certificate())
 	require.NoError(t, err)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
 		URL:           fixture.server.URL,
 		Name:          fixture.server.URL,
 		CAFingerprint: pin,
-	}, "")
+	}, fixture.server.URL, "")
 	require.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	pair, err := client.Refresh(ctx, "a-refresh-token")
 	require.NoError(t, err,
@@ -457,18 +512,15 @@ func TestSessionLoginClient_WrongPinRejects(t *testing.T) {
 	fixture := newAuthTLSFixture(t)
 	seedAuthTrustStore(t, fixture.caCert)
 
-	client, err := newSessionLoginClient(&serverregistry.ServerEntry{
-		URL:           fixture.server.URL,
-		Name:          fixture.server.URL,
-		CAFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",
-	}, "")
-	require.NoError(t, err)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err = client.Refresh(ctx, "a-refresh-token")
-	assert.Error(t, err,
+	_, _, err := connectSession(ctx, &tokenstore.TokenEntry{ServerID: serverid.Of(fixture.server.Certificate())}, &serverregistry.ServerEntry{
+		URL:           fixture.server.URL,
+		Name:          fixture.server.URL,
+		CAFingerprint: "0000000000000000000000000000000000000000000000000000000000000000",
+	}, fixture.server.URL, "")
+	assert.ErrorIs(t, err, ErrAuthConnectFailed,
 		"a wrong pin must be refused even though the CA is in the trust store")
 }
 

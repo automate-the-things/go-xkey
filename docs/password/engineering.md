@@ -97,12 +97,19 @@ func (s *StaticPasswordService) SetClient(c transport.Client)
 func (s *StaticPasswordService) SetAuditLogger(l audit.Logger)
 
 // CRUD
+//
+// loadedAt is the updated_at of the entry as the caller loaded it (RFC 3339
+// with nanoseconds). When no entry has the ID, the call fails with
+// errStaticPWEntryChanged, which wraps staticpw.ErrPasswordNotFound; when the
+// entry has another version, with errStaticPWEntryEdited. Nothing is written
+// then. In a delete, loadedAt may be empty only with a name; an argument in the
+// form of an ID (16 hex digits) is never taken for a name.
 func (s *StaticPasswordService) ListPasswords() ([]StaticPasswordEntry, error)
 func (s *StaticPasswordService) GetPassword(idOrName string) (*StaticPasswordEntry, error)
 func (s *StaticPasswordService) AddPassword(params AddPasswordParams) (*StaticPasswordEntry, error)
-func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams) error
-func (s *StaticPasswordService) DeletePassword(idOrName string) error
-func (s *StaticPasswordService) DeletePasswordForce(idOrName string) error
+func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams, loadedAt string) error
+func (s *StaticPasswordService) DeletePassword(idOrName, loadedAt string) error
+func (s *StaticPasswordService) DeletePasswordForce(idOrName, loadedAt string) error
 func (s *StaticPasswordService) GeneratePassword(length int, charset string) (string, error)
 func (s *StaticPasswordService) Generate(length int, upper, lower, digits, symbols bool) (string, error)
 func (s *StaticPasswordService) SearchPasswords(query string) ([]StaticPasswordEntry, error)
@@ -111,8 +118,25 @@ func (s *StaticPasswordService) SearchPasswords(query string) ([]StaticPasswordE
 func (s *StaticPasswordService) ListFolders() ([]string, error)
 func (s *StaticPasswordService) CreateFolder(path string) error
 func (s *StaticPasswordService) ListPasswordsByFolder(folderPath string) ([]StaticPasswordEntry, error)
-func (s *StaticPasswordService) MovePassword(id, folderPath string) error
+func (s *StaticPasswordService) MovePassword(id, folderPath, loadedAt string) error
+// RenameFolder moves every entry and subfolder, empty ones included. It changes
+// nothing when an entry in the folder or a subfolder is read-only
+// (ErrStaticPWReadOnly), when a moved entry would get the name and folder of
+// another entry, upper and lower case being equal
+// (staticpw.ErrPasswordExists), or when a path is empty
+// (ErrStaticPWInvalidFolderPath). It also refuses when an entry may come from
+// an interrupted rename that this process cannot account for
+// (errStaticPWRenameInterrupted). Entries move one at a time; when a step
+// fails, the finished steps are taken back, and those that cannot be taken back
+// are tried again before the next rename. No other change made through the
+// service overlaps a rename.
 func (s *StaticPasswordService) RenameFolder(oldPath, newPath string) error
+// DeleteFolder deletes the entries of the folder and its subfolders, then
+// removes the folder and every subfolder, empty ones included. It deletes
+// nothing when one of the entries is read-only (ErrStaticPWReadOnly), or when
+// the entries or folders cannot be listed. When a
+// subfolder cannot be removed, the others are still removed and the error is
+// returned.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error
 
 // Backup / restore (encrypted file, GUI-only)
@@ -125,8 +149,39 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error)
 // package's Parser.Parse, Importer.Import, Importer.Preview and
 // ParsedEntry.ToStaticPassword take a context.Context as their first
 // argument, because each password is sealed into protected memory under it.
+//
+// With ImportOptions.ImportTOTP on, the importer creates the OATH account of an
+// entry with an otpauth URL in the store given to Importer.SetAccountStore
+// (every oath.Store fits), and counts it in TOTPImported only when it was
+// created. When it cannot be created, the password stays imported and the
+// result has an error line for that entry. The error never quotes the URL or
+// its secret. An account that was created but not recorded in the audit log
+// counts in TOTPImported and has an error line with ErrAccountNotRecorded.
+//
+// The app gives the service its open OATH store with SetImportAccountStore, a
+// function and not a method, so that the window does not bind it. Without a
+// store, the result reports 0 accounts and ErrNoAccountStore for each such
+// entry whose password was imported. There is no CLI import command.
+//
+// When the context of Importer.Import ends, the import stops. The entry it is
+// at and each later one count as failed, with ErrImportStopped. An entry whose
+// password was saved by then counts as imported, and its account is reported as
+// not created. An import stopped before the file is read returns
+// ErrImportStopped and no result.
 func (s *StaticPasswordService) OpenImportFileDialog() (string, error)
 func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPreviewResult, error)
+// ImportPasswords with OverwriteDuplicates replaces an existing entry in place;
+// when the write fails, the old entry stays. A read-only entry is deleted and
+// the new one added; when the add fails, the old entry is put back, and when
+// that fails too, the error of that entry says it is missing.
+// SkipDuplicates comes before OverwriteDuplicates.
+//
+// It returns ErrStaticPWImportsShutDown when the app is closing, and
+// ErrStaticPWImportsLocked when the data directory is not the one the stores
+// were opened on: the volume is locked or being locked, or it was created,
+// replaced or wiped. Each write of an import holds the data directory open under
+// the shared lock of internal/datadir. A write that cannot take the lock, or that
+// finds another directory or volume, is refused, and the import stops.
 func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportResult, error)
 func (s *StaticPasswordService) GetSupportedImportFormats() []string
 
@@ -192,6 +247,10 @@ ciphertext (`pkg/gui/services/staticpw_backup.go`):
   unsalted format (raw `nonce||ciphertext` under an unsalted SHA-256 of the
   password) are refused with `ErrRestoreLegacyFormat`, never migrated.
   Re-export them from a store that holds the passwords.
+- A restore skips an entry when the store has one with the same name and
+  folder. An entry that the store refuses does not stop the others: the error
+  then says how many were restored and how many were not, and names each
+  refused entry with its cause.
 
 `StaticPasswordEntry` mirrors `StaticPassword` plus computed fields
 (`IsExpired`, `DaysUntilExpiry`) for the frontend
@@ -268,7 +327,9 @@ type constants shared with the extension protocol.
 `ErrStaticPWInvalidFolderPath`, `ErrStaticPWInvalidExpiresAt`,
 `ErrStaticPWReadOnly`, `ErrStaticPWNoClient`,
 `ErrStaticPWInvalidAccessMode`, `ErrStaticPWInvalidGenerateLength`,
-`ErrStaticPWBarrierSealed`. `pkg/gui/services/staticpw_vault.go`:
+`ErrStaticPWBarrierSealed`; unexported `errStaticPWEntryChanged`,
+`errStaticPWEntryEdited`, `errStaticPWRenameInterrupted`.
+`pkg/gui/services/staticpw_vault.go`:
 `ErrStaticPWFactorIDRequired`, `ErrStaticPWPassphraseRequired`,
 `ErrStaticPWRecoveryCodeRequired`, `ErrStaticPWSecurityKeyPINRequired`,
 `ErrStaticPWSecurityKeyPINSealFailed`, `ErrStaticPWSecurityKeyUnavailable`.
@@ -308,6 +369,8 @@ WebKit and object-store tags it detects).
 | `pkg/gui/services/staticpw_vault*_test.go` | GUI vault, passkey, key-factor and browser-unlock bridge |
 | `pkg/gui/services/staticpw_backup_test.go` | Encrypted backup: round trip per algorithm, salt and KDF parameters in the header, fresh salt/key/ciphertext per backup, wrong password, legacy unsalted file refused, header tampering (salt, costs, version, nonce, AAD) |
 | `pkg/pwimport/*_test.go` | KDBX/CSV/XML parsers |
+| `pkg/pwimport/importer_test.go` | The importer: format detection, duplicates, overwrite, preview, target folder |
+| `pkg/pwimport/importer_test.go` | The OATH accounts of an import: created and counted, invalid URL, existing account kept, store error not quoted, no account store |
 | `test/integration/password/` | The CLI end to end (`integration` tag) |
 
 Run them through the Makefile:

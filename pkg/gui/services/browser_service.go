@@ -27,6 +27,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
+
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // BrowserSystem is the default browser selection that delegates to the
@@ -102,7 +104,7 @@ type BrowserService struct {
 	ctx             context.Context
 	mu              sync.RWMutex
 	config          BrowserConfig
-	configPath      string
+	configPath      string // where the configuration is saved
 	trustBundlePath string
 
 	// trustSyncer injects certificates into the browsers' own stores. Set
@@ -114,6 +116,64 @@ type BrowserService struct {
 	// execCommand is the function used to create exec.Cmd instances.
 	// It defaults to exec.CommandContext and can be overridden in tests.
 	execCommand func(ctx context.Context, name string, arg ...string) *exec.Cmd
+}
+
+// browserConfigFile is the file name of the browser configuration.
+const browserConfigFile = "browser.json"
+
+// BrowserConfigPath returns the path of the browser.json that the app and the
+// CLI share: <xkey home>/config/browser.json.
+func BrowserConfigPath() (string, error) {
+	home, err := xhome.Resolve()
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrBrowserConfigLoad, Cause: err}
+	}
+	return filepath.Join(home.Root, "config", browserConfigFile), nil
+}
+
+// BrowserConfigSource returns the file the browser configuration is read
+// from: the shared one (see BrowserConfigPath), or, while that does not
+// exist, the one earlier versions of the app kept in the OS config directory.
+func BrowserConfigSource() (string, error) {
+	shared, err := BrowserConfigPath()
+	if err != nil {
+		return "", err
+	}
+	if _, statErr := os.Stat(shared); !os.IsNotExist(statErr) {
+		return shared, nil
+	}
+	cfgBase, err := os.UserConfigDir()
+	if err != nil {
+		home, homeErr := os.UserHomeDir()
+		if homeErr != nil {
+			return shared, nil
+		}
+		cfgBase = filepath.Join(home, ".config")
+	}
+	earlier := filepath.Join(cfgBase, "xkey", browserConfigFile)
+	if _, statErr := os.Stat(earlier); statErr != nil {
+		return shared, nil
+	}
+	return earlier, nil
+}
+
+// NewSharedBrowserService creates the BrowserService of the app and the CLI.
+// It reads BrowserConfigSource and saves to BrowserConfigPath.
+func NewSharedBrowserService(logger *slog.Logger) (*BrowserService, error) {
+	shared, err := BrowserConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	source, err := BrowserConfigSource()
+	if err != nil {
+		return nil, err
+	}
+	svc, err := NewBrowserService(source, logger)
+	if err != nil {
+		return nil, err
+	}
+	svc.configPath = shared
+	return svc, nil
 }
 
 // NewBrowserService creates a new BrowserService. The configPath is the
@@ -250,11 +310,15 @@ func (s *BrowserService) SetConfig(config BrowserConfig) error {
 		return err
 	}
 
+	// The setting changes in memory only once it is saved; the lock spans
+	// both, so concurrent calls leave memory and file with the same value.
 	s.mu.Lock()
-	s.config = config
+	err := s.saveConfig(config)
+	if err == nil {
+		s.config = config
+	}
 	s.mu.Unlock()
-
-	if err := s.saveConfig(config); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -301,7 +365,7 @@ func (s *BrowserService) openCustomCommand(ctx context.Context, command, url str
 
 	cmd := s.execCommand(ctx, parts[0], parts[1:]...)
 	s.applyTrustBundle(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.startAndReap(cmd); err != nil {
 		s.logger.Error("custom browser command failed",
 			"command", command,
 			"url", url,
@@ -334,7 +398,7 @@ func (s *BrowserService) openSystemBrowser(ctx context.Context, url string) erro
 
 	cmd := s.execCommand(ctx, name, args...)
 	s.applyTrustBundle(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.startAndReap(cmd); err != nil {
 		s.logger.Error("system browser launch failed",
 			"command", name,
 			"url", url,
@@ -350,7 +414,7 @@ func (s *BrowserService) openSystemBrowser(ctx context.Context, url string) erro
 func (s *BrowserService) openBrowserBinary(ctx context.Context, binary, url string) error {
 	cmd := s.execCommand(ctx, binary, url)
 	s.applyTrustBundle(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.startAndReap(cmd); err != nil {
 		s.logger.Error("browser binary launch failed",
 			"binary", binary,
 			"url", url,
@@ -359,6 +423,20 @@ func (s *BrowserService) openBrowserBinary(ctx context.Context, binary, url stri
 		return &SentinelCauseError{Sentinel: ErrBrowserLaunchFailed, Cause: err}
 	}
 
+	return nil
+}
+
+// startAndReap starts cmd and waits for it in the background, so an ended
+// program does not stay as a zombie until xKey ends.
+func (s *BrowserService) startAndReap(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			s.logger.Warn("browser command ended with an error", "command", cmd.Path, "error", err)
+		}
+	}()
 	return nil
 }
 
