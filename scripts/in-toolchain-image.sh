@@ -63,11 +63,13 @@
 #
 # v3 (ci-template v1.22.2, Tenant Agent m641 item 2 and m646 item 3): the
 # stage runs in this sibling container, so the sibling holds the job slot's
-# CPU bound. The job container's cgroup cpu.max gives it (rounded up; nproc
-# when the job has no quota; IN_IMAGE_CPUS overrides), and the sibling gets
+# CPU bound. The job container's cgroup cpu.max gives it (rounded up; the
+# smaller of nproc and 8 when the job has no quota; IN_IMAGE_CPUS overrides),
+# and the sibling gets
 # --cpus N with GOMAXPROCS=N and GOFLAGS=-p=N. golangci-lint's default
 # concurrency follows the container CPU quota, so lint takes N with no flag.
-# A 4-CPU slot on the Dells gives 4; never a hardcoded number.
+# A 4-CPU slot on the Dells gives 4; a set quota is never replaced by a
+# hardcoded number.
 #
 # v4 (ci-template v1.29.4, ruling 261(c); claude-agents #379
 # comment 157032):
@@ -138,7 +140,11 @@ if [ -z "$cpus" ]; then
   quota=max period=100000
   if [ -r /sys/fs/cgroup/cpu.max ]; then read -r quota period < /sys/fs/cgroup/cpu.max; fi
   case $quota in
-    max | "" | *[!0-9]*) cpus=$(nproc) ;;
+    max | "" | *[!0-9]*)
+      # No quota: nproc is the whole host, which every job slot on it shares.
+      cpus=$(nproc)
+      if [ "$cpus" -gt 8 ]; then cpus=8; fi
+      ;;
     *) cpus=$(((quota + period - 1) / period)) ;;
   esac
 fi
