@@ -19,6 +19,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -64,6 +65,91 @@ func TestPathMapper_CollectionPathRoundTrip(t *testing.T) {
 					tt.folderPath, path, recovered, expectedFolder)
 			}
 		})
+	}
+}
+
+// TestPathMapper_CollectionPathEncoding proves that every folder name gets a
+// path godbus accepts, that no two names share one, and that the path leads
+// back to the exact name.
+func TestPathMapper_CollectionPathEncoding(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CollectionFolderMap["team"] = "Work/Team"
+	cfg.CollectionFolderMap["a_2db"] = "Elsewhere"
+	cfg.CollectionFolderMap["not-a-path"] = "Plain"
+	mapper := NewPathMapper(cfg)
+	conn, _ := newLoopbackBus(t)
+
+	folders := []string{
+		"", "Work", "Work Passwords", "my-folder", "my.folder", "my/folder", "my_folder", "my%2ffolder",
+		"my_2ffolder", "Größe", "日本語", "_", "__", " ", "\xff",
+		"default", "login", "_64efault", "ssh", "wifi", "team", "Work/Team", "a-b", "Plain",
+	}
+	seen := make(map[dbus.ObjectPath]string, len(folders))
+	for _, folder := range folders {
+		t.Run(folder, func(t *testing.T) {
+			path := mapper.CollectionPathFromFolder(folder)
+			assert.True(t, path.IsValid(), "%q is not a valid object path", path)
+			require.NoError(t, conn.Export(&collectionObject{}, path, CollectionInterface))
+			assert.Equal(t, folder, mapper.FolderFromCollectionPath(path))
+
+			other, taken := seen[path]
+			assert.False(t, taken, "%q and %q share the path %q", folder, other, path)
+			seen[path] = folder
+		})
+	}
+}
+
+// TestPathMapper_CollectionPathFixedNames pins the paths that must not move:
+// the default collection and the names of CollectionFolderMap.
+func TestPathMapper_CollectionPathFixedNames(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CollectionFolderMap["work"] = "Work/Team"
+	cfg.CollectionFolderMap["zwork"] = "Work/Team"
+	mapper := NewPathMapper(cfg)
+
+	for folder, name := range map[string]string{
+		"": DefaultCollection, "ssh": "ssh", "wifi": "wifi", "Work/Team": "work", "Work": "Work",
+	} {
+		assert.Equal(t, dbus.ObjectPath(CollectionPathPrefix+name), mapper.CollectionPathFromFolder(folder))
+	}
+}
+
+// TestPathMapper_ConfiguredDefaultFolder covers a default collection that is
+// not the root folder: the root folder then needs a path of its own.
+func TestPathMapper_ConfiguredDefaultFolder(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DefaultCollectionFolder = "Vault"
+	mapper := NewPathMapper(cfg)
+
+	assert.Equal(t, dbus.ObjectPath(CollectionPathPrefix+DefaultCollection), mapper.CollectionPathFromFolder("Vault"))
+	root := mapper.CollectionPathFromFolder("")
+	assert.True(t, root.IsValid())
+	assert.NotEqual(t, mapper.CollectionPathFromFolder("Vault"), root)
+	folder, ok := mapper.folderForCollectionPath(root)
+	assert.True(t, ok)
+	assert.Empty(t, folder)
+}
+
+// TestPathMapper_FolderForCollectionPath_Refused covers paths that address no
+// collection.
+func TestPathMapper_FolderForCollectionPath_Refused(t *testing.T) {
+	mapper := NewPathMapper(DefaultConfig())
+
+	for _, path := range []dbus.ObjectPath{
+		"/",
+		"/org/freedesktop/secrets/session/1",
+		CollectionPathPrefix,
+		CollectionPathPrefix + "Work/6162",
+		CollectionPathPrefix + "bad_",
+		CollectionPathPrefix + "bad_2",
+		CollectionPathPrefix + "bad_zz",
+		CollectionPathPrefix + "a_2Db",  // upper-case hex
+		CollectionPathPrefix + "_57ork", // "Work", escaped without need
+		AliasPathPrefix,
+		AliasPathPrefix + "a-b",
+	} {
+		_, ok := mapper.folderForCollectionPath(path)
+		assert.False(t, ok, "%q", path)
 	}
 }
 

@@ -405,6 +405,71 @@ func TestHost_ContextCancellation_StopsHost(t *testing.T) {
 	}
 }
 
+// TestHostRun_CancelWhileIdle proves a cancelled context alone ends Run while
+// it waits for a message: stdin stays open, as it does when the browser
+// process outlives a SIGTERM sent to the host.
+func TestHostRun_CancelWhileIdle(t *testing.T) {
+	runIdle := func(t *testing.T) (stdinW, stdoutR *os.File, cancel context.CancelFunc, errCh chan error) {
+		t.Helper()
+		stdinR, stdinW := osPipe(t)
+		stdoutR, stdoutW := osPipe(t)
+		host := NewHostWithIO("", testLogger(), stdinR, stdoutW, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh = make(chan error, 1)
+		go func() { errCh <- host.Run(ctx) }()
+		return stdinW, stdoutR, cancel, errCh
+	}
+	requireStopped := func(t *testing.T, errCh chan error) {
+		t.Helper()
+		select {
+		case err := <-errCh:
+			assert.ErrorIs(t, err, context.Canceled)
+		case <-time.After(time.Second):
+			t.Fatal("host did not stop within one second of the cancellation")
+		}
+	}
+
+	t.Run("before the handshake", func(t *testing.T) {
+		_, _, cancel, errCh := runIdle(t)
+		cancel()
+		requireStopped(t, errCh)
+	})
+
+	t.Run("in the relay loop", func(t *testing.T) {
+		if !x25519OutsideFIPS(t) {
+			return
+		}
+		stdinW, stdoutR, cancel, errCh := runIdle(t)
+		defer cancel()
+
+		_, extPubKey, err := NewSessionCrypto()
+		require.NoError(t, err)
+		require.NoError(t, WriteMessage(stdinW, &NativeMessage{
+			Type:   MsgTypeHandshake,
+			PubKey: base64.StdEncoding.EncodeToString(extPubKey),
+		}))
+		resp, err := ReadMessage(stdoutR)
+		require.NoError(t, err)
+		require.Equal(t, MsgTypeHandshakeOK, resp.Type)
+
+		// Let the loop reach its blocking read before the cancellation.
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		requireStopped(t, errCh)
+	})
+}
+
+// TestContextReader_CancelledStartsNoRead proves a read after the
+// cancellation does not touch the underlying reader.
+func TestContextReader_CancelledStartsNoRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	n, err := (&contextReader{ctx: ctx, r: panicReader{t}}).Read(make([]byte, 4))
+	assert.Zero(t, n)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
 func TestHost_Handshake_EmptyStdin(t *testing.T) {
 	tmpDir := privateTempDir(t)
 	socketPath := filepath.Join(tmpDir, "test.sock")

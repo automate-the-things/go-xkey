@@ -21,8 +21,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 )
 
-// openTPMModule opens the TPM — the hardware device at the resolved path,
-// or the in-process simulator when useSimulator is true — as a
+// openTPMModule opens the TPM at the resolved device path — a hardware
+// device, or a swtpm named by its .sock path or tcp://host:port — as a
 // xkms.TrustedPlatformModule, tolerating an unprovisioned TPM exactly as
 // the barrier strategy's probeTPMSealer does: PlatformKeyStore-backed PIN
 // verification only needs the Storage Root Key, not full EK/IAK/IDevID
@@ -35,8 +35,8 @@ import (
 // xkms.ResolvePINBackend must refuse rather than silently choose a different
 // backend) or expected (pinselect's fresh-install auto-selection, which
 // treats an unavailable TPM as "prefer the next strategy").
-func openTPMModule(logger *slog.Logger, dataDir, device string, useSimulator bool) (xkms.TrustedPlatformModule, io.Closer, error) {
-	opened, err := openTPMWithKeyStore(logger, dataDir, device, useSimulator)
+func openTPMModule(logger *slog.Logger, dataDir, device string) (xkms.TrustedPlatformModule, io.Closer, error) {
+	opened, err := openTPMWithKeyStore(logger, dataDir, device)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -48,18 +48,22 @@ func openTPMModule(logger *slog.Logger, dataDir, device string, useSimulator boo
 // its key store at <dataDir>/tpm (localtpm.OpenDevice, the same opener
 // xkmsctl uses) and returns both, for callers -- the local TPM policy
 // service -- that need the store as well as the TPM.
-func openTPMWithKeyStore(logger *slog.Logger, dataDir, device string, useSimulator bool) (*localtpm.Device, error) {
-	return localtpm.OpenDevice(tpmDeviceParams(logger, dataDir, device, useSimulator))
+func openTPMWithKeyStore(logger *slog.Logger, dataDir, device string) (*localtpm.Device, error) {
+	return openLocalTPMDevice(tpmDeviceParams(logger, dataDir, device))
 }
 
+// openLocalTPMDevice is localtpm.OpenDevice, through which xkey opens this
+// host's TPM with its key store. Only tests replace it, to open the
+// in-memory TPM simulator: no flag or setting of xkey selects the simulator.
+var openLocalTPMDevice = localtpm.OpenDevice
+
 // tpmDeviceParams are the localtpm parameters of this host's TPM: the
-// device at the resolved path, or the in-process simulator.
-func tpmDeviceParams(logger *slog.Logger, dataDir, device string, useSimulator bool) localtpm.DeviceParams {
+// device at the resolved path.
+func tpmDeviceParams(logger *slog.Logger, dataDir, device string) localtpm.DeviceParams {
 	return localtpm.DeviceParams{
-		DataDir:      dataDir,
-		Device:       resolveTPMDevice(device),
-		UseSimulator: useSimulator,
-		Logger:       logger,
+		DataDir: dataDir,
+		Device:  resolveTPMDevice(device),
+		Logger:  logger,
 	}
 }
 
@@ -71,9 +75,9 @@ func tpmDeviceParams(logger *slog.Logger, dataDir, device string, useSimulator b
 // points are either a one-shot CLI command or the daemon's own single
 // PIN-service init, so there is no cross-service TPM contention to
 // serialize.
-func newPINTPMProvider(logger *slog.Logger, dataDir, device string, useSimulator, persistedTPM2 bool) xkms.PINTPMProvider {
+func newPINTPMProvider(logger *slog.Logger, dataDir, device string, persistedTPM2 bool) xkms.PINTPMProvider {
 	return xkms.NewPINTPMProvider(func() (xkms.PINPlatformKeyStoreProvider, error) {
-		tpm, _, err := openTPMModule(logger, dataDir, device, useSimulator)
+		tpm, _, err := openTPMModule(logger, dataDir, device)
 		if err != nil {
 			return nil, err
 		}

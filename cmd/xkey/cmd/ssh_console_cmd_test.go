@@ -14,7 +14,10 @@
 package cmd
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"io"
+	"net"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -22,6 +25,10 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+	gossh "golang.org/x/crypto/ssh"
+
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
 func sshConsoleTestCmd() *cobra.Command {
@@ -33,12 +40,110 @@ func sshConsoleTestCmd() *cobra.Command {
 	cmd.Flags().String("user", "", "")
 	cmd.Flags().Bool("local", false, "")
 	cmd.Flags().String("identity", "", "")
+	addBarrierPasswordFlags(cmd)
 	return cmd
+}
+
+// mustResolveSSHConsole resolves target for a console that must resolve.
+func mustResolveSSHConsole(t *testing.T, cmd *cobra.Command, target string) sshConsoleResolved {
+	t.Helper()
+	r, err := resolveSSHConsole(cmd, target)
+	if err != nil {
+		t.Fatalf("resolveSSHConsole(%q): %v", target, err)
+	}
+	return r
 }
 
 func TestRunSSHConsole_EmptyTarget(t *testing.T) {
 	err := runSSHConsole(sshConsoleTestCmd(), []string{"   "})
 	require.ErrorIs(t, err, ErrSSHConnectTarget)
+}
+
+// TestSSHConsoleLocal_ReleasesStore proves a console on the caller's own keys
+// releases the host-key pin store while its session is still open, and that a
+// target which never answers fails the console within the setup bound.
+func TestSSHConsoleLocal_ReleasesStore(t *testing.T) {
+	localSigner := func(t *testing.T) gossh.Signer {
+		t.Helper()
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		signer, err := gossh.NewSignerFromKey(key)
+		require.NoError(t, err)
+		return signer
+	}
+	within := func(t *testing.T, what string, run func() error) error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not return", what)
+			return nil
+		}
+	}
+
+	t.Run("store reopens while the session is open", func(t *testing.T) {
+		withCLIHome(t)
+		savedConfig := loadedConfig
+		t.Cleanup(func() { loadedConfig = savedConfig })
+		// The Pebble engine refuses a second open of a store that is held.
+		cfg := xkeyconfig.DefaultConfig()
+		cfg.State.StorageEngine = "pebble"
+		loadedConfig = cfg
+		signer := localSigner(t)
+		h := startConsoleTestServer(t, signer.PublicKey())
+		pinConsoleHost(t, "local", h.hostKey)
+
+		cons, err := openLocalSSHConsole(sshConsoleTestCmd(), sshConsoleResolved{
+			host: "127.0.0.1", port: h.port, user: "u", keyScope: "user", keyOwner: "local", local: true,
+		}, []gossh.Signer{signer}, sshsdk.ConsoleConfig{Term: "xterm", Rows: 24, Cols: 80})
+		require.NoError(t, err)
+		defer func() { _ = cons.Close() }()
+
+		require.NoError(t, within(t, "opening the pin store", func() error {
+			_, closeHostKeys, err := xkeyHostKeyStore(nil)
+			if err == nil {
+				closeHostKeys()
+			}
+			return err
+		}), "the pin store must reopen while a local console is open")
+		require.NoError(t, cons.Close(), "the session must still be open")
+	})
+
+	t.Run("a blocked dial ends at the bound", func(t *testing.T) {
+		withCLIHome(t)
+		boundConsoleSetup(t)
+		// The listener completes the TCP connection and never sends an SSH
+		// version line, so the handshake blocks.
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+
+		err = within(t, "a blocked dial", func() error {
+			_, err := openLocalSSHConsole(sshConsoleTestCmd(), sshConsoleResolved{
+				host: "127.0.0.1", port: ln.Addr().(*net.TCPAddr).Port, user: "u", keyScope: "user", keyOwner: "local", local: true,
+			}, []gossh.Signer{localSigner(t)}, sshsdk.ConsoleConfig{})
+			return err
+		})
+		// The bound shows as the context's deadline or, when the handshake
+		// read notices first, as the connection's.
+		var timeout net.Error
+		require.ErrorAs(t, err, &timeout)
+		require.True(t, timeout.Timeout(), "not a timeout: %v", err)
+	})
+
+	t.Run("a store that cannot open is reported", func(t *testing.T) {
+		withCLIHome(t)
+		savedConfig := loadedConfig
+		t.Cleanup(func() { loadedConfig = savedConfig })
+		cfg := xkeyconfig.DefaultConfig()
+		cfg.State.StorageEngine = "no-such-engine"
+		loadedConfig = cfg
+		_, err := openLocalSSHConsole(sshConsoleTestCmd(), sshConsoleResolved{}, []gossh.Signer{localSigner(t)}, sshsdk.ConsoleConfig{})
+		require.Error(t, err)
+	})
 }
 
 // fakeConsole is a minimal, in-memory sshsdk.ConsoleSession: Read reports

@@ -125,7 +125,7 @@ func TestServerCmds_AuthRegister_UnreachableServer(t *testing.T) {
 	isolateServerCmdEnv(t)
 
 	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"auth", "register", "--server", "http://127.0.0.1:1", "--username", "tester")
+		"auth", "register", "--server", "http://127.0.0.1:1", "--email", "tester@example.com")
 
 	assert.Contains(t, errOutput, "auth: failed to connect to server")
 	assert.NotContains(t, errOutput, "not yet implemented")
@@ -145,7 +145,7 @@ func TestServerCmds_AuthRegister_HelpDescribesCeremony(t *testing.T) {
 	stdout := RunXKeyExpectSuccess(t, binary, "", "auth", "register", "--help")
 
 	assert.Contains(t, stdout, "WebAuthn credential")
-	assert.Contains(t, stdout, "--username")
+	assert.Contains(t, stdout, "--email")
 	assert.NotContains(t, stdout, "not yet implemented")
 }
 

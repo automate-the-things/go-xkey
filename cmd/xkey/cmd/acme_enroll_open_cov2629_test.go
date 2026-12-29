@@ -18,6 +18,7 @@ package cmd
 import (
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -32,7 +33,7 @@ func TestOpenACMETPMModule_MissingDeviceIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "no-such-tpm")
 
-	tpm, release, err := openACMETPMModule(logger, dir, missing, false)
+	tpm, release, err := openACMETPMModule(logger, dir, missing)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tpm device "+missing+" not found")
@@ -41,14 +42,19 @@ func TestOpenACMETPMModule_MissingDeviceIsRefused(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(dir, "tpm"))
 }
 
-// The simulator needs no device path, so the open reaches the TPM itself: a
-// fresh simulator has no EK, which the ACME client needs, so the open is
-// refused with the TPM's error and hands back no module and no release.
+// Over the in-memory simulator the open reaches the TPM itself: the device
+// path names a file that exists, since the open stats it first, and the
+// simulator ignores it. A fresh simulator has no EK, which the ACME client
+// needs, so the open is refused with the TPM's error and hands back no
+// module and no release.
 func TestOpenACMETPMModule_SimulatorWithoutEKIsRefused(t *testing.T) {
+	useTPMSimulator(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := t.TempDir()
+	device := filepath.Join(t.TempDir(), "tpmrm0")
+	require.NoError(t, os.WriteFile(device, nil, 0o600))
 
-	tpm, release, err := openACMETPMModule(logger, dir, "", true)
+	tpm, release, err := openACMETPMModule(logger, dir, device)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "acme: open tpm")

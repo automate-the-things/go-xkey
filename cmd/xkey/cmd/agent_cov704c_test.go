@@ -85,7 +85,7 @@ func TestC704cRunAgentStart_ServesUntilSignalled(t *testing.T) {
 
 	assert.Contains(t, out.String(), "Agent server started")
 	assert.Contains(t, out.String(), "Listen: "+bound)
-	assert.Contains(t, out.String(), "TLS:    disabled (development mode)")
+	assert.Contains(t, out.String(), "TLS:    enabled (mTLS)")
 	assert.Contains(t, out.String(), "Shutting down agent server...")
 }
 

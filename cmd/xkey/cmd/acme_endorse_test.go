@@ -32,7 +32,7 @@ func TestACMEEndorseCallsClientWithConfig(t *testing.T) {
 	_, ek := writeTestCert(t)
 	env.fake.endorseCert = ek
 	args := append([]string{"endorse", "--ip", "192.0.2.9", "--port", "9444", "--listen-host", "0.0.0.0",
-		"--common-name", "dev-2", "--timeout", "40s", "--tpm-device", "/dev/tpmrm0", "--tpm-simulator",
+		"--common-name", "dev-2", "--timeout", "40s", "--tpm-device", "/dev/tpmrm0",
 		"--data-dir", "/tmp/xk"}, env.common()...)
 	out, err := env.run(t, args...)
 	if err != nil {
@@ -45,7 +45,7 @@ func TestACMEEndorseCallsClientWithConfig(t *testing.T) {
 	if !reflect.DeepEqual(env.fake.endorseConfig, want) {
 		t.Fatalf("config = %+v, want %+v", env.fake.endorseConfig, want)
 	}
-	if tpm.device != "/dev/tpmrm0" || !tpm.simulator || tpm.dataDir != "/tmp/xk" || !tpm.released {
+	if tpm.device != "/dev/tpmrm0" || tpm.dataDir != "/tmp/xk" || !tpm.released {
 		t.Fatalf("tpm module = %+v", tpm)
 	}
 	block, rest := pem.Decode([]byte(out))

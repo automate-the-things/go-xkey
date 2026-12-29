@@ -33,10 +33,25 @@ services:
         softhsm-pin: ../../../../scripts
       secrets:
         - apt_proxy
-    command: >
-      sh -c "cd /workspace/xkey &&
-             go build -o /tmp/xkey ./cmd/xkey &&
-             /tmp/xkey device relay --listen :8444"
+    # The relay refuses TCP unless opted in (--enable-tcp, go-xkey #39) and
+    # serves only an already-paired device (go-xkms#1306), so seed one in an
+    # isolated home first. No barrier is initialized there, so the record
+    # carries a legacy plaintext local Noise key, which the relay accepts with
+    # a warning; both keys are random, only enough for the relay to bind.
+    environment:
+      XKEY_HOME: /tmp/xkey-home
+    command:
+      - sh
+      - -ec
+      - |
+        cd /workspace/xkey
+        go build -o /tmp/xkey ./cmd/xkey
+        mkdir -p -m 700 "$$XKEY_HOME"
+        peer=$$(head -c 32 /dev/urandom | base64 | tr -d '\n')
+        local=$$(head -c 32 /dev/urandom | base64 | tr -d '\n')
+        printf 'devices:\n  - name: Pixel\n    address: "11:22:33:44:55:66"\n    noise_public_key: "%s"\n    local_noise_private_key: "%s"\n' "$$peer" "$$local" > "$$XKEY_HOME/devices.yaml"
+        chmod 600 "$$XKEY_HOME/devices.yaml"
+        exec /tmp/xkey device relay --listen :8444 --enable-tcp --attestation-mode software
     ports:
       - "0:8444"
     depends_on:

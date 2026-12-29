@@ -39,6 +39,7 @@ func newSSHConnectCmd(t *testing.T) *cobra.Command {
 	cmd.Flags().Bool("local", false, "")
 	cmd.Flags().String("ssh-config-alias", "", "")
 	cmd.Flags().String("identity", "", "")
+	addBarrierPasswordFlags(cmd)
 	return cmd
 }
 
@@ -176,7 +177,7 @@ func TestResolveSSHConnect_LocalFlagAndAlias(t *testing.T) {
 
 func TestResolveSSHConnect_ProfileOverridesKeySource(t *testing.T) {
 	withCLIHome(t)
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	if err != nil {
 		t.Fatalf("xkeyProfileStore: %v", err)
 	}
@@ -200,7 +201,7 @@ func TestResolveSSHConnect_ProfileOverridesKeySource(t *testing.T) {
 
 func TestResolveSSHConnect_ManagedFlowUnaffected(t *testing.T) {
 	withCLIHome(t)
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	if err != nil {
 		t.Fatalf("xkeyProfileStore: %v", err)
 	}

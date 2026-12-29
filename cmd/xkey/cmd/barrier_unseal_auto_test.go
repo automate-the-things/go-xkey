@@ -33,16 +33,14 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
-// withSimulatorTPMFlag sets barrierTPMSimulator for the duration of a test
-// and restores it, and points xhome.Resolve at a private, already-created
+// withSimulatorTPMFlag points every TPM open at the in-memory TPM simulator
+// for the duration of a test (useTPMSimulator), and points xhome.Resolve at a private, already-created
 // root so runBarrierUnsealAuto's unused xhome.Resolve() call cannot touch
 // the real user home.
 func withSimulatorTPMFlag(t *testing.T) {
 	t.Helper()
 
-	previous := barrierTPMSimulator
-	barrierTPMSimulator = true
-	t.Cleanup(func() { barrierTPMSimulator = previous })
+	useTPMSimulator(t)
 
 	xhome.SetRoot(t.TempDir())
 	t.Cleanup(xhome.ResetRoot)

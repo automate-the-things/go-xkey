@@ -1,19 +1,20 @@
 # Platform Trust — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
+> Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
 
 | Piece | Package |
 |---|---|
-| Local truststore | `pkg/attestation/truststore` |
-| OS / NSS integration | `xkey/pkg/nssdb` |
-| Bootstrap dispatch (consumed) | `go-xkms/pkg/trust/bootstrap`, re-exported as `xkms.TrustBootstrap*` in `sdk/go/trust.go` |
-| SPKI-pinned CA-bundle fetcher (consumed) | `go-xkms/pkg/trust/fetcher`, re-exported as `xkms.TrustFetcher*` in `sdk/go/trust.go` |
+| Local truststore | `go-xkms/pkg/attestation/truststore` |
+| OS / NSS integration | `pkg/nssdb` |
+| Bootstrap dispatch (consumed) | `go-xkms/pkg/trust/bootstrap`, re-exported as `xkms.TrustBootstrap*` in `go-xkms/sdk/go/trust.go` |
+| SPKI-pinned CA-bundle fetcher (consumed) | `go-xkms/pkg/trust/fetcher`, re-exported as `xkms.TrustFetcher*` in `go-xkms/sdk/go/trust.go` |
 | Attestation anchors (consumed) | `go-xkms/pkg/attestation/truststore` |
-| CLI | `xkey/cmd/xkey/cmd/trust.go` (`list`/`add`/`remove`/`show`/`bootstrap`/`classify`/`install`/`uninstall`), `xkey/cmd/xkey/cmd/trust_fetch.go` (`fetch`/`import-platform`) |
+| CLI | `cmd/xkey/cmd/trust.go` (`list`/`add`/`remove`/`show`/`bootstrap`/`classify`/`install`/`uninstall`), `cmd/xkey/cmd/trust_fetch.go` (`fetch`/`import-platform`) |
 
-`pkg/trust/bootstrap` and `pkg/trust/fetcher` are two separate go-xkms
+`go-xkms/pkg/trust/bootstrap` and `go-xkms/pkg/trust/fetcher` are two separate go-xkms
 packages, not one library used two ways: `trust bootstrap` runs the
 DANE/Noise/SPKI/Direct dispatch chain; `trust fetch`/`trust import-platform`
 call the fetcher directly and only ever verify by SPKI pin — there is no
@@ -22,17 +23,17 @@ dispatch, no DANE, no Noise on that path.
 ## Certificate purposes
 
 The closed set, from `trustAddCmd`'s `--purpose` help
-(`xkey/cmd/xkey/cmd/trust.go:323`):
+(`cmd/xkey/cmd/trust.go:396`):
 
 ```
 general | tpm-manufacturer | android-hardware | user-ca | bootstrap-ca | idevid-issuer | synced
 ```
 
 `synced` is the quarantine every certificate arriving through sync is stored
-under (`xkey/pkg/sync/service.go`, `QuarantineImportOptions`, through
+under (`pkg/sync/service.go`, `QuarantineImportOptions`, through
 `TrustStoreAccessor.ImportPEM`). `truststore.IsAnchorPurpose` is false for it,
 and the attestation verifier's pool builder refuses it with
-`ErrUnsupportedPurpose`; it is absent from `tlsAnchorPurposes`.
+`ErrUnsupportedPurpose` (`go-xkms/pkg/attestation`); it is absent from `tlsAnchorPurposes`.
 
 `--purpose` is **required** on `trust classify`
 (`MarkFlagRequired("purpose")`), and optional on `trust add`.
@@ -53,19 +54,19 @@ and the attestation verifier's pool builder refuses it with
 | `trust import-platform <host:port>` | same flag set as `trust fetch` — `--spki-pin` **required** |
 
 There is no `trust test` verb. `trustCmd.AddCommand` registers exactly the ten
-verbs above (`xkey/cmd/xkey/cmd/trust.go:324`,
-`xkey/cmd/xkey/cmd/trust_fetch.go:109`); `trustTestCmd` in
+verbs above (`cmd/xkey/cmd/trust.go:392`,
+`cmd/xkey/cmd/trust_fetch.go:110`); `trustTestCmd` in
 `tpm_signer_trust_test.go` is an unrelated Go-test helper function name, not a
 CLI command.
 
 `fetch`/`import-platform` register their flags through the single
-`registerTrustFetchFlags` function (`xkey/cmd/xkey/cmd/trust_fetch.go:115`),
+`registerTrustFetchFlags` function (`cmd/xkey/cmd/trust_fetch.go:116`),
 so the two verbs can never drift on flag names or defaults.
 
 `--method` takes the same mode names as the dispatch library, which is the point:
 `Mode` values there are pinned to the CLI verb and SDK accessor names so the
 three cannot drift
-([`../../../docs/trust-bootstrap/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/engineering.md)).
+([`go-xkms/docs/trust-bootstrap/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/engineering.md)).
 
 ## Invariants
 
@@ -79,11 +80,12 @@ three cannot drift
   `TrustStoreAccessor.ImportPEM` with `PurposeSynced`; the accessor does not
   expose the auto-classifying `AddPEM` at all
   (`TestSyncTrustStore_ForgedGoogleRootAnchorsNothing`,
-  `xkey/cmd/xkey/cmd/sync_trust_quarantine_test.go`).
+  `cmd/xkey/cmd/sync_trust_quarantine_test.go`).
 - **A fetched bundle is filed under `bootstrap-ca`.** `trust bootstrap`,
   `trust fetch`/`import-platform` and the GUI's `ImportFromTrustStrap` all file
   through `truststore.BootstrapImportOptions(server)` — purpose `bootstrap-ca`,
-  source `platform:<host>` — never auto-classified
+  source `platform:<host>` — never auto-classified. For `trust bootstrap` the
+  host is the one of the method that succeeded
   (`TestRunTrustBootstrap_FilesBundleUnderBootstrapCA`,
   `TestTrustFetch_PinnedHappyPath`,
   `TestImportFromTrustStrap_FilesUnderBootstrapCA`).
@@ -92,8 +94,9 @@ three cannot drift
   source and tags. A missing or unrecognized recorded purpose is refused
   before any certificate is written, with `*backup.RecordedPurposeError`
   matching `backup.ErrRestoreFailed` and `ErrMissingRecordedPurpose` /
-  `ErrInvalidRecordedPurpose`; pre-release, there is no fallback for older
-  archives (`TestRestoreTrustStore_PreservesEveryRecordedPurpose`,
+  `ErrInvalidRecordedPurpose`. There is no fallback purpose: restoring a
+  certificate under a guessed purpose could grant it trust the archive never
+  recorded (`TestRestoreTrustStore_PreservesEveryRecordedPurpose`,
   `TestRestoreTrustStore_RefusesUnrecordedOrInvalidPurpose`,
   `TestBackupLifecycle_CreateContentsRestore`).
 - **`android-hardware` is never inferred from the certificate.**
@@ -106,14 +109,15 @@ three cannot drift
 - **`import-platform` verifies by SPKI pin before storing. No TOFU.**
 - **`fetch`/`import-platform` never accept an unpinned connection.**
   `--spki-pin` is validated before the HTTP client is even built
-  (`executeTrustFetch`, `xkey/cmd/xkey/cmd/trust_fetch.go:165`); there is no
+  (`executeTrustFetch`, `cmd/xkey/cmd/trust_fetch.go:166`); there is no
   `--insecure-first-touch` flag, and a fresh command build never has one
   (`TestTrustFetchCmd_NoTOFUFlag`, `TestRegisterTrustFetchFlags`,
-  `xkey/cmd/xkey/cmd/trust_fetch_test.go:144,322`).
+  `cmd/xkey/cmd/trust_fetch_test.go:157,465`).
 - **Session resumption is disabled on the pinned fetch path**, deliberately.
-  `pkg/trust/fetcher.BuildTLSConfig` sets `SessionTicketsDisabled: true`
-  because a resumed TLS session skips `VerifyPeerCertificate`, which would
-  silently bypass the pin (`pkg/trust/fetcher/spki.go:92`).
+  `go-xkms/pkg/trust/fetcher` builds its TLS configuration with
+  `go-xkms/pkg/trust/bootstrap.PinTLSConfig`, which enforces the pin in
+  `VerifyConnection` and, because the pin is the sole verifier, sets
+  `SessionTicketsDisabled` with a TLS 1.3 floor.
 - **Fingerprints identify certificates**, everywhere in this surface. Never key
   on subject or a friendly name.
 - **`trust install` mutates system state** — the OS trust store and the NSS
@@ -121,15 +125,16 @@ three cannot drift
   reversible: `uninstall` is not optional.
 - **`--timeout` bounds the whole bootstrap**, across method fallbacks, not each
   attempt.
-- **`trust add` reports added and skipped separately.** `addPEMWithOptions`
-  returns both counts, and a certificate already in the store is a skip, not a
+- **`trust add` reports added and skipped separately.** `TrustRootImport`
+  returns both counts (locally through the store's own `ImportPEM`, which
+  `FileStore` and `BackendStore` share), and a certificate already in the store is a skip, not a
   silent nothing. A bare `added: 0` cannot distinguish "already present" from a
   parse failure, an empty file, or a permissions problem, so a file that yields
   no certificate at all is `ErrTrustNoCertificates` rather than a zero count.
 - **The trust store is the CA source `xkey auth` uses for TLS.** A certificate
   added here is trusted by `auth register` and `auth login`; see
   [`../headless-webauthn/engineering.md`](../headless-webauthn/engineering.md).
-  The store is read, not merely written — that was the defect in #250.
+  The store is read, not merely written.
 - **Concurrency.** Truststore operations serialise; `install`/`uninstall` touch
   shared system state and must not run concurrently with each other.
 
@@ -137,7 +142,7 @@ three cannot drift
 
 Bootstrap failures come back from the dispatch library as `*FetchError`
 carrying the attempted `Mode` and the truststrap cause — `errors.Is(err,
-ErrFetch)` for any fetch failure. Local failures are `pkg/attestation/truststore`'s.
+ErrFetch)` for any fetch failure. Local failures are `go-xkms/pkg/attestation/truststore`'s.
 
 `trust add` fails with `ErrTrustPEMReadFailed` (unreadable file),
 `ErrTrustAddFailed` wrapping `ErrTrustNoCertificates` (the file held no
@@ -150,9 +155,23 @@ what tells them apart.
 
 **Fail closed:** an SPKI mismatch, a DANE record that does not validate, a Noise
 key mismatch, or an unverifiable bundle all refuse to store anything.
+`trust bootstrap` also stops there: it returns `ErrTrustServerIdentity` and does
+not try the next method (`fetchBootstrapBundle`, `cmd/xkey/cmd/trust.go`). A
+redirect to an unencrypted connection stops it with
+`ErrTrustUnencryptedRedirect`; the connection is closed before a request is
+sent.
+
+The loop over the methods is in xkey, because one `bootstrap.Fetch` call does
+not report which method succeeded and does not stop at a mismatch. The default
+order comes from `truststrap.DefaultMethodOrder`.
+
+Settings that `trust bootstrap` refuses fail before any connection, and the
+store does not change: `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
+`ErrTrustInvalidBootstrapSettings` and `ErrTrustInvalidPerMethodTimeout`
+(`cmd/xkey/cmd/trust.go`).
 
 `fetch`/`import-platform` errors are all typed sentinels declared in
-`xkey/cmd/xkey/cmd/trust_fetch.go:29-43`:
+`cmd/xkey/cmd/trust_fetch.go:30-43`:
 
 | Sentinel | When |
 |---|---|
@@ -161,11 +180,11 @@ key mismatch, or an unverifiable bundle all refuse to store anything.
 | `ErrTrustImportPlatformFailed` | wraps a failure from the underlying `fetch` call, or a malformed built URL |
 | `ErrTrustHostRequired` | `import-platform`'s `<host:port>` argument was empty or all whitespace |
 
-Below that, `pkg/trust/fetcher` (a separate go-xkms package, not xkey's) has
+Below that, `go-xkms/pkg/trust/fetcher` (a separate go-xkms package, not xkey's) has
 its own sentinels surfaced through the wrapped error chain:
 `ErrInvalidURL`, `ErrInvalidPin`, `ErrPinRequired`, `ErrPinMismatch`,
 `ErrHTTPStatus`, `ErrEmptyBundle`, `ErrInvalidPEM`, `ErrInvalidJSON`,
-`ErrNoLeafCert` (`pkg/trust/fetcher/errors.go`). All are reachable via
+`ErrNoLeafCert` (`go-xkms/pkg/trust/fetcher/errors.go`). All are reachable via
 `errors.Is` through `ErrTrustFetchFailed`'s `Unwrap`.
 
 An HTTP 5xx or connection failure reads as `trust: platform CA bundle fetch
@@ -173,12 +192,20 @@ failed: trust/fetcher: unexpected HTTP status: 500 ...`; an already-present
 certificate is not an error at all — it increments the `skipped` count in the
 success output instead
 (`errors.Is(err, truststore.ErrCertificateExists)`,
-`xkey/cmd/xkey/cmd/trust_fetch.go:219`).
+`cmd/xkey/cmd/trust_fetch.go:223`).
 
 ## Configuration
 
-`--method` selects and orders the bootstrap modes; `--timeout` (default `60s`)
-bounds the whole operation. `--source` on `trust add` records provenance —
+`trust bootstrap` reads the `trust.bootstrap` section of the configuration file
+(`TrustBootstrapConfig`, `pkg/config/config.go`); [`cli.md`](cli.md) has an
+example and the keys. Every server URL must start with `https://` and have
+a host name. `--method` selects and
+orders the bootstrap modes and wins over `method_order`; `--timeout` (default
+`60s`) bounds the whole operation. The loader does not convert types in this
+section, so a number is not a text. A value of the wrong type does not fail the
+load: only `trust bootstrap` reports it and refuses.
+
+`--source` on `trust add` records provenance —
 `manual`, `url:…`, `file:…` — which is the only record of where an anchor came
 from once it is in the store.
 
@@ -189,32 +216,41 @@ bootstrap's.
 
 ## Persistence
 
-`pkg/attestation/truststore` holds certificates with their fingerprint, purpose and
-source. `xkey/pkg/nssdb` handles installation into the NSS database; OS trust
+`go-xkms/pkg/attestation/truststore` holds certificates with their fingerprint, purpose and
+source. `pkg/nssdb` handles installation into the NSS database; OS trust
 store integration sits alongside it.
 
 Installation is **outside** xkey's data: uninstalling xkey does not by itself
 remove what `trust install` put into the system store.
 
-`fetch`/`import-platform` persist through the same `pkg/attestation/truststore`
+`fetch`/`import-platform` persist through the same `go-xkms/pkg/attestation/truststore`
 `FileStore` every other `trust` verb uses (`openTrustStore`,
-`xkey/cmd/xkey/cmd/trust.go:368`) — there is no separate store for
+`cmd/xkey/cmd/trust.go`): the directory in `trust.store_path`, or `trust` in the
+data directory when the key is not set. A relative path in the configuration
+file starts at the directory of that file; one from the environment is refused
+(`TrustConfig.ResolveStorePath`, `pkg/config/config.go`). There is no separate store for
 platform-fetched certificates.
+
+With an xkmsd endpoint configured, no local store is opened: every `trust`
+verb that reads or writes certificates, `fetch`/`import-platform` included,
+persists in the server's trust-root store through `TrustRootImport`,
+`TrustRootList`, `TrustRootGet`, `TrustRootRemove` and `TrustRootQuarantine`
+(`openTrustRoots`, `cmd/xkey/cmd/trust.go`).
 
 ## Test strategy
 
-- **Unit** — `pkg/attestation/truststore` and `xkey/pkg/nssdb` suites.
+- **Unit** — `go-xkms/pkg/attestation/truststore` and `pkg/nssdb` suites.
 - **Bootstrap** — covered upstream in `go-xkms/pkg/trust/bootstrap/*_test.go`
   and `go-xkms/test/integration/bootstrap`; xkey's tests cover dispatch and
   storage, not the protocols.
-- **`fetch`/`import-platform`** — `pkg/trust/fetcher/fetcher_test.go` and
+- **`fetch`/`import-platform`** — `go-xkms/pkg/trust/fetcher/fetcher_test.go` and
   `fetcher_gaps_test.go` cover the HTTP/TLS/pin layer directly (bad pin, PEM
   vs. JSON decoding, HTTP status handling, no-leaf-cert). The CLI layer is
-  `xkey/cmd/xkey/cmd/trust_fetch_test.go`: a happy path against a real
+  `cmd/xkey/cmd/trust_fetch_test.go`: a happy path against a real
   `httptest.NewTLSServer` bound to the fetcher's own
-  `xkms.TrustFetcherDefaultBundlePath` constant (a regression guard — the
-  fixture and the client drifted apart once already, when the fetcher moved
-  off the session-authenticated `/api/v1/ca/bundle` route), pin
+  `xkms.TrustFetcherDefaultBundlePath` constant (a regression guard that keeps
+  the fixture and the client on the same route, not the session-authenticated
+  `/api/v1/ca/bundle`), pin
   validation, purpose validation, `import-platform`'s scheme-stripping and
   empty-argument handling, and an explicit regression test that
   `--insecure-first-touch` is never reintroduced

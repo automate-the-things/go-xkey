@@ -66,10 +66,6 @@ export function SetPolicy(arg1) {
   return window['go']['services']['SealService']['SetPolicy'](arg1);
 }
 
-export function SetStorageDir(arg1) {
-  return window['go']['services']['SealService']['SetStorageDir'](arg1);
-}
-
 export function SetTPMAccessor(arg1) {
   return window['go']['services']['SealService']['SetTPMAccessor'](arg1);
 }

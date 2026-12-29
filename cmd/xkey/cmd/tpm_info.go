@@ -35,9 +35,11 @@ type TPMInfo struct {
 	FirmwareMinor int64  `json:"firmware_minor"`
 	Model         string `json:"model"`
 	FIPS1402      bool   `json:"fips_140_2"`
-	Type          string `json:"type"`
-	Device        string `json:"device"`
-	Provisioned   bool   `json:"provisioned"`
+	// Type is classifyTPMType of the TPM's reported properties: its claim,
+	// not a verified fact.
+	Type        string `json:"type"`
+	Device      string `json:"device"`
+	Provisioned bool   `json:"provisioned"`
 
 	// Capabilities
 	MaxAuthFail       uint32 `json:"max_auth_fail"`
@@ -67,7 +69,6 @@ var tpmInfoCmd = &cobra.Command{
 	Long: `Display comprehensive TPM information including:
   - Manufacturer and vendor information
   - Firmware version
-  - TPM type (hardware/simulator)
   - Capabilities and limits
   - Current provisioning state
 
@@ -78,8 +79,8 @@ Examples:
   # Show TPM info in JSON format
   xkey tpm info -o json
 
-  # Show TPM info for simulator
-  xkey tpm info --simulator`,
+  # Show the info of a software TPM (swtpm) on its socket
+  xkey tpm info --device /run/swtpm/swtpm.sock`,
 	RunE: runTPMInfo,
 }
 
@@ -136,13 +137,7 @@ func buildTPMInfo(tpm xkms.TrustedPlatformModule, props *xkms.PropertiesFixed) *
 		TransientMin:      props.TransientMin,
 		TransientAvail:    props.TransientAvail,
 		ActiveSessionsMax: props.ActiveSessionsMax,
-	}
-
-	// Determine TPM type
-	if tpmCfg.useSimulator {
-		info.Type = "Simulator"
-	} else {
-		info.Type = "Hardware"
+		Type:              classifyTPMType(props),
 	}
 
 	// Check provisioning state
@@ -194,7 +189,7 @@ func outputText(out io.Writer, info *TPMInfo) error {
 	_, _ = fmt.Fprintf(out, "  Revision:         %s\n", info.Revision)
 	_, _ = fmt.Fprintf(out, "  Firmware:         %d.%d\n", info.FirmwareMajor, info.FirmwareMinor)
 	_, _ = fmt.Fprintf(out, "  Model:            %s\n", info.Model)
-	_, _ = fmt.Fprintf(out, "  Type:             %s\n", info.Type)
+	_, _ = fmt.Fprintf(out, "  Type:             %s\n", tpmTypeText(info.Type))
 	_, _ = fmt.Fprintf(out, "  Device Path:      %s\n", info.Device)
 	_, _ = fmt.Fprintf(out, "  FIPS 140-2:       %t\n", info.FIPS1402)
 	_, _ = fmt.Fprintln(out)

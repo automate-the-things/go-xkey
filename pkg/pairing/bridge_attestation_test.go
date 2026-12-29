@@ -22,6 +22,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -136,6 +137,117 @@ func newTestBridgeWithTPM(t *testing.T, tpm TPMEnroller) *Bridge {
 	})
 	require.NoError(t, err)
 	return b
+}
+
+// untouchableTPM is a TPMEnroller whose every method fails the test: a
+// handler that hands it to the TPM after its backend authorization should
+// have refused the request is caught here, not in a later assertion.
+type untouchableTPM struct {
+	TPMEnroller
+	t *testing.T
+}
+
+func (u untouchableTPM) touched(method string) {
+	u.t.Fatalf("TPM %s called on a refused enrollment request", method)
+}
+func (u untouchableTPM) EKCertificate() (*x509.Certificate, error) {
+	u.touched("EKCertificate")
+	return nil, nil
+}
+func (u untouchableTPM) IAKAttributes() (*xkms.KeyAttributes, error) {
+	u.touched("IAKAttributes")
+	return nil, nil
+}
+func (u untouchableTPM) ActivateCredential([]byte, []byte) ([]byte, error) {
+	u.touched("ActivateCredential")
+	return nil, nil
+}
+func (u untouchableTPM) ProvisionIAKCert([]byte, *x509.Certificate) error {
+	u.touched("ProvisionIAKCert")
+	return nil
+}
+
+// enrollmentOperations lists the four host enrollment handlers with a request
+// for each that names the given backend and is otherwise well formed.
+func enrollmentOperations(t *testing.T, backend string) map[string]func(*Bridge) error {
+	t.Helper()
+	ctx := context.Background()
+	marshal := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		return raw
+	}
+	cert := selfSignedTestCert(t, "enrollment").Raw
+	return map[string]func(*Bridge) error{
+		"getTCGCSRIDevID": func(b *Bridge) error {
+			_, err := b.handleGetTCGCSRIDevID(ctx, marshal(pairingproto.RemoteGetTCGCSRIDevIDParams{Backend: backend}))
+			return err
+		},
+		"activateCredential": func(b *Bridge) error {
+			_, err := b.handleActivateCredential(ctx, marshal(pairingproto.RemoteActivateCredentialParams{
+				Backend: backend, CredentialBlob: []byte{1}, EncryptedSecret: []byte{2},
+			}))
+			return err
+		},
+		"getAttestationQuote": func(b *Bridge) error {
+			_, err := b.handleGetAttestationQuote(ctx, marshal(pairingproto.RemoteGetAttestationQuoteParams{
+				Backend: backend, PCRIndices: []int{0}, Nonce: []byte{3},
+			}))
+			return err
+		},
+		"storeEnrollmentCerts": func(b *Bridge) error {
+			_, err := b.handleStoreEnrollmentCerts(ctx, marshal(pairingproto.RemoteStoreEnrollmentCertsParams{
+				Backend: backend, IAKCert: cert, IDevIDCert: cert,
+			}))
+			return err
+		},
+	}
+}
+
+// A policy that denies tpm2 but permits another backend must refuse every
+// host enrollment operation, whichever backend name the phone sends, before
+// the TPM is touched: all four are served by the host TPM.
+func TestEnrollmentOperations_PolicyDenyingTPM2RefusesEveryBackendName(t *testing.T) {
+	for _, requested := range []string{"", BackendTPM2, "pkcs11"} {
+		for name, op := range enrollmentOperations(t, requested) {
+			t.Run(name+"/backend="+requested, func(t *testing.T) {
+				b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+					Logger:          testLogger(),
+					TPM:             untouchableTPM{t: t},
+					AllowedBackends: []string{"pkcs11"},
+					DeniedBackends:  []string{BackendTPM2},
+				})
+				require.NoError(t, err)
+				require.True(t, b.isBackendAllowed("pkcs11"), "the policy under test must permit the other backend")
+
+				err = op(b)
+				require.Error(t, err)
+				if requested == "pkcs11" {
+					assert.ErrorIs(t, err, pairingproto.ErrBridgeInvalidParams)
+				} else {
+					assert.ErrorIs(t, err, pairingproto.ErrBridgeBackendDenied)
+				}
+			})
+		}
+	}
+}
+
+// A request naming a backend other than tpm2 conflicts with the host TPM that
+// would serve it and is refused before any TPM call, even under a policy that
+// permits both backends.
+func TestEnrollmentOperations_ConflictingBackendNameRefused(t *testing.T) {
+	for name, op := range enrollmentOperations(t, "pkcs11") {
+		t.Run(name, func(t *testing.T) {
+			b := newTestBridgeWithTPM(t, untouchableTPM{t: t})
+			require.True(t, b.isBackendAllowed("pkcs11"))
+			require.True(t, b.isBackendAllowed(BackendTPM2))
+
+			err := op(b)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, pairingproto.ErrBridgeInvalidParams)
+			assert.Contains(t, err.Error(), "pkcs11")
+		})
+	}
 }
 
 // --- certFingerprint ---
@@ -479,6 +591,22 @@ func TestBuildTCGCSRIDevID_EKCertificateMissing(t *testing.T) {
 	tpm := &mockTPMEnroller{ekCert: nil}
 	_, err := buildTCGCSRIDevID(tpm)
 	assert.ErrorIs(t, err, pairingproto.ErrEKCertificateMissing)
+	code, msg := mapErrorToRPC(err)
+	assert.Equal(t, pairingproto.ErrorCodeAttestUnsupported, code)
+	assert.Equal(t, "the TPM has no endorsement key certificate", msg)
+}
+
+// The SDK's EK-certificate-not-found is the same missing EK as a nil
+// certificate, and is refused with the same -32010 ATTESTATION_UNSUPPORTED,
+// not -32009 ATTESTATION_FAILED.
+func TestBuildTCGCSRIDevID_EKCertificateNotFound(t *testing.T) {
+	tpm := &mockTPMEnroller{ekCertErr: fmt.Errorf("read EK NV index: %w", xkms.ErrTPMEndorsementCertNotFound)}
+	_, err := buildTCGCSRIDevID(tpm)
+	assert.ErrorIs(t, err, pairingproto.ErrEKCertificateMissing)
+	assert.ErrorIs(t, err, xkms.ErrTPMEndorsementCertNotFound, "the SDK's cause must be kept")
+	code, msg := mapErrorToRPC(err)
+	assert.Equal(t, pairingproto.ErrorCodeAttestUnsupported, code)
+	assert.Equal(t, "the TPM has no endorsement key certificate", msg)
 }
 
 func TestBuildTCGCSRIDevID_IAKAttributesError(t *testing.T) {
@@ -967,4 +1095,179 @@ func TestLogTPM_PropagatesAuditWriteFailure(t *testing.T) {
 
 	err = b.logTPM(audit.OpTPMProvisioned, "remote.test", false, errors.New("cause"))
 	assert.Error(t, err)
+}
+
+// --- handleAttestDevice ---
+
+// recordingTPMAuditLogger records every TPM audit entry, so a test can check
+// that remote.attestDevice is audited as a success or as a failure.
+type recordingTPMAuditLogger struct {
+	mockTPMAuditLogger
+	entries []recordedTPMAudit
+}
+
+type recordedTPMAudit struct {
+	op      audit.OperationType
+	success bool
+	err     error
+	method  any
+}
+
+func (m *recordingTPMAuditLogger) LogTPMOperation(op audit.OperationType, success bool, err error, details map[string]any) error {
+	m.entries = append(m.entries, recordedTPMAudit{op: op, success: success, err: err, method: details["method"]})
+	return m.logTPMErr
+}
+
+func attestDeviceRequest() *pairingproto.Request {
+	nonce := make([]byte, attestationNonceSize)
+	for i := range nonce {
+		nonce[i] = byte(0xA0 + i)
+	}
+	return newRemoteRequest(pairingproto.MethodRemoteAttestDevice, pairingproto.RemoteAttestDeviceParams{Nonce: nonce})
+}
+
+// wireJSON is the response as the phone receives it.
+func wireJSON(t *testing.T, resp *pairingproto.Response) map[string]json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(resp)
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	return fields
+}
+
+func TestHandleAttestDevice_TPMQuote(t *testing.T) {
+	tpm := &mockTPMEnroller{
+		quote: xkms.Quote{
+			Quoted:    []byte("quoted"),
+			Signature: []byte("sig"),
+			PCRs:      encodedSHA256PCRs(t),
+		},
+		ekCert:     &x509.Certificate{Raw: []byte("ek-der")},
+		fixedProps: &xkms.PropertiesFixed{FwMajor: 1, FwMinor: 2},
+	}
+	al := &recordingTPMAuditLogger{}
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), TPM: tpm, AuditLogger: al})
+	require.NoError(t, err)
+
+	req := attestDeviceRequest()
+	resp := b.HandleRequest(context.Background(), req)
+	require.Nil(t, resp.Error)
+
+	result := decodeResult[pairingproto.RemoteAttestDeviceResult](t, resp)
+	assert.Equal(t, "tpm2", result.Format)
+	assert.Equal(t, "hardware", result.SecurityLevel)
+	assert.Equal(t, req.Params.(pairingproto.RemoteAttestDeviceParams).Nonce, result.Nonce)
+	assert.Equal(t, []byte("quoted"), result.QuoteData)
+	assert.Equal(t, []byte("sig"), result.QuoteSignature)
+	assert.Equal(t, map[int][]byte{0: {0x01}}, result.PlatformPCRs)
+	assert.Equal(t, [][]byte{[]byte("ek-der")}, result.CertificateChain)
+	assert.Equal(t, "1.2", result.FirmwareVersion)
+
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(wireJSON(t, resp)["result"], &fields))
+	assert.NotContains(t, fields, "bootStateVerified", "xkey cannot verify a boot state")
+	assert.Contains(t, fields, "quoteData")
+
+	require.Len(t, al.entries, 1)
+	assert.Equal(t, audit.OpDeviceAttested, al.entries[0].op)
+	assert.True(t, al.entries[0].success)
+	assert.Equal(t, pairingproto.MethodRemoteAttestDevice, al.entries[0].method)
+}
+
+func TestHandleAttestDevice_NoTPMAnswersUnsupported(t *testing.T) {
+	al := &recordingTPMAuditLogger{}
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), AuditLogger: al})
+	require.NoError(t, err)
+
+	req := attestDeviceRequest()
+	resp := b.HandleRequest(context.Background(), req)
+	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeAttestUnsupported)
+	assert.NotContains(t, wireJSON(t, resp), "result")
+
+	require.Len(t, al.entries, 1)
+	assert.False(t, al.entries[0].success)
+	assert.ErrorIs(t, al.entries[0].err, pairingproto.ErrTPMNotConfigured)
+}
+
+func TestHandleAttestDevice_TPMThatWillNotOpenAnswersFailed(t *testing.T) {
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+		Logger:     testLogger(),
+		TPMOpenErr: errors.New("open /dev/tpmrm0: permission denied"),
+	})
+	require.NoError(t, err)
+
+	req := attestDeviceRequest()
+	resp := b.HandleRequest(context.Background(), req)
+	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeAttestFailed)
+	assert.NotContains(t, resp.Error.Message, "/dev/tpmrm0", "the device path stays in the log")
+	assert.NotContains(t, wireJSON(t, resp), "result")
+}
+
+func TestHandleAttestDevice_QuoteFailsIsAuditedAsFailure(t *testing.T) {
+	quoteErr := errors.New("quote refused")
+	al := &recordingTPMAuditLogger{}
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+		Logger:      testLogger(),
+		TPM:         &mockTPMEnroller{quoteErr: quoteErr},
+		AuditLogger: al,
+	})
+	require.NoError(t, err)
+
+	req := attestDeviceRequest()
+	resp := b.HandleRequest(context.Background(), req)
+	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeAttestFailed)
+	assert.NotContains(t, resp.Error.Message, "quote refused")
+	assert.NotContains(t, wireJSON(t, resp), "result")
+
+	require.Len(t, al.entries, 1)
+	assert.Equal(t, audit.OpDeviceAttested, al.entries[0].op)
+	assert.False(t, al.entries[0].success)
+	assert.ErrorIs(t, al.entries[0].err, quoteErr)
+}
+
+func TestHandleAttestDevice_FailureAuditErrorKeepsTheAnswer(t *testing.T) {
+	al := &recordingTPMAuditLogger{mockTPMAuditLogger: mockTPMAuditLogger{logTPMErr: errors.New("audit store unavailable")}}
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+		Logger:      testLogger(),
+		TPM:         &mockTPMEnroller{quoteErr: errors.New("quote refused")},
+		AuditLogger: al,
+	})
+	require.NoError(t, err)
+
+	_, err = b.handleAttestDevice(context.Background(), mustJSON(t, pairingproto.RemoteAttestDeviceParams{Nonce: make([]byte, 32)}))
+	assert.ErrorIs(t, err, pairingproto.ErrTPMOperationFailed)
+}
+
+func TestHandleAttestDevice_SuccessAuditErrorFailsTheRequest(t *testing.T) {
+	auditErr := errors.New("audit store unavailable")
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+		Logger:      testLogger(),
+		TPM:         &mockTPMEnroller{},
+		AuditLogger: &mockTPMAuditLogger{logTPMErr: auditErr},
+	})
+	require.NoError(t, err)
+
+	result, err := b.handleAttestDevice(context.Background(), mustJSON(t, pairingproto.RemoteAttestDeviceParams{Nonce: make([]byte, 32)}))
+	assert.ErrorIs(t, err, auditErr)
+	assert.Nil(t, result)
+}
+
+func TestHandleAttestDevice_BackendDeniedNeverTouchesTPM(t *testing.T) {
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+		Logger:         testLogger(),
+		TPM:            untouchableTPM{t: t},
+		DeniedBackends: []string{BackendTPM2},
+	})
+	require.NoError(t, err)
+
+	_, err = b.handleAttestDevice(context.Background(), mustJSON(t, pairingproto.RemoteAttestDeviceParams{Nonce: make([]byte, 32)}))
+	assert.ErrorIs(t, err, pairingproto.ErrBridgeBackendDenied)
+}
+
+func mustJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	return raw
 }

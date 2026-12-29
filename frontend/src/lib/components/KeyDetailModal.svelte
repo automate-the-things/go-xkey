@@ -27,7 +27,7 @@
 
   async function handleExport(): Promise<void> {
     if (!key) return;
-    const result = await callBackend<string>('KeyService', 'ExportKey', key.backend, key.key_id, 'pem');
+    const result = await callBackend<string>('KeyService', 'ExportKey', 'local', key.backend, key.key_id, 'pem');
     if (result) {
       addNotification('success', `Key exported: ${key.key_id}`);
     }
@@ -35,7 +35,7 @@
 
   async function handleRotate(): Promise<void> {
     if (!key) return;
-    const result = await callBackend<RemoteKeyInfo>('KeyService', 'RotateKey', key.backend, key.key_id);
+    const result = await callBackend<RemoteKeyInfo>('KeyService', 'RotateKey', 'local', key.backend, key.key_id);
     if (result) {
       addNotification('success', `Key rotated: ${key.key_id}`);
       dispatch('refresh');
@@ -44,7 +44,7 @@
 
   async function handleAttest(): Promise<void> {
     if (!key) return;
-    const result = await callBackend<unknown>('KeyService', 'AttestKey', key.backend, key.key_id, '');
+    const result = await callBackend<unknown>('KeyService', 'AttestKey', 'local', key.backend, key.key_id, '');
     if (result) {
       addNotification('success', `Attestation complete for ${key.key_id}`);
     }
@@ -52,7 +52,7 @@
 
   async function handleDelete(): Promise<void> {
     if (!key) return;
-    await callBackendVoid('KeyService', 'DeleteKey', key.backend, key.key_id);
+    await callBackendVoid('KeyService', 'DeleteKey', 'local', key.backend, key.key_id);
     addNotification('info', `Key deleted: ${key.key_id}`);
     dispatch('refresh');
     handleClose();

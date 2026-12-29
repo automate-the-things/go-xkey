@@ -98,6 +98,12 @@ var (
 	// ErrAgentRevocationFailed is returned when the CA refuses or fails
 	// to revoke an agent's certificate during removal.
 	ErrAgentRevocationFailed = errors.New("agent: failed to revoke agent certificate")
+
+	// ErrTLSCertificateRequired is returned when the agent server is
+	// started, or the agent client connects, without both a TLS
+	// certificate file and its key file. Every agent connection uses
+	// TLS 1.3, so neither runs without them.
+	ErrTLSCertificateRequired = errors.New("agent: a TLS certificate and key are required")
 )
 
 // Policy errors.

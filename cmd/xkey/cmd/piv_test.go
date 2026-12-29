@@ -309,6 +309,16 @@ func TestValidatePIVSlot(t *testing.T) {
 			slot:    "95",
 			wantErr: false,
 		},
+		{
+			name:    "valid attestation slot",
+			slot:    "f9",
+			wantErr: false,
+		},
+		{
+			name:    "slot 96 after the last retired slot",
+			slot:    "96",
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -342,6 +352,10 @@ func TestValidatePIVSlot_Invalid(t *testing.T) {
 		{
 			name: "invalid slot 00",
 			slot: "00",
+		},
+		{
+			name: "invalid slot 96",
+			slot: "96",
 		},
 		{
 			name: "invalid slot 99",

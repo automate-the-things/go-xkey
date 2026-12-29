@@ -28,7 +28,13 @@ cat > "$TEST_DIR/bin/aws" << 'EOF'
 # Mock AWS CLI for testing
 
 if [[ "$1" == "sts" && "$2" == "assume-role-with-web-identity" ]]; then
-    # Return mock credentials
+    # Record the session name for the test, then return mock credentials
+    while [[ $# -gt 0 ]]; do
+        if [[ "$1" == "--role-session-name" ]]; then
+            printf '%s\n' "$2" > "$(dirname "$0")/session-name"
+        fi
+        shift
+    done
     cat << RESPONSE
 {
     "Credentials": {
@@ -96,7 +102,8 @@ OUTPUT=$("$AWS_SCRIPT" 2>&1) || {
 }
 
 echo "   Script output:"
-echo "$OUTPUT" | sed 's/^/   /'
+printf '%s\n' "$OUTPUT" > "$TEST_DIR/output"
+sed 's/^/   /' "$TEST_DIR/output"
 echo ""
 
 # Verify credentials file was created
@@ -126,11 +133,20 @@ echo "Test 4: Session name sanitization"
 export OIDC_EMAIL="test+special@example.com"
 export AWS_SHARED_CREDENTIALS_FILE="$TEST_DIR/aws-credentials-2"
 
-OUTPUT=$("$AWS_SCRIPT" 2>&1) || true
+OUTPUT=$("$AWS_SCRIPT" 2>&1) || {
+    echo "   FAIL: Script exited with error"
+    echo "$OUTPUT"
+    exit 1
+}
 
 # The script should sanitize the email to remove + and other special chars
-# Note: Our mock doesn't validate this, but the script does the sanitization
-echo "   PASS: Script handles special characters in email"
+SESSION_NAME=$(cat "$TEST_DIR/bin/session-name")
+if [ "$SESSION_NAME" = "testspecial@example.com" ]; then
+    echo "   PASS: Script handles special characters in email"
+else
+    echo "   FAIL: Unexpected session name: $SESSION_NAME"
+    exit 1
+fi
 echo ""
 
 # Test 5: Overwriting existing credentials

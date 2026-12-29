@@ -74,9 +74,9 @@ func isolateProvisionEnv(t *testing.T) string {
 	// TPM. Unit tests never touch host hardware: point the probe at a
 	// device that does not exist, so the barrier takes the software
 	// strategy.
-	previousDevice, previousSimulator := barrierTPMDevice, barrierTPMSimulator
-	barrierTPMDevice, barrierTPMSimulator = "/nonexistent-tpm-device-for-test", false
-	t.Cleanup(func() { barrierTPMDevice, barrierTPMSimulator = previousDevice, previousSimulator })
+	previousDevice := barrierTPMDevice
+	barrierTPMDevice = "/nonexistent-tpm-device-for-test"
+	t.Cleanup(func() { barrierTPMDevice = previousDevice })
 
 	// Provisioning initializes the process-wide xkms service and PIV
 	// manager (the software PIV key store); a later test must start from
@@ -211,6 +211,46 @@ func TestRunProvision_FreshHomeEndToEnd(t *testing.T) {
 	cfgBytes, rerr := os.ReadFile(filepath.Join(home, "config.yaml"))
 	require.NoError(t, rerr)
 	assert.Contains(t, string(cfgBytes), "device_name: test-agent")
+}
+
+// loggedInProvisionHome returns a home for provisioning, and its data
+// directory, which holds only the login store of `xkey auth login`.
+func loggedInProvisionHome(t *testing.T) (home, dataDir string) {
+	t.Helper()
+	home = isolateProvisionEnv(t)
+	dataDir = filepath.Join(home, "data")
+	require.NoError(t, os.Mkdir(dataDir, 0700))
+	t.Setenv("XKEY_DATA_DIR", dataDir)
+	storeKeptLogin(t)
+	return home, dataDir
+}
+
+func TestRunProvision_OverLoginStore(t *testing.T) {
+	home, dataDir := loggedInProvisionHome(t)
+
+	out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	require.NoError(t, err, "output: %s", out)
+	assert.True(t, barrierRootKeyExists(dataDir))
+	requireLoginKept(t, dataDir)
+}
+
+func TestRunProvision_RefusesOtherEntries(t *testing.T) {
+	home, dataDir := loggedInProvisionHome(t)
+	notes := filepath.Join(dataDir, "notes.txt")
+	require.NoError(t, os.WriteFile(notes, []byte("mine"), 0600))
+
+	_, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	var foreign *xhome.ForeignEntriesError
+	require.ErrorAs(t, err, &foreign)
+	assert.Equal(t, []string{"notes.txt"}, foreign.Entries)
+	assert.ErrorContains(t, err, "notes.txt")
+
+	data, err := os.ReadFile(notes)
+	require.NoError(t, err)
+	assert.Equal(t, "mine", string(data))
+	assert.NoDirExists(t, filepath.Join(dataDir, "ssh"), "refused before a step stores anything")
+	assert.False(t, barrierRootKeyExists(dataDir))
+	requireLoginKept(t, dataDir)
 }
 
 // TestRunProvision_RefusesWithoutHome proves the command never falls back to

@@ -93,6 +93,26 @@ func (v *Volume) Exists() bool {
 	return err == nil
 }
 
+// Lookup reports whether the LUKS file exists, telling a confirmed absence
+// apart from a failed lookup: it returns (false, nil) only when neither the
+// path nor a symlink at the path exists. Any other error, an I/O error, a
+// permission error on the path or its symlink target, or a symlink whose
+// target is missing, is returned, wrapped in ErrVolumeLookupFailed, so a
+// caller that must establish the volume's lock state does not mistake an
+// unknown state for "no volume".
+func (v *Volume) Lookup() (bool, error) {
+	_, err := os.Stat(v.LUKSPath)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(v.LUKSPath); errors.Is(lerr, fs.ErrNotExist) {
+			return false, nil
+		}
+	}
+	return false, errors.Join(ErrVolumeLookupFailed, err)
+}
+
 // IsLUKS checks if the file is a valid LUKS volume.
 func (v *Volume) IsLUKS() bool {
 	return IsLUKSVolume(v.LUKSPath)
@@ -195,6 +215,7 @@ func (v *Volume) Lock() error {
 }
 
 // CopyDataToVolume copies data from source directory to the mounted volume.
+// The container of the volume is left out when it lies in that directory.
 // After copying, all files and directories are chowned to the real
 // (non-elevated) calling user so that the unprivileged GUI process can
 // access them.
@@ -207,7 +228,7 @@ func (v *Volume) CopyDataToVolume(sourceDir string) error {
 		return ErrVolumeNotMounted
 	}
 
-	if err := copyDir(sourceDir, v.MountPoint); err != nil {
+	if err := CopyDirExcept(sourceDir, v.MountPoint, v.LUKSPath); err != nil {
 		return err
 	}
 
@@ -363,8 +384,188 @@ func lookupGIDForUID(uidStr string) (int, error) {
 	return strconv.Atoi(u.Gid)
 }
 
-// copyDir recursively copies a directory.
-func copyDir(src, dst string) error {
+// CopyDirExcept copies the directory src into dst and leaves out the LUKS
+// container at the path container, which by default lies in the directory that
+// is moved into it. A container that is not there is not in src either: a
+// volume mounted over its directory hides it.
+func CopyDirExcept(src, dst, container string) error {
+	keep, err := os.Stat(container)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return copyDir(src, dst, keep)
+}
+
+// IsFile reports whether path is the file info describes, under any name and
+// also through a symlink. It is false when info is nil.
+func IsFile(path string, info os.FileInfo) bool {
+	if info == nil {
+		return false
+	}
+	found, err := os.Stat(path)
+	return err == nil && os.SameFile(found, info)
+}
+
+// RemoveDirExcept removes the directory dir. When the LUKS container at the path
+// container lies in it, that file, each symlink to it and the directories above
+// them stay as they are. It removes nothing when it cannot find the container,
+// and returns a *DataLeftError when something else is left.
+func RemoveDirExcept(dir, container string) error {
+	keep, err := os.Stat(container)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var left DataLeftError
+	kept := removeTree(root, ".", keep, &left)
+	if err := errors.Join(left.orNil(), root.Close()); err != nil || kept {
+		return err
+	}
+	return os.Remove(dir)
+}
+
+// removeTree removes what is below the directory dir of root except the file
+// keep, and reports whether that file is there. It adds what it cannot remove
+// to left.
+func removeTree(root *os.Root, dir string, keep os.FileInfo, left *DataLeftError) (kept bool) {
+	entries, err := fs.ReadDir(root.FS(), dir)
+	if err != nil {
+		left.add(filepath.Join(root.Name(), dir), err)
+		return false
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		full := filepath.Join(root.Name(), path)
+		if entry.IsDir() {
+			before := len(left.Paths)
+			if removeTree(root, path, keep, left) {
+				kept = true
+				continue
+			}
+			if len(left.Paths) > before {
+				continue
+			}
+		} else if IsFile(full, keep) {
+			kept = true
+			continue
+		}
+		if err := root.Remove(path); err != nil {
+			left.add(full, err)
+		}
+	}
+	return kept
+}
+
+// BackupDirExcept moves the directory dir to backup, a path beside it, and
+// replaces an older backup. When the LUKS container at the path container lies
+// in dir, that file, each symlink to it and the directories above them stay as
+// they are and the rest moves. It returns ErrContainerInBackup, and changes
+// nothing, when the container lies in the older backup, and a *DataLeftError
+// when something is left in dir that should have moved.
+func BackupDirExcept(dir, backup, container string) error {
+	keep, err := os.Stat(container)
+	if err != nil {
+		return err
+	}
+	inBackup, err := holdsFile(backup, keep)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if inBackup {
+		return &WrappedError{Msg: backup, Err: ErrContainerInBackup}
+	}
+	inDir, err := holdsFile(dir, keep)
+	if err != nil {
+		return err
+	}
+	if !inDir {
+		if err := os.RemoveAll(backup); err != nil {
+			return err
+		}
+		return os.Rename(dir, backup)
+	}
+
+	parent, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	var left DataLeftError
+	// A dir that is a symlink to another place fails here, with the older
+	// backup still there: its files cannot be moved beside the link.
+	if _, err := parent.Stat(filepath.Base(dir)); err != nil {
+		left.add(dir, err)
+	} else if err := os.RemoveAll(backup); err != nil {
+		left.add(dir, err)
+	} else {
+		moveTree(parent, filepath.Base(dir), filepath.Base(backup), keep, &left)
+	}
+	return errors.Join(left.orNil(), parent.Close())
+}
+
+// moveTree makes the directory to and moves what is in the directory from there,
+// except the file keep. Both are paths in root. It adds what it cannot move to
+// left.
+func moveTree(root *os.Root, from, to string, keep os.FileInfo, left *DataLeftError) {
+	entries, err := fs.ReadDir(root.FS(), from)
+	if err == nil {
+		err = root.Mkdir(to, 0700)
+	}
+	if err != nil {
+		left.add(filepath.Join(root.Name(), from), err)
+		return
+	}
+	ChownToCallingUser(filepath.Join(root.Name(), to))
+
+	for _, entry := range entries {
+		path, target := filepath.Join(from, entry.Name()), filepath.Join(to, entry.Name())
+		full := filepath.Join(root.Name(), path)
+		if entry.IsDir() {
+			inside, err := holdsFile(full, keep)
+			if err != nil {
+				left.add(full, err)
+				continue
+			}
+			if inside {
+				moveTree(root, path, target, keep, left)
+				continue
+			}
+		} else if IsFile(full, keep) {
+			continue
+		}
+		if err := root.Rename(path, target); err != nil {
+			left.add(full, err)
+		}
+	}
+}
+
+// holdsFile reports whether the file info describes is anywhere below dir.
+func holdsFile(dir string, info os.FileInfo) (bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !entry.IsDir() && IsFile(filepath.Join(dir, path), info) {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found, errors.Join(err, root.Close())
+}
+
+// copyDir recursively copies a directory, except the file keep, which can be nil.
+func copyDir(src, dst string, keep os.FileInfo) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
@@ -378,10 +579,10 @@ func copyDir(src, dst string) error {
 			if err := os.MkdirAll(dstPath, 0700); err != nil {
 				return err
 			}
-			if err := copyDir(srcPath, dstPath); err != nil {
+			if err := copyDir(srcPath, dstPath, keep); err != nil {
 				return err
 			}
-		} else {
+		} else if !IsFile(srcPath, keep) {
 			if err := copyFile(srcPath, dstPath); err != nil {
 				return err
 			}

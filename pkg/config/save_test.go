@@ -195,7 +195,6 @@ func TestSaveToPath_RoundTrip_AllSections(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Backend.Default = "tpm2"
 	cfg.Backend.TPM2.Device = "/dev/tpmrm0"
-	cfg.Backend.TPM2.Simulator = true
 	cfg.Backend.TPM2.Hash = "sha256"
 	cfg.FIDO2.DeviceName = "TestDevice"
 	cfg.FIDO2.AlwaysUV = true
@@ -245,7 +244,6 @@ func TestSaveToPath_RoundTrip_AllSections(t *testing.T) {
 
 	// Verify key fields survived the round-trip.
 	assert.Equal(t, "tpm2", loaded.Backend.Default)
-	assert.True(t, loaded.Backend.TPM2.Simulator)
 	assert.Equal(t, "TestDevice", loaded.FIDO2.DeviceName)
 	assert.True(t, loaded.FIDO2.AlwaysUV)
 	assert.Equal(t, 8, loaded.OATH.Digits)

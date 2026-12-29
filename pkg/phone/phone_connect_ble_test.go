@@ -55,6 +55,19 @@ type fakeBLETransport struct {
 	removeCalls     int
 	disconnectCalls int
 	connectedAddr   string
+	keptTrust       bool
+}
+
+func (f *fakeBLETransport) KeepTrust() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keptTrust = true
+}
+
+func (f *fakeBLETransport) trustKept() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keptTrust
 }
 
 func (f *fakeBLETransport) Send(ctx context.Context, message []byte) error {
@@ -283,6 +296,10 @@ func TestPhoneKeyBackend_ConnectBLE_ScanThenHandshakeSucceeds(t *testing.T) {
 
 	// ConnectedAddress must surface the rotated address, not the configured one.
 	assert.Equal(t, "AA:BB:CC:DD:EE:FF", backend.ConnectedAddress())
+
+	// No expected static key, so the phone proved nothing: the BlueZ trust
+	// granted to connect stays provisional and the transport's Close revokes it.
+	assert.False(t, fake.trustKept(), "an unverified phone must not keep the BlueZ trust")
 
 	events := auditLog.recorded()
 	require.Len(t, events, 1)

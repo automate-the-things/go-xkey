@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build production || dev || bindings
+//go:build (production || dev || bindings) && !nogui
 
 package main
 

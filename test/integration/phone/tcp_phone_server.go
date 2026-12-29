@@ -299,6 +299,7 @@ func NewTCPPhoneServer() (*TCPPhoneServer, error) {
 	handler := NewMockPhoneRequestHandler()
 
 	server, err := phone.NewTCPPairingServer(&phone.TCPPairingConfig{
+		TCPEnabled:     true,
 		ListenAddr:     ":0",
 		RequestHandler: handler,
 		// This harness plays the phone's TCP server role for tests that

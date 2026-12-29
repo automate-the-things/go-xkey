@@ -15,8 +15,12 @@ package audit
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -758,4 +762,375 @@ func TestSlogLogger_LogUserPresenceEvent(t *testing.T) {
 			t.Errorf("expected caller-supplied detail to survive, got: %s", output)
 		}
 	})
+}
+
+// brokenWriter fails every write.
+type brokenWriter struct{ err error }
+
+func (w brokenWriter) Write([]byte) (int, error) { return 0, w.err }
+
+// presenceOps are the operations of a user presence request.
+var presenceOps = []OperationType{
+	OpUserPresenceRequested,
+	OpUserPresenceConfirmed,
+	OpUserPresenceTimedOut,
+	OpUserPresenceCancelled,
+}
+
+// TestSlogLogger_PresenceIgnoresTheLevel writes the presence records through a
+// logger that drops everything, and leaves the other records to its level.
+func TestSlogLogger_PresenceIgnoresTheLevel(t *testing.T) {
+	for _, op := range presenceOps {
+		for _, success := range []bool{true, false} {
+			var buf bytes.Buffer
+			auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+			if err := auditLogger.LogUserPresenceEvent(op, "fido2", success, nil); err != nil {
+				t.Fatalf("%s: LogUserPresenceEvent() error = %v", op, err)
+			}
+			var record map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+				t.Fatalf("%s: no record at level error: %v (%q)", op, err, buf.String())
+			}
+			for key, want := range map[string]any{
+				"operation": string(op), "success": success, "source": "fido2", "component": "audit", "msg": "audit",
+			} {
+				if record[key] != want {
+					t.Errorf("%s: %s = %v, want %v", op, key, record[key], want)
+				}
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	if err := auditLogger.LogServiceEvent(OpServiceStarted, nil); err != nil {
+		t.Fatalf("LogServiceEvent() error = %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("a service event ignored the level: %s", buf.String())
+	}
+}
+
+// TestSlogLogger_PresenceReturnsTheWriteError returns the error of the
+// underlying writer for the presence records only.
+func TestSlogLogger_PresenceReturnsTheWriteError(t *testing.T) {
+	errDisk := errors.New("disk full")
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(brokenWriter{err: errDisk}, nil)))
+	for _, op := range presenceOps {
+		err := auditLogger.LogUserPresenceEvent(op, "fido2", true, nil)
+		var writeFailed *ErrAuditWriteFailed
+		if !errors.As(err, &writeFailed) || writeFailed.Operation != op || !errors.Is(err, errDisk) {
+			t.Errorf("%s: error = %v, want *ErrAuditWriteFailed wrapping the write error", op, err)
+		}
+	}
+	if err := auditLogger.LogServiceEvent(OpServiceStarted, nil); err != nil {
+		t.Errorf("LogServiceEvent() error = %v, want nil", err)
+	}
+}
+
+// TestSlogLogger_PresenceThroughAComposedHandler logs a confirmation through a
+// handler that passes records on. Children that all drop the level give an
+// error. One child that accepts it is enough; that case guards old behaviour
+// and passes with or without the check of the level.
+func TestSlogLogger_PresenceThroughAComposedHandler(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		levels []slog.Level
+	}{
+		{name: "every child drops the level", levels: []slog.Level{slog.LevelWarn, slog.LevelError}},
+		{name: "one child accepts the level", levels: []slog.Level{slog.LevelError, slog.LevelInfo}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			var children []slog.Handler
+			for _, level := range tt.levels {
+				children = append(children, slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}))
+			}
+			auditLogger := NewSlogLogger(slog.New(slog.NewMultiHandler(children...)))
+
+			err := auditLogger.LogUserPresenceEvent(OpUserPresenceConfirmed, "fido2", true, nil)
+			var writeFailed *ErrAuditWriteFailed
+			if !errors.As(err, &writeFailed) || writeFailed.Operation != OpUserPresenceConfirmed {
+				t.Errorf("error = %v, want *ErrAuditWriteFailed", err)
+			}
+		})
+	}
+}
+
+// droppingHandler is enabled for every level, drops each record and returns nil,
+// as a handler that samples does.
+type droppingHandler struct{ handled *int }
+
+func (h droppingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h droppingHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "audit" {
+		*h.handled++
+	}
+	return nil
+}
+func (h droppingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h droppingHandler) WithGroup(string) slog.Handler      { return h }
+
+// answeringHandler adds the answer of an AcknowledgingHandler to a JSON handler.
+type answeringHandler struct {
+	slog.Handler
+	acknowledges bool
+}
+
+func (h answeringHandler) AcknowledgesWrites() bool { return h.acknowledges }
+func (h answeringHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return answeringHandler{Handler: h.Handler.WithAttrs(attrs), acknowledges: h.acknowledges}
+}
+func (h answeringHandler) WithGroup(name string) slog.Handler {
+	return answeringHandler{Handler: h.Handler.WithGroup(name), acknowledges: h.acknowledges}
+}
+
+// TestSlogLogger_PresenceThroughAHandlerThatDrops passes presence records to a
+// handler that is enabled and writes nothing: the caller must learn of it.
+func TestSlogLogger_PresenceThroughAHandlerThatDrops(t *testing.T) {
+	for op := range userPresenceOps {
+		var handled int
+		auditLogger := NewSlogLogger(slog.New(droppingHandler{handled: &handled}))
+
+		err := auditLogger.LogUserPresenceEvent(op, "fido2", true, nil)
+		var writeFailed *ErrAuditWriteFailed
+		if !errors.As(err, &writeFailed) || writeFailed.Operation != op {
+			t.Errorf("%s: error = %v, want *ErrAuditWriteFailed", op, err)
+		}
+		if handled != 0 {
+			t.Errorf("%s: the handler received the record", op)
+		}
+	}
+}
+
+// TestSlogLogger_PresenceThroughAnAcknowledgingHandler checks that a handler of
+// another type gets presence records when it says that it acknowledges them.
+func TestSlogLogger_PresenceThroughAnAcknowledgingHandler(t *testing.T) {
+	for _, acknowledges := range []bool{true, false} {
+		var buf bytes.Buffer
+		handler := answeringHandler{
+			Handler:      slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}),
+			acknowledges: acknowledges,
+		}
+		err := NewSlogLogger(slog.New(handler)).LogUserPresenceEvent(OpUserPresenceConfirmed, "fido2", true, nil)
+		if (err == nil) != acknowledges {
+			t.Errorf("acknowledges = %v: error = %v", acknowledges, err)
+		}
+		if written := strings.Contains(buf.String(), `"operation":"`+string(OpUserPresenceConfirmed)); written != acknowledges {
+			t.Errorf("acknowledges = %v: written = %v", acknowledges, written)
+		}
+	}
+}
+
+// faultyWriter takes nothing and returns err, as a full disk does. While err is
+// nil it works.
+type faultyWriter struct {
+	bytes.Buffer
+	err error
+}
+
+func (w *faultyWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	return w.Buffer.Write(p)
+}
+
+// logLines returns the operation and the request id of each line of the log, and
+// "cut" for a line that is not a JSON record.
+func logLines(log string) []string {
+	var lines []string
+	for line := range strings.Lines(log) {
+		var record struct {
+			Operation string `json:"operation"`
+			RequestID string `json:"request_id"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil {
+			lines = append(lines, "cut")
+			continue
+		}
+		lines = append(lines, record.Operation+" "+record.RequestID)
+	}
+	return lines
+}
+
+// logTouch logs one presence record of the request id.
+func logTouch(l *SlogLogger, op OperationType, id string) error {
+	return l.LogUserPresenceEvent(op, "fido2", op != OpUserPresenceCancelled, map[string]any{DetailRequestID: id})
+}
+
+// TestSlogLogger_RefusalSurvivesFailedWrites: the write of a confirmation fails,
+// and the write of its refusal fails too. The log then holds the refusal before
+// the next record.
+func TestSlogLogger_RefusalSurvivesFailedWrites(t *testing.T) {
+	errDisk := errors.New("disk full")
+	w := &faultyWriter{}
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "a"); err != nil {
+		t.Fatal(err)
+	}
+	w.err = errDisk
+	for _, op := range []OperationType{OpUserPresenceConfirmed, OpUserPresenceCancelled, OpUserPresenceCancelled} {
+		if err := logTouch(auditLogger, op, "a"); !errors.Is(err, errDisk) {
+			t.Fatalf("%s: error = %v, want the write error", op, err)
+		}
+	}
+	err := logTouch(auditLogger, OpUserPresenceRequested, "b")
+	var writeFailed *ErrAuditWriteFailed
+	if !errors.As(err, &writeFailed) || !errors.Is(err, errDisk) {
+		t.Fatalf("a request before the recovery: error = %v, want *ErrAuditWriteFailed", err)
+	}
+
+	w.err = nil
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "c"); err != nil {
+		t.Fatalf("after the recovery: %v", err)
+	}
+	want := []string{"user_presence_requested a", "user_presence_cancelled a", "user_presence_requested c"}
+	if got := logLines(w.String()); !slices.Equal(got, want) {
+		t.Errorf("the log holds %q, want %q\n%s", got, want, w.String())
+	}
+}
+
+// TestSlogLogger_KeptRefusals: refusals of several requests are written in their
+// order, with the content they had, and a repeat of a kept one is written once.
+func TestSlogLogger_KeptRefusals(t *testing.T) {
+	w := &faultyWriter{err: errors.New("disk full")}
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
+	nested := map[string]string{"key": "original"}
+	list := []any{nested}
+	details := map[string]any{DetailRequestID: "a", "list": list}
+	if err := auditLogger.LogUserPresenceEvent(OpUserPresenceCancelled, "fido2", false, details); err == nil {
+		t.Fatal("the failed write returned no error")
+	}
+	details[DetailRequestID], nested["key"], list[0] = "changed by the caller", "changed", nil
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "b"); err == nil {
+		t.Fatal("the failed write returned no error")
+	}
+
+	w.err = nil
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "a"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"user_presence_cancelled a", "user_presence_cancelled b"}
+	if got := logLines(w.String()); !slices.Equal(got, want) {
+		t.Errorf("the log holds %q, want %q", got, want)
+	}
+	if nested := `"list":[{"key":"original"}]`; !strings.Contains(w.String(), nested) {
+		t.Errorf("the log does not hold %s:\n%s", nested, w.String())
+	}
+}
+
+// TestSlogLogger_KeptRefusalSharesNothing: the caller changes a kept refusal
+// through a field of a struct and through a pointer. The log gets what it was, and
+// the text of an error, as for a record that was not kept.
+func TestSlogLogger_KeptRefusalSharesNothing(t *testing.T) {
+	w := &faultyWriter{err: errors.New("disk full")}
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
+	details, encoded, change := sharedDetails("a")
+	details["cause"] = errors.New("no space")
+	if err := auditLogger.LogUserPresenceEvent(OpUserPresenceCancelled, "fido2", false, details); err == nil {
+		t.Fatal("the failed write returned no error")
+	}
+	change()
+	w.err = nil
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	line, _, _ := strings.Cut(w.String(), "\n")
+	var got, want map[string]any
+	if err := json.Unmarshal([]byte(line), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte("{"+encoded+`,"cause":"no space"}`), &want); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range want {
+		if !reflect.DeepEqual(got[key], value) {
+			t.Errorf("%s = %v, want %v", key, got[key], value)
+		}
+	}
+}
+
+// changingHandler acknowledges its writes while acknowledges holds, and drops the
+// records otherwise.
+type changingHandler struct {
+	slog.Handler
+	acknowledges *bool
+}
+
+func (h changingHandler) AcknowledgesWrites() bool { return *h.acknowledges }
+func (h changingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return changingHandler{Handler: h.Handler.WithAttrs(attrs), acknowledges: h.acknowledges}
+}
+func (h changingHandler) Handle(ctx context.Context, record slog.Record) error {
+	if !*h.acknowledges {
+		return nil
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+// TestSlogLogger_RefusalWaitsForAnAcknowledgingHandler: the handler stops
+// acknowledging its writes while a refusal is kept. Neither a record of a credential
+// nor another refusal may use it up; both refusals are written after the recovery.
+func TestSlogLogger_RefusalWaitsForAnAcknowledgingHandler(t *testing.T) {
+	w := &faultyWriter{err: errors.New("disk full")}
+	acknowledges := true
+	auditLogger := NewSlogLogger(slog.New(changingHandler{Handler: slog.NewJSONHandler(w, nil), acknowledges: &acknowledges}))
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "a"); !errors.Is(err, w.err) {
+		t.Fatalf("error = %v, want the write error", err)
+	}
+
+	w.err, acknowledges = nil, false
+	if err := NewFIDO2Logger(auditLogger).LogCredentialCreated("x"); !errors.Is(err, errWriteNotAcknowledged) {
+		t.Errorf("a credential while the refusal waits: error = %v", err)
+	}
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "b"); !errors.Is(err, errWriteNotAcknowledged) {
+		t.Errorf("a further refusal: error = %v", err)
+	}
+
+	acknowledges = true
+	if err := logTouch(auditLogger, OpUserPresenceRequested, "c"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"user_presence_cancelled a", "user_presence_cancelled b", "user_presence_requested c"}
+	if got := logLines(w.String()); !slices.Equal(got, want) {
+		t.Errorf("the log holds %q, want %q", got, want)
+	}
+}
+
+// TestSlogLogger_RefusalBeforeARecordOfAnotherKind: the authenticator and the
+// touch log through two loggers over one SlogLogger. While a refusal is
+// outstanding, the authenticator's records are refused according to their
+// severity, and after the recovery the refusal comes before the next one.
+func TestSlogLogger_RefusalBeforeARecordOfAnotherKind(t *testing.T) {
+	errDisk := errors.New("disk full")
+	w := &faultyWriter{}
+	auditLogger := NewSlogLogger(slog.New(slog.NewJSONHandler(w, nil)))
+	authenticator := NewFIDO2Logger(auditLogger)
+	if err := logTouch(auditLogger, OpUserPresenceConfirmed, "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	w.err = errDisk
+	if err := logTouch(auditLogger, OpUserPresenceCancelled, "a"); !errors.Is(err, errDisk) {
+		t.Fatalf("refusal: error = %v, want the write error", err)
+	}
+	err := authenticator.LogCredentialCreated("b")
+	var writeFailed *ErrAuditWriteFailed
+	if !errors.As(err, &writeFailed) || writeFailed.Operation != OpFIDO2CredentialCreated || !errors.Is(err, errDisk) {
+		t.Fatalf("credential before the recovery: error = %v, want *ErrAuditWriteFailed", err)
+	}
+	if err := auditLogger.LogServiceEvent(OpServiceStarted, nil); err != nil {
+		t.Fatalf("informational event before the recovery: error = %v, want nil", err)
+	}
+
+	w.err = nil
+	if err := authenticator.LogCredentialCreated("b"); err != nil {
+		t.Fatalf("after the recovery: %v", err)
+	}
+	want := []string{"user_presence_confirmed a", "user_presence_cancelled a", "fido2_credential_created "}
+	if got := logLines(w.String()); !slices.Equal(got, want) {
+		t.Errorf("the log holds %q, want %q", got, want)
+	}
 }

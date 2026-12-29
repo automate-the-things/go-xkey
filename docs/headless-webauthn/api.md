@@ -1,9 +1,10 @@
 # Headless WebAuthn — API
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-09-04
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
-[`../../../docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
+[`go-xkms/docs/key-management/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
 
 ## There is no separate API
 
@@ -14,10 +15,10 @@ the surface a human does.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Begin / finish registration | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
-| Begin / finish login | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | **MISSING — docs/13** | `FIDO2Service.*` |
+| Begin / finish registration | `POST /api/v1/webauthn/registration/begin` · `/finish` | `BeginRegistration` · `FinishRegistration` | same as REST | excluded by design (`mcp.ErrIdentityCeremonyExcluded`) | `FIDO2Service.*` |
+| Begin / finish login | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | excluded by design (`mcp.ErrIdentityCeremonyExcluded`) | `FIDO2Service.*` |
 | SDK ceremony variants | `POST /api/v1/webauthn/sdk/registration/begin` · `/finish` · `/sdk/authentication/begin` · `/finish` | — | same as REST | — | — |
-| PIV login (`--piv`) | `POST /api/v1/auth/login/piv` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | — |
+| PIV login (`--piv`) | `POST /api/v1/auth/login/piv` | — | same as REST | — | — |
 | Refresh | `POST /api/v1/auth/refresh` | — | same as REST | — | — |
 | Who am I | `GET /api/v1/auth/me` | — | same as REST | — | — |
 | Validate | `GET /api/v1/auth/validate` | — | same as REST | — | — |
@@ -33,21 +34,29 @@ server ever sees it. `--pin-stdin` therefore changes what happens on the wire
 between xkey and the security key, and nothing about what happens on the
 network.
 
-All of these are `RouteAuthPublic` in their groups — **they are the
-authentication** — and sit behind the login rate limiter. The `auth/*` routes are
+The ceremony routes, `/auth/login/piv` and `/auth/refresh` are `RouteAuthPublic`:
+**they are the authentication**, and sit behind the login rate limiter.
+`/auth/me`, `/auth/validate` and `/auth/logout` are `RouteAuthSession` and need a
+live session. The `auth/*` routes are
 gated on `hasIssuer`: without a token issuer configured they are not registered
 at all, which is why `xkey auth login` against such a server fails with a 404
 rather than an authentication error.
 
-Full detail: [`../../../docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
+Full detail: [`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
 
-## Local IPC
+## Local authenticator and IPC
 
-`xkey auth` reaches the running authenticator over xkey's Unix IPC socket
-(`$XDG_RUNTIME_DIR/xkey/xkey.sock`), not over the network. `go-xkms/sdk/go`
-reads the same path from `XKEY_IPC_SOCKET` (`sdk/go/options.go`) for its
-xkey-auth option — that is how an SDK consumer authenticates through a running
-xkey rather than through a key file.
+`xkey auth register` and `xkey auth login` reach the authenticator as a FIDO2
+HID device: `webauthnEnumeratorFactory` (`cmd/xkey/cmd/webauthn_ceremony.go`)
+enumerates attached CTAP2 devices, and the `xkey fido2` virtual authenticator
+is one of them through its uhid device. They do not use xkey's IPC socket.
+
+xkey's Unix IPC socket (`pkg/ipc`, default `$XDG_RUNTIME_DIR/xkey/xkey.sock`,
+or `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set, overridden by
+`XKEY_IPC_SOCKET`) is a different route: `go-xkms/sdk/go`'s
+`WithXKeyAuth` option (`go-xkms/sdk/go/options.go`) connects to it, falling back to
+`XKEY_IPC_SOCKET` or the platform default, so an SDK consumer can authenticate
+through a running xkey rather than through a key file.
 
 ## Token shape
 

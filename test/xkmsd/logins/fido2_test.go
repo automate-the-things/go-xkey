@@ -160,18 +160,21 @@ func TestFIDO2Login_RegisterAndLogin(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 
-			username := "logins-fido2-test"
+			// auth register and auth login take the canonical email login key
+			// (validateLoginKey refuses anything else); example.com is reserved
+			// for tests (RFC 2606).
+			email := "logins-fido2-test@example.com"
 			runXkey(t, ctx, bin, home,
 				"auth", "register",
 				"--server", tgt.WebAuthnURL,
 				"--spki-pin", pin,
-				"--username", username,
+				"--email", email,
 			)
 
 			runXkey(t, ctx, bin, home,
 				"auth", "login",
 				"--server", tgt.WebAuthnURL,
-				"--username", username,
+				"--email", email,
 			)
 
 			token := strings.TrimSpace(runXkey(t, ctx, bin, home, "auth", "token", "--server", tgt.WebAuthnURL))

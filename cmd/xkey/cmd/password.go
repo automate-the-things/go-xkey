@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
@@ -742,6 +743,7 @@ func runPasswordGet(cmd *cobra.Command, args []string) (err error) {
 // runPasswordRemove executes the password remove command.
 func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
+	errOut := cmd.ErrOrStderr()
 	storePath, err := passwordStorePath(cmd)
 	if err != nil {
 		return err
@@ -767,36 +769,85 @@ func runPasswordRemove(cmd *cobra.Command, args []string) (err error) {
 
 	reader := bufio.NewReader(os.Stdin)
 
+	// A name that fails does not stop the others. Each failure is printed here,
+	// once; the returned error only counts them, so the exit status shows that
+	// an entry was kept.
+	var failures []error
+
 	for _, name := range args {
 		pw, err := store.Get(name)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			printRemoveFailure(errOut, name, err.Error())
+			failures = append(failures, &PasswordStoreError{Operation: "remove", Message: name, Err: err})
 			continue
 		}
 
 		if !force {
 			_, _ = fmt.Fprintf(out, "Remove password '%s'? [y/N]: ", pw.Name)
-			confirm, readErr := reader.ReadString('\n')
+			confirmed, readErr := readRemoveAnswer(reader)
 			if readErr != nil {
-				fmt.Fprintf(os.Stderr, "  %s: failed to read input\n", name)
+				printRemoveFailure(errOut, name, "failed to read input: "+readErr.Error())
+				failures = append(failures, &PasswordStoreError{
+					Operation: "remove", Message: name + ": failed to read input", Err: readErr,
+				})
 				continue
 			}
-			confirm = strings.TrimSpace(strings.ToLower(confirm))
-			if confirm != "y" && confirm != "yes" {
+			if !confirmed {
 				_, _ = fmt.Fprintf(out, "Skipped %s\n", pw.Name)
 				continue
 			}
 		}
 
 		if err := store.Delete(pw.ID); err != nil {
-			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			printRemoveFailure(errOut, name, err.Error())
+			failures = append(failures, &PasswordStoreError{Operation: "remove", Message: name, Err: err})
 			continue
 		}
 
 		_, _ = fmt.Fprintf(out, "Removed: %s\n", pw.Name)
 	}
 
+	if len(failures) > 0 {
+		return &passwordRemoveError{failures: failures}
+	}
 	return nil
+}
+
+// printRemoveFailure writes the one line that names an entry password remove
+// kept, and the cause.
+func printRemoveFailure(w io.Writer, name, cause string) {
+	_, _ = fmt.Fprintf(w, "  %s: %s\n", escapeControl(name), escapeControl(cause))
+}
+
+// escapeControl returns text with every line break, control character and
+// other character without a visible form written as a Go escape sequence, so
+// that the text stays on one line. All other text is unchanged.
+func escapeControl(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if strconv.IsGraphic(r) {
+			b.WriteRune(r)
+			continue
+		}
+		quoted := strconv.QuoteRune(r)
+		b.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return b.String()
+}
+
+// readRemoveAnswer reads one answer to the confirmation prompt of password
+// remove and reports whether it is a yes. If the input ends without a newline,
+// a yes is an unfinished answer and returns io.EOF, as the end of the input
+// without any text does; any other text is a refusal. Every other read error
+// is returned, also when some text came with it.
+func readRemoveAnswer(reader *bufio.Reader) (bool, error) {
+	answer, err := reader.ReadString('\n')
+	text := strings.TrimSpace(strings.ToLower(answer))
+	confirmed := text == "y" || text == "yes"
+	if err != nil && (!errors.Is(err, io.EOF) || answer == "" || confirmed) {
+		return false, err
+	}
+	return confirmed, nil
 }
 
 // runPasswordType executes the password type command. It connects to the
@@ -1103,6 +1154,24 @@ func (e *PasswordStoreError) Error() string {
 // Unwrap returns the underlying error.
 func (e *PasswordStoreError) Unwrap() error {
 	return e.Err
+}
+
+// passwordRemoveError reports how many entries password remove kept although
+// they were to be removed. The command prints the name and the cause of each
+// failure as it happens, so the message holds only their number; errors.Is and
+// errors.As still reach ErrPasswordDeleteFailed and every cause.
+type passwordRemoveError struct {
+	failures []error
+}
+
+// Error returns the number of entries that were not removed.
+func (e *passwordRemoveError) Error() string {
+	return fmt.Sprintf("%v: entries not removed: %d", ErrPasswordDeleteFailed, len(e.failures))
+}
+
+// Unwrap returns ErrPasswordDeleteFailed and the cause of each failure.
+func (e *passwordRemoveError) Unwrap() []error {
+	return append([]error{ErrPasswordDeleteFailed}, e.failures...)
 }
 
 func init() {

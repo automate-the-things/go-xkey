@@ -438,6 +438,41 @@ func TestGetDefault_BackendRemoved(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrDefaultBackendNotFound))
 }
 
+// TestReplace checks that the first event of a change already finds all of it.
+func TestReplace(t *testing.T) {
+	t.Parallel()
+
+	reg := NewMemoryRegistry()
+	for _, id := range []string{"old-1", "old-2", "stays"} {
+		require.NoError(t, reg.Register(newTestBackend(id, CategorySoftware, LocationLocal)))
+	}
+	var events []string
+	reg.Subscribe(func(e Event) {
+		events = append(events, string(e.Type)+" "+e.BackendID)
+		var ids []string
+		for _, b := range reg.List() {
+			ids = append(ids, b.ID)
+		}
+		assert.Equal(t, []string{"new", "old-1", "stays"}, ids)
+	})
+
+	err := reg.Replace(func(b *RegisteredBackend) bool { return b.ID != "stays" }, []*RegisteredBackend{
+		newTestBackend("old-1", CategorySoftware, LocationLocal),
+		newTestBackend("stays", CategorySoftware, LocationLocal),
+		nil,
+		newTestBackend("new", CategorySoftware, LocationLocal),
+	})
+	require.ErrorIs(t, err, ErrBackendAlreadyExists)
+	require.ErrorIs(t, err, ErrNilBackend)
+	require.ErrorContains(t, err, "stays")
+	assert.ElementsMatch(t, []string{
+		"unregistered old-1", "unregistered old-2", "registered old-1", "registered new",
+	}, events)
+
+	require.NoError(t, reg.Close())
+	require.ErrorIs(t, reg.Replace(nil, nil), ErrRegistryClosed)
+}
+
 func TestGetDefault_AfterClose(t *testing.T) {
 	t.Parallel()
 

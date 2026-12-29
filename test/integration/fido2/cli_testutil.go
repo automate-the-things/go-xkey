@@ -18,7 +18,11 @@ package fido2
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +31,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // cliBinaryPath holds the path to the built xkey binary for CLI E2E tests.
@@ -567,4 +573,326 @@ func requireFido2Token(t *testing.T) {
 		t.Fatalf("fido2-token not found in PATH: %v; install libfido2 tools or "+
 			"run this suite via the devcontainer (make integration-test-fido2)", err)
 	}
+}
+
+// =============================================================================
+// CTAPHID client for the daemon's own device
+// =============================================================================
+
+const (
+	// ctapHIDReportSize is the size of one CTAPHID report.
+	ctapHIDReportSize = 64
+	// ctapHIDInitDataSize is the payload an initialization packet carries.
+	ctapHIDInitDataSize = ctapHIDReportSize - 7
+	// ctapHIDContDataSize is the payload a continuation packet carries.
+	ctapHIDContDataSize = ctapHIDReportSize - 5
+	// ctapHIDMaxPayload is the largest payload one message carries: one
+	// initialization packet and 128 continuation packets.
+	ctapHIDMaxPayload = ctapHIDInitDataSize + 128*ctapHIDContDataSize
+	// ctapHIDKeepaliveTouch is the keepalive status of a device that waits for
+	// a touch.
+	ctapHIDKeepaliveTouch = 0x02
+	// ctapHIDExchangeTimeout bounds one request and its response.
+	ctapHIDExchangeTimeout = 30 * time.Second
+)
+
+// hidConn is an open HID device node. A write carries one output report with
+// its report number in front, a read returns one input report.
+type hidConn interface {
+	io.ReadWriteCloser
+	SetReadDeadline(t time.Time) error
+}
+
+// ctapHIDClient speaks CTAPHID to one HID device, as a browser does.
+type ctapHIDClient struct {
+	conn hidConn
+	cid  [4]byte
+	// touch approves a user presence request and reports whether one was
+	// pending. The client calls it when the device says it waits for a touch.
+	touch func() (bool, error)
+	// touched records that touch approved a request of the current exchange.
+	touched bool
+}
+
+// StartDaemonClient starts the daemon under a unique device name, with the
+// software key backend and no PIN, and returns a client for the device that
+// daemon created. The unique name keeps the test away from every other
+// security key on the host.
+//
+// Without a PIN the authenticator asks for user presence on every ceremony,
+// also with --require-touch=false, so the client answers with `xkey touch` on
+// this daemon's socket. The empty default password makes sure that a touch can
+// never type into the host's focused window.
+func (h *FIDO2TestHelper) StartDaemonClient() *ctapHIDClient {
+	h.t.Helper()
+
+	name := fmt.Sprintf("xkey-e2e-%d-%d", os.Getpid(), time.Now().UnixNano())
+	h.StartDaemon(
+		"--name", name,
+		"--pin=false",
+		"--backend", "software",
+		"--attestation", "none",
+		"--password-store", filepath.Join(filepath.Dir(h.storagePath), "passwords"),
+		"--default-password", "",
+	)
+
+	dev, err := h.WaitForDeviceWithName(name, 15*time.Second)
+	if err != nil {
+		h.t.Fatalf("The daemon's device did not appear: %v", err)
+	}
+
+	client, err := openCTAPHIDClient(dev.Path, name, 5*time.Second, hidRawName, h.approveTouch)
+	if err != nil {
+		h.t.Fatalf("Failed to open the daemon's device %s: %v", dev.Path, err)
+	}
+	h.t.Cleanup(func() {
+		_ = client.conn.Close()
+	})
+	return client
+}
+
+// openCTAPHIDClient opens the hidraw node at path and allocates a channel on
+// it. It writes nothing to a node that nameOf does not report as expectedName.
+func openCTAPHIDClient(path, expectedName string, timeout time.Duration, nameOf func(*os.File) (string, error), touch func() (bool, error)) (*ctapHIDClient, error) {
+	conn, err := openHIDRaw(path, expectedName, timeout, nameOf)
+	if err != nil {
+		return nil, err
+	}
+	client, err := newCTAPHIDClient(conn, touch)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return client, nil
+}
+
+// approveTouch runs `xkey touch` against the daemon and reports whether it
+// approved a pending user presence request.
+func (h *FIDO2TestHelper) approveTouch() (bool, error) {
+	result := h.RunTouch()
+	if !result.Success() {
+		return false, &MessageError{Msg: "xkey touch failed: " + result.Combined()}
+	}
+	return result.OutputContains("User presence approved"), nil
+}
+
+// openHIDRaw opens the hidraw node at path and refuses it unless nameOf, which
+// is hidRawName outside of tests, reports exactly expectedName for the open
+// file. A node that was reused after the device listing is thus refused too. It retries a failed open
+// until the timeout, because udev sets the node's permissions after creating it.
+func openHIDRaw(path, expectedName string, timeout time.Duration, nameOf func(*os.File) (string, error)) (*os.File, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		// O_NONBLOCK gives the file read deadlines.
+		f, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
+		if err == nil {
+			if err := checkHIDRawName(f, expectedName, nameOf); err != nil {
+				return nil, errors.Join(err, f.Close())
+			}
+			return f, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, &WrappedError{Msg: "failed to open HID device node", Err: err}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// checkHIDRawName returns an error unless nameOf reports expectedName for f.
+func checkHIDRawName(f *os.File, expectedName string, nameOf func(*os.File) (string, error)) error {
+	name, err := nameOf(f)
+	if err != nil {
+		return err
+	}
+	if name != expectedName {
+		return &MessageError{Msg: fmt.Sprintf("%s is device %q, not the daemon's device %q", f.Name(), name, expectedName)}
+	}
+	return nil
+}
+
+// hidRawName returns the device name the kernel reports for the open hidraw
+// node f. It sends nothing to the device.
+func hidRawName(f *os.File) (string, error) {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return "", &WrappedError{Msg: "failed to access HID device node", Err: err}
+	}
+
+	var name string
+	var nameErr error
+	if err := raw.Control(func(fd uintptr) {
+		name, nameErr = unix.IoctlHIDGetRawName(int(fd))
+	}); err != nil {
+		return "", &WrappedError{Msg: "failed to access HID device node", Err: err}
+	}
+	if nameErr != nil {
+		return "", &WrappedError{Msg: "failed to read HID device name", Err: nameErr}
+	}
+	return name, nil
+}
+
+// newCTAPHIDClient allocates a channel on conn with CTAPHID_INIT.
+func newCTAPHIDClient(conn hidConn, touch func() (bool, error)) (*ctapHIDClient, error) {
+	nonce := make([]byte, 8)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+
+	c := &ctapHIDClient{conn: conn, cid: broadcastCID, touch: touch}
+	// Every client shares the broadcast channel, so only the response that
+	// repeats this nonce is ours.
+	resp, err := c.exchange(ctapHIDInit, nonce, func(payload []byte) bool {
+		return bytes.HasPrefix(payload, nonce)
+	})
+	if err != nil {
+		return nil, &WrappedError{Msg: "CTAPHID_INIT failed", Err: err}
+	}
+	if len(resp) < 17 {
+		return nil, &MessageError{Msg: fmt.Sprintf("CTAPHID_INIT response has %d bytes, want 17", len(resp))}
+	}
+	copy(c.cid[:], resp[8:12])
+	return c, nil
+}
+
+// SendCBOR sends a CTAP2 command and returns the response, status byte first.
+// A MakeCredential or GetAssertion that succeeds although the client approved
+// no touch for it is an error.
+func (c *ctapHIDClient) SendCBOR(cmd byte, data []byte) ([]byte, error) {
+	resp, err := c.exchange(ctapHIDCBOR, append([]byte{cmd}, data...), nil)
+	if err != nil {
+		return nil, err
+	}
+	ceremony := cmd == cmdMakeCredential || cmd == cmdGetAssertion
+	if ceremony && !c.touched && len(resp) > 0 && resp[0] == statusOK {
+		return nil, &MessageError{Msg: fmt.Sprintf("command 0x%02X succeeded without an approved touch", cmd)}
+	}
+	return resp, nil
+}
+
+// exchange writes one message and returns the payload of its response. When
+// accept is not nil, responses it rejects are skipped.
+func (c *ctapHIDClient) exchange(cmd byte, payload []byte, accept func([]byte) bool) ([]byte, error) {
+	c.touched = false
+	packets, err := frameCTAPHIDMessage(c.cid, cmd, payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.conn.SetReadDeadline(time.Now().Add(ctapHIDExchangeTimeout)); err != nil {
+		return nil, &WrappedError{Msg: "failed to set read deadline", Err: err}
+	}
+
+	for _, packet := range packets {
+		// hidraw takes the report number first; the FIDO report has none, so 0.
+		report := append([]byte{0}, packet...)
+		n, err := c.conn.Write(report)
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to write HID report", Err: err}
+		}
+		if n != len(report) {
+			return nil, io.ErrShortWrite
+		}
+	}
+
+	for {
+		resp, err := c.readMessage(cmd)
+		if err != nil {
+			return nil, err
+		}
+		if accept == nil || accept(resp) {
+			return resp, nil
+		}
+	}
+}
+
+// readMessage reads one complete response to cmd on the client's channel. It
+// approves the touch a keepalive asks for, and skips packets of other channels,
+// which hidraw delivers to every reader of the device.
+func (c *ctapHIDClient) readMessage(cmd byte) ([]byte, error) {
+	var (
+		result  []byte
+		want    int
+		seq     byte
+		started bool
+	)
+
+	for {
+		packet, err := c.readPacket()
+		if err != nil {
+			return nil, err
+		}
+
+		if packet[4]&0x80 == 0 {
+			if !started {
+				continue
+			}
+			if packet[4] != seq {
+				return nil, &MessageError{Msg: fmt.Sprintf("continuation packet %d, want %d", packet[4], seq)}
+			}
+			seq++
+			result = append(result, packet[5:]...)
+		} else {
+			switch packet[4] {
+			case ctapHIDKeepalive:
+				// The first keepalive can precede the pending request, so a
+				// touch that found none is repeated on the next keepalive.
+				if packet[7] == ctapHIDKeepaliveTouch && !c.touched && c.touch != nil {
+					if c.touched, err = c.touch(); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			case ctapHIDError:
+				return nil, &MessageError{Msg: fmt.Sprintf("CTAPHID error 0x%02X", packet[7])}
+			case cmd:
+			default:
+				return nil, &MessageError{Msg: fmt.Sprintf("response command 0x%02X, want 0x%02X", packet[4], cmd)}
+			}
+			started = true
+			seq = 0
+			want = int(binary.BigEndian.Uint16(packet[5:7]))
+			result = append([]byte(nil), packet[7:]...)
+		}
+
+		if len(result) >= want {
+			return result[:want], nil
+		}
+	}
+}
+
+// readPacket returns the next full report on the client's channel.
+func (c *ctapHIDClient) readPacket() ([]byte, error) {
+	buf := make([]byte, ctapHIDReportSize)
+	for {
+		n, err := c.conn.Read(buf)
+		if err != nil {
+			return nil, &WrappedError{Msg: "failed to read HID report", Err: err}
+		}
+		if n == ctapHIDReportSize && bytes.Equal(buf[:4], c.cid[:]) {
+			return buf, nil
+		}
+	}
+}
+
+// frameCTAPHIDMessage splits a message into CTAPHID packets: one
+// initialization packet, then continuation packets numbered from 0. cmd has
+// its top bit set, as the ctapHID constants do.
+func frameCTAPHIDMessage(cid [4]byte, cmd byte, payload []byte) ([][]byte, error) {
+	if len(payload) > ctapHIDMaxPayload {
+		return nil, &MessageError{Msg: fmt.Sprintf("payload of %d bytes exceeds the CTAPHID limit of %d", len(payload), ctapHIDMaxPayload)}
+	}
+
+	first := make([]byte, ctapHIDReportSize)
+	copy(first, cid[:])
+	first[4] = cmd
+	binary.BigEndian.PutUint16(first[5:7], uint16(len(payload)))
+	rest := payload[copy(first[7:], payload):]
+	packets := [][]byte{first}
+
+	for seq := byte(0); len(rest) > 0; seq++ {
+		packet := make([]byte, ctapHIDReportSize)
+		copy(packet, cid[:])
+		packet[4] = seq
+		rest = rest[copy(packet[5:], rest):]
+		packets = append(packets, packet)
+	}
+	return packets, nil
 }

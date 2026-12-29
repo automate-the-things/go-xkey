@@ -37,7 +37,31 @@ var (
 	ErrAgentNotFound             = errors.New("agent_service: agent not found")
 	ErrAgentEmptyID              = errors.New("agent_service: agent ID is empty")
 	ErrAgentEmptyRequestID       = errors.New("agent_service: request ID is empty")
+
+	// ErrAgentServerCertificateRequired is returned by StartServer when no
+	// TLS certificate and key are configured, or the configuration cannot
+	// be read. The server serves TLS 1.3 only.
+	ErrAgentServerCertificateRequired = errors.New("agent_service: the agent server needs a TLS certificate and key: set agent.tls_cert_file and agent.tls_key_file, and agent.tls_ca_file to check client certificates")
 )
+
+// AgentTLSFiles names the TLS files the agent server is started with.
+type AgentTLSFiles struct {
+	CertFile string
+	KeyFile  string
+	CAFile   string
+}
+
+// AgentServiceOption configures an AgentService at construction.
+type AgentServiceOption func(*AgentService)
+
+// WithAgentTLSFiles makes StartServer call load on each start for the TLS
+// certificate, key and CA files of the agent server. The files are chosen
+// by the host application, never by the frontend.
+func WithAgentTLSFiles(load func() (AgentTLSFiles, error)) AgentServiceOption {
+	return func(s *AgentService) {
+		s.tlsFiles = load
+	}
+}
 
 // AgentDeviceInfo describes an enrolled agent for the Devices page.
 type AgentDeviceInfo struct {
@@ -87,13 +111,19 @@ type AgentService struct {
 	store      agent.EnrollmentStore
 	client     transport.Client
 	emitter    func(events.Event)
+	tlsFiles   func() (AgentTLSFiles, error)
 }
 
-// NewAgentService creates a new AgentService.
-func NewAgentService() *AgentService {
-	return &AgentService{
+// NewAgentService creates a new AgentService. Without WithAgentTLSFiles,
+// StartServer returns ErrAgentServerCertificateRequired.
+func NewAgentService(opts ...AgentServiceOption) *AgentService {
+	s := &AgentService{
 		log: slog.Default().With("component", "agent_service"),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // SetContext is called by the Wails startup lifecycle hook.
@@ -186,7 +216,9 @@ func agentEnrollmentMethods() []agent.EnrollmentMethod {
 
 // StartServer creates and starts the agent server on the given listen address.
 // It configures the server with default enrollment methods (one_time_code and
-// admin_approval) and emits an "agent:server_started" event on success.
+// admin_approval) and the TLS files from WithAgentTLSFiles, and emits an
+// "agent:server_started" event on success. Without a certificate and key it
+// returns ErrAgentServerCertificateRequired and starts nothing.
 func (s *AgentService) StartServer(listenAddress string) error {
 	if listenAddress == "" {
 		return ErrAgentInvalidAddress
@@ -206,6 +238,20 @@ func (s *AgentService) StartServer(listenAddress string) error {
 	cfg := agent.DefaultConfig()
 	cfg.ListenAddress = listenAddress
 	cfg.EnrollmentMethods = agentEnrollmentMethods()
+
+	var files AgentTLSFiles
+	if s.tlsFiles != nil {
+		loaded, err := s.tlsFiles()
+		if err != nil {
+			s.log.Error("failed to read the agent TLS files from configuration", "error", err)
+			return ErrAgentServerCertificateRequired
+		}
+		files = loaded
+	}
+	cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile = files.CertFile, files.KeyFile, files.CAFile
+	if err := cfg.RequireTLSCertificate(); err != nil {
+		return ErrAgentServerCertificateRequired
+	}
 
 	server, err := agent.NewServer(cfg, s.enrollment, s.log)
 	if err != nil {

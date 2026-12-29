@@ -29,6 +29,8 @@ import (
 	"golang.org/x/term"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 const (
@@ -46,12 +48,8 @@ var (
 
 	// barrierTPMDevice is the --tpm-device flag for barrier commands. It
 	// mirrors the `tpm` command group's --device flag so the tpm2 barrier
-	// strategy can target a specific device or the in-process simulator.
+	// strategy can target a specific device, or a swtpm by its socket.
 	barrierTPMDevice string
-
-	// barrierTPMSimulator is the --tpm-simulator flag for barrier commands.
-	// It mirrors the `tpm` command group's --simulator flag.
-	barrierTPMSimulator bool
 )
 
 // barrierCmd is the parent command for barrier seal/unseal operations.
@@ -85,9 +83,8 @@ Examples:
   # Initialize with the tpm2 strategy against a specific device
   xkey barrier init --strategy tpm2 --tpm-device /dev/tpm0
 
-  # Initialize with the tpm2 strategy against the in-process simulator
-  # (development/testing only; requires a simulator build)
-  xkey barrier init --strategy tpm2 --tpm-simulator
+  # Initialize with the tpm2 strategy against a software TPM (swtpm)
+  xkey barrier init --strategy tpm2 --tpm-device /run/swtpm/swtpm.sock
 
   # Unseal the barrier
   xkey barrier unseal
@@ -99,7 +96,7 @@ Examples:
   xkey barrier status
 
 The tpm2 strategy's device selection follows this priority: the
---tpm-device/--tpm-simulator flags, then the TPM_DEVICE_PATH environment
+--tpm-device flag, then the TPM_DEVICE_PATH environment
 variable, then /dev/tpmrm0.`,
 }
 
@@ -110,9 +107,7 @@ func init() {
 	barrierCmd.PersistentFlags().StringVar(&barrierDataDir, "data-dir", "",
 		"data directory for barrier storage (default: ~/.xkey/data)")
 	barrierCmd.PersistentFlags().StringVar(&barrierTPMDevice, "tpm-device", "",
-		"TPM device path for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
-	barrierCmd.PersistentFlags().BoolVar(&barrierTPMSimulator, "tpm-simulator", false,
-		"Use the in-process TPM simulator instead of a hardware device (requires a simulator build)")
+		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
 // resolveBarrierDataDir resolves the data directory for barrier storage.
@@ -192,7 +187,7 @@ func resolveBarrierStrategyID(dataDir string) (xkms.StrategyID, error) {
 	}
 
 	// Auto-detect: prefer hardware-backed sealing when a TPM is present.
-	if sealer, closer := probeTPMSealer(slog.Default(), dataDir, barrierTPMDevice, barrierTPMSimulator); sealer != nil {
+	if sealer, closer := probeTPMSealer(slog.Default(), dataDir, barrierTPMDevice); sealer != nil {
 		if err := closer.Close(); err != nil {
 			slog.Default().Debug("barrier: failed to close TPM probe connection", "error", err)
 		}
@@ -209,7 +204,7 @@ func assembleBarrierStrategy(id xkms.StrategyID, dataDir string) (xkms.SealingSt
 	case xkms.StrategyPassphrase:
 		return xkms.NewSoftwareSealStrategy(), nil, nil
 	case xkms.StrategyTPM2:
-		sealer, closer := probeTPMSealer(slog.Default(), dataDir, barrierTPMDevice, barrierTPMSimulator)
+		sealer, closer := probeTPMSealer(slog.Default(), dataDir, barrierTPMDevice)
 		if sealer == nil {
 			return nil, nil, &BarrierError{
 				Operation: "assemble_strategy",
@@ -218,7 +213,7 @@ func assembleBarrierStrategy(id xkms.StrategyID, dataDir string) (xkms.SealingSt
 		}
 		return xkms.NewTPM2Strategy(sealer, nil), closer, nil
 	case xkms.StrategyPKCS11:
-		return buildPKCS11BarrierStrategy(context.Background(), dataDir, barrierTPMDevice, barrierTPMSimulator)
+		return buildPKCS11BarrierStrategy(context.Background(), dataDir, barrierTPMDevice)
 	case xkms.StrategyAWSKMS, xkms.StrategyGCPKMS, xkms.StrategyAzureKV, xkms.StrategyVault:
 		return buildCloudKMSBarrierStrategy(context.Background(), id, dataDir)
 	default:
@@ -227,6 +222,26 @@ func assembleBarrierStrategy(id xkms.StrategyID, dataDir string) (xkms.SealingSt
 			Message:   fmt.Sprintf("unsupported strategy %q", id),
 		}
 	}
+}
+
+// makeBarrierStorage makes the barrier's storage in dataDir, also when the
+// login store of `xkey auth login` is there already, and refuses a directory
+// that holds anything else. It does nothing when dataDir does not exist.
+func makeBarrierStorage(dataDir string) error {
+	err := xhome.MakeStorage(dataDir, func() error {
+		backend, err := xkms.NewFileStorageBackend(dataDir)
+		if err != nil {
+			return err
+		}
+		return backend.Close()
+	})
+	if err != nil {
+		return &BarrierError{
+			Operation: "create_storage",
+			Err:       err,
+		}
+	}
+	return nil
 }
 
 // createBarrier creates a Barrier instance from the resolved data directory
@@ -437,22 +452,30 @@ func readBarrierPasswordFromStdin(_ io.Writer) (string, error) {
 // filesystem. A data directory that does not exist holds no barrier and is not
 // created by the probe.
 func barrierRootKeyExists(dataDir string) bool {
-	if _, err := os.Stat(dataDir); err != nil {
-		return false
-	}
-	backend, err := xkms.NewFileStorageBackend(dataDir)
-	if err != nil {
-		slog.Default().Debug("barrier: cannot open storage to probe for the root key", "dir", dataDir, "error", err)
-		return false
-	}
-	defer closeBarrierProbeBackend(backend, dataDir)
-
-	exists, err := backend.Exists(context.Background(), defaultBarrierRootKeyPath)
+	exists, err := probeBarrierRootKey(dataDir)
 	if err != nil {
 		slog.Default().Debug("barrier: root key probe failed", "dir", dataDir, "error", err)
 		return false
 	}
 	return exists
+}
+
+// probeBarrierRootKey is barrierRootKeyExists for a caller that must tell an
+// absent barrier (false, nil) from one that could not be looked up (an error).
+func probeBarrierRootKey(dataDir string) (bool, error) {
+	if _, err := os.Stat(dataDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	backend, err := xkms.NewFileStorageBackend(dataDir)
+	if err != nil {
+		return false, err
+	}
+	defer closeBarrierProbeBackend(backend, dataDir)
+
+	return backend.Exists(context.Background(), defaultBarrierRootKeyPath)
 }
 
 // loadBarrierRootKey reads the sealed root key blob from the barrier's storage

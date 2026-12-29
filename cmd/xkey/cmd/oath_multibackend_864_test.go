@@ -26,6 +26,7 @@ import (
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/qrscan"
 )
 
 var totpLine = regexp.MustCompile(`^\d{6}  \(expires in \d+s\)\n$`)
@@ -183,6 +184,67 @@ func TestOATH864_ConfiguredDefaultBackend(t *testing.T) {
 	out, err := addOATHCredential(t, "VPN", "")
 	require.NoError(t, err)
 	assert.Contains(t, out, "(backend token1)")
+}
+
+// scanOATHCredential runs "oath scan --yes" on a fake screen that shows one
+// TOTP code; an empty backend leaves --backend unset.
+func scanOATHCredential(t *testing.T, backend string) (string, error) {
+	t.Helper()
+	withScreen(t, 1, []*qrscan.ScanResult{{URI: scanTOTPURI}}, nil)
+	cmd, out := newDetachedOATHCmd(t, oathScanCmd)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "yes", "true"))
+	if backend != "" {
+		require.NoError(t, setFlagForTest(t, cmd.Flags(), "backend", backend))
+	}
+	err := runOATHScan(cmd, nil)
+	return out.String(), err
+}
+
+func TestRunOATHScan_BackendFlagSelectsBackend(t *testing.T) {
+	home := isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	useOATHBackendsConfig(t)
+
+	out, err := scanOATHCredential(t, "token1")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Added OATH credential: Example (alice@example.com) (backend token1)\n")
+
+	listed := listOATHCredentials(t)
+	assert.Regexp(t, `Name:      Example \(alice@example\.com\)\n  Issuer:    Example\n  Backend:   token1\n`, listed)
+	assert.NotContains(t, listed, "Backend:   software")
+
+	dataDir := backupTestDataDir(home)
+	assert.Equal(t, []string{"Example (alice@example.com)"},
+		oathStoreNames(t, filepath.Join(dataDir, "oath@token1.json")))
+	assert.NoFileExists(t, filepath.Join(dataDir, oathStoreFilename))
+}
+
+func TestRunOATHScan_WithoutBackendUsesConfiguredDefault(t *testing.T) {
+	isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	useOATHBackendsConfig(t)
+	loadedConfig.Backends.Defaults = map[string]string{"oath": "token1"}
+
+	out, err := scanOATHCredential(t, "")
+	require.NoError(t, err)
+	assert.Contains(t, out, "(backend token1)")
+	assert.Regexp(t, `Name:      Example \(alice@example\.com\)\n  Issuer:    Example\n  Backend:   token1\n`, listOATHCredentials(t))
+}
+
+func TestRunOATHScan_UnknownBackendRefused(t *testing.T) {
+	isolatedBackupHome(t)
+	t.Chdir(t.TempDir())
+	useOATHBackendsConfig(t)
+
+	out, err := scanOATHCredential(t, "nosuch")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrOATHAddFailed)
+	assert.ErrorIs(t, err, oath.ErrStoreNotFound)
+	var backendErr *oath.BackendError
+	require.ErrorAs(t, err, &backendErr)
+	assert.Equal(t, "nosuch", backendErr.BackendID)
+	assert.NotContains(t, out, "Added OATH credential")
+	assert.Contains(t, listOATHCredentials(t), "No OATH credentials found.")
 }
 
 func TestOATH864_InvalidConfiguredBackendID(t *testing.T) {

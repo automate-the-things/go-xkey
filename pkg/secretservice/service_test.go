@@ -671,9 +671,10 @@ func TestDaemon_CreateCollection(t *testing.T) {
 	})
 
 	t.Run("verify_label_mapping", func(t *testing.T) {
-		// Labels map to folders with the same name (URL-encoded)
+		// Labels map to folders with the same name, encoded as
+		// a valid D-Bus path element.
 		collectionPath := mapper.CollectionPathFromFolder("Work Passwords")
-		assert.Equal(t, dbus.ObjectPath(CollectionPathPrefix+"Work%20Passwords"), collectionPath)
+		assert.Equal(t, dbus.ObjectPath(CollectionPathPrefix+"Work_20Passwords"), collectionPath)
 	})
 
 	t.Run("verify_default_alias", func(t *testing.T) {

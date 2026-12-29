@@ -64,7 +64,7 @@ func TestSessionOrigin_ProfileTakesPrecedenceOverAlias(t *testing.T) {
 func TestXkeySessionStore_RoundTrip(t *testing.T) {
 	withCLIHome(t)
 
-	store, closeStore, err := xkeySessionStore()
+	store, closeStore, err := xkeySessionStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
 
@@ -92,7 +92,7 @@ func TestRunSSHSessionsList_Empty(t *testing.T) {
 func TestRunSSHSessionsList_WithRecords(t *testing.T) {
 	withCLIHome(t)
 
-	store, closeStore, err := xkeySessionStore()
+	store, closeStore, err := xkeySessionStore(nil)
 	require.NoError(t, err)
 	rec := &sshsdk.ConsoleSessionRecord{
 		Title:           "prod@bastion",
@@ -116,7 +116,7 @@ func TestRunSSHSessionsList_WithRecords(t *testing.T) {
 func TestRunSSHSessionsRemove_Success(t *testing.T) {
 	withCLIHome(t)
 
-	store, closeStore, err := xkeySessionStore()
+	store, closeStore, err := xkeySessionStore(nil)
 	require.NoError(t, err)
 	rec := &sshsdk.ConsoleSessionRecord{Title: "to-delete", Host: "h"}
 	require.NoError(t, store.Save(rec))
@@ -129,7 +129,7 @@ func TestRunSSHSessionsRemove_Success(t *testing.T) {
 	require.NoError(t, runSSHSessionsRemove(cmd, []string{rec.ID}))
 	require.Contains(t, buf.String(), rec.ID)
 
-	store2, closeStore2, err := xkeySessionStore()
+	store2, closeStore2, err := xkeySessionStore(nil)
 	require.NoError(t, err)
 	defer closeStore2()
 	all, err := store2.List()

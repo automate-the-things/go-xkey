@@ -46,6 +46,9 @@ func TestPKCS11Barrier_UnsealsUnattendedAfterInit(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, firstCloser.Close())
 
+	// A second process has only the saved config, not the flags.
+	barrierPKCS11Library, barrierPKCS11Token = "", ""
+	startBarrierProcess(t)
 	second, secondCloser, err := assembleBarrierStrategy(xkms.StrategyPKCS11, dataDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, secondCloser.Close()) })

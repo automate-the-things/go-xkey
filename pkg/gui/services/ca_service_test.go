@@ -42,6 +42,11 @@ type mockCAClient struct {
 	// Fake serves the TPM policy API, which these tests do not exercise.
 	*tpmpolicyfake.Fake
 
+	// CryptoPolicyService and DeviceService complete transport.Client;
+	// these tests never call them.
+	transport.CryptoPolicyService
+	transport.DeviceService
+
 	// OIDCCredentialService completes transport.Client; these tests never
 	// call it.
 	transport.OIDCCredentialService
@@ -73,6 +78,23 @@ type mockCAClient struct {
 	isRevokedErr          error
 	getCABundleResp       *transport.GetCABundleResponse
 	getCABundleErr        error
+}
+
+// OfflineSigningRequests completes transport.Client; these tests never call
+// it.
+func (m *mockCAClient) OfflineSigningRequests(context.Context, *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// ImportIssuedCA completes transport.Client; these tests never call it.
+func (m *mockCAClient) ImportIssuedCA(context.Context, *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CompleteDeviceEnrollment completes transport.Client; these tests never
+// call it.
+func (m *mockCAClient) CompleteDeviceEnrollment(context.Context, *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	return nil, errors.ErrUnsupported
 }
 
 func (m *mockCAClient) Connect(_ context.Context) error { return nil }

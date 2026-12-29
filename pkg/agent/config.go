@@ -188,6 +188,17 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// RequireTLSCertificate returns ErrTLSCertificateRequired when TLSCertFile
+// or TLSKeyFile is empty. The agent server needs both to start. It is a
+// check of its own, not part of Validate, because a Config also configures
+// an EnrollmentService, which needs no certificate.
+func (c *Config) RequireTLSCertificate() error {
+	if c.TLSCertFile == "" || c.TLSKeyFile == "" {
+		return ErrTLSCertificateRequired
+	}
+	return nil
+}
+
 // ClientConfig holds the remote agent client settings for connecting
 // to a master xKey instance.
 type ClientConfig struct {
@@ -219,6 +230,17 @@ func DefaultClientConfig() *ClientConfig {
 func (c *ClientConfig) Validate() error {
 	if c.MasterAddress == "" {
 		return &AgentError{Operation: "validate_client_config", Err: ErrInvalidAddress}
+	}
+	return nil
+}
+
+// RequireTLSCertificate returns ErrTLSCertificateRequired when TLSCertFile
+// or TLSKeyFile is empty. The agent client needs both to connect. Like
+// Config.RequireTLSCertificate it is a check of its own, not part of
+// Validate.
+func (c *ClientConfig) RequireTLSCertificate() error {
+	if c.TLSCertFile == "" || c.TLSKeyFile == "" {
+		return ErrTLSCertificateRequired
 	}
 	return nil
 }

@@ -27,7 +27,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 // Client connects to a master xKey instance over mTLS, using the
@@ -61,8 +60,9 @@ func NewClient(cfg *ClientConfig, logger *slog.Logger) (*Client, error) {
 	}, nil
 }
 
-// Connect establishes a gRPC connection to the master agent server.
-// If TLS credentials are configured, the connection uses mTLS.
+// Connect establishes a gRPC connection to the master agent server over
+// mTLS. It returns ErrTLSCertificateRequired, and creates no connection,
+// when the certificate or key file is not set.
 func (c *Client) Connect(ctx context.Context) error {
 	if c.running.Load() {
 		return ErrClientAlreadyConnected
@@ -193,28 +193,24 @@ func (c *Client) monitorConnection(ctx context.Context) {
 	}
 }
 
-// buildDialOptions constructs gRPC dial options based on the client
-// configuration. Returns mTLS credentials when TLS files are configured.
+// buildDialOptions constructs the gRPC dial options: mTLS credentials
+// from the enrolled certificate. It returns ErrTLSCertificateRequired when
+// the certificate or key file is not set.
 func (c *Client) buildDialOptions() ([]grpc.DialOption, error) {
-	var opts []grpc.DialOption
-
-	if c.config.TLSCertFile != "" && c.config.TLSKeyFile != "" {
-		tlsConfig, err := c.buildTLSConfig()
-		if err != nil {
-			return nil, err
-		}
-		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
-	} else {
-		// Missing TLSCertFile/TLSKeyFile is the caller's own explicit ClientConfig choice.
-		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials())) // insecure-ok: explicit-config transport. Allowlisted in Makefile check-insecure-tls.
+	tlsConfig, err := c.buildTLSConfig()
+	if err != nil {
+		return nil, err
 	}
-
-	return opts, nil
+	return []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig))}, nil
 }
 
 // buildTLSConfig creates a TLS configuration for the client with the
-// enrolled certificate and CA trust chain.
+// enrolled certificate and CA trust chain. It returns
+// ErrTLSCertificateRequired when the certificate or key file is not set.
 func (c *Client) buildTLSConfig() (*tls.Config, error) {
+	if err := c.config.RequireTLSCertificate(); err != nil {
+		return nil, err
+	}
 	cert, err := tls.LoadX509KeyPair(c.config.TLSCertFile, c.config.TLSKeyFile)
 	if err != nil {
 		return nil, err

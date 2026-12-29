@@ -254,6 +254,9 @@ func withFilePIVStorage(t *testing.T) string {
 	cfg.PIV.Backend = string(PIVBackendSoftware)
 	cfg.PIV.Storage = string(PIVStorageTypeFile)
 	cfg.PIV.StoragePath = dir
+	// The software PIV backend needs no TPM: name no device, so the
+	// tests pass on a host without one.
+	cfg.TPM.Device = ""
 	loadedConfig = cfg
 
 	t.Cleanup(func() { loadedConfig = previous })
@@ -827,6 +830,7 @@ func newPIVImportTestCmd(t *testing.T, verify, force bool) *cobra.Command {
 	t.Helper()
 
 	cmd := &cobra.Command{}
+	addBarrierPasswordFlags(cmd)
 	cmd.Flags().Bool("verify", verify, "")
 	cmd.Flags().Bool("force", force, "")
 	var buf bytes.Buffer

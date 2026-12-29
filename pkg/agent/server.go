@@ -107,9 +107,11 @@ func NewServer(cfg *Config, enrollment *EnrollmentService, logger *slog.Logger) 
 	}, nil
 }
 
-// Start begins listening for agent connections. If TLS credentials are
-// configured, the server uses mTLS. Otherwise, it listens in plaintext
-// (for development/testing only).
+// Start begins listening for agent connections. The server needs a TLS
+// certificate and key (ErrTLSCertificateRequired otherwise) and accepts
+// only TLS 1.3. With a CA file it also requires and verifies a client
+// certificate (mTLS). It binds its address only once the TLS configuration
+// is built, and gRPC performs the single TLS handshake of each connection.
 func (s *Server) Start() error {
 	if s.running.Load() {
 		return ErrServerAlreadyRunning
@@ -120,12 +122,7 @@ func (s *Server) Start() error {
 		return &AgentError{Operation: "start_server", Err: err}
 	}
 
-	var listener net.Listener
-	if tlsConfig != nil {
-		listener, err = tls.Listen("tcp", s.config.ListenAddress, tlsConfig)
-	} else {
-		listener, err = net.Listen("tcp", s.config.ListenAddress)
-	}
+	listener, err := net.Listen("tcp", s.config.ListenAddress)
 	if err != nil {
 		return &AgentError{Operation: "start_server", Err: err}
 	}
@@ -141,7 +138,7 @@ func (s *Server) Start() error {
 	s.running.Store(true)
 	s.logger.Info("agent server started",
 		"address", s.config.ListenAddress,
-		"tls", tlsConfig != nil)
+		"client_certificates_verified", tlsConfig.ClientCAs != nil)
 
 	// Serve in a goroutine so Start returns immediately.
 	go func() {
@@ -373,7 +370,8 @@ func (t connTracker) HandleConn(ctx context.Context, cs stats.ConnStats) {
 // contract every other Config field in this package already follows -- so
 // the two listeners share one hardening posture even though xkey cannot
 // import pkg/* directly (see xkey/CLAUDE.md) and therefore cannot share the
-// option-building code itself.
+// option-building code itself. The options always carry the TLS
+// credentials, so gRPC performs each connection's TLS handshake.
 func (s *Server) grpcServerOptions(tlsConfig *tls.Config) []grpc.ServerOption {
 	opts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(s.config.MaxRecvMsgSize),
@@ -393,18 +391,16 @@ func (s *Server) grpcServerOptions(tlsConfig *tls.Config) []grpc.ServerOption {
 		// connection closes (stats handler).
 		grpc.UnaryInterceptor(s.trackingUnaryInterceptor),
 		grpc.StatsHandler(connTracker{server: s}),
-	}
-	if tlsConfig != nil {
-		opts = append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)))
+		grpc.Creds(credentials.NewTLS(tlsConfig)),
 	}
 	return opts
 }
 
-// buildTLSConfig creates a TLS configuration for the server. Returns nil
-// if no TLS files are configured (plaintext mode).
+// buildTLSConfig creates the TLS configuration for the server. It returns
+// ErrTLSCertificateRequired when the certificate or key file is not set.
 func (s *Server) buildTLSConfig() (*tls.Config, error) {
-	if s.config.TLSCertFile == "" || s.config.TLSKeyFile == "" {
-		return nil, nil
+	if err := s.config.RequireTLSCertificate(); err != nil {
+		return nil, err
 	}
 
 	cert, err := tls.LoadX509KeyPair(s.config.TLSCertFile, s.config.TLSKeyFile)
