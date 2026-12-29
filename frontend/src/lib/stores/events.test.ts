@@ -3,17 +3,19 @@ import { get } from 'svelte/store';
 import { setupEventListeners } from './events';
 import { authMode } from './auth';
 import { bridgeStatus } from './fido2';
+import { keysState, setKeys } from './keys';
+import type { KeyEntry } from './keys';
 import { notificationsState } from './notifications';
 import { pairingState, setDisconnected } from './pairing';
 import { clearTouchPending, touchPending, touchRequest } from './touch';
 
-type Handler = (data: unknown) => void;
+type Handler = (data: unknown) => unknown;
 
 let handlers: Record<string, Handler>;
 
 /** Sends fields the way App.EmitEvent does: as the payload of an event. */
-function emit(type: string, payload: unknown): void {
-  handlers[type]({ type, payload, time: '2026-01-01T00:00:00Z' });
+function emit(type: string, payload: unknown): unknown {
+  return handlers[type]({ type, payload, time: '2026-01-01T00:00:00Z' });
 }
 
 function messages(): string[] {
@@ -28,6 +30,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as any).runtime;
+  delete (window as any).go;
+  setKeys([]);
   notificationsState.set({ items: [] });
   setDisconnected();
   clearTouchPending();
@@ -84,11 +88,60 @@ describe('event payloads', () => {
     expect(messages()).toEqual(['Connected to Pixel', 'Disconnected from Pixel']);
   });
 
-  it('key events unwrap the payload', () => {
-    emit('key:created', { id: 'k1', alias: 'signer' });
-    emit('key:used', { keyAlias: 'signer', operation: 'sign' });
-    emit('key:deleted', { id: 'k1', alias: 'signer' });
-    expect(messages()).toEqual(['Key created: signer', 'Key used: signer (sign)', 'Key deleted: signer']);
+  // The payload is KeyEventPayload of pkg/gui/events/events.go.
+  const signer = { key_id: 'signer', algorithm: 'ECDSA', backend: 'tpm2' };
+  const listedSigner = { key_id: 'signer', key_type: 'EC', algorithm: 'ECDSA-P256', backend: 'tpm2' };
+  const installKeys = (listKeys: unknown) => {
+    (window as any).go = { services: { KeyService: { ListKeys: listKeys } } };
+  };
+
+  it('key events keep the key store', async () => {
+    const other: KeyEntry = {
+      id: 'signer', alias: 'signer', algorithm: 'RSA', backend: 'software',
+      keyType: 'RSA', created: '', lastUsed: null, attestationStatus: '',
+    };
+    setKeys([other]);
+    const listKeys = vi.fn().mockResolvedValue([{ ...listedSigner, key_id: 'x', key_type: 'RSA' }, listedSigner]);
+    installKeys(listKeys);
+
+    emit('key:created', signer);
+    const created = {
+      id: 'signer', alias: 'signer', algorithm: 'ECDSA-P256', backend: 'tpm2', keyType: 'EC',
+      created: '2026-01-01T00:00:00Z', lastUsed: null, attestationStatus: '',
+    };
+    await vi.waitFor(() => expect(get(keysState).keys).toEqual([other, created]));
+    expect(listKeys.mock.calls).toEqual([['local', 'tpm2']]);
+
+    emit('key:used', signer);
+    expect(get(keysState).keys).toEqual([other, { ...created, lastUsed: '2026-01-01T00:00:00Z' }]);
+
+    emit('key:deleted', signer);
+    expect(get(keysState).keys).toEqual([other]);
+    expect(messages()).toEqual(['Key created: signer', 'Key used: signer', 'Key deleted: signer']);
+  });
+
+  it('a created key is in the store once, also when its list cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installKeys(vi.fn().mockRejectedValue(new Error('no backend')));
+    await emit('key:created', signer);
+    await emit('key:created', signer);
+    expect(get(keysState).keys).toMatchObject([{ id: 'signer', algorithm: 'ECDSA', backend: 'tpm2', keyType: '' }]);
+  });
+
+  it('a key that is deleted while its list is read stays deleted', async () => {
+    let answer: (keys: unknown) => void = () => {};
+    installKeys(vi.fn(() => new Promise((resolve) => { answer = resolve; })));
+    const created = emit('key:created', signer);
+    emit('key:deleted', signer);
+    answer([listedSigner]);
+    await created;
+    expect(get(keysState).keys).toEqual([]);
+  });
+
+  it('a key event without a key changes nothing', () => {
+    for (const type of ['key:created', 'key:used', 'key:deleted']) emit(type, null);
+    expect(get(keysState).keys).toEqual([]);
+    expect(messages()).toEqual([]);
   });
 
   it('bridge, mode and policy events unwrap the payload', () => {
