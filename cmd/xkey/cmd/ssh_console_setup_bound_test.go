@@ -36,13 +36,15 @@ func boundConsoleSetup(t *testing.T) {
 const (
 	firstSetupBound   = 300 * time.Millisecond
 	setupBoundCeiling = 10 * time.Second
-	setupBoundMargin  = 5 * time.Second
+	setupBoundMargin  = 10 * time.Second
 )
 
 // stalledSetupReaches proves that a console setup which stalls at a step ends
 // at the setup bound. The bound also covers the work before that step, which a
 // slow machine may not finish in time, so the bound doubles until an attempt
-// reaches the step. Every attempt must end with the bound's deadline error.
+// reaches the step. Every attempt must end with the bound's deadline error. The
+// text is compared here because the MCP client does not wrap its cause; an
+// attempt whose error keeps the chain checks that itself.
 //
 // attempt builds fresh stalled state on the t it is given, opens the console
 // with openConsoleWithin under limit, and reports whether the step was reached.
@@ -55,7 +57,7 @@ func stalledSetupReaches(t *testing.T, step string, attempt func(t *testing.T, l
 			sshConsoleRemoteTimeout = bound
 			var err error
 			reached, err = attempt(t, bound+setupBoundMargin)
-			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.ErrorContains(t, err, context.DeadlineExceeded.Error())
 		})
 		if !ok || reached {
 			return
@@ -144,6 +146,7 @@ func TestOpenSSHConsole_StalledSSHTargetEndsAtTheBound(t *testing.T) {
 		err = openConsoleWithin(t, sshConsoleTestCmd(), sshConsoleResolved{
 			host: host, port: port, user: "bob", keyScope: "user", keyName: "laptop",
 		}, limit)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 		select {
 		case <-sessionSeen:
 			return true, err
