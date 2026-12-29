@@ -49,13 +49,13 @@ Go, and the Go side is the one that refuses.
 |---|---|---|
 | 1 | Provisioning TPM keys | `TPMService.Install` |
 | 2 | Initializing platform key store | `TPMService.InitializePlatformKeyStore` |
-| 3 | Creating encrypted storage | `StorageService` (LUKS only) |
-| 4 | Configuring PINs | `PINService` (may fail here; retried at 6) |
+| 3 | Creating encrypted storage | `StorageService` (LUKS only, and only when no volume exists) |
+| 4 | Configuring PINs | `PINService` (may fail here, and is left out when built-in encryption of an earlier run exists; done at 6) |
 | 5 | Initializing built-in encryption | `BarrierService` |
-| 6 | Initializing data directory | `initDataDirFunc`, then PIN retry |
+| 6 | Initializing data directory | `initDataDirFunc`, then PIN retry; only when the barrier is open |
 | 7 | Configuring password protection | `StaticPasswordService` (saves the User PIN copy) |
 | 8 | Configuring auto-unseal | `AutoUnsealService` (LUKS), `TPMPolicyService` + `BarrierAutoUnsealService` (barrier) |
-| 9 | Saving configuration | config save, `setup:completed` |
+| 9 | Saving configuration | config save; `setup:completed` only when no step failed |
 
 Step 5 must precede step 6 so the password store can sit on the barrier.
 Step 6 must precede step 7 because the store does not exist before it.
@@ -68,9 +68,29 @@ Step 6 must precede step 7 because the store does not exist before it.
 | 2 | Initializing platform key store | `TPMService.InitializePlatformKeyStore` |
 | 3 | Configuring SO PIN | `PINService` |
 | 4 | Initializing built-in encryption | `BarrierService` |
-| 5 | Initializing data directory | `initDataDirFunc` |
+| 5 | Initializing data directory | `initDataDirFunc`, only when the barrier is open; then the SO PIN if the PIN backend did not exist at step 3 |
 | 6 | Writing security policy | `ApplySOProvisioning` |
 | 7 | Computing policy integrity HMAC | `ApplySOProvisioning` |
+
+Steps 6 and 7 run only when every step before them succeeded, because the
+policy and its HMAC state that provisioning is done.
+
+### Running setup again
+
+A run that fails leaves setup incomplete, and the next run uses what is
+already there:
+
+- **Encrypted volume.** `openExistingStorage` opens the volume of an earlier
+  run with the storage passphrase before step 1. It never creates, formats or
+  overwrites one. If the volume does not open, or another file system is
+  mounted at the home, setup stops with an error. Onboarding has no storage
+  passphrase, so it stops while the volume is locked.
+- **Barrier.** An existing barrier is unsealed with the strategy it was made
+  with. One that does not open is kept, and steps 6 and 7 are left out. The
+  fallback from a hardware strategy to the passphrase applies only to a new
+  barrier.
+- **PINs.** A User PIN equal to the one that is set is accepted; another one
+  stops the run. `ApplySOProvisioning` treats the SO PIN the same way.
 
 ### TPM provisioning stops setup
 

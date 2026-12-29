@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Modal from './Modal.svelte';
   import Button from './Button.svelte';
   import Icon from './Icon.svelte';
@@ -15,6 +16,13 @@
   let step: PairingStep = 'display_code';
   let errorMessage = '';
   let copied = false;
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // The close timer belongs to one finished pairing: a closed dialog or a new
+  // request ends it, so that it cannot close the request that follows.
+  $: if (!open || !success) {
+    clearCloseTimer();
+  }
 
   $: if (open && !success) {
     step = 'display_code';
@@ -29,16 +37,25 @@
 
   $: codeDigits = code.split('');
 
+  onDestroy(clearCloseTimer);
+
+  function clearCloseTimer(): void {
+    if (closeTimer !== null) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  }
+
   function handleClose(): void {
+    clearCloseTimer();
     open = false;
     onClose();
   }
 
   function handleSuccess(): void {
     step = 'success';
-    setTimeout(() => {
-      handleClose();
-    }, 2000);
+    clearCloseTimer();
+    closeTimer = setTimeout(handleClose, 2000);
   }
 
   async function copyCode(): Promise<void> {

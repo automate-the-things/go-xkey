@@ -99,7 +99,9 @@ func (l *Listener) Sessions() int {
 
 func (l *Listener) acceptLoop(ctx context.Context) {
 	defer close(l.done)
+	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(closed)
 		_ = l.ln.Close()
 		l.mu.Lock()
 		if l.conn != nil {
@@ -107,7 +109,16 @@ func (l *Listener) acceptLoop(ctx context.Context) {
 		}
 		l.mu.Unlock()
 	})
-	defer stop()
+	// The socket is closed before done is. The callback runs in a goroutine of
+	// its own, so once it has started the loop waits for it: a second Close
+	// would return at once, while the first may still be closing the socket.
+	defer func() {
+		if stop() {
+			_ = l.ln.Close()
+			return
+		}
+		<-closed
+	}()
 
 	for {
 		conn, err := l.ln.Accept()

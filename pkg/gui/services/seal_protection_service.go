@@ -80,13 +80,15 @@ func (s *SealProtectionService) logSealProtectionEvent(op audit.OperationType, s
 
 // GetStatus returns the current seal protection status.
 // IsLocked is always false; the AppLockService handles access gating.
+// Sealed data that cannot be listed is an error, not a count of zero.
 func (s *SealProtectionService) GetStatus() (*SealProtectionStatus, error) {
 	blobCount := 0
 	if s.sealSvc != nil {
 		blobs, err := s.sealSvc.ListBlobs()
-		if err == nil {
-			blobCount = len(blobs)
+		if err != nil {
+			return nil, err
 		}
+		blobCount = len(blobs)
 	}
 	return &SealProtectionStatus{
 		IsLocked:  false,

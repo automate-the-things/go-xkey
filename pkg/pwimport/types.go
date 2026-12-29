@@ -47,6 +47,14 @@ var (
 	// into mlocked protected memory. The password is never kept on the
 	// ordinary heap as a fallback.
 	ErrProtectedMemory = errors.New("pwimport: protected memory allocation failed")
+
+	// ErrNoAccountStore reports that an entry has an otpauth URL and the
+	// importer has no store for its OATH account.
+	ErrNoAccountStore = errors.New("pwimport: no OATH account store is set")
+
+	// ErrAccountNotCreated reports that the password of an entry was imported
+	// and its OATH account was not created.
+	ErrAccountNotCreated = errors.New("pwimport: OATH account not created")
 )
 
 // ImportOptions configures the import behavior.
@@ -70,7 +78,8 @@ type ImportOptions struct {
 	// OverwriteDuplicates overwrites existing entries instead of skipping.
 	OverwriteDuplicates bool `json:"overwrite_duplicates"`
 
-	// ImportTOTP controls whether TOTP/OTP data is imported as OATH accounts.
+	// ImportTOTP controls whether an entry's otpauth URL is imported as an OATH
+	// account, into the store given to Importer.SetAccountStore.
 	ImportTOTP bool `json:"import_totp"`
 }
 
@@ -85,10 +94,11 @@ type ImportResult struct {
 	// Failed is the number of entries that failed to import.
 	Failed int `json:"failed"`
 
-	// Errors contains details about failed entries.
+	// Errors contains details about failed entries, and about imported entries
+	// whose OATH account was not created.
 	Errors []ImportError `json:"errors,omitempty"`
 
-	// TOTPImported is the number of TOTP accounts imported.
+	// TOTPImported is the number of OATH accounts created.
 	TOTPImported int `json:"totp_imported,omitempty"`
 
 	// Duration is how long the import took.
@@ -132,9 +142,21 @@ type ParsedEntry struct {
 func newParsedPassword(ctx context.Context, raw string) (*secure.Secret, error) {
 	secret, err := secure.NewSecret(ctx, []byte(raw))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil // the parser still names the entry
+		}
 		return nil, &SentinelCauseError{Sentinel: ErrProtectedMemory, Cause: err}
 	}
 	return secret, nil
+}
+
+// stoppedParsing returns the error of a parser whose ctx ended, or nil. The
+// parser returns it with the entries, because some of them have no password.
+func stoppedParsing(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return &SentinelCauseError{Sentinel: ErrProtectedMemory, Cause: err}
+	}
+	return nil
 }
 
 // passwordString returns a copy of the entry's password as a string, or ""
@@ -161,6 +183,18 @@ func (p *ParsedEntry) passwordString(ctx context.Context) (string, error) {
 	return string(plain), nil
 }
 
+// name returns the name the entry is stored and reported under: its title, or
+// its user name when it has no title.
+func (p *ParsedEntry) name() string {
+	if p.Title != "" {
+		return p.Title
+	}
+	if p.Username != "" {
+		return p.Username
+	}
+	return "Unnamed Entry"
+}
+
 // ToStaticPassword converts a ParsedEntry to a StaticPassword. Returns
 // ErrProtectedMemory (wrapped) if the protected password cannot be opened.
 func (p *ParsedEntry) ToStaticPassword(ctx context.Context) (*xkms.StaticPassword, error) {
@@ -176,21 +210,13 @@ func (p *ParsedEntry) ToStaticPassword(ctx context.Context) (*xkms.StaticPasswor
 		updatedAt = now
 	}
 
-	name := p.Title
-	if name == "" {
-		name = p.Username
-	}
-	if name == "" {
-		name = "Unnamed Entry"
-	}
-
 	password, err := p.passwordString(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	sp := &xkms.StaticPassword{
-		Name:       name,
+		Name:       p.name(),
 		Title:      p.Title,
 		Username:   p.Username,
 		Password:   password,
@@ -211,7 +237,9 @@ func (p *ParsedEntry) ToStaticPassword(ctx context.Context) (*xkms.StaticPasswor
 // Parser defines the interface for import file parsers.
 type Parser interface {
 	// Parse reads and parses the file at the given path, sealing each
-	// entry's password under ctx.
+	// entry's password under ctx. When ctx ends meanwhile, it returns every
+	// entry of the file together with an error, and the entries it had not
+	// sealed by then have no password.
 	Parse(ctx context.Context, filePath string, opts *ImportOptions) ([]*ParsedEntry, error)
 
 	// Format returns the format this parser handles.

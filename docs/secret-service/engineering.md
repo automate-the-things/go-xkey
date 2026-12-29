@@ -38,7 +38,8 @@ dismissed — the daemon still runs and still reports every collection
 | Interface | Object path shape | Backed by |
 |---|---|---|
 | `org.freedesktop.Secret.Service` | `/org/freedesktop/secrets` | `Daemon` itself |
-| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder (`default` for `""`); `<folder>` is the URL-escaped name, which is a valid D-Bus path only when the folder name consists of ASCII letters, digits and `_`; with any other character, `/` included, the export fails |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder: `default` for `""`, the `CollectionFolderMap` name for a mapped folder (`ssh`, `wifi`), else the folder name with every byte that is not an ASCII letter or digit (`_` and `/` included) written as `_` and two lower-case hex digits (`my-keys` is `my_2dkeys`); a folder whose name is one of the fixed names, such as `login`, has its first characters written that way too |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/aliases/<alias>` | the collection the alias points at, with the item paths of its own path; only for an alias of ASCII letters, digits and `_` |
 | `org.freedesktop.Secret.Item` | `<collection path>/<hex password ID>` | one `StaticPassword` |
 | `org.freedesktop.Secret.Session` | `/org/freedesktop/secrets/session/<n>` | `SessionInfo` |
 | `org.freedesktop.Secret.Prompt` | `/org/freedesktop/secrets/prompt/<n>` | `PromptInfo` |
@@ -47,10 +48,9 @@ Collection and item objects are exported lazily: `Start` always exports the
 default collection, and everything else (existing folders/items on an
 already-unsealed barrier, or newly created ones) via `exportCollection` /
 `exportItem`, which are idempotent (safe to call more than once for the same
-path — godbus replaces the handler rather than erroring). The export of
-existing folders and items stops at the first error, which is only logged;
-items come after all folders, so one folder that cannot be exported leaves
-every existing item without an object.
+path — godbus replaces the handler rather than erroring). An existing folder
+or item that cannot be exported is logged and skipped; the others are still
+exported.
 
 **While sealed, nothing beyond the default collection can be exported**:
 `pkg/staticpw`'s `List`/`ListFolders` themselves fail against a sealed
@@ -135,14 +135,16 @@ client that wrote `protocol`/`host`/`username` via `CreateItem` (as
 
 `aliasStore` (`service.go`) is a local, unexported interface —
 `SetAlias(name, folder string) error` / `GetAlias(name string) (string,
-bool, error)` — that `Daemon.ReadAlias`/`SetAlias` probe for via a type
-assertion on the `xkms.StaticPasswordStore` they were constructed with.
+bool, error)` — that `Daemon` probes for via a type assertion on the
+`xkms.StaticPasswordStore` it was constructed with.
 Implemented by `staticpw.DAOStore` (the canonical store, which xkey always
 opens over its barrier backend); a `Store` implementation that lacks it
 (in-memory test doubles, or the scoped store) simply cannot
 persist an alias — `SetAlias` still succeeds (it is not an error to lack
-optional persistence) but the mapping does not survive a restart, and
-`ReadAlias` falls back to `PathMapper.FolderFromAlias`'s built-in
+optional persistence) and the alias holds until the daemon stops. The same
+goes for an alias of the root folder, which `DAOStore` cannot store: an empty
+folder means "remove the alias" there. For a name with no alias, `ReadAlias`
+falls back to `PathMapper.FolderFromAlias`'s built-in
 default/login/`CollectionFolderMap` heuristics.
 
 ## Errors
@@ -156,10 +158,7 @@ specific names to decide whether to retry after a prompt:
 | Sentinel(s) | D-Bus error name |
 |---|---|
 | `ErrCollectionLocked` | `org.freedesktop.Secret.Error.IsLocked` |
-| `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
-
-`ErrCollectionNotFound` is declared in `errors.go` but no code path returns
-it today.
+| `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, `ErrCollectionNotFound` (`SetAlias` with a path that is neither a collection nor an alias path), and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
 
 ## Known limitations
 
@@ -175,6 +174,11 @@ it today.
   of its items' own `CreatedAt`/`UpdatedAt` (0 for an empty folder).
   `pkg/staticpw`'s folder marker carries no timestamp of its own.
 - **No per-collection lock** — see architecture.md.
+- **Not every alias has an object after a restart.** The store cannot list its
+  aliases, so the daemon looks up only `default`, `login`, the
+  `CollectionFolderMap` names and the names of the folders. Any other stored
+  alias has no `/org/freedesktop/secrets/aliases/<alias>` object until it is
+  set again; `ReadAlias` still answers for it.
 
 ## Tests
 

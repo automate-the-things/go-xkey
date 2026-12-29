@@ -33,9 +33,9 @@ list` to see the exact name. They also accept the credential's ID, which
 `--name` and a secret, and `issuer:account` in lower case for one added from
 a QR code or URI, even with `--name`.
 
-Without `--backend`, a credential goes to `backends.defaults.oath` in the
-config, else `software`. `list`, `generate` and `remove` work across every
-backend.
+`add` and `scan` take `--backend`. Without it, a credential goes to
+`backends.defaults.oath` in the config, else `software`. `list`, `generate`
+and `remove` work across every backend.
 
 ## Generate a code
 
@@ -45,6 +45,13 @@ xkey oath generate "GitHub"
 
 xkey oath generate --all
 ```
+
+In the app, the OATH view shows the code of each TOTP account and renews it
+when its period ends. A HOTP account has a **Next code** button instead: each
+click makes one code and uses one counter value, so click only when you need a
+code. The backend selector filters the list and also chooses where a new
+account is stored. With **All Backends**, a new account goes to the default
+backend.
 
 ## List credentials
 

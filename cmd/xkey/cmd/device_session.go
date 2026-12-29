@@ -73,7 +73,7 @@ func openDeviceSession(
 	device *PairedDevice,
 	logger *slog.Logger,
 ) (*deviceSession, func(), error) {
-	localPrivateKey, err := unsealDeviceLocalKey(device, logger)
+	localPrivateKey, err := unsealDeviceLocalKey(device, nil, logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: local key: %v", ErrSessionKeyDecode, err)
 	}
@@ -290,7 +290,19 @@ func newPairedDeviceBackendConfig(
 	timeout time.Duration,
 	logger *slog.Logger,
 ) (*phone.PhoneKeyBackendConfig, error) {
-	localPrivateKey, err := unsealDeviceLocalKey(device, logger)
+	return newPairedDeviceBackendConfigOverBarrier(device, nil, timeout, logger)
+}
+
+// newPairedDeviceBackendConfigOverBarrier is newPairedDeviceBackendConfig for a
+// caller that may already hold an unsealed barrier. open is nil when it does
+// not.
+func newPairedDeviceBackendConfigOverBarrier(
+	device *PairedDevice,
+	open *openedBarrier,
+	timeout time.Duration,
+	logger *slog.Logger,
+) (*phone.PhoneKeyBackendConfig, error) {
+	localPrivateKey, err := unsealDeviceLocalKey(device, open, logger)
 	if err != nil {
 		return nil, &WrappedError{Msg: "invalid local noise key", Err: err}
 	}

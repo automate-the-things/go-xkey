@@ -123,13 +123,14 @@ const (
 const probeUsage = "usage: e2eprobe [" + tcpoptin.Flag + "] [address], or e2eprobe -transport usb " +
 	"[-usb-serial serial] [-usb-enum-timeout duration] [-usb-open-timeout duration]"
 
-// probeArgs is the probe's parsed command line. addr and tcpEnabled are set
+// probeArgs is the probe's parsed command line. addr and enableTCP are set
 // for a TCP run only; usbSerial, when not empty, names the one device a USB
 // run may use.
 type probeArgs struct {
-	transport  string
-	addr       string
-	tcpEnabled bool
+	transport string
+	addr      string
+	// enableTCP is --enable-tcp, one input of tcpTransportEnabled.
+	enableTCP bool
 
 	usbSerial string
 	// usbEnumTimeout bounds the wait for the phone to come back in accessory
@@ -140,25 +141,25 @@ type probeArgs struct {
 	usbOpenTimeout time.Duration
 }
 
-// parseProbeArgs parses args (os.Args[1:]). keyEnabled is the config key
-// phone.tcp_transport_enabled; --enable-tcp enables TCP for this run too.
-// Neither leaves tcpEnabled false, and the transport constructor refuses.
-// An argument of one transport given with the other is an error, never
-// ignored; the key is not an argument, and a USB run does not use it.
-func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
-	var out probeArgs
+// parseProbeArgs parses args (os.Args[1:]). An argument of one transport
+// given with the other is an error, never ignored.
+func parseProbeArgs(args []string) (probeArgs, error) {
+	out := probeArgs{transport: transportTCP, usbEnumTimeout: 10 * time.Second, usbOpenTimeout: 60 * time.Second}
 	fs := flag.NewFlagSet("e2eprobe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	enableTCP := fs.Bool(tcpoptin.FlagName, false, "enable the TCP pairing transport (off by default; config key "+tcpoptin.ConfigKey+")")
-	fs.StringVar(&out.transport, transportFlag, transportTCP, "transport to the phone: tcp or usb")
+	fs.Var((*transportValue)(&out.transport), transportFlag, "transport to the phone: tcp or usb")
 	fs.StringVar(&out.usbSerial, usbSerialFlag, "", "with -transport usb: use only the device with this serial")
-	fs.DurationVar(&out.usbEnumTimeout, usbEnumTimeoutFlag, 10*time.Second,
+	fs.Var((*positiveDuration)(&out.usbEnumTimeout), usbEnumTimeoutFlag,
 		"with -transport usb: how long to wait for the phone to come back in accessory mode; must be above zero")
-	fs.DurationVar(&out.usbOpenTimeout, usbOpenTimeoutFlag, 60*time.Second,
+	fs.Var((*positiveDuration)(&out.usbOpenTimeout), usbOpenTimeoutFlag,
 		"with -transport usb: how long the first identity write may wait for the phone, which opens the "+
 			"accessory only after its user taps the prompt; must be above zero, and is separate from -usb-enum-timeout")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return probeArgs{}, err
+	} else if err != nil {
+		// The flag package's syntax errors are untyped and wrap no cause.
+		return probeArgs{}, &MessageError{Msg: err.Error()}
 	}
 	if fs.NArg() > 1 {
 		return probeArgs{}, &MessageError{Msg: probeUsage}
@@ -173,14 +174,51 @@ func parseProbeArgs(args []string, keyEnabled bool) (probeArgs, error) {
 	if fs.NArg() == 1 {
 		out.addr = fs.Arg(0)
 	}
-	out.tcpEnabled = *enableTCP || keyEnabled
+	out.enableTCP = *enableTCP
 	return out, nil
 }
 
-// checkTransportArgs refuses an unknown transport, an argument that belongs
-// to the transport not chosen, and a USB timeout that is not positive. A
-// flag counts as given whatever its value, so one set to its default is
-// refused too.
+// transportValue is the value of -transport. Set refuses an unknown
+// transport, so each occurrence of the flag is checked and a later one
+// cannot hide it.
+type transportValue string
+
+// String implements flag.Value.
+func (v *transportValue) String() string { return string(*v) }
+
+// Set implements flag.Value.
+func (v *transportValue) Set(s string) error {
+	if s != transportTCP && s != transportUSB {
+		return &MessageError{Msg: "not a transport: use " + transportTCP + " or " + transportUSB}
+	}
+	*v = transportValue(s)
+	return nil
+}
+
+// positiveDuration is the value of a timeout flag. Set refuses one that is
+// not above zero, at each occurrence of the flag.
+type positiveDuration time.Duration
+
+// String implements flag.Value.
+func (d *positiveDuration) String() string { return time.Duration(*d).String() }
+
+// Set implements flag.Value. A malformed duration reads as it does for the
+// flag package's own durations.
+func (d *positiveDuration) Set(s string) error {
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return &MessageError{Msg: "parse error"}
+	}
+	if v <= 0 {
+		return &MessageError{Msg: "must be above zero"}
+	}
+	*d = positiveDuration(v)
+	return nil
+}
+
+// checkTransportArgs refuses an argument that belongs to the transport not
+// chosen. A flag counts as given whatever its value, so one set to its
+// default is refused too.
 func checkTransportArgs(fs *flag.FlagSet, args *probeArgs) error {
 	var foreign []string
 	needs := transportTCP
@@ -202,19 +240,10 @@ func checkTransportArgs(fs *flag.FlagSet, args *probeArgs) error {
 		if fs.NArg() > 0 {
 			foreign = append(foreign, fmt.Sprintf("the address %q", fs.Arg(0)))
 		}
-	default:
-		return &MessageError{Msg: fmt.Sprintf("-%s %q is not a transport: use %s or %s",
-			transportFlag, args.transport, transportTCP, transportUSB)}
 	}
 	if len(foreign) > 0 {
 		return &MessageError{Msg: fmt.Sprintf("%s cannot be used with -%s %s: only with -%s %s",
 			strings.Join(foreign, " and "), transportFlag, args.transport, transportFlag, needs)}
-	}
-	if args.usbEnumTimeout <= 0 {
-		return &MessageError{Msg: fmt.Sprintf("-%s must be above zero, not %s", usbEnumTimeoutFlag, args.usbEnumTimeout)}
-	}
-	if args.usbOpenTimeout <= 0 {
-		return &MessageError{Msg: fmt.Sprintf("-%s must be above zero, not %s", usbOpenTimeoutFlag, args.usbOpenTimeout)}
 	}
 	return nil
 }
@@ -241,13 +270,17 @@ func main() {
 // probeMain sets up the transport argv names, runs the probe over it and
 // returns the process exit status: 0 only when every required step passed.
 func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.Logger) int {
-	tr, staticKey, err := setupProbe(ctx, argv, out)
+	tr, kind, staticKey, err := setupProbe(ctx, argv, out, logger)
 	if err != nil {
 		c := &console{w: out}
 		c.printf("FAIL setup: %v\n", err)
 		return 1
 	}
-	if !probe(ctx, tr, staticKey, logger, out) {
+	run := probe
+	if kind == transportUSB {
+		run = probeUSB
+	}
+	if !run(ctx, tr, staticKey, logger, out) {
 		return 1
 	}
 	return 0
@@ -256,34 +289,54 @@ func probeMain(ctx context.Context, argv []string, out io.Writer, logger *slog.L
 // setupProbe is the probe's entry up to a connected transport. A USB run
 // uses no TCP opt-in, so it resolves no xKey home and loads no config. Every
 // other run, one whose arguments do not parse included, reads the opt-in
-// first. On success the caller owns the transport and the key.
-func setupProbe(ctx context.Context, argv []string, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
-	// The key only affects a TCP run, so false here decides nothing.
-	if args, err := parseProbeArgs(argv, false); err == nil && args.transport == transportUSB {
-		return setupUSB(ctx, args, out)
+// first. On success the caller owns the transport and the key, and kind is
+// the kind of transport that was opened, transportTCP or transportUSB; it is
+// empty on error.
+func setupProbe(ctx context.Context, argv []string, out io.Writer, logger *slog.Logger) (tr pairingproto.Transport, kind string, staticKey *bootstrap.NoiseStaticKey, err error) {
+	args, argsErr := parseProbeArgs(argv)
+	if argsErr == nil && args.transport == transportUSB {
+		tr, staticKey, err = setupUSB(ctx, args, out)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return tr, transportUSB, staticKey, nil
 	}
-	keyEnabled, err := activeTCPOptIn()
+	cfg, err := activeConfig()
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
-	args, err := parseProbeArgs(argv, keyEnabled)
+	if argsErr != nil {
+		return nil, "", nil, &SetupError{Step: "arguments", Err: argsErr}
+	}
+	tcpEnabled, err := tcpTransportEnabled(cfg, args.enableTCP, logger)
 	if err != nil {
-		return nil, nil, &SetupError{Step: "arguments", Err: err}
+		return nil, "", nil, err
 	}
-	return setupTCP(ctx, args, out)
+	tr, staticKey, err = setupTCP(ctx, args, tcpEnabled, out)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return tr, transportTCP, staticKey, nil
 }
+
+// Test hooks: the build's USB support and the opening of its USB transport,
+// so a test can run the probe over USB without a device.
+var (
+	probeUSBSupport = usbSupport
+	probeOpenUSB    = openUSBTransport
+)
 
 // setupUSB opens the USB transport. A build without USB support refuses
 // before the Noise static key is loaded, so a key problem cannot hide it.
 func setupUSB(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
-	if err := usbSupport(); err != nil {
+	if err := probeUSBSupport(); err != nil {
 		return nil, nil, &SetupError{Step: "usb transport", Err: err}
 	}
 	staticKey, err := reportedStaticKey(out)
 	if err != nil {
 		return nil, nil, err
 	}
-	tr, err := openUSBTransport(ctx, args)
+	tr, err := probeOpenUSB(ctx, args)
 	if err != nil {
 		staticKey.Destroy()
 		return nil, nil, &SetupError{Step: "usb transport", Err: err}
@@ -292,14 +345,14 @@ func setupUSB(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.
 }
 
 // setupTCP connects the TCP transport. TCP is opt-in (SPEC row
-// phone-tcp-opt-in): the config key phone.tcp_transport_enabled or
-// --enable-tcp. The transport is constructed, and so refused without the
-// opt-in, before the Noise static key is loaded, so a key problem cannot
-// hide the refusal and its instructions.
-func setupTCP(ctx context.Context, args probeArgs, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
+// phone-tcp-opt-in); tcpEnabled is tcpTransportEnabled's answer. The
+// transport is constructed, and so refused without the opt-in, before the
+// Noise static key is loaded, so a key problem cannot hide the refusal and
+// its instructions.
+func setupTCP(ctx context.Context, args probeArgs, tcpEnabled bool, out io.Writer) (pairingproto.Transport, *bootstrap.NoiseStaticKey, error) {
 	tr, err := pairing.NewTCPTransport(&pairing.TCPTransportConfig{
 		Address: args.addr, ConnectTimeout: 10 * time.Second, OperationTimeout: 30 * time.Second,
-		TCPEnabled: args.tcpEnabled,
+		TCPEnabled: tcpEnabled,
 	})
 	if err != nil {
 		return nil, nil, &SetupError{Step: "create transport", Err: err}
@@ -340,11 +393,23 @@ func reportedStaticKey(out io.Writer) (*bootstrap.NoiseStaticKey, error) {
 	return staticKey, nil
 }
 
-// probe pairs with the phone over tr, runs the conformance families and
-// reports them to out. It takes ownership of tr and staticKey, and reports
-// whether every required step passed and teardown released the key.
+// probe is probeWith for a TCP run.
 func probe(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
-	logger *slog.Logger, out io.Writer) (passed bool) {
+	logger *slog.Logger, out io.Writer) bool {
+	return probeWith(ctx, tr, staticKey, logger, out, false)
+}
+
+// probeUSB is probeWith for a USB run.
+func probeUSB(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
+	logger *slog.Logger, out io.Writer) bool {
+	return probeWith(ctx, tr, staticKey, logger, out, true)
+}
+
+// probeWith pairs with the phone over tr, runs the conformance families,
+// then for a USB run the store status checks, and reports them to out. It takes ownership of tr and staticKey, and reports
+// whether every required step passed and teardown released the key.
+func probeWith(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.NoiseStaticKey,
+	logger *slog.Logger, out io.Writer, usb bool) (passed bool) {
 	c := &console{w: out}
 	// Teardown is one ordered block rather than three defers, because defer
 	// LIFO gave Stop -> Close -> Destroy with no join in between: Stop does not
@@ -409,7 +474,11 @@ func probe(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.
 			return nil, &MessageError{Msg: fmt.Sprintf("rpc error %d: %s", resp.Error.Code, resp.Error.Message)}
 		}
 		result := map[string]json.RawMessage{}
-		if err := json.Unmarshal(resp.Result, &result); err != nil {
+		err = checkRawResult(method, resp.Result)
+		if err == nil {
+			err = json.Unmarshal(resp.Result, &result)
+		}
+		if err != nil {
 			// A malformed result must fail the step, not be silently
 			// treated as an empty (all fields missing) response: this
 			// probe exists to catch exactly this kind of wire deviation
@@ -421,6 +490,9 @@ func probe(ctx context.Context, tr pairingproto.Transport, staticKey *bootstrap.
 
 	runID := fmt.Sprintf("%x", time.Now().UnixMilli())
 	conformance(p, runID, staticKey.PublicBytes())
+	if usb {
+		usbStoreFamily(p)
+	}
 	return report(c, p.steps)
 }
 

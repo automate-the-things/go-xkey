@@ -129,19 +129,51 @@ cat >"$WORK/package-lock.json" <<'EOF'
  "node_modules/@scope/cssplugin": {"version": "9.0.0", "license": "MIT", "dev": true},
  "node_modules/cssprocessor": {"version": "10.0.0", "license": "MIT", "dev": true},
  "node_modules/aliased": {"name": "realpkg", "version": "11.0.0", "license": "MIT"},
- "node_modules/cssalias": {"name": "@real/stylepkg", "version": "12.0.0", "license": "MIT", "dev": true}
+ "node_modules/cssalias": {"name": "@real/stylepkg", "version": "12.0.0", "license": "MIT", "dev": true},
+ "node_modules/cssdup": {"version": "13.0.0", "license": "MIT", "dev": true},
+ "node_modules/shipped/node_modules/cssdup": {"version": "13.0.0", "license": "MIT", "dev": true},
+ "node_modules/mixeddev": {"version": "14.0.0", "license": "MIT", "dev": true},
+ "node_modules/shipped/node_modules/mixeddev": {"version": "14.0.0", "license": "MIT"},
+ "node_modules/mixedcss": {"version": "15.0.0", "license": "MIT"},
+ "node_modules/shipped/node_modules/mixedcss": {"version": "15.0.0", "license": "MIT", "dev": true},
+ "node_modules/devtwice": {"version": "16.0.0", "license": "MIT", "dev": true},
+ "node_modules/shipped/node_modules/devtwice": {"version": "16.0.0", "license": "MIT", "dev": true},
+ "node_modules/mixedlic": {"version": "17.0.0"},
+ "node_modules/devtool/node_modules/mixedlic": {"version": "17.0.0", "license": "MIT"},
+ "node_modules/shipped/node_modules/mixedlic": {"version": "17.0.0", "license": "0BSD"},
+ "node_modules/unbundled/node_modules/mixedlic": {"version": "17.0.0", "license": "MIT"},
+ "node_modules/listlic": {"version": "18.0.0", "license": ["MIT", "ISC"]},
+ "node_modules/shipped/node_modules/listlic": {"version": "18.0.0", "license": ["ISC", {"type": "0BSD"}]},
+ "node_modules/exprlic": {"version": "19.0.0", "license": ["(MIT OR Apache-2.0)", "MIT"]},
+ "node_modules/shipped/node_modules/exprlic": {"version": "19.0.0", "license": ["MIT", "Apache-2.0", "(MIT OR Apache-2.0)"]}
 }}
 EOF
 # The stylesheets the production build resolved, as its record lists them
 # (relative to frontend/): app.css imports cssonly, whose stylesheet imports
 # @scope/cssplugin's. An unused stylesheet imports cssprocessor, which the
 # build never reads, so the record leaves it out. The record names the npm
-# alias cssalias by its installation directory, as the build resolved it.
+# alias cssalias by its installation directory, as the build resolved it,
+# and one of cssdup's two installations of one version.
 printf '%s\n' src/app.css node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css \
-	node_modules/cssalias/dist/theme.css src/views/local.css >"$WORK/stylesheets.txt"
+	node_modules/cssalias/dist/theme.css node_modules/shipped/node_modules/cssdup/a.css \
+	node_modules/shipped/node_modules/mixedcss/a.css \
+	src/views/local.css >"$WORK/stylesheets.txt"
 printf '@import "cssprocessor";\n' >"$WORK/unused.css"
-printf '%s\n' src/app.css node_modules/notlocked/index.css >"$WORK/stylesheets-unlocked.txt"
+printf '%s\n' src/app.css node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css \
+	node_modules/notlocked/index.css >"$WORK/stylesheets-unlocked.txt"
 : >"$WORK/stylesheets-empty.txt"
+# The app's stylesheet: a remote font, a package by name (as app.css imports
+# Tailwind), a scoped package's file and a local stylesheet. The record must
+# hold app.css and a stylesheet of each named package.
+cat >"$WORK/app.css" <<'EOF'
+@import url('https://fonts.example.com/css2?family=Inter');
+@import "cssonly";
+  @import '@scope/cssplugin/css/base.css';
+@import "./views/local.css";
+EOF
+printf '%s\n' node_modules/cssonly/index.css node_modules/@scope/cssplugin/css/base.css >"$WORK/stylesheets-noapp.txt"
+printf '%s\n' src/app.css node_modules/@scope/cssplugin/css/base.css \
+	node_modules/shipped/node_modules/cssonly/index.css >"$WORK/stylesheets-notailwind.txt"
 # The production build's notices (vite build.license): one `## name -
 # version (licence)` heading per bundled package, then other sections.
 cat >"$WORK/notices.md" <<'EOF'
@@ -192,42 +224,46 @@ cp "$WORK/sdk/README.md" "$WORK/sdk/ssh-console.ts" "$WORK/sdk-mixed/"
 printf '// Copyright (c) 2025 Example\n// SPDX-License-Identifier: MIT\nexport const y = 2;\n' >"$WORK/sdk-mixed/protocol.ts"
 echo 'Copied from go-xkms.' >"$WORK/sdk-nover/README.md"
 cp "$WORK/sdk/ssh-console.ts" "$WORK/sdk-nover/"
-# Vite configs: the SDK directory comes from the @go-xkms/sdk alias, which
-# path.resolve takes from the frontend directory (the config's).
-cat >"$WORK/vite.config.ts" <<'EOF'
-export default defineConfig({
-  resolve: {
-    alias: {
-      '$lib': path.resolve('./src/lib'),
-      '@go-xkms/sdk/ssh-console': path.resolve('./src/lib/vendor/go-xkms-sdk/ssh-console.ts'),
-    },
-  },
-});
-EOF
-printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/vendor/sdk/ssh-console.ts'),\n" >"$WORK/vite-moved.config.ts"
-printf "export default defineConfig({});\n" >"$WORK/vite-noalias.config.ts"
-printf "      '@go-xkms/sdk/ssh-console': path.resolve('./src/gone/ssh-console.ts'),\n" >"$WORK/vite-gone.config.ts"
+# The aliases the production build resolved, as its record lists them
+# (name, tab, target relative to frontend/): the SDK directory comes from
+# the @go-xkms/sdk aliases, every one of which is checked.
+# shellcheck disable=SC2016 # $lib is the alias's name
+printf '%s\t%s\n' '$lib' src/lib '@go-xkms/sdk/ssh-console' src/lib/vendor/go-xkms-sdk/ssh-console.ts >"$WORK/aliases.txt"
+printf '%s\t%s\n' '@go-xkms/sdk/ssh-console' src/vendor/sdk/ssh-console.ts >"$WORK/aliases-moved.txt"
+# shellcheck disable=SC2016 # $lib is the alias's name
+printf '%s\t%s\n' '$lib' src/lib >"$WORK/aliases-noalias.txt"
+printf '%s\t%s\n' '@go-xkms/sdk/ssh-console' src/gone/ssh-console.ts >"$WORK/aliases-gone.txt"
+printf '%s\t%s\n' '@go-xkms/sdk' src/lib/vendor/go-xkms-sdk \
+	'@go-xkms/sdk/ssh-console' src/lib/vendor/go-xkms-sdk/ssh-console.ts >"$WORK/aliases-dir.txt"
+# A second SDK alias whose target is missing, or in another directory.
+printf '%s\t%s\n' '@go-xkms/sdk/ssh-console' src/lib/vendor/go-xkms-sdk/ssh-console.ts \
+	'@go-xkms/sdk/protocol' src/lib/vendor/go-xkms-sdk/no-such.ts >"$WORK/aliases-second-gone.txt"
+printf '%s\t%s\n' '@go-xkms/sdk/ssh-console' src/lib/vendor/go-xkms-sdk/ssh-console.ts \
+	'@go-xkms/sdk/protocol' src/lib/protocol.ts >"$WORK/aliases-split.txt"
 
 # The checkout the inventory runs in: the script, and every input at the
 # path it reads, since it takes none of them from the environment.
 PINFILE=.trivy-version
 NOTICES=frontend/dist/THIRD-PARTY-NOTICES.md
-VITE=frontend/vite.config.ts
+APPCSS=frontend/src/app.css
 SDK=frontend/src/lib/vendor/go-xkms-sdk
 SHEETS=frontend/node_modules/.cache/xkey-licence/stylesheets.txt
+ALIASES=frontend/node_modules/.cache/xkey-licence/aliases.txt
 BASE="$WORK/base"
 REPO="$WORK/repo"
 mkdir -p "$BASE/scripts" "$BASE/docs" "$BASE/frontend/dist" "$BASE/frontend/src/lib/vendor"
 cp "$SCRIPT" "$BASE/scripts/licence-inventory.sh"
+cp "$ROOT/scripts/trivy-version.sh" "$BASE/scripts/trivy-version.sh"
 printf '%s\n' "$PIN" >"$BASE/$PINFILE"
 echo 'module example.com/fixture' >"$BASE/go.mod"
 cp "$WORK/allowlist" "$BASE/docs/licence-allowlist"
 cp "$WORK/package-lock.json" "$BASE/frontend/package-lock.json"
 cp "$WORK/notices.md" "$BASE/$NOTICES"
-cp "$WORK/vite.config.ts" "$BASE/$VITE"
+cp "$WORK/app.css" "$BASE/$APPCSS"
 cp -R "$WORK/sdk" "$BASE/$SDK"
 mkdir -p "$BASE/$(dirname "$SHEETS")"
 cp "$WORK/stylesheets.txt" "$BASE/$SHEETS"
+cp "$WORK/aliases.txt" "$BASE/$ALIASES"
 cp "$WORK/unused.css" "$BASE/frontend/src/unused.css"
 
 # run [@PATH=SOURCE...] [VAR=value...] copies the checkout, puts SOURCE (a
@@ -301,11 +337,31 @@ eq "an npm alias whose stylesheet the build read ships under the package's name"
 eq "dev npm package, off-list" "2.0.0${T}0BSD${T}not-shipped${T}dev${T}off-list" "$(line npm devtool)"
 eq "nested npm package, allowed SPDX expression" "3.0.0${T}(MIT OR Apache-2.0)${T}not-shipped${T}dev${T}allowed" "$(line npm either)"
 eq "npm package with no licence is unknown" "4.0.0${T}-${T}not-shipped${T}dev${T}unknown" "$(line npm nolicence)"
+eq "two installations of one package version are one row, shipped when one ships" \
+	"13.0.0${T}MIT${T}standard,fips${T}dev${T}allowed" "$(line npm cssdup)"
+# The dev mark and the licence are not part of what a package is: one name
+# and version is one row, dev only when every installation is.
+eq "a dev and a non-dev installation of one package version are one row, not dev" \
+	"14.0.0${T}MIT${T}not-shipped${T}-${T}allowed" "$(line npm mixeddev)"
+eq "that row ships when only the dev installation does" \
+	"15.0.0${T}MIT${T}standard,fips${T}-${T}allowed" "$(line npm mixedcss)"
+eq "two dev installations of one package version are one dev row" \
+	"16.0.0${T}MIT${T}not-shipped${T}dev${T}allowed" "$(line npm devtwice)"
+eq "installations that state different licences are one row with each licence once" \
+	"17.0.0${T}MIT,0BSD${T}not-shipped${T}-${T}off-list" "$(line npm mixedlic)"
+eq "installations whose licence lists overlap name each licence once, in order" \
+	"18.0.0${T}MIT,ISC,0BSD${T}not-shipped${T}-${T}off-list" "$(line npm listlic)"
+eq "an SPDX expression in a licence list stays one licence" \
+	"19.0.0${T}(MIT OR Apache-2.0),MIT,Apache-2.0${T}not-shipped${T}-${T}allowed" "$(line npm exprlic)"
 eq "the output is sorted" "$(LC_ALL=C sort "$WORK/out")" "$(cat "$WORK/out")"
 
 section "the vendored SDK the build resolves"
-run @$VITE="$WORK/vite-moved.config.ts" @frontend/src/vendor/sdk="$WORK/sdk" @$SDK=
-eq "the directory of the Vite alias is read" 0 "$RC"
+run @$ALIASES="$WORK/aliases-moved.txt" @frontend/src/vendor/sdk="$WORK/sdk" @$SDK=
+eq "the directory of the alias the build resolved is read" 0 "$RC"
+eq "the SDK row comes from the aliased directory" \
+	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
+run @$ALIASES="$WORK/aliases-dir.txt"
+eq "an alias to the SDK directory and one to a file in it agree" 0 "$RC"
 eq "the SDK row comes from the aliased directory" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
 
@@ -353,12 +409,128 @@ run @$SDK="$WORK/sdk-nover"
 fails "a vendored SDK README that names no release fails"
 run @$SDK=
 fails "a vendored SDK directory that does not exist fails"
-run @$VITE="$WORK/vite-noalias.config.ts"
-fails "a Vite config with no @go-xkms/sdk alias fails"
-run @$VITE="$WORK/vite-gone.config.ts"
-fails "a Vite alias to a directory that does not exist fails"
+run @$ALIASES=
+fails "without the build's alias record it fails"
+run @$ALIASES="$WORK/aliases-noalias.txt"
+fails "a build with no @go-xkms/sdk alias fails"
+run @$ALIASES="$WORK/aliases-gone.txt"
+fails "an alias to a directory that does not exist fails"
+run @$ALIASES="$WORK/aliases-second-gone.txt"
+fails "a second SDK alias whose target does not exist fails"
+run @$ALIASES="$WORK/aliases-split.txt" @frontend/src/lib/protocol.ts="$WORK/sdk/protocol.ts"
+fails "SDK aliases into two directories fail"
+run @$APPCSS=
+fails "without src/app.css it fails"
+run @$SHEETS="$WORK/stylesheets-noapp.txt"
+fails "a stylesheet record without src/app.css fails"
+run @$SHEETS="$WORK/stylesheets-notailwind.txt"
+fails "a stylesheet record without the package stylesheet src/app.css imports fails"
 run TRIVY="$WORK/bin/no-such-trivy"
 fails "a missing trivy fails"
+
+section "the stylesheet imports of src/app.css"
+# css CSS runs the inventory with CSS as src/app.css.
+css() {
+	printf '%s\n' "$1" >"$WORK/app-case.css"
+	run @$APPCSS="$WORK/app-case.css"
+}
+# wants NAME CSS: CSS imports the package unrecorded, which the record does
+# not hold, so the inventory must name it and fail.
+wants() {
+	css "$2"
+	case "$RC:$(cat "$WORK/err")" in
+	0:*) no "$1" "a failure naming unrecorded" "exit 0" ;;
+	*"no stylesheet of unrecorded,"*) ok "$1" ;;
+	*) no "$1" "a failure naming unrecorded" "$(cat "$WORK/err")" ;;
+	esac
+}
+# takes NAME CSS: CSS imports no package the record lacks.
+takes() {
+	css "$2"
+	eq "$1" 0 "$RC$([ "$RC" -eq 0 ] || cat "$WORK/err")"
+}
+wants "a quoted import is read" '@import "unrecorded";'
+wants "an import with url() and a quoted name is read" '@import url("unrecorded/a.css");'
+wants "an import with url() and single quotes is read" "@import url( 'unrecorded/a.css' ) screen;"
+wants "an import with url() and a bare name is read" '@import url(unrecorded/a.css);'
+wants "an import over several lines is read" $'@import\n  "unrecorded"\n  layer(base);'
+wants "a url() import over several lines is read" $'@import url(\n  unrecorded/a.css\n);'
+wants "the second import on one line is read" '@import "cssonly"; @import "unrecorded";'
+wants "an import with no space before its name is read" '@import"unrecorded";'
+wants "an upper-case import is read" '@IMPORT URL("unrecorded");'
+wants "an import with a comment before its name is read" '@import /* the base */ "unrecorded";'
+wants "an import after a comment on its line is read" '/* the base */ @import "unrecorded";'
+wants "a comment opened in a string does not hide an import" $'@import "./a/*.css";\n@import "unrecorded"; /* x */'
+wants "an import after a closed block is read" '@layer base { a { color: red } } @import "unrecorded";'
+takes "an import in a comment is not read" '/* @import "unrecorded"; */'
+takes "an import in a comment over several lines is not read" $'/*\n@import "unrecorded";\n@import url(unrecorded);\n*/'
+takes "an import in a comment that never closes is not read" $'/* x\n@import "unrecorded";'
+takes "an import in a string is not read" "a { content: '@import \"unrecorded\";'; }"
+takes "an import inside a block is no import" $'a {\n@import "unrecorded";\n}'
+takes "another at-rule is no import" $'@imported "unrecorded";\n@source "unrecorded";'
+takes "remote, data and relative url() imports name no package" \
+	$'@import url(https://fonts.example.com/a;b.css);\n@import url(//fonts.example.com/a.css);\n@import url(data:text/css,a);\n@import url(./views/local.css);'
+printf 'a { color: red }\n' >"$WORK/local.css"
+printf '@import url(local.css);\n@import "cssonly";\n' >"$WORK/app-local.css"
+run @$APPCSS="$WORK/app-local.css" @frontend/src/local.css="$WORK/local.css"
+eq "an import of a file beside src/app.css names no package" 0 "$RC"
+
+section "the aliases in the stylesheet imports of src/app.css"
+# aliased CSS [ALIAS TARGET]... runs the inventory with CSS as src/app.css,
+# the aliases beside the SDK's, and a stylesheet at src/lib/theme.css.
+aliased() {
+	printf '%s\n' "$1" >"$WORK/app-case.css"
+	shift
+	{
+		cat "$WORK/aliases-moved.txt"
+		[ $# -eq 0 ] || printf '%s\t%s\n' "$@"
+	} >"$WORK/aliases-case.txt"
+	run @$APPCSS="$WORK/app-case.css" @$ALIASES="$WORK/aliases-case.txt" \
+		@frontend/src/vendor/sdk="$WORK/sdk" @frontend/src/lib/theme.css="$WORK/local.css"
+}
+# names NAME PACKAGE: the last run failed for want of a stylesheet of PACKAGE.
+names() {
+	case "$RC:$(cat "$WORK/err")" in
+	0:*) no "$1" "a failure naming $2" "exit 0" ;;
+	*"no stylesheet of $2,"*) ok "$1" ;;
+	*) no "$1" "a failure naming $2" "$(cat "$WORK/err")" ;;
+	esac
+}
+# passes NAME: the last run passed; its message is shown when it did not.
+passes() { eq "$1" 0 "$RC$([ "$RC" -eq 0 ] || cat "$WORK/err")"; }
+# shellcheck disable=SC2016 # $lib is the alias's name
+{
+	aliased '@import "$lib/theme.css";' '$lib' src/lib
+	passes "an alias to a stylesheet of the app names no package"
+	aliased '@import "$lib/theme";' '$lib' src/lib
+	passes "an aliased stylesheet of the app may leave out its ending"
+	aliased '@import "$theme";' '$theme' src/lib/theme.css
+	passes "an alias that is the whole import is applied"
+	aliased '@import "$lib/theme.css";' '$lib' "$REPO/frontend/src/lib"
+	passes "an alias to an absolute path is applied"
+	aliased '@import "$lib/gone.css";' '$lib' src/lib
+	fails "an alias to a stylesheet that does not exist fails"
+}
+aliased '@import "~style/index.css";' '~style' node_modules/cssonly
+passes "an alias into a package is that package, which the record holds"
+aliased '@import "~style/index.css";' '~style' node_modules/unrecorded
+names "an alias into a package the record lacks names that package" unrecorded
+aliased '@import "~style/base.css";' '~style' node_modules/@scope/cssplugin/css
+passes "an alias into a directory of a scoped package is that package"
+aliased '@import "~style/a.css";' '~style' node_modules/shipped/node_modules/cssdup
+passes "an alias to a nested installation is that installation"
+aliased '@import "~style/a.css";' '~style' node_modules/cssdup
+names "an alias to the other installation of that package fails" cssdup
+aliased '@import "~style/index.css";' '~style' unrecorded
+names "an alias to a package's name is that package" unrecorded
+aliased '@import "cssonly/index.css";' cssonly node_modules/unrecorded
+names "an alias that shares a package's name wins over the package" unrecorded
+aliased '@import "~s/deep/index.css";' '~s' node_modules/unrecorded '~s/deep' node_modules/cssonly
+passes "the longest matching alias wins"
+aliased '@import "~s/deep/index.css";' '~s/deep' node_modules/unrecorded '~s' node_modules/cssonly
+names "the longest matching alias wins, in the other order too" unrecorded
+aliased '@import "cssonly/index.css";' css node_modules/unrecorded cssonly/ind node_modules/unrecorded
+passes "an alias matches only whole path parts"
 
 section "the pinned trivy"
 run FAKE_TRIVY_VERSION=0.1.0
@@ -376,9 +548,54 @@ fails "a split version in .trivy-version fails"
 printf '0.74.0\n0.75.0\n' >"$WORK/trivy-version-two"
 run @$PINFILE="$WORK/trivy-version-two" FAKE_TRIVY_VERSION=0.74.0
 fails "two versions in .trivy-version fail"
+# A NUL byte ends a NUL-delimited read: what follows it must still count.
+printf '0.74.0\0000.75.0\n' >"$WORK/trivy-version-nul"
+run @$PINFILE="$WORK/trivy-version-nul" FAKE_TRIVY_VERSION=0.74.0
+fails "a NUL byte and a second version after it in .trivy-version fail"
+printf '0.74.0\000\n' >"$WORK/trivy-version-nul-end"
+run @$PINFILE="$WORK/trivy-version-nul-end" FAKE_TRIVY_VERSION=0.74.0
+fails "a NUL byte in .trivy-version fails"
+# install-trivy.sh reads the pin with the same reader.
+eq "scripts/trivy-version.sh refuses the NUL file install-trivy.sh would read" 1 \
+	"$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-nul" >/dev/null 2>&1; echo $?)"
 printf '  0.74.0  \n\n' >"$WORK/trivy-version-padded"
 run @$PINFILE="$WORK/trivy-version-padded" FAKE_TRIVY_VERSION=0.74.0
 eq "a version padded with whitespace is that version" 0 "$RC"
+eq "scripts/trivy-version.sh prints the padded pin's version" 0.74.0 "$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-padded")"
+# A NUL byte is refused even where the rest of the file is one version.
+eq "scripts/trivy-version.sh refuses a NUL byte after the version" 1: \
+	"$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-nul-end" 2>/dev/null; echo $?:)"
+# A byte reader that fails must not let the pin pass unchecked: stand-ins
+# for every tool that could read the bytes, first on PATH. The second kind
+# prints a whole version before it fails.
+printf '0.74.0\n' >"$WORK/trivy-version-plain"
+mkdir -p "$WORK/noread" "$WORK/cutread"
+for tool in tr od; do
+	printf '#!/bin/sh\nexit 1\n' >"$WORK/noread/$tool"
+	printf '#!/bin/sh\necho " 30 2e 37 34 2e 30 0a"\nexit 1\n' >"$WORK/cutread/$tool"
+	chmod +x "$WORK/noread/$tool" "$WORK/cutread/$tool"
+done
+eq "scripts/trivy-version.sh refuses a pin whose byte reader fails" 1: \
+	"$(PATH="$WORK/noread:$PATH" "$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-plain" 2>/dev/null; echo $?:)"
+eq "scripts/trivy-version.sh refuses a pin whose byte reader fails after a version" 1: \
+	"$(PATH="$WORK/cutread:$PATH" "$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-plain" 2>/dev/null; echo $?:)"
+# Every byte that is no digit, dot or blank is refused, not dropped.
+for bytes in 'v0.74.0' '0.74.0\r\n' '0.74.0\0303\0251' '0.74.0-rc1' '0.74.*' ''; do
+	printf '%b' "$bytes" >"$WORK/trivy-version-bytes"
+	eq "scripts/trivy-version.sh refuses '$bytes'" 1: \
+		"$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-bytes" 2>/dev/null; echo $?:)"
+done
+# A part of a semver is 0 or starts with 1 to 9: a leading zero names no
+# release of trivy.
+for v in 00.74.0 01.74.0 0.074.0 0.00.0 0.74.00 0.74.01; do
+	printf '%s\n' "$v" >"$WORK/trivy-version-zero"
+	eq "scripts/trivy-version.sh refuses the leading zero of $v" 1: \
+		"$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-zero" 2>/dev/null; echo $?:)"
+done
+for v in 0.0.0 10.20.30 1.0.105; do
+	printf '%s\n' "$v" >"$WORK/trivy-version-good"
+	eq "scripts/trivy-version.sh takes $v" "$v" "$("$ROOT/scripts/trivy-version.sh" "$WORK/trivy-version-good" 2>&1)"
+done
 
 section "only the checkout's own pin and settings"
 # A setting naming another pin, config or input must not change the answer:
@@ -386,8 +603,8 @@ section "only the checkout's own pin and settings"
 printf '0.1.0\n' >"$WORK/trivy-version-other"
 run TRIVY_VERSION_FILE="$WORK/trivy-version-other" FAKE_TRIVY_VERSION=0.1.0
 fails "TRIVY_VERSION_FILE does not replace .trivy-version"
-run VITE_CONFIG="$WORK/vite-noalias.config.ts" VENDORED_SDK="$WORK/sdk-nover"
-eq "VITE_CONFIG and VENDORED_SDK do not replace the Vite config and its alias" \
+run ALIASES="$WORK/aliases-noalias.txt" VENDORED_SDK="$WORK/sdk-nover"
+eq "ALIASES and VENDORED_SDK do not replace the build's alias record and its SDK" \
 	"v1.2.3-alpha${T}AGPL-3.0-only OR LicenseRef-go-xkms-Commercial${T}standard,fips${T}-${T}off-list" "$(line vendored @go-xkms/sdk)"
 run CSS_SOURCES="$WORK" FRONTEND_NOTICES="$WORK/notices-unlocked.md" PACKAGE_LOCK="$WORK/no-such-lock.json" \
 	LICENCE_ALLOWLIST="$WORK/no-such-allowlist" LICENCE_ARCHES=amd64 FAKE_GO_LIST_AMD64="$WORK/golist-amd64"

@@ -22,7 +22,7 @@
   import { formatRelativeTime } from '$lib/utils/format';
   import { addNotification } from '$lib/stores/notifications';
   import type { FIDO2Credential as CredType } from '$lib/stores/fido2';
-  import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError } from '$lib/api/backend';
   import type { BackendFIDO2Credential, FIDO2DeviceStatus } from '$lib/api/backend';
 
   const tabs = [
@@ -148,21 +148,15 @@
 
   async function handleBridgeToggle(enabled: boolean): Promise<void> {
     if (!isWailsAvailable()) return;
-    try {
-      if (enabled) {
-        await callBackendVoid('FIDO2Service', 'StartPhoneBridge');
-        addNotification('success', 'Phone bridge started');
-      } else {
-        await callBackendVoid('FIDO2Service', 'StopPhoneBridge');
-        addNotification('info', 'Phone bridge stopped');
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('no server connection')) {
-        addNotification('warning', 'Connect to an xkmsd server first');
-      } else {
-        addNotification('error', `Bridge error: ${msg}`);
-      }
+    const { ok, error } = await callBackendVoidWithError(
+      'FIDO2Service', enabled ? 'StartPhoneBridge' : 'StopPhoneBridge',
+    );
+    if (ok) {
+      addNotification(enabled ? 'success' : 'info', `Phone bridge ${enabled ? 'started' : 'stopped'}`);
+    } else if (error?.includes('no server connection')) {
+      addNotification('warning', 'Connect to an xkmsd server first');
+    } else {
+      addNotification('error', `Bridge error: ${error || 'unknown error'}`);
     }
   }
 

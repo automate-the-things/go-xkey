@@ -630,6 +630,7 @@ func TestSetupWizardService_ApplyUserOnboarding_SOPINVerifyFailed(t *testing.T) 
 }
 
 func TestSetupWizardService_ApplyUserOnboarding_Success(t *testing.T) {
+	isolateHome(t) // the unified config must be saveable
 	tmpDir := t.TempDir()
 	hmacPath := config.PolicyHMACPath(tmpDir)
 	require.NoError(t, os.MkdirAll(filepath.Dir(hmacPath), 0700))
@@ -673,7 +674,7 @@ func TestSetupWizardService_ApplyUserOnboarding_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.True(t, result.SetupComplete)
+	assert.True(t, result.SetupComplete, "errors: %v", result.Errors)
 
 	// Verify config was persisted.
 	saved := configFunc()

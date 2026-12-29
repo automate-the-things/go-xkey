@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
@@ -27,6 +29,8 @@ type c704cLUKSHost struct {
 	// "#n" suffix fails only the n-th identical call.
 	fail  map[string]error
 	calls []string
+	// before runs before each call, with its name.
+	before func(name string)
 }
 
 // c704cLUKS routes every volume the commands open through a fresh fake host.
@@ -49,6 +53,9 @@ type c704cVolume struct {
 func (v c704cVolume) call(op string) error {
 	name := op + " " + filepath.Base(v.vol.LUKSPath)
 	v.host.calls = append(v.host.calls, name)
+	if v.host.before != nil {
+		v.host.before(name)
+	}
 	n := 0
 	for _, c := range v.host.calls {
 		if c == name {
@@ -318,6 +325,57 @@ func TestC704cImportData_UnsealMountsAtTheFinalMountPoint(t *testing.T) {
 	assert.Equal(t, []string{"unlock xkey.luks", "copy xkey.luks", "lock xkey.luks", "unlock xkey.luks"}, host.calls)
 	assert.True(t, host.mounted[mount])
 	assert.Contains(t, out, "Data imported and volume unlocked at "+mount)
+}
+
+// TestC704cImportData_LocksTheSource saves a file to the source while the command
+// waits, as the running app does. The copy must have it, and nothing may be saved
+// between the copy and the clean-up.
+func TestC704cImportData_LocksTheSource(t *testing.T) {
+	host, _ := c704cImport(t)
+	importDataCleanup = true
+	saving, err := datadir.Shared(importDataSource)
+	require.NoError(t, err)
+	host.before = func(name string) {
+		_, err := datadir.Shared(importDataSource)
+		assert.ErrorIs(t, err, datadir.ErrLocked, name)
+		assert.FileExists(t, filepath.Join(importDataSource, "late"), name)
+	}
+	saved := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		saved <- errors.Join(os.WriteFile(filepath.Join(importDataSource, "late"), nil, 0o600), saving.Close())
+	}()
+
+	_, err = runLUKSCmd(t, runImportData)
+	require.NoError(t, err)
+	require.NoError(t, <-saved)
+	assert.Equal(t, []string{"unlock xkey.luks", "copy xkey.luks", "lock xkey.luks"}, host.calls)
+	assert.NoFileExists(t, filepath.Join(importDataSource, "late"))
+	after, err := datadir.Shared(importDataSource)
+	require.NoError(t, err, "the lock ends with the command")
+	require.NoError(t, after.Close())
+}
+
+func TestC704cImportData_SourceCannotBeLocked(t *testing.T) {
+	host, _ := c704cImport(t)
+	importDataCleanup = true
+	source := importDataSource
+	// The source goes away while the command waits for its lock.
+	saving, err := datadir.Shared(source)
+	require.NoError(t, err)
+	moved := make(chan error, 1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		moved <- errors.Join(os.Rename(source, source+".moved"), saving.Close())
+	}()
+
+	_, err = runLUKSCmd(t, runImportData)
+	require.NoError(t, <-moved)
+	var importErr *ImportDataError
+	require.ErrorAs(t, err, &importErr)
+	assert.Equal(t, "lock_source", importErr.Operation)
+	assert.Empty(t, host.calls)
+	assert.FileExists(t, filepath.Join(source+".moved", "data.db"))
 }
 
 func TestC704cImportData_HostFailures(t *testing.T) {

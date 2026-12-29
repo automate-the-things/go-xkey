@@ -56,6 +56,7 @@ ACME=(--directory https://ca.example.com/acme/directory
 |---|---|---|
 | `enroll-01` | `--ip`, an EK certificate in the TPM | `idevid.pem` and `iak.pem`; `chain.pem` when the server returns a chain |
 | `endorse-01` | `--ip` | `ek.pem` |
+| `device-attest-01` | `--common-name` (no `--ip`) | `attested.pem` |
 
 ```bash
 xkey acme enroll "${ACME[@]}" --challenge enroll-01 --ip 192.0.2.10 --out-dir ./certs
@@ -63,7 +64,8 @@ xkey acme enroll "${ACME[@]}" --challenge enroll-01 --ip 192.0.2.10 --out-dir ./
 
 `--ip` is the address of this computer. For `enroll-01` the server connects to
 it: xKey listens on port 8080 (`--port`), so the firewall must let the server in.
-`endorse-01` requires `--ip` too, but opens no port.
+`endorse-01` requires `--ip` too, but opens no port. `device-attest-01` needs no
+`--ip` and opens no port.
 
 Without `--out-dir` the certificates go to standard output. `--timeout`
 defaults to 30 seconds. `--tpm-device` selects another TPM.

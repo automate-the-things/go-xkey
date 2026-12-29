@@ -36,9 +36,17 @@ var errWails = errors.New("wails: no display")
 // recordingWindow is a windowRuntime that records the events and window
 // calls the App makes, in order.
 type recordingWindow struct {
-	mu     sync.Mutex
-	events []string
-	calls  []string
+	mu        sync.Mutex
+	emissions []emission
+	calls     []string
+}
+
+// emission is one event the App emitted.
+type emission struct {
+	name string
+	data []any
+	// callsBefore holds the window calls made before the event.
+	callsBefore []string
 }
 
 var _ windowRuntime = (*recordingWindow)(nil)
@@ -49,8 +57,14 @@ func (w *recordingWindow) record(dst *[]string, entry string) {
 	*dst = append(*dst, entry)
 }
 
-func (w *recordingWindow) EventsEmit(_ context.Context, eventName string, _ ...any) {
-	w.record(&w.events, eventName)
+func (w *recordingWindow) EventsEmit(_ context.Context, eventName string, data ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.emissions = append(w.emissions, emission{
+		name:        eventName,
+		data:        slices.Clone(data),
+		callsBefore: slices.Clone(w.calls),
+	})
 }
 
 func (w *recordingWindow) WindowShow(context.Context) { w.record(&w.calls, "show") }
@@ -72,7 +86,18 @@ func (w *recordingWindow) WindowSetAlwaysOnTop(_ context.Context, onTop bool) {
 func (w *recordingWindow) Events() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return slices.Clone(w.events)
+	var names []string
+	for _, e := range w.emissions {
+		names = append(names, e.name)
+	}
+	return names
+}
+
+// Emissions returns the events emitted so far with their payloads.
+func (w *recordingWindow) Emissions() []emission {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.emissions)
 }
 
 func (w *recordingWindow) Calls() []string {
@@ -96,7 +121,22 @@ func exitRecorder() (func(int), <-chan int) {
 // windowedApp is a fully wired App started on a recording window.
 func windowedApp(t *testing.T) (*App, *recordingWindow, <-chan int) {
 	t.Helper()
-	app := newWiredApp(t)
+	return onRecordingWindow(t, newWiredApp(t))
+}
+
+// windowedAppWith is windowedApp with mutate run before the app is built, for
+// its settings and for environment variables the build must see.
+func windowedAppWith(t *testing.T, mutate func(cfg *GUIConfig)) (*App, *recordingWindow) {
+	t.Helper()
+	app, window, _ := onRecordingWindow(t, newReturningUserApp(t, func(cfg *GUIConfig) {
+		cfg.LocalAppAccessEnabled = false
+		mutate(cfg)
+	}))
+	return app, window
+}
+
+func onRecordingWindow(t *testing.T, app *App) (*App, *recordingWindow, <-chan int) {
+	t.Helper()
 	window := &recordingWindow{}
 	exit, codes := exitRecorder()
 	app.ui = window

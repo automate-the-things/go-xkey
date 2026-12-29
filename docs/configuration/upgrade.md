@@ -80,21 +80,22 @@ The release workflow (`.github/workflows/release.yml`) publishes, for each
 
 | Asset | Build |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: the release tag set, without the `nogui` tag |
+| `xkey-<version>-linux-<arch>` | standard: the desktop app and the command line |
 | `xkey-<version>-linux-<arch>-fips` | standard, FIPS 140-3 capable |
 | `xkey-cli-<version>-linux-<arch>` | CLI only: the `nogui` tag, links no Wails or WebKit |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
 
-Every asset is a CLI. The workflow builds all four with the tag set
-`XKEY_RELEASE_TAGS` (`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`),
-which has neither `production` nor `ble`. Without a Wails tag
-(`production`, `dev` or `bindings`) `cmd/xkey/gui_disabled.go` is built in, so
-a bare `xkey` prints build instructions instead of opening the desktop GUI;
-without `ble` the phone and BLE commands under `xkey device` are stubs that
-report the feature unavailable, and `xkey device attest-device` and
-`xkey device enroll-phone` are missing (they have no stub). For the desktop GUI or BLE, build from source
-with `make build` or `make build-local` (see
-[the README](../README.md#building)).
+All four are built with the tag set `XKEY_RELEASE_TAGS`
+(`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,ble`), so each one has the
+phone commands over Bluetooth. The standard and FIPS assets also hold the
+desktop app. They need GTK 3 and WebKitGTK 4.1, and do not start without them,
+not even as a command-line tool. On a server without a desktop take an
+`xkey-cli` asset, which needs no library. The packages to install are in
+[release.md](../release.md#the-binaries).
+
+Some older releases have no desktop app and no Bluetooth in any asset
+([release.md](../release.md#the-binaries)). `go version -m <binary>` prints the
+tags of a binary: `production` stands for the desktop app, `ble` for Bluetooth.
 
 `<version>` is the tag without its leading `v`. Each binary has a
 `<asset>.sha256` file, the output of `sha256sum`. Tags with `alpha`, `beta` or
