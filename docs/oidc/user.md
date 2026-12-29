@@ -101,7 +101,9 @@ environment variables (`OIDC_ACCESS_TOKEN`, `OIDC_REFRESH_TOKEN`,
 
 `xkey oidc aws` is a separate, DPoP-based flow for AWS Console native login;
 it keeps its own session store (`--session-store`) holding the refresh token
-and the DPoP private key, or only the name of the key when the TPM holds it.
+and the DPoP private key. When the TPM holds the key, the session still holds
+the refresh token. In place of the private key it holds the kind of the key, the
+reference that finds it and the thumbprint of its public key.
 The store follows the identical barrier-or-fallback
 behavior described above: barrier-encrypted when `xkey barrier init` has
 been run, an unencrypted file with one warning otherwise, and an explicit
@@ -115,6 +117,12 @@ which it cannot leave, enroll the Platform SRK once and log in with
 ```bash
 xkey oidc aws --region us-east-1 --dpop-key tpm
 ```
+
+The login and the refresh use the TPM that `TPM_DEVICE_PATH` names, or
+`/dev/tpmrm0` when it is not set. The value is a device path, the socket path of
+a software TPM (`*.sock`) or an address `tcp://host:port`. Enrollment, login and
+refresh must use the same TPM. The `xkey tpm` commands do not read
+`TPM_DEVICE_PATH`: name the same TPM there with `--device`.
 
 `xkey oidc providers add --type aws` takes the same flag and saves the choice.
 When the TPM is missing or has no Platform SRK, the login fails before the
