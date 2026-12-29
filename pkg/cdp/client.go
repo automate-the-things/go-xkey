@@ -53,8 +53,12 @@ type Client struct {
 	mu           sync.Mutex
 	pending      map[int64]chan rawResponse
 	done         chan struct{}
-	eventMu      sync.RWMutex
+	eventMu      sync.Mutex
 	eventHandler EventHandler
+
+	// eventOver is closed when the latest call of an event handler returns.
+	// It is nil before the first one, and guarded by eventMu like the handler.
+	eventOver chan struct{}
 
 	// writeMu serializes the calls' writes: the connection supports only one
 	// writer of messages at a time.
@@ -331,16 +335,33 @@ func (c *Client) readLoop() {
 
 // dispatchEvent forwards an unsolicited CDP event to the registered handler.
 func (c *Client) dispatchEvent(method string, params json.RawMessage) {
-	c.eventMu.RLock()
+	c.eventMu.Lock()
 	handler := c.eventHandler
-	c.eventMu.RUnlock()
+	var over chan struct{}
+	if handler != nil {
+		over = make(chan struct{})
+		c.eventOver = over
+	}
+	c.eventMu.Unlock()
 
 	if handler == nil {
 		c.logger.Debug("CDP event dropped (no handler)", slog.String("method", method))
 		return
 	}
 
+	// eventMu is free during the call: a slow handler blocks only the read loop.
+	defer close(over)
 	handler(method, params)
+}
+
+// detachHandler clears the event handler, after which no new call of it
+// starts. The returned channel closes when the call under way returns; it is
+// nil when there was none.
+func (c *Client) detachHandler() <-chan struct{} {
+	c.eventMu.Lock()
+	defer c.eventMu.Unlock()
+	c.eventHandler = nil
+	return c.eventOver
 }
 
 // send dispatches a CDP method call and waits for the corresponding response.

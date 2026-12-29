@@ -478,11 +478,6 @@ func (b *Bridge) CaptureAll(ctx context.Context) error {
 
 	ctx, cancel := b.operationContext(ctx)
 	defer cancel()
-	return b.captureAll(ctx)
-}
-
-// captureAll is CaptureAll on a started bridge. The caller holds opMu.
-func (b *Bridge) captureAll(ctx context.Context) error {
 	if b.sink == nil {
 		return nil
 	}
@@ -491,17 +486,77 @@ func (b *Bridge) captureAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return b.saveSwept(ctx, creds, b.authenticatorID)
+}
+
+// saveSwept forwards the credentials of a sweep to the sink and wipes them.
+// When ctx ends, it starts to save no more of them and returns an error.
+func (b *Bridge) saveSwept(ctx context.Context, creds []Credential, authenticatorID string) error {
+	defer func() {
+		for i := range creds {
+			creds[i].Wipe()
+		}
+	}()
 
 	for i := range creds {
+		if err := ctx.Err(); err != nil {
+			return &WrappedError{Msg: fmt.Sprintf("%d of %d swept credentials not saved", len(creds)-i, len(creds)), Err: err}
+		}
 		b.persistCaptured(creds[i])
 		creds[i].Wipe()
 	}
 
 	b.logger.Info("CDP shutdown credential sweep complete",
 		slog.Int("count", len(creds)),
-		slog.String("authenticatorId", b.authenticatorID))
+		slog.String("authenticatorId", authenticatorID))
 
 	return nil
+}
+
+// sweep asks Chrome for its credentials until askUntil and saves them in the
+// background until ctx ends. The returned channel closes when the last one is
+// saved; it is nil when there is nothing to save.
+func (b *Bridge) sweep(ctx context.Context, askUntil time.Time) <-chan struct{} {
+	askCtx, cancel := context.WithDeadline(ctx, askUntil)
+	defer cancel()
+
+	creds, err := b.client.GetCredentials(askCtx, b.authenticatorID)
+	if err != nil {
+		b.logger.Warn("CDP shutdown credential sweep failed", slog.String("error", err.Error()))
+		return nil
+	}
+
+	authenticatorID := b.authenticatorID
+	saved := make(chan struct{})
+	go func() {
+		defer close(saved)
+		if err := b.saveSwept(ctx, creds, authenticatorID); err != nil {
+			b.logger.Warn("CDP shutdown credential sweep failed", slog.String("error", err.Error()))
+		}
+	}()
+	return saved
+}
+
+// awaitSaves waits for the credentials on their way to the sink, so that the
+// caller of Close can close the store behind it. A nil channel stands for
+// nothing to wait for. When ctx ends the wait, it is logged.
+func (b *Bridge) awaitSaves(ctx context.Context, saves ...<-chan struct{}) {
+	for _, saved := range saves {
+		if saved == nil {
+			continue
+		}
+		select {
+		case <-saved:
+			continue // Also when ctx has ended.
+		default:
+		}
+		select {
+		case <-saved:
+		case <-ctx.Done():
+			b.logger.Error("CDP bridge closes while a captured credential is still being saved")
+			return
+		}
+	}
 }
 
 // lockOperations takes opMu exclusively and reports whether it did so before
@@ -549,8 +604,10 @@ func (b *Bridge) dropConnection(ctx context.Context) {
 
 // Close removes the virtual authenticator and disables the WebAuthn domain.
 // It is safe to call Close on a bridge that was never started. The calls under
-// way in other goroutines end first, with an error. That wait and the teardown
-// together take no longer than the limit of one call. When an operation is not
+// way in other goroutines end first, with an error, and a credential that is
+// being saved reaches the sink before Close returns. All of that together takes
+// no longer than the limit of one call; a sink that needs more is logged and
+// left to finish on its own. When an operation is not
 // over by then, or the teardown fails, Close ends the connection of the client,
 // because Chrome removes the virtual authenticator with its session. The bridge
 // and the client cannot be used again after that.
@@ -571,6 +628,7 @@ func (b *Bridge) Close() error {
 	if !b.lockOperations(ctx) {
 		b.logger.Warn("CDP bridge: an operation did not end in time; closing the connection")
 		b.dropConnection(ctx)
+		b.awaitSaves(ctx, b.client.detachHandler())
 		return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: ctx.Err()}
 	}
 	defer b.opMu.Unlock()
@@ -585,20 +643,12 @@ func (b *Bridge) Close() error {
 	// Complementary shutdown sweep: persist anything the event path may have
 	// missed before the authenticator is torn down. The primary durability
 	// guarantee is the credential event handler, not this sweep.
-	// It ends halfway, so that a Chrome that does not answer it still gets the
-	// calls of the teardown.
+	// Chrome has half of the time to answer it, so that a Chrome that does not
+	// still gets the calls of the teardown.
+	var swept <-chan struct{}
 	if b.sink != nil {
-		sweepCtx, endSweep := context.WithDeadline(ctx, end.Add(-limit/2))
-		err := b.captureAll(sweepCtx)
-		endSweep()
-		if err != nil {
-			b.logger.Warn("CDP shutdown credential sweep failed",
-				slog.String("error", err.Error()))
-		}
+		swept = b.sweep(ctx, end.Add(-limit/2))
 	}
-
-	// Detach the event handler so a reused client stops delivering to us.
-	b.client.OnEvent(nil)
 
 	// The removal leaves the last quarter of the time to Disable.
 	removeCtx, endRemove := context.WithDeadline(ctx, end.Add(-limit/4))
@@ -621,6 +671,10 @@ func (b *Bridge) Close() error {
 	if firstErr != nil {
 		b.dropConnection(ctx)
 	}
+
+	// The handler stays until here: Chrome can report a credential until the
+	// authenticator is gone. A reused client delivers no more events to us.
+	b.awaitSaves(ctx, swept, b.client.detachHandler())
 
 	b.started.Store(false)
 	b.authenticatorID = ""
