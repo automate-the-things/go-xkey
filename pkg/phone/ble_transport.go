@@ -1149,6 +1149,11 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 		return
 	}
 
+	// No connect may trust the entry between its removal and the end of its
+	// record in grantedTrust.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	// Check if BlueZ knows about this device
 	output, err := t.bluetoothctl("info", address)
 	if err != nil {
@@ -1304,18 +1309,22 @@ func (t *BLETransport) disconnectBlueZDevice(address string) error {
 // removeBlueZDevice removes a device from the BlueZ cache using bluetoothctl.
 // WARNING: This removes bonding info too! Go through clearBlueZDevice, which
 // keeps every entry that may hold a bond.
+// The trust this transport granted goes with the entry, so its record does too:
+// the trust of an entry that appears later is not this transport's to take
+// back. Caller holds t.mu.
 func (t *BLETransport) removeBlueZDevice(address string) error {
 	output, err := t.bluetoothctl("remove", address)
 	if err != nil {
 		return &MessageError{Msg: fmt.Sprintf("bluetoothctl remove failed: %v, output: %s", err, output)}
 	}
+	delete(t.grantedTrust, address)
 	return nil
 }
 
 // clearBlueZDevice clears the BlueZ state of a device without losing a bond.
 // The entry is removed only when BlueZ reports it as neither paired nor
 // bonded. Any other entry, also one whose pairing state cannot be read, is
-// disconnected and kept.
+// disconnected and kept. Caller holds t.mu.
 func (t *BLETransport) clearBlueZDevice(address string) {
 	output, err := t.bluetoothctl("info", address)
 	if err == nil && blueZEntryUnpaired(string(output)) {
@@ -1332,7 +1341,7 @@ func (t *BLETransport) clearBlueZDevice(address string) {
 }
 
 // refreshBlueZDevice refreshes a device's D-Bus state without removing a
-// bond, and gives BlueZ time to settle.
+// bond, and gives BlueZ time to settle. Caller holds t.mu.
 func (t *BLETransport) refreshBlueZDevice(address string) {
 	t.clearBlueZDevice(address)
 	t.sleep(300 * time.Millisecond)
@@ -1353,7 +1362,8 @@ func (t *BLETransport) trustBlueZDevice(address string) error {
 // Close restores the device to untrusted otherwise. A device whose trust
 // cannot be read keeps the trust it has, because Close could not tell whether
 // to take the grant back. An address already recorded is trusted again
-// without reading its state, and stays recorded. Caller holds t.mu.
+// without reading its state, and stays recorded until its entry is removed.
+// Caller holds t.mu.
 func (t *BLETransport) grantTrustLocked(address string) error {
 	if _, granted := t.grantedTrust[address]; !granted {
 		info, err := t.bluetoothctl("info", address)

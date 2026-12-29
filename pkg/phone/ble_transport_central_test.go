@@ -386,6 +386,65 @@ func TestBLETransport_KeepTrust_KeepsOnlyTheVerifiedAddress(t *testing.T) {
 	}
 }
 
+// The trust this transport granted goes with the BlueZ entry. An entry that
+// appears again was trusted by somebody else, and Close leaves that alone.
+func TestBLETransport_Close_LeavesTheTrustOfANewEntry(t *testing.T) {
+	const unpaired = "Paired: no\nBonded: no\nConnected: no\nUUID: Audio Sink\nTrusted: "
+	stale := func(tr *BLETransport, central *fakeCentral) {
+		central.connectErrs = []error{nil, errDBusStale}
+		if err := tr.Connect(context.Background(), phoneAddr); !errors.Is(err, ErrDBusStaleObject) {
+			t.Errorf("Connect() error = %v, want %v", err, ErrDBusStaleObject)
+		}
+	}
+	tests := []struct {
+		name        string
+		removeErr   error
+		remove      func(tr *BLETransport, central *fakeCentral)
+		wantUntrust int
+	}{
+		{name: "stale object", remove: stale},
+		{name: "forced removal", remove: func(tr *BLETransport, _ *fakeCentral) {
+			tr.attemptAddress = phoneAddr
+			if err := tr.DisconnectAndRemove(); err != nil {
+				t.Errorf("DisconnectAndRemove() error = %v", err)
+			}
+		}},
+		{name: "stale cache entry", remove: func(tr *BLETransport, _ *fakeCentral) {
+			tr.CleanStaleBlueZEntry(phoneAddr)
+		}},
+		{name: "failed removal keeps the record", removeErr: errors.New("exit status 1"), remove: stale, wantUntrust: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("info", unpaired+"no", nil).reply("remove", "", tc.removeErr)
+			central := &fakeCentral{device: newFakePhone().device}
+			tr := newCentralTransport(t, central, ctl)
+			if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+				t.Fatalf("Connect() error = %v", err)
+			}
+			if err := tr.Disconnect(); err != nil {
+				t.Fatalf("Disconnect() error = %v", err)
+			}
+
+			tc.remove(tr, central)
+			if ctl.called("remove", phoneAddr) != 1 {
+				t.Fatalf("bluetoothctl calls = %v, want one remove", ctl.calls)
+			}
+
+			ctl.reply("info", unpaired+"yes", nil)
+			if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+				t.Fatalf("Connect() to the new entry error = %v", err)
+			}
+			if err := tr.Close(); err != nil {
+				t.Fatalf("Close() error = %v", err)
+			}
+			if got := ctl.called("untrust", phoneAddr); got != tc.wantUntrust {
+				t.Fatalf("untrust calls = %d, want %d (bluetoothctl calls %v)", got, tc.wantUntrust, ctl.calls)
+			}
+		})
+	}
+}
+
 func TestBLETransport_Close_ReportsFailedUntrust(t *testing.T) {
 	tr, _, ctl := connectedTransport(t)
 	ctl.reply("untrust", "org.bluez.Error.Failed", errors.New("exit status 1"))
