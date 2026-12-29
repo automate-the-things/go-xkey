@@ -30,6 +30,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,8 +48,60 @@ import (
 // authTLSFixture is a TLS test server plus the CA that issued its certificate.
 type authTLSFixture struct {
 	server *httptest.Server
+	conns  *tlsConnLog
 	caPEM  []byte
 	caCert *x509.Certificate
+}
+
+// tlsConnLog records what a test server sees below HTTP: its connections, and
+// the client certificates received in the handshakes, also in one that never
+// carries a request.
+type tlsConnLog struct {
+	mu          sync.Mutex
+	opened      int
+	closed      int
+	clientCerts [][]byte
+}
+
+// attach makes srv, which is not started yet, record to l.
+func (l *tlsConnLog) attach(srv *httptest.Server) {
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		switch state {
+		case http.StateNew:
+			l.opened++
+		case http.StateClosed:
+			l.closed++
+		}
+	}
+	srv.TLS.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if len(rawCerts) > 0 {
+			l.clientCerts = append(l.clientCerts, rawCerts[0])
+		}
+		return nil
+	}
+}
+
+func (l *tlsConnLog) openedCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.opened
+}
+
+// allClosed reports whether there was a connection and none is open.
+func (l *tlsConnLog) allClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.opened > 0 && l.opened == l.closed
+}
+
+func (l *tlsConnLog) presentedCerts() [][]byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([][]byte(nil), l.clientCerts...)
 }
 
 // newAuthTLSFixture starts an HTTPS server on 127.0.0.1 serving /health, with
@@ -118,11 +171,14 @@ func newAuthTLSFixtureServing(t *testing.T, handler http.HandlerFunc) *authTLSFi
 		ClientAuth:   tls.RequestClientCert,
 		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}},
 	}
+	conns := &tlsConnLog{}
+	conns.attach(srv)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
 	return &authTLSFixture{
 		server: srv,
+		conns:  conns,
 		caPEM:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
 		caCert: caCert,
 	}

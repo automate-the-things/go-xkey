@@ -398,7 +398,7 @@ func TestOATHService_AddAccountManual_Success(t *testing.T) {
 	store := oath.NewMemoryStore()
 	svc := NewOATHService(store)
 
-	acct, err := svc.AddAccountManual("user@okta.com", "Okta", "AENQRKXVV3NCGL73")
+	acct, err := svc.AddAccountManual("user@okta.com", "Okta", "AENQRKXVV3NCGL73", 6, 30, "")
 	// Manual entry takes the RFC 6238 default, HMAC-SHA-1, which
 	// fips140=only refuses.
 	if !fipstest.OutsideFIPSAfterRefusal(t, err, oath.ErrAlgorithmNotFIPSApproved) {
@@ -468,7 +468,7 @@ func TestOATHService_AddAccountManual_Errors(t *testing.T) {
 			wantErr:     oath.ErrCredentialExists.Error(),
 			sha1Refused: true,
 			setupFunc: func(svc *OATHService) {
-				_, _ = svc.AddAccountManual("user@test.com", "Dup", "JBSWY3DPEHPK3PXP")
+				_, _ = svc.AddAccountManual("user@test.com", "Dup", "JBSWY3DPEHPK3PXP", 6, 30, "")
 			},
 		},
 	}
@@ -480,7 +480,7 @@ func TestOATHService_AddAccountManual_Errors(t *testing.T) {
 				tc.setupFunc(svc)
 			}
 
-			_, err := svc.AddAccountManual(tc.accountName, tc.issuer, tc.secret)
+			_, err := svc.AddAccountManual(tc.accountName, tc.issuer, tc.secret, 6, 30, "")
 			if tc.sha1Refused && !fipstest.OutsideFIPSAfterRefusal(t, err, oath.ErrAlgorithmNotFIPSApproved) {
 				return
 			}
@@ -489,6 +489,87 @@ func TestOATHService_AddAccountManual_Errors(t *testing.T) {
 				"expected error containing %q, got %q", tc.wantErr, err.Error())
 		})
 	}
+}
+
+// openTwoBackendOATHStore opens a store with the default backend and "token1".
+func openTwoBackendOATHStore(t *testing.T) oath.Store {
+	t.Helper()
+	store, err := oath.OpenStores(nil, filepath.Join(t.TempDir(), "oath.json"),
+		[]string{oath.DefaultBackendID, "token1"}, oath.DefaultBackendID)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, store.Close()) })
+	return store
+}
+
+func TestOATHService_AddAccountManual_StoresDigitsPeriodAndBackend(t *testing.T) {
+	for _, tc := range []struct{ backendID, want string }{
+		{"token1", "token1"},
+		{"", oath.DefaultBackendID},
+	} {
+		t.Run("backend "+tc.want, func(t *testing.T) {
+			svc := NewOATHService(openTwoBackendOATHStore(t))
+
+			acct, err := svc.AddAccountManual("user@okta.com", "Okta", "AENQRKXVV3NCGL73", 8, 60, tc.backendID)
+			if !fipstest.OutsideFIPSAfterRefusal(t, err, oath.ErrAlgorithmNotFIPSApproved) {
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, acct.BackendID)
+
+			accounts, err := svc.ListAccounts()
+			require.NoError(t, err)
+			require.Len(t, accounts, 1)
+			assert.Equal(t, 8, accounts[0].Digits)
+			assert.Equal(t, 60, accounts[0].Period)
+			assert.Equal(t, tc.want, accounts[0].BackendID)
+		})
+	}
+}
+
+func TestOATHService_AddAccountManual_RefusesBadParameters(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		digits, period int
+		backendID      string
+		want           error
+	}{
+		{"too few digits", 5, 30, "", oath.ErrInvalidDigits},
+		{"too many digits", 9, 30, "", oath.ErrInvalidDigits},
+		{"no period", 6, 0, "", oath.ErrInvalidPeriod},
+		{"negative period", 6, -30, "", oath.ErrInvalidPeriod},
+		{"unknown backend", 6, 30, "nosuch", oath.ErrStoreNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewOATHService(openTwoBackendOATHStore(t))
+
+			_, err := svc.AddAccountManual("user", "Okta", "AENQRKXVV3NCGL73", tc.digits, tc.period, tc.backendID)
+			if !fipstest.OutsideFIPSAfterRefusal(t, err, oath.ErrAlgorithmNotFIPSApproved) {
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+
+			accounts, err := svc.ListAccounts()
+			require.NoError(t, err)
+			assert.Empty(t, accounts)
+		})
+	}
+}
+
+func TestOATHService_AddScannedAccount_StoresInBackend(t *testing.T) {
+	const uri = "otpauth://totp/Test:user?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&issuer=Test"
+	svc := NewOATHService(openTwoBackendOATHStore(t))
+
+	_, err := svc.AddScannedAccount(uri, "nosuch")
+	require.ErrorIs(t, err, oath.ErrStoreNotFound)
+
+	acct, err := svc.AddScannedAccount(uri, "token1")
+	require.NoError(t, err)
+	assert.Equal(t, "token1", acct.BackendID)
+
+	accounts, err := svc.ListAccounts()
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	assert.Equal(t, "token1", accounts[0].BackendID)
 }
 
 func TestOATHService_BackendID_MappedToAccount(t *testing.T) {

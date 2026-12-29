@@ -565,7 +565,7 @@ APDUs are transport-agnostic — if the APDU engine passes validation via vpcd, 
 
 ### Makefile Targets
 
-Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`, line 673); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
+Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
 
 ```makefile
 test-piv:

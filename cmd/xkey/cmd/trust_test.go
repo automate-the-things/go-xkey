@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -39,6 +40,7 @@ import (
 	"testing"
 	"time"
 
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	sdkembedded "github.com/jeremyhahn/go-xkms/sdk/go/transport/embedded"
@@ -48,6 +50,63 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// trustConfigValues holds the trust settings the running test has put in its
+// configuration file, and trustConfigLoaded the section loaded from that file.
+// Both are nil when the test has no such file.
+var (
+	trustConfigValues map[string]any
+	trustConfigLoaded *xkeyconfig.TrustConfig
+)
+
+// init puts two test sources in front of the loaded configuration: the file
+// setTrustConfig writes, and the global viper keys that tests in other files
+// of this package still set.
+func init() {
+	loaded := trustSettings
+	trustSettings = func() xkeyconfig.TrustConfig {
+		settings := loaded()
+		if trustConfigLoaded != nil {
+			settings = *trustConfigLoaded
+		}
+		for key, field := range map[string]*string{
+			"trust.store_path":                  &settings.StorePath,
+			"trust.bootstrap.server_url":        &settings.Bootstrap.ServerURL,
+			"trust.bootstrap.direct.server_url": &settings.Bootstrap.Direct.ServerURL,
+		} {
+			if value := viper.GetString(key); value != "" {
+				*field = value
+			}
+		}
+		return settings
+	}
+}
+
+// setTrustConfig adds one trust setting to the configuration file of the
+// test, loads the file as the command does, and makes its trust section the
+// one the command reads. The state before the call returns when t ends.
+func setTrustConfig(t *testing.T, key string, value any) {
+	t.Helper()
+
+	oldValues, oldLoaded := trustConfigValues, trustConfigLoaded
+	t.Cleanup(func() { trustConfigValues, trustConfigLoaded = oldValues, oldLoaded })
+
+	values := make(map[string]any, len(oldValues)+1)
+	file := viper.New()
+	for oldKey, oldValue := range oldValues {
+		values[oldKey] = oldValue
+	}
+	values[key] = value
+	for name, setting := range values {
+		file.Set(name, setting)
+	}
+
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, file.WriteConfigAs(path))
+	cfg, err := xkeyconfig.LoadFromPath(path)
+	require.NoError(t, err)
+	trustConfigValues, trustConfigLoaded = values, &cfg.Trust
+}
 
 // generateTrustTestCert creates a self-signed CA certificate for testing.
 func generateTrustTestCert(t *testing.T) *x509.Certificate {
@@ -221,7 +280,7 @@ func snapshotViperKeys() map[string]any {
 }
 
 // setupTrustStoreDir creates a temp dir with a trust store containing the
-// provided certificates, sets the viper config, and returns the store path.
+// provided certificates, sets the trust configuration, and returns the store path.
 func setupTrustStoreDir(t *testing.T, certs ...*x509.Certificate) string {
 	t.Helper()
 
@@ -235,12 +294,12 @@ func setupTrustStoreDir(t *testing.T, certs ...*x509.Certificate) string {
 	}
 	require.NoError(t, store.Close())
 
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 	return dir
 }
 
 // setupTrustStoreDirWithOptions creates a temp dir with a trust store containing
-// a certificate added with the given options, sets the viper config, and
+// a certificate added with the given options, sets the trust configuration, and
 // returns the store path.
 func setupTrustStoreDirWithOptions(t *testing.T, cert *x509.Certificate, opts *truststore.AddCertificateOptions) string {
 	t.Helper()
@@ -253,7 +312,7 @@ func setupTrustStoreDirWithOptions(t *testing.T, cert *x509.Certificate, opts *t
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 	return dir
 }
 
@@ -282,7 +341,7 @@ func TestOpenTrustStore_WithViperConfig(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	store, err := openTrustStore()
 	require.NoError(t, err)
@@ -318,7 +377,7 @@ func TestRunTrustList_EmptyStore(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	cmd := &cobra.Command{}
 	err := runTrustList(cmd, nil)
@@ -354,7 +413,7 @@ func TestRunTrustList_InvalidStorePath(t *testing.T) {
 	// Point to a path that is a file, not a directory, to force an open error.
 	tmpFile := filepath.Join(t.TempDir(), "not-a-dir")
 	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0o600))
-	viper.Set("trust.store_path", filepath.Join(tmpFile, "subdir"))
+	setTrustConfig(t, "trust.store_path", filepath.Join(tmpFile, "subdir"))
 
 	cmd := &cobra.Command{}
 	err := runTrustList(cmd, nil)
@@ -382,7 +441,7 @@ func TestRunTrustAdd_ValidPEMFile(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	// Write a PEM file to disk.
 	pemData, _ := generateTrustTestCertPEM(t)
@@ -407,7 +466,7 @@ func TestRunTrustAdd_MultipleCertsInPEM(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pem1, _ := generateTrustTestCertPEM(t)
 	pem2, _ := generateTrustTestCertPEM(t)
@@ -433,7 +492,7 @@ func TestRunTrustAdd_NonexistentFile(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	cmd := newTrustAddCmd(t)
 	err := runTrustAdd(cmd, []string{"/nonexistent/path/cert.pem"})
@@ -445,7 +504,7 @@ func TestRunTrustAdd_InvalidPEMContent(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	// Write a file with invalid PEM data.
 	badFile := filepath.Join(t.TempDir(), "bad.pem")
@@ -463,7 +522,7 @@ func TestRunTrustAdd_InvalidStorePath(t *testing.T) {
 	// Use a path that cannot be created as a directory.
 	tmpFile := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0o600))
-	viper.Set("trust.store_path", filepath.Join(tmpFile, "subdir"))
+	setTrustConfig(t, "trust.store_path", filepath.Join(tmpFile, "subdir"))
 
 	pemData, _ := generateTrustTestCertPEM(t)
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -479,7 +538,7 @@ func TestRunTrustAdd_WithPurposeFlag(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pemData, cert := generateTrustTestCertPEM(t)
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -506,7 +565,7 @@ func TestRunTrustAdd_WithSourceFlag(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pemData, cert := generateTrustTestCertPEM(t)
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -533,7 +592,7 @@ func TestRunTrustAdd_WithPurposeAndSourceFlags(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pemData, cert := generateTrustTestCertPEM(t)
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -561,7 +620,7 @@ func TestRunTrustAdd_InvalidPurposeFlag(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pemData, _ := generateTrustTestCertPEM(t)
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -579,7 +638,7 @@ func TestRunTrustAdd_WithPurposeMultipleCerts(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pem1, cert1 := generateTrustTestCertPEM(t)
 	pem2, cert2 := generateTrustTestCertPEM(t)
@@ -745,7 +804,7 @@ func TestRunTrustRemove_NonexistentFingerprint(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	// Valid hex fingerprint format but no matching certificate.
 	fakeFP := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -787,7 +846,7 @@ func TestRunTrustRemove_InvalidStorePath(t *testing.T) {
 
 	tmpFile := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0o600))
-	viper.Set("trust.store_path", filepath.Join(tmpFile, "subdir"))
+	setTrustConfig(t, "trust.store_path", filepath.Join(tmpFile, "subdir"))
 
 	cmd := &cobra.Command{}
 	err := runTrustRemove(cmd, []string{"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"})
@@ -813,7 +872,7 @@ func TestRunTrustShow_NonexistentFingerprint(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	fakeFP := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -841,7 +900,7 @@ func TestRunTrustShow_InvalidStorePath(t *testing.T) {
 
 	tmpFile := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0o600))
-	viper.Set("trust.store_path", filepath.Join(tmpFile, "subdir"))
+	setTrustConfig(t, "trust.store_path", filepath.Join(tmpFile, "subdir"))
 
 	cmd := &cobra.Command{}
 	err := runTrustShow(cmd, []string{"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"})
@@ -983,7 +1042,7 @@ func TestRunTrustClassify_NonexistentFingerprint(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	fakeFP := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -1000,7 +1059,7 @@ func TestRunTrustClassify_InvalidStorePath(t *testing.T) {
 
 	tmpFile := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0o600))
-	viper.Set("trust.store_path", filepath.Join(tmpFile, "subdir"))
+	setTrustConfig(t, "trust.store_path", filepath.Join(tmpFile, "subdir"))
 
 	cmd := newTrustClassifyCmd(t)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "purpose", "general"))
@@ -1077,7 +1136,7 @@ func TestRunTrustBootstrap_InvalidMethodFlag(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1093,7 +1152,7 @@ func TestRunTrustBootstrap_NoMethodsConfigured(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1106,11 +1165,49 @@ func TestRunTrustBootstrap_NoMethodsConfigured(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrTrustBootstrapFailed))
 }
 
+// TestTrustBootstrap_BlankMethodAddress: a method whose address is only white
+// space is refused as not configured, whether the file or --method selects it.
+// The shared server URL is valid, and nothing connects to it.
+func TestTrustBootstrap_BlankMethodAddress(t *testing.T) {
+	const blank = " \t\n "
+	for _, tt := range []struct{ method, setting string }{
+		{"dane", "server_url: %q, hostname: kms.example.invalid"},
+		{"noise", "server_addr: %q, server_key: '" + strings.Repeat("09", 32) + "'"},
+		{"spki", "server_url: %q, pin_sha256: '" + strings.Repeat("09", 32) + "'"},
+		{"direct", "server_url: %q"},
+	} {
+		for _, selected := range []struct {
+			by, order string
+			args      []string
+		}{
+			{"file", "method_order: [" + tt.method + "]", nil},
+			{"flag", "method_order: []", []string{"--method", tt.method}},
+			{"default order", "method_order: []", nil},
+		} {
+			t.Run(tt.method+" by "+selected.by, func(t *testing.T) {
+				addr, connections := startCountingListener(t)
+				out, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
+  store_path: %q
+  bootstrap:
+    server_url: %q
+    %s
+    %s: {%s}
+`, filepath.Join(t.TempDir(), "trust"), "https://"+addr, selected.order,
+					tt.method, fmt.Sprintf(tt.setting, blank)), selected.args...)
+				require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+				require.ErrorIs(t, err, bootstrap.ErrModeNotConfigured)
+				assert.Zero(t, connections.Load(), "a blank address must not enable the method")
+				assert.NotContains(t, out, "Certificates imported")
+			})
+		}
+	}
+}
+
 func TestRunTrustBootstrap_TimeoutFlagDefault(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1127,7 +1224,7 @@ func TestRunTrustBootstrap_TimeoutFlagNotRegistered(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	// Create a command without the timeout flag to exercise the error
 	// path where GetDuration returns an error and falls back to 60s.
@@ -1144,11 +1241,11 @@ func TestRunTrustBootstrap_WithAllMethodConfigs(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
-	viper.Set("trust.bootstrap.dane.server_url", "https://dane.example.invalid")
-	viper.Set("trust.bootstrap.noise.server_addr", "noise.example.invalid:9090")
-	viper.Set("trust.bootstrap.spki.server_url", "https://spki.example.invalid")
-	viper.Set("trust.bootstrap.direct.server_url", "https://direct.example.invalid")
+	setTrustConfig(t, "trust.store_path", dir)
+	setTrustConfig(t, "trust.bootstrap.dane.server_url", "https://dane.example.invalid")
+	setTrustConfig(t, "trust.bootstrap.noise.server_addr", "noise.example.invalid:9090")
+	setTrustConfig(t, "trust.bootstrap.spki.server_url", "https://spki.example.invalid")
+	setTrustConfig(t, "trust.bootstrap.direct.server_url", "https://direct.example.invalid")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1278,7 +1375,7 @@ func TestBuildBootstrapConfig_MethodFromFlag(t *testing.T) {
 func TestBuildBootstrapConfig_MethodFromViper(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.method_order", []string{"spki", "direct"})
+	setTrustConfig(t, "trust.bootstrap.method_order", []string{"spki", "direct"})
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1295,7 +1392,7 @@ func TestBuildBootstrapConfig_MethodFromViper(t *testing.T) {
 func TestBuildBootstrapConfig_FlagOverridesViper(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.method_order", []string{"direct"})
+	setTrustConfig(t, "trust.bootstrap.method_order", []string{"direct"})
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1304,7 +1401,7 @@ func TestBuildBootstrapConfig_FlagOverridesViper(t *testing.T) {
 	cfg, err := buildBootstrapConfig(cmd)
 	require.NoError(t, err)
 
-	// Flag should take precedence over viper config.
+	// Flag should take precedence over the configuration file.
 	assert.Equal(t, []bootstrap.Mode{bootstrap.ModeDANE}, cfg.MethodOrder)
 }
 
@@ -1323,7 +1420,7 @@ func TestBuildBootstrapConfig_InvalidMethodFromFlag(t *testing.T) {
 func TestBuildBootstrapConfig_InvalidMethodFromViper(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.method_order", []string{"badmethod"})
+	setTrustConfig(t, "trust.bootstrap.method_order", []string{"badmethod"})
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1336,7 +1433,7 @@ func TestBuildBootstrapConfig_InvalidMethodFromViper(t *testing.T) {
 func TestBuildBootstrapConfig_PerMethodTimeout(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.per_method_timeout", "30s")
+	setTrustConfig(t, "trust.bootstrap.per_method_timeout", "30s")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1349,7 +1446,7 @@ func TestBuildBootstrapConfig_PerMethodTimeout(t *testing.T) {
 func TestBuildBootstrapConfig_InvalidPerMethodTimeout(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.per_method_timeout", "not-a-duration")
+	setTrustConfig(t, "trust.bootstrap.per_method_timeout", "not-a-duration")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1359,7 +1456,7 @@ func TestBuildBootstrapConfig_InvalidPerMethodTimeout(t *testing.T) {
 	assert.Contains(t, err.Error(), "trust.bootstrap.per_method_timeout")
 	assert.Nil(t, cfg)
 
-	viper.Set("trust.bootstrap.per_method_timeout", "")
+	setTrustConfig(t, "trust.bootstrap.per_method_timeout", "")
 	cfg, err = buildBootstrapConfig(cmd)
 	require.NoError(t, err)
 	assert.Equal(t, time.Duration(0), cfg.PerMethodTimeout)
@@ -1386,8 +1483,8 @@ func TestBuildBootstrapConfig_MethodServerURLConflict(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(method+"/"+tt.name, func(t *testing.T) {
 				resetViperForTest(t)
-				viper.Set("trust.bootstrap.server_url", tt.sharedURL)
-				viper.Set(key, tt.methodURL)
+				setTrustConfig(t, "trust.bootstrap.server_url", tt.sharedURL)
+				setTrustConfig(t, key, tt.methodURL)
 
 				cmd := &cobra.Command{}
 				cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1433,10 +1530,10 @@ func TestRunTrustBootstrap_RefusesUnusableSettings(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			storeDir := filepath.Join(t.TempDir(), "trust")
-			viper.Set("trust.store_path", storeDir)
-			viper.Set("trust.bootstrap.server_url", srv.URL)
-			viper.Set("trust.bootstrap.direct.server_url", srv.URL)
-			viper.Set(tt.key, tt.value)
+			setTrustConfig(t, "trust.store_path", storeDir)
+			setTrustConfig(t, "trust.bootstrap.server_url", srv.URL)
+			setTrustConfig(t, "trust.bootstrap.direct.server_url", srv.URL)
+			setTrustConfig(t, tt.key, tt.value)
 
 			cmd := &cobra.Command{}
 			cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1456,10 +1553,10 @@ func TestRunTrustBootstrap_RefusesUnusableSettings(t *testing.T) {
 func TestBuildBootstrapConfig_DANEConfig(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.server_url", "https://dane.example.com")
-	viper.Set("trust.bootstrap.dane.server_url", "https://dane.example.com")
-	viper.Set("trust.bootstrap.dane.hostname", "example.com")
-	viper.Set("trust.bootstrap.dane.dns_server", "8.8.8.8:53")
+	setTrustConfig(t, "trust.bootstrap.server_url", "https://dane.example.com")
+	setTrustConfig(t, "trust.bootstrap.dane.server_url", "https://dane.example.com")
+	setTrustConfig(t, "trust.bootstrap.dane.hostname", "example.com")
+	setTrustConfig(t, "trust.bootstrap.dane.dns_server", "8.8.8.8:53")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1487,8 +1584,8 @@ func TestBuildBootstrapConfig_NoDANEWithoutServerURL(t *testing.T) {
 func TestBuildBootstrapConfig_NoiseConfig(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.noise.server_addr", "noise.example.com:9090")
-	viper.Set("trust.bootstrap.noise.server_key", "aabbccdd")
+	setTrustConfig(t, "trust.bootstrap.noise.server_addr", "noise.example.com:9090")
+	setTrustConfig(t, "trust.bootstrap.noise.server_key", "aabbccdd")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1514,9 +1611,9 @@ func TestBuildBootstrapConfig_NoNoiseWithoutServerAddr(t *testing.T) {
 func TestBuildBootstrapConfig_SPKIConfig(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.server_url", "https://spki.example.com")
-	viper.Set("trust.bootstrap.spki.server_url", "https://spki.example.com")
-	viper.Set("trust.bootstrap.spki.pin_sha256", "abc123pin")
+	setTrustConfig(t, "trust.bootstrap.server_url", "https://spki.example.com")
+	setTrustConfig(t, "trust.bootstrap.spki.server_url", "https://spki.example.com")
+	setTrustConfig(t, "trust.bootstrap.spki.pin_sha256", "abc123pin")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1542,8 +1639,8 @@ func TestBuildBootstrapConfig_NoSPKIWithoutServerURL(t *testing.T) {
 func TestBuildBootstrapConfig_DirectConfig(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.server_url", "https://direct.example.com")
-	viper.Set("trust.bootstrap.direct.server_url", "https://direct.example.com")
+	setTrustConfig(t, "trust.bootstrap.server_url", "https://direct.example.com")
+	setTrustConfig(t, "trust.bootstrap.direct.server_url", "https://direct.example.com")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1568,16 +1665,16 @@ func TestBuildBootstrapConfig_NoDirectWithoutServerURL(t *testing.T) {
 func TestBuildBootstrapConfig_AllSections(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.server_url", "https://dane.example.com")
-	viper.Set("trust.bootstrap.per_method_timeout", "10s")
-	viper.Set("trust.bootstrap.dane.server_url", "https://dane.example.com")
-	viper.Set("trust.bootstrap.dane.hostname", "example.com")
-	viper.Set("trust.bootstrap.dane.dns_server", "1.1.1.1:53")
-	viper.Set("trust.bootstrap.noise.server_addr", "noise.example.com:9090")
-	viper.Set("trust.bootstrap.noise.server_key", "noisekey")
-	viper.Set("trust.bootstrap.spki.server_url", "https://dane.example.com")
-	viper.Set("trust.bootstrap.spki.pin_sha256", "spkipin")
-	viper.Set("trust.bootstrap.direct.server_url", "https://dane.example.com")
+	setTrustConfig(t, "trust.bootstrap.server_url", "https://dane.example.com")
+	setTrustConfig(t, "trust.bootstrap.per_method_timeout", "10s")
+	setTrustConfig(t, "trust.bootstrap.dane.server_url", "https://dane.example.com")
+	setTrustConfig(t, "trust.bootstrap.dane.hostname", "example.com")
+	setTrustConfig(t, "trust.bootstrap.dane.dns_server", "1.1.1.1:53")
+	setTrustConfig(t, "trust.bootstrap.noise.server_addr", "noise.example.com:9090")
+	setTrustConfig(t, "trust.bootstrap.noise.server_key", "noisekey")
+	setTrustConfig(t, "trust.bootstrap.spki.server_url", "https://dane.example.com")
+	setTrustConfig(t, "trust.bootstrap.spki.pin_sha256", "spkipin")
+	setTrustConfig(t, "trust.bootstrap.direct.server_url", "https://dane.example.com")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1603,9 +1700,9 @@ func TestBuildBootstrapConfig_AllSections(t *testing.T) {
 func TestBuildBootstrapConfig_ServerURLNotDerivedFromPerModeURLs(t *testing.T) {
 	resetViperForTest(t)
 
-	viper.Set("trust.bootstrap.dane.server_url", "https://dane.example.com")
-	viper.Set("trust.bootstrap.spki.server_url", "https://spki.example.com")
-	viper.Set("trust.bootstrap.direct.server_url", "https://direct.example.com")
+	setTrustConfig(t, "trust.bootstrap.dane.server_url", "https://dane.example.com")
+	setTrustConfig(t, "trust.bootstrap.spki.server_url", "https://spki.example.com")
+	setTrustConfig(t, "trust.bootstrap.direct.server_url", "https://direct.example.com")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1636,7 +1733,7 @@ func TestBuildBootstrapConfig_NoMethodFlagDefined(t *testing.T) {
 	resetViperForTest(t)
 
 	// Command without the method flag; buildBootstrapConfig should fall
-	// through to the viper config path (which is also empty here).
+	// through to the configuration file path (which is also empty here).
 	cmd := &cobra.Command{}
 
 	cfg, err := buildBootstrapConfig(cmd)
@@ -1648,7 +1745,7 @@ func TestBuildBootstrapConfig_EmptyPerMethodTimeout(t *testing.T) {
 	resetViperForTest(t)
 
 	// Set an empty string for per_method_timeout -- should be ignored.
-	viper.Set("trust.bootstrap.per_method_timeout", "")
+	setTrustConfig(t, "trust.bootstrap.per_method_timeout", "")
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("method", nil, "bootstrap methods")
@@ -1765,6 +1862,10 @@ func TestTrustErrorSentinels(t *testing.T) {
 		ErrTrustInvalidMethod,
 		ErrTrustInvalidPerMethodTimeout,
 		ErrTrustServerURLConflict,
+		ErrTrustServerURLNotHTTPS,
+		ErrTrustServerIdentity,
+		ErrTrustUnencryptedRedirect,
+		ErrTrustInvalidBootstrapSettings,
 		ErrTrustClassifyFailed,
 	}
 
@@ -1876,7 +1977,7 @@ func TestRunTrustAdd_ReportsSkippedCertificates(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pemData, _ := generateTrustTestCertPEM(t)
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -1908,7 +2009,7 @@ func TestRunTrustAdd_ReportsSkippedWithPurposeFlag(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pemData, _ := generateTrustTestCertPEM(t)
 	pemFile := filepath.Join(t.TempDir(), "ca.pem")
@@ -1935,7 +2036,7 @@ func TestRunTrustAdd_ReportsMixedAddedAndSkipped(t *testing.T) {
 	resetViperForTest(t)
 
 	dir := t.TempDir()
-	viper.Set("trust.store_path", dir)
+	setTrustConfig(t, "trust.store_path", dir)
 
 	pem1, _ := generateTrustTestCertPEM(t)
 	pem2, _ := generateTrustTestCertPEM(t)

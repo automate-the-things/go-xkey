@@ -272,9 +272,10 @@ xkmsctl --server "$XKMS" --token "$(xkey auth token --server "$XKMS")" key list
 Step 1's flags are the automation. Step 2 sends the authenticator PIN with each
 ceremony; the daemon verifies it, sets UV because it did, and asks for no touch
 because `--require-touch` is off. Step 2's `trust add` is what lets `auth`
-verify the server by its CA; pass `--spki-pin` instead when you have no CA
-bundle, or `--tls-ca ca-chain.crt` to trust the file without adding it to the
-store. Step 3's environment variable is how the SDK finds the running xkey
+verify the server by its CA. With no CA bundle, pass `--spki-pin` to
+`auth register` instead: the pin is saved when the server is first registered,
+and `auth login` uses it. Or pass `--tls-ca ca-chain.crt` to both commands to
+trust the file without adding it to the store. Step 3's environment variable is how the SDK finds the running xkey
 instead of wanting a key file.
 
 The variant with no PIN (`xkey fido2 --pin=false …`) needs presence supplied

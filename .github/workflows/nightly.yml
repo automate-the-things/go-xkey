@@ -288,15 +288,15 @@ jobs:
       # machine are the same build. Bump .trivy-version, nothing else.
       - name: Resolve pinned trivy version
         id: trivy_version
-        # Read as ONE bare token and FAIL if the file is malformed, matching the
-        # Makefile's parser and install-trivy.sh. The old `tr -d ' \t\n\r'`
+        # scripts/trivy-version.sh is the ONE reader of the pin, shared with
+        # install-trivy.sh: it takes one bare semver and FAILS on anything
+        # else, a NUL byte among it. The old `tr -d ' \t\n\r'`
         # scrubbed all whitespace, so `0.74 .0` normalised to `0.74.0` and fed
         # the trivy-action `version:` inputs a version nobody pinned — CI would
         # not catch what `make install-tools` now refuses (go-blockstore #22).
         run: |
-          version=$(awk '{for(i=1;i<=NF;i++){n++;v=$i}} END{if(n==1)print v}' .trivy-version)
-          if [ -z "$version" ]; then
-            echo "::error::.trivy-version is malformed (empty, whitespace, or multiple tokens); refusing to resolve a scrubbed version"
+          if ! version=$(./scripts/trivy-version.sh .trivy-version); then
+            echo "::error::.trivy-version does not hold one bare version; refusing to resolve a scrubbed version"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

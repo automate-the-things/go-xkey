@@ -212,7 +212,8 @@ func TestFIDO2Cmd_RequireTouchReachesAuthenticator(t *testing.T) {
 
 			// Only what lets the device run without hardware, desktop
 			// notifications or the user's files is replaced.
-			cfg := buildFIDO2Config()
+			cfg, err := buildFIDO2Config()
+			require.NoError(t, err)
 			isolated := seedPINConfig(t, FIDO2StorageTypeMemory, t.TempDir(), "")
 			cfg.StorageType = isolated.StorageType
 			cfg.StoragePath = isolated.StoragePath

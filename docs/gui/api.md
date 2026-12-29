@@ -12,7 +12,8 @@ method listed below is generated into
 bound too (`frontend/wailsjs/go/gui/App`): `GetStatus`, `GetConfig`,
 `UpdateConfig`, `GetTheme`, `SetTheme`, `ToggleFIDO2Authenticator`,
 `ShowWindow`, `HideWindow`, `Quit`, `InitializeDataDir`,
-`PostUnlockInitialize`, `PostBarrierUnseal`, `EmitEvent`, `BackendRegistry`.
+`PostUnlockInitialize`, `PostBarrierUnseal`, `EmitEvent`, `BackendRegistry`,
+and `Run`, which starts the app and returns `ErrAlreadyRunning` while it runs.
 
 `BrowserService`, `SecureBrowserService` and `APIExplorerService` are bound
 only when they initialized (non-nil); every other service below is always

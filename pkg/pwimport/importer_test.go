@@ -17,12 +17,16 @@ import (
 	"context"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
@@ -450,6 +454,99 @@ func TestImporter_Import_OverwriteWritesOnce(t *testing.T) {
 	}
 }
 
+// TestImporter_Import_EntryNamedLikeID imports an entry into a store that
+// holds another entry whose name is the ID of the imported one. The store's
+// Get also finds an entry by its name, but the two are not duplicates.
+func TestImporter_Import_EntryNamedLikeID(t *testing.T) {
+	id := xkms.GenerateStaticPasswordID("Entry1", "")
+	for name, opts := range map[string]ImportOptions{
+		"no option": {},
+		"skip":      {SkipDuplicates: true},
+		"overwrite": {OverwriteDuplicates: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts.FilePath = filepath.Join(t.TempDir(), "test.csv")
+			content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"new-secret\"\n"
+			if err := os.WriteFile(opts.FilePath, []byte(content), 0600); err != nil {
+				t.Fatalf("Failed to write test file: %v", err)
+			}
+			store := newTestPasswordStore(t, xkms.NewStorageMemory())
+			// Read-only, so that taking it for the duplicate is refused.
+			if err := store.Add(&xkms.StaticPassword{
+				Name: id, FolderPath: "other", Password: "other-secret", ReadOnly: true,
+			}); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+
+			result, err := NewImporter(store).Import(t.Context(), &opts)
+			if err != nil {
+				t.Fatalf("Import() error = %v", err)
+			}
+			if result.Imported != 1 || result.Skipped != 0 || result.Failed != 0 {
+				t.Errorf("result = %+v, want one imported entry", result)
+			}
+
+			all, err := store.List()
+			if err != nil {
+				t.Fatalf("List() error = %v", err)
+			}
+			secrets := make(map[string]string, len(all))
+			for _, pw := range all {
+				secrets[pw.Name] = pw.Password
+			}
+			if len(all) != 2 || secrets["Entry1"] != "new-secret" || secrets[id] != "other-secret" {
+				t.Errorf("store holds %d entries, want the imported one and the other one unchanged", len(all))
+			}
+		})
+	}
+}
+
+// readOnlyAfterGetStore is a real store in which an entry becomes read-only
+// right after Get has read it.
+type readOnlyAfterGetStore struct {
+	xkms.StaticPasswordStore
+}
+
+func (s *readOnlyAfterGetStore) Get(idOrName string) (*xkms.StaticPassword, error) {
+	found, err := s.StaticPasswordStore.Get(idOrName)
+	if err != nil {
+		return nil, err
+	}
+	locked := *found
+	locked.ReadOnly = true
+	return found, s.Update(&locked)
+}
+
+func TestImporter_Import_EntryBecomesReadOnlyAfterLookup(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "test.csv")
+	content := "\"Title\",\"Username\",\"Password\"\n\"Entry1\",\"user1\",\"new-secret\"\n"
+	if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	if err := store.Add(&xkms.StaticPassword{Name: "Entry1", Password: "old-secret"}); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+
+	result, err := NewImporter(&readOnlyAfterGetStore{store}).Import(t.Context(), &ImportOptions{
+		FilePath: filePath, OverwriteDuplicates: true,
+	})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+	if result.Imported != 0 || result.Failed != 1 || len(result.Errors) != 1 ||
+		result.Errors[0].Error != ErrReadOnlyEntry.Error() {
+		t.Errorf("result = %+v, want one failure with %q", result, ErrReadOnlyEntry)
+	}
+	all, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(all) != 1 || all[0].Password != "old-secret" || !all[0].ReadOnly {
+		t.Errorf("store holds %d entries, want the old secret in one read-only entry", len(all))
+	}
+}
+
 func TestImporter_Import_DuplicateError(t *testing.T) {
 	content := `"Title","Username","Password"
 "Entry1","user1","pass1"
@@ -822,6 +919,333 @@ func TestImporter_Import_AccountStoreErrorIsNotQuoted(t *testing.T) {
 	assertAccountNotCreated(t, imp, result, ErrAccountNotCreated.Error())
 	if accounts.calls != 1 {
 		t.Errorf("Add was called %d times, want 1", accounts.calls)
+	}
+}
+
+func TestImporter_Import_CountsAccountWithoutRecord(t *testing.T) {
+	totpURL := "otpauth://totp/alice?secret=" + helloBase32
+	imp := newTestImporter(t)
+	imp.SetAccountStore(&recordingAccountStore{
+		err: &SentinelCauseError{Sentinel: ErrAccountNotRecorded, Cause: errors.New("cannot record " + totpURL)},
+	})
+
+	result := importTOTPEntry(t, imp, totpURL, ImportOptions{ImportTOTP: true})
+
+	if result.Imported != 1 || result.TOTPImported != 1 {
+		t.Errorf("Imported, TOTPImported = %d, %d, want 1, 1", result.Imported, result.TOTPImported)
+	}
+	want := ImportError{EntryName: "Mail", Error: ErrAccountNotRecorded.Error()}
+	if len(result.Errors) != 1 || result.Errors[0] != want {
+		t.Errorf("Errors = %v, want one line %v", result.Errors, want)
+	}
+}
+
+// addHookStore runs afterAdd, when set, after each entry it added. It refuses
+// only the first entry with refuse, when that is set.
+type addHookStore struct {
+	xkms.StaticPasswordStore
+	refuse   error
+	afterAdd func()
+}
+
+func (s *addHookStore) Add(pw *xkms.StaticPassword) error {
+	if err := s.refuse; err != nil {
+		s.refuse = nil
+		return err
+	}
+	err := s.StaticPasswordStore.Add(pw)
+	if s.afterAdd != nil {
+		s.afterAdd()
+	}
+	return err
+}
+
+// writeStopImportFile writes an export with three entries. The second has a
+// user name and no title.
+func writeStopImportFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.csv")
+	content := "\"Title\",\"Username\",\"Password\"\n\"A\",\"u\",\"p\"\n\"\",\"B\",\"p\"\n\"C\",\"u\",\"p\"\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+	return path
+}
+
+func TestImporter_Import_StopsBeforeTheNextEntry(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	imp := NewImporter(&addHookStore{
+		StaticPasswordStore: newTestPasswordStore(t, xkms.NewStorageMemory()), afterAdd: cancel,
+	})
+
+	result, err := imp.Import(ctx, &ImportOptions{FilePath: writeStopImportFile(t)})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if result.Imported != 1 || result.Failed != 2 || len(result.Errors) != 2 {
+		t.Fatalf("Imported, Failed, error lines = %d, %d, %d, want 1, 2, 2",
+			result.Imported, result.Failed, len(result.Errors))
+	}
+	for i, name := range []string{"B", "C"} {
+		want := ImportError{EntryName: name, Error: ErrImportStopped.Error()}
+		if result.Errors[i] != want {
+			t.Errorf("Errors[%d] = %v, want %v", i, result.Errors[i], want)
+		}
+		if _, err := imp.store.Get(name); !errors.Is(err, xkms.ErrStaticPasswordNotFound) {
+			t.Errorf("Get(%q) error = %v, want not found", name, err)
+		}
+	}
+}
+
+func TestImporter_Import_StopsWhenTheStoreStopsIt(t *testing.T) {
+	imp := NewImporter(&addHookStore{
+		StaticPasswordStore: newTestPasswordStore(t, xkms.NewStorageMemory()), refuse: ErrImportStopped,
+	})
+
+	result, err := imp.Import(t.Context(), &ImportOptions{FilePath: writeStopImportFile(t)})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if result.Imported != 0 || result.Failed != 3 || len(result.Errors) != 3 {
+		t.Fatalf("Imported, Failed, error lines = %d, %d, %d, want 0, 3, 3",
+			result.Imported, result.Failed, len(result.Errors))
+	}
+	for i, name := range []string{"A", "B", "C"} {
+		want := ImportError{EntryName: name, Error: ErrImportStopped.Error()}
+		if result.Errors[i] != want {
+			t.Errorf("Errors[%d] = %v, want %v", i, result.Errors[i], want)
+		}
+	}
+}
+
+// getHookStore runs afterGet after each lookup.
+type getHookStore struct {
+	xkms.StaticPasswordStore
+	afterGet func()
+}
+
+func (s *getHookStore) Get(idOrName string) (*xkms.StaticPassword, error) {
+	entry, err := s.StaticPasswordStore.Get(idOrName)
+	s.afterGet()
+	return entry, err
+}
+
+func TestImporter_Import_StoppedDuringTheLookup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := newTestPasswordStore(t, xkms.NewStorageMemory())
+	imp := NewImporter(&getHookStore{StaticPasswordStore: store, afterGet: cancel})
+
+	result, err := imp.Import(ctx, &ImportOptions{FilePath: writeStopImportFile(t)})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if result.Imported != 0 || result.Failed != 3 || len(result.Errors) != 3 {
+		t.Fatalf("Imported, Failed, error lines = %d, %d, %d, want 0, 3, 3",
+			result.Imported, result.Failed, len(result.Errors))
+	}
+	if want := (ImportError{EntryName: "A", Error: ErrImportStopped.Error()}); result.Errors[0] != want {
+		t.Errorf("Errors[0] = %v, want %v", result.Errors[0], want)
+	}
+	if entries, err := store.List(); err != nil || len(entries) != 0 {
+		t.Errorf("List() = %d entries, error %v, want none", len(entries), err)
+	}
+}
+
+func TestImporter_Import_StoppedBeforeTheAccount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.csv")
+	content := "\"Title\",\"Username\",\"Password\",\"TOTP\"\n" +
+		"\"A\",\"u\",\"p\",\"otpauth://totp/A?secret=" + helloBase32 + "\"\n\"B\",\"u\",\"p\",\"\"\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	imp := NewImporter(&addHookStore{
+		StaticPasswordStore: newTestPasswordStore(t, xkms.NewStorageMemory()), afterAdd: cancel,
+	})
+	accounts := &recordingAccountStore{}
+	imp.SetAccountStore(accounts)
+
+	result, err := imp.Import(ctx, &ImportOptions{FilePath: path, ImportTOTP: true})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if accounts.calls != 0 || result.TOTPImported != 0 {
+		t.Errorf("accounts added, counted = %d, %d, want 0, 0", accounts.calls, result.TOTPImported)
+	}
+	if result.Imported != 1 || result.Failed != 1 || len(result.Errors) != 2 {
+		t.Fatalf("Imported, Failed, error lines = %d, %d, %d, want 1, 1, 2",
+			result.Imported, result.Failed, len(result.Errors))
+	}
+	want := ImportError{EntryName: "A", Error: ErrAccountNotCreated.Error() + ": " + oath.ErrStoreClosed.Error()}
+	if result.Errors[0] != want {
+		t.Errorf("Errors[0] = %v, want %v", result.Errors[0], want)
+	}
+	if want := (ImportError{EntryName: "B", Error: ErrImportStopped.Error()}); result.Errors[1] != want {
+		t.Errorf("Errors[1] = %v, want %v", result.Errors[1], want)
+	}
+}
+
+func TestImporter_Import_StoppedWhileParsing(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := newTestImporter(t).Import(ctx, &ImportOptions{FilePath: writeStopImportFile(t)})
+
+	if !errors.Is(err, ErrImportStopped) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Import() error = %v, want ErrImportStopped and context.Canceled", err)
+	}
+}
+
+// endingContext ends at the given number of looks at its error.
+type endingContext struct {
+	context.Context
+	cancel context.CancelFunc
+	looks  atomic.Int64
+}
+
+func (c *endingContext) Err() error {
+	if c.looks.Add(-1) <= 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+// The import stops at each point it can, also between two rows of the file. An
+// entry is then either imported or named as failed.
+func TestImporter_Import_StoppedAnywhereNamesEveryEntry(t *testing.T) {
+	xmlEntry := func(name string) string {
+		return "<Entry><String><Key>Title</Key><Value>" + name + "</Value></String>" +
+			"<String><Key>Password</Key><Value>p</Value></String></Entry>"
+	}
+	for format, file := range map[string]struct {
+		path  string
+		names []string
+	}{
+		FormatCSV: {writeStopImportFile(t), []string{"A", "B", "C"}},
+		FormatXML: {writeTempFile(t, "test.xml", "<KeePassFile><Root><Group><UUID>u</UUID><Name>Root</Name>"+
+			xmlEntry("A")+xmlEntry("B")+"<Group><Name>Sub</Name>"+xmlEntry("C")+
+			"</Group></Group></Root></KeePassFile>"), []string{"A", "B", "C"}},
+		FormatKDBX: {writeTestKDBX(t, "pw"), []string{"GitHub", "Bank"}},
+	} {
+		t.Run(format, func(t *testing.T) {
+			for looks := int64(1); ; looks++ {
+				ctx, cancel := context.WithCancel(t.Context())
+				ending := &endingContext{Context: ctx, cancel: cancel}
+				ending.looks.Store(looks)
+				result, err := newTestImporter(t).Import(ending, &ImportOptions{FilePath: file.path, Password: "pw"})
+				cancel()
+
+				if looks == 1 {
+					if !errors.Is(err, ErrImportStopped) {
+						t.Errorf("stopped before the file was read: error = %v, want ErrImportStopped", err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("stopped at look %d: error = %v", looks, err)
+				}
+				failed := make([]string, 0, len(file.names))
+				for _, e := range result.Errors {
+					failed = append(failed, e.EntryName)
+					if e.Error != ErrImportStopped.Error() {
+						t.Errorf("stopped at look %d: %v, want ErrImportStopped", looks, e)
+					}
+				}
+				if result.Failed != len(failed) || !slices.Equal(failed, file.names[result.Imported:]) {
+					t.Fatalf("stopped at look %d: imported %d, failed %d %v, want each of %v once",
+						looks, result.Imported, result.Failed, failed, file.names)
+				}
+				if result.Imported == len(file.names) {
+					return
+				}
+			}
+		})
+	}
+}
+
+// Without the passwords of all entries there is nothing to preview.
+func TestImporter_Preview_Stopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	entries, err := newTestImporter(t).Preview(ctx, &ImportOptions{FilePath: writeStopImportFile(t)})
+
+	if entries != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("Preview() = %d entries, error %v, want none and context.Canceled", len(entries), err)
+	}
+}
+
+// unreadableParser returns one entry with a user name only, whose password
+// cannot be opened.
+type unreadableParser struct{}
+
+func (unreadableParser) Format() string { return "unreadable" }
+
+func (unreadableParser) Parse(context.Context, string, *ImportOptions) ([]*ParsedEntry, error) {
+	return []*ParsedEntry{{Username: "alice", Password: &secure.Secret{}}}, nil
+}
+
+func TestImporter_Import_NamesAnUnreadableEntry(t *testing.T) {
+	imp := newTestImporter(t)
+	imp.RegisterParser(unreadableParser{})
+
+	result, err := imp.Import(t.Context(), &ImportOptions{FilePath: writeStopImportFile(t), Format: "unreadable"})
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+
+	if result.Failed != 1 || len(result.Errors) != 1 || result.Errors[0].EntryName != "alice" {
+		t.Errorf("Failed = %d, Errors = %v, want one line for alice", result.Failed, result.Errors)
+	}
+}
+
+func TestParsedEntry_Name(t *testing.T) {
+	for _, tt := range []struct {
+		entry ParsedEntry
+		want  string
+	}{
+		{ParsedEntry{Title: "Mail", Username: "alice"}, "Mail"},
+		{ParsedEntry{Username: "alice"}, "alice"},
+		{ParsedEntry{}, "Unnamed Entry"},
+	} {
+		if got := tt.entry.name(); got != tt.want {
+			t.Errorf("name() = %q, want %q", got, tt.want)
+		}
+	}
+}
+
+// duplicateAccountStore refuses each account as BackendStore does for one that
+// exists, and keeps the last one it refused.
+type duplicateAccountStore struct {
+	refused *oath.Credential
+}
+
+func (s *duplicateAccountStore) Add(cred *oath.Credential) error {
+	s.refused = cred
+	return fmt.Errorf("add: %w", oath.ErrDuplicateCredential)
+}
+
+func TestImporter_Import_BackendDuplicateIsAnExistingAccount(t *testing.T) {
+	imp := newTestImporter(t)
+	accounts := &duplicateAccountStore{}
+	imp.SetAccountStore(accounts)
+
+	result := importTOTPEntry(t, imp, "otpauth://totp/alice?secret="+helloBase32,
+		ImportOptions{ImportTOTP: true})
+
+	assertAccountNotCreated(t, imp, result, ErrAccountNotCreated.Error()+": "+oath.ErrCredentialExists.Error())
+	if accounts.refused == nil {
+		t.Fatal("the account store was not asked")
+	}
+	if accounts.refused.HasSecret() {
+		t.Error("the refused account keeps its secret")
 	}
 }
 

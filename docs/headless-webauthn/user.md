@@ -78,7 +78,9 @@ xkmsctl --server https://kms.example.com:8443 --token "$TOKEN" key list
 
 When the session expires, run `xkey auth login` again: a WebAuthn session has
 no refresh token, so `xkey auth refresh --server URL` works only for `--piv`
-sessions. `xkey auth logout --server URL` ends a session.
+sessions. `xkey auth logout --server URL` ends a session. For a `--piv`
+session, both refuse to send its tokens to a server with another key, or when
+the session does not record its server.
 
 ## The PIV alternative
 
@@ -152,9 +154,8 @@ nobody performed: a ceremony that carries no PIN waits for `xkey touch`, and
 its credential is registered without user verification.
 
 `--backend tpm2` would make the key impossible to copy off the machine, but it
-needs more setup and does not keep its keys across a daemon restart with any
-storage, so it suits only a job that registers and logs in within one daemon
-run. Before using it, run `xkey tpm install` and, if you want an SRK PIN,
+needs more setup, and keeps its keys across a daemon restart only with
+`--storage barrier` and the same TPM. Before using it, run `xkey tpm install` and, if you want an SRK PIN,
 `xkey tpm srk enroll`; give the CI user access to `/dev/tpmrm0`; and pass the
 SRK PIN with `--pin-file`, because standard input carries the CTAP2 PIN.
 
@@ -168,6 +169,7 @@ SRK PIN with `--pin-file`, because standard input carries the CTAP2 PIN.
 | routes return 404 | the server has no token issuer configured | server-side |
 | it hangs at login | the authenticator is waiting for a touch: no PIN was sent, or `--require-touch` is still on | send the PIN with `--pin-stdin` and run the daemon with `--require-touch=false`; or answer with `xkey touch` |
 | the token works, then stops | the session expired | `xkey auth login` again; `xkey auth refresh --server URL` renews only `--piv` sessions |
+| refresh or logout says the server has a different key, or that the session does not record it | the server's key changed, or the stored session does not name the server that issued it | find out why the key changed. For refresh, then run `xkey auth login --piv` again with the options of the first login. For logout, first have the old session ended at the server |
 | 429 | login rate limiter | back off |
 
 ## Where to go next

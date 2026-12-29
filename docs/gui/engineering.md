@@ -11,7 +11,7 @@ top-level methods are also frontend-callable:
 | Method | Purpose |
 |---|---|
 | `InitializeDataDir() error` | Initializes the data directory |
-| `PostUnlockInitialize() error` | Runs after the app-lock / barrier unlocks |
+| `PostUnlockInitialize() error` | Opens the data directory after the LUKS volume is unlocked and completes the startup |
 | `PostBarrierUnseal() error` | Runs after the barrier unseals |
 | `ToggleFIDO2Authenticator(enabled bool) error` | Starts or stops the FIDO2 authenticator |
 | `EmitEvent(event events.Event)` | Pushes an event to the frontend |
@@ -123,7 +123,12 @@ beyond the type name.)
   handlers' context, then waits on `ipcDrains` for every stopped server's
   handlers. Shutdown runs it outside the per-step timeouts: a handler that
   ignores cancellation, such as a hardware key generation, holds the barrier
-  seal and every store close until it returns. `dataReady` is an
+  seal and every store close until it returns. Password imports end first:
+  `services.StopPasswordImports` refuses new imports and further writes before
+  `closeIPCServer` runs, and `services.ShutdownPasswordImports` then waits up to
+  `importShutdownTimeout` (one second) for a write in progress, before the
+  barrier seals. While a write goes on past that limit, the volume is not
+  locked. `dataReady` is an
   `atomic.Bool` because the lock and seal hooks fire on other goroutines.
   Tests: `TestLocalAppAccess_VerifiedPolicyClosesSocket`,
   `TestLocalAppAccess_SettingRefusedByPolicyKeepsSocketClosed`,

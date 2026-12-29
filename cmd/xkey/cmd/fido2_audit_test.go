@@ -15,10 +15,13 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
@@ -159,6 +162,68 @@ func TestNewFIDO2Device_MakeCredentialEmitsAuditRecord(t *testing.T) {
 	require.Contains(t, out, `"component":"audit"`)
 	require.Contains(t, out, `"operation":"`+string(audit.OpFIDO2CredentialCreated)+`"`)
 	require.Contains(t, out, `"success":true`)
+}
+
+// faultyLog is a log whose writes return err while it is set.
+type faultyLog struct {
+	bytes.Buffer
+	err error
+}
+
+func (l *faultyLog) Write(p []byte) (int, error) {
+	if l.err != nil {
+		return 0, l.err
+	}
+	return l.Buffer.Write(p)
+}
+
+// TestNewFIDO2Device_RefusedTouchIsLoggedBeforeTheNextCredential: the log of the
+// daemon takes neither the confirmation of a touch nor its refusal. When it works
+// again, the next record is the authenticator's, and the refusal precedes it.
+func TestNewFIDO2Device_RefusedTouchIsLoggedBeforeTheNextCredential(t *testing.T) {
+	log := &faultyLog{}
+	cfg := seedPINConfig(t, FIDO2StorageTypeMemory, t.TempDir(), "")
+	cfg.NotifyType = "none"
+	device, err := newFIDO2Device(t.Context(), cfg, slog.New(slog.NewJSONHandler(log, nil)))
+	require.NoError(t, err)
+	defer func() { _ = device.Close() }()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := device.socketHandler.RequestUserPresence(context.Background(), &authenticator.UserPresenceRequest{
+			Operation: "register", RPID: "example.com", Timeout: time.Hour,
+		})
+		done <- err
+	}()
+	require.Eventually(t, device.socketHandler.HasPending, touchTestLimit, time.Millisecond)
+	errDisk := errors.New("disk full")
+	log.err = errDisk
+	_, err = device.HandleTouch()
+	require.ErrorIs(t, err, errDisk)
+	require.ErrorIs(t, awaitPresence(t, done), errDisk)
+	log.err = nil
+
+	device.auth.SetUserPresenceHandler(authenticator.NewAutoGrantHandler())
+	clientDataHash := sha256.Sum256([]byte("test client data"))
+	_, err = device.auth.MakeCredential(clientDataHash[:],
+		authenticator.RelyingParty{ID: "example.com", Name: "Example Corp"},
+		authenticator.User{ID: []byte("user-1"), Name: "user@example.com", DisplayName: "Test User"},
+		[]authenticator.PublicKeyCredentialParam{{Type: "public-key", Alg: authenticator.COSEAlgES256}}, nil)
+	require.NoError(t, err)
+
+	var got []string
+	for decoder := json.NewDecoder(&log.Buffer); decoder.More(); {
+		var record struct{ Component, Operation string }
+		require.NoError(t, decoder.Decode(&record))
+		if record.Component == "audit" {
+			got = append(got, record.Operation)
+		}
+	}
+	require.Equal(t, []string{
+		string(audit.OpUserPresenceRequested),
+		string(audit.OpUserPresenceCancelled),
+		string(audit.OpFIDO2CredentialCreated),
+	}, got)
 }
 
 // TestNewFIDO2Device_AuditWriteFailureRefusesCredentialCreation verifies that

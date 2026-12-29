@@ -27,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -130,7 +131,7 @@ func runSeal(cmd *cobra.Command, args []string) error {
 
 	// If there's existing data, migrate it (unless --skip-migrate is set)
 	if existingData && !sealSkipMigrate {
-		if err := migrateExistingData(cmd.OutOrStdout(), ops, passphrase); err != nil {
+		if err := migrateExistingData(cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase); err != nil {
 			return err
 		}
 	}
@@ -289,7 +290,10 @@ var _ migrateVolume = (*luks.Volume)(nil)
 // locked. If any step fails, the staging copy is left on disk and its path
 // is reported, and the plaintext source is never touched, so no copy of
 // the data is ever lost.
-func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) error {
+//
+// container is the path of the volume's LUKS container, by default in dataDir.
+// It is not part of the data: it is neither copied nor removed.
+func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase string) error {
 	_, _ = fmt.Fprintln(out, "Migrating existing data to encrypted volume...")
 	dataDir := vol.GetMountPoint()
 
@@ -298,7 +302,18 @@ func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) er
 	if err != nil {
 		return &SealError{Operation: "create_temp", Err: err}
 	}
-	if err := copyDirContents(dataDir, tmpDir); err != nil {
+	// From before the copy until the source is removed nothing may save to it.
+	// The password imports of the running app hold the shared lock for each
+	// write.
+	source, err := datadir.Exclusive(dataDir)
+	if err == nil {
+		defer func() { _ = source.Close() }()
+		var containerInfo os.FileInfo
+		if containerInfo, err = os.Stat(container); err == nil {
+			err = copyDirContents(dataDir, tmpDir, containerInfo)
+		}
+	}
+	if err != nil {
 		if rmErr := removeAllFn(tmpDir); rmErr != nil {
 			return &SealError{
 				Operation: "copy_to_temp",
@@ -350,7 +365,7 @@ func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) er
 
 	// Only now, with a verified copy safely sealed inside the locked
 	// volume, remove the plaintext source.
-	if err := os.RemoveAll(dataDir); err != nil {
+	if err := luks.RemoveDirExcept(dataDir, container); err != nil {
 		return failMigration("remove_original", err)
 	}
 
@@ -460,8 +475,9 @@ func parseSize(size string) (int64, error) {
 	}
 }
 
-// copyDirContents copies the contents of a directory to another directory.
-func copyDirContents(src, dst string) error {
+// copyDirContents copies the contents of a directory to another directory,
+// except the file keep, which can be nil.
+func copyDirContents(src, dst string, keep os.FileInfo) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
@@ -475,10 +491,10 @@ func copyDirContents(src, dst string) error {
 			if err := os.MkdirAll(dstPath, 0700); err != nil {
 				return err
 			}
-			if err := copyDirContents(srcPath, dstPath); err != nil {
+			if err := copyDirContents(srcPath, dstPath, keep); err != nil {
 				return err
 			}
-		} else {
+		} else if !luks.IsFile(srcPath, keep) {
 			if err := copyFileSeal(srcPath, dstPath); err != nil {
 				return err
 			}

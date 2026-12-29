@@ -16,12 +16,19 @@ package services
 import (
 	"context"
 	"encoding/base64"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/api/rest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/stretchr/testify/assert"
@@ -275,7 +282,7 @@ func TestSealService_SetStorageDir_Success(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	newDir := filepath.Join(t.TempDir(), "new-sealed")
 
-	err := svc.SetStorageDir(newDir)
+	err := svc.setStorageDir(newDir)
 	require.NoError(t, err)
 	assert.Equal(t, newDir, svc.StorageDir())
 
@@ -287,14 +294,32 @@ func TestSealService_SetStorageDir_Success(t *testing.T) {
 
 func TestSealService_SetStorageDir_EmptyDir(t *testing.T) {
 	svc := NewSealService(t.TempDir())
-	err := svc.SetStorageDir("")
+	err := svc.setStorageDir("")
 	assert.ErrorIs(t, err, ErrSealStorageDirNotSet)
 }
 
 func TestSealService_SetStorageDir_RelativeDir(t *testing.T) {
 	svc := NewSealService(t.TempDir())
-	err := svc.SetStorageDir("relative/path")
+	err := svc.setStorageDir("relative/path")
 	assert.ErrorIs(t, err, ErrSealStorageDirRelative)
+}
+
+// Wails binds each exported method of the service. Only the application may
+// say where the sealed blobs are, after it has checked the data directory.
+func TestSealService_StorageDirIsNotInTheBindings(t *testing.T) {
+	bound := reflect.TypeOf(&SealService{})
+	for i := range bound.NumMethod() {
+		assert.NotContains(t, bound.Method(i).Name, "SetStorageDir")
+	}
+
+	svc := NewSealService(t.TempDir(), WithDataDirPending())
+	_, err := svc.ListBlobs()
+	require.ErrorIs(t, err, ErrSealStorageNotReady)
+	dir := filepath.Join(t.TempDir(), "sealed")
+	require.NoError(t, OpenSealStorage(svc, dir))
+	assert.Equal(t, dir, svc.StorageDir())
+	_, err = svc.ListBlobs()
+	assert.NoError(t, err)
 }
 
 func TestSealService_SetStorageDir_WorksAfterRelocation(t *testing.T) {
@@ -307,7 +332,7 @@ func TestSealService_SetStorageDir_WorksAfterRelocation(t *testing.T) {
 
 	// Relocate storage.
 	newDir := filepath.Join(t.TempDir(), "relocated")
-	require.NoError(t, svc.SetStorageDir(newDir))
+	require.NoError(t, svc.setStorageDir(newDir))
 
 	// The old blob should not be findable (it's in the old dir).
 	_, err = svc.UnsealData(entry.ID, "")
@@ -369,8 +394,174 @@ func TestSealService_CanSeal_ClientError(t *testing.T) {
 	}
 	svc := newSealServiceWithMockClient(t, mc)
 	result, err := svc.CanSeal()
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrSealNotSupported)
 	assert.False(t, result)
+}
+
+// TestSealService_BackendNotRegistered asks the SDK's embedded client for
+// backends its service does not have: they are not available, without an error.
+func TestSealService_BackendNotRegistered(t *testing.T) {
+	initTestPIVManager(t)
+	useSoftwareKeyStoreForTest(t)
+	sdkService, err := xkms.Get()
+	require.NoError(t, err)
+	client, err := xkms.NewEmbedded(sdkService)
+	require.NoError(t, err)
+	_, err = client.CanSeal(context.Background(), string(xkms.BackendTypeTPM2))
+	require.ErrorIs(t, err, xkms.ServiceErrBackendNotFound)
+
+	svc := NewSealService(t.TempDir())
+	svc.SetContext(context.Background())
+	svc.SetLocalClient(client)
+
+	canSeal, err := svc.CanSeal()
+	require.NoError(t, err)
+	assert.False(t, canSeal)
+
+	sealers := svc.AvailableSealers()
+	for _, sealer := range sealers {
+		assert.NotEqual(t, string(xkms.BackendTypeTPM2), sealer.ID)
+	}
+}
+
+// remoteSealAuthenticator accepts every request of a loopback test server.
+type remoteSealAuthenticator struct{ xkms.Authenticator }
+
+func (remoteSealAuthenticator) AuthenticateHTTP(*http.Request) (*auth.Identity, error) {
+	return &auth.Identity{Subject: "seal-test"}, nil
+}
+
+func (remoteSealAuthenticator) Name() string { return "seal-test" }
+
+// TestSealService_RemoteServer asks a server that has only the software backend
+// through the SDK's REST transport: the TPM is not available, without an error.
+// When the server is gone, both calls report the failed connection.
+func TestSealService_RemoteServer(t *testing.T) {
+	initTestPIVManager(t)
+	backend := useSoftwareKeyStoreForTest(t)
+	sdkService, err := xkms.Get()
+	require.NoError(t, err)
+	api, err := rest.NewServer(&rest.Config{
+		XKMSService:    sdkService,
+		Backends:       map[string]xkms.ServiceBackend{string(xkms.BackendTypeSoftware): backend},
+		DefaultBackend: string(xkms.BackendTypeSoftware),
+		Authenticator:  remoteSealAuthenticator{},
+	})
+	require.NoError(t, err)
+	server := httptest.NewServer(api.Handler())
+	defer server.Close()
+
+	client, err := xkms.New(&xkms.BackendConfig{Protocol: xkms.ProtocolREST, Address: server.URL})
+	require.NoError(t, err)
+	require.NoError(t, client.Connect(context.Background()))
+	defer func() { assert.NoError(t, client.Close()) }()
+
+	svc := NewSealService(t.TempDir())
+	svc.SetContext(context.Background())
+	svc.SetClientFunc(func() xkms.Client { return client })
+
+	svc.defaultBackend = string(xkms.BackendTypeTPM2)
+	canSeal, err := svc.CanSeal()
+	require.NoError(t, err)
+	assert.False(t, canSeal)
+
+	svc.defaultBackend = string(xkms.BackendTypeSoftware)
+	canSeal, err = svc.CanSeal()
+	require.NoError(t, err)
+	assert.True(t, canSeal)
+
+	sealers := svc.AvailableSealers()
+	require.Len(t, sealers, 1)
+	assert.Equal(t, string(xkms.BackendTypeSoftware), sealers[0].ID)
+	assert.True(t, sealers[0].Available)
+	assert.Empty(t, sealers[0].Error)
+
+	server.Close()
+
+	canSeal, err = svc.CanSeal()
+	var netErr *net.OpError
+	require.ErrorAs(t, err, &netErr)
+	assert.False(t, canSeal)
+
+	sealers = svc.AvailableSealers()
+	require.Len(t, sealers, len(knownSealerMeta))
+	for _, sealer := range sealers {
+		assert.False(t, sealer.Available)
+		assert.NotEmpty(t, sealer.Error)
+	}
+}
+
+// TestSealService_AvailableSealers_OneCheckFails gives the backend whose check
+// failed, or gave no answer, back with its error beside the one that works.
+func TestSealService_AvailableSealers_OneCheckFails(t *testing.T) {
+	for _, checkErr := range []error{ErrSealNotSupported, nil} {
+		mc := &sealMockClient{
+			canSealFn: func(_ context.Context, backend string) (*transport.CanSealResponse, error) {
+				if backend == string(xkms.BackendTypeTPM2) {
+					return nil, checkErr
+				}
+				return &transport.CanSealResponse{CanSeal: true, Backend: backend}, nil
+			},
+		}
+		svc := newSealServiceWithMockClient(t, mc)
+
+		wantErr := checkErr
+		if wantErr == nil {
+			wantErr = ErrSealCheckFailed
+		}
+		sealers := map[string]SealerInfo{}
+		for _, sealer := range svc.AvailableSealers() {
+			sealers[sealer.ID] = sealer
+		}
+		require.Len(t, sealers, 2)
+		assert.True(t, sealers[string(xkms.BackendTypeSoftware)].Available)
+		assert.Empty(t, sealers[string(xkms.BackendTypeSoftware)].Error)
+		assert.False(t, sealers[string(xkms.BackendTypeTPM2)].Available)
+		assert.Equal(t, wantErr.Error(), sealers[string(xkms.BackendTypeTPM2)].Error)
+
+		// The TPM ranks higher, but its check failed.
+		best := svc.BestSealer()
+		require.NotNil(t, best)
+		assert.Equal(t, string(xkms.BackendTypeSoftware), best.ID)
+	}
+}
+
+// TestSealService_CanSeal_NoAnswer reports a check without an answer.
+func TestSealService_CanSeal_NoAnswer(t *testing.T) {
+	mc := &sealMockClient{
+		canSealFn: func(_ context.Context, _ string) (*transport.CanSealResponse, error) {
+			return nil, nil
+		},
+	}
+	canSeal, err := newSealServiceWithMockClient(t, mc).CanSeal()
+	require.ErrorIs(t, err, ErrSealCheckFailed)
+	assert.False(t, canSeal)
+}
+
+// TestSetupWizard_ProbeEnvironment_SealerCheckFails keeps the TPM and barrier
+// results beside the failed sealer check.
+func TestSetupWizard_ProbeEnvironment_SealerCheckFails(t *testing.T) {
+	mc := &sealMockClient{
+		canSealFn: func(_ context.Context, _ string) (*transport.CanSealResponse, error) {
+			return nil, ErrSealNotSupported
+		},
+	}
+	wizard := &SetupWizardService{
+		tpmStatusFn: func() (bool, bool, bool) { return true, true, false },
+	}
+	wizard.SetBarrierService(NewBarrierService(t.TempDir(), slog.Default()))
+	wizard.SetSealService(newSealServiceWithMockClient(t, mc))
+
+	probe, err := wizard.ProbeEnvironment()
+	require.NoError(t, err)
+	assert.True(t, probe.TPMAvailable)
+	assert.True(t, probe.TPMDeviceExists)
+	assert.NotEmpty(t, probe.BarrierStrategies)
+	require.Len(t, probe.AvailableSealers, len(knownSealerMeta))
+	for _, sealer := range probe.AvailableSealers {
+		assert.False(t, sealer.Available)
+		assert.Equal(t, ErrSealNotSupported.Error(), sealer.Error)
+	}
 }
 
 // ---------------------------------------------------------------------------

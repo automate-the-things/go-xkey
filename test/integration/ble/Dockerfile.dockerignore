@@ -1,0 +1,13 @@
+# Read instead of the root .dockerignore for this Dockerfile alone. BuildKit
+# does not merge the two, so every entry of the root file is repeated here:
+# add a new one to both.
+build/docker/devcontainer/gomodauth.env
+build/bin/
+build/coverage/
+frontend/node_modules/
+extension/node_modules/
+
+# The Dockerfile copies the whole context, and neither the build nor the tests
+# read the repository's history or its configuration.
+.git
+**/.git

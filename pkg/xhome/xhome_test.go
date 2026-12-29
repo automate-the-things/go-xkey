@@ -905,6 +905,49 @@ func TestResolvePlanned_MissingEnvDirIsPlanned(t *testing.T) {
 	}
 }
 
+// TestResolvePlanned_UnusableEnvDirIsAnError verifies that an XKEY_HOME
+// that Resolve could not create is refused as Resolve refuses it, that no
+// later strategy is consulted, and that nothing is created.
+func TestResolvePlanned_UnusableEnvDirIsAnError(t *testing.T) {
+	for name, below := range map[string]string{
+		"the path is a file": "",
+		"a parent is a file": filepath.Join("sub", "dir"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ResetRoot()
+			parent := t.TempDir()
+			file := filepath.Join(parent, "file")
+			if err := os.WriteFile(file, nil, 0600); err != nil {
+				t.Fatalf("WriteFile() error: %v", err)
+			}
+			unusable := filepath.Join(file, below)
+			t.Setenv(EnvHome, unusable)
+			withSystemDir(t, t.TempDir())
+
+			for resolver, resolveHome := range map[string]func() (*Home, error){
+				"ResolvePlanned": ResolvePlanned,
+				"Resolve":        Resolve,
+			} {
+				h, err := resolveHome()
+				var re *ResolveError
+				if !errors.As(err, &re) {
+					t.Fatalf("%s() = %v, %v, want a *ResolveError", resolver, h, err)
+				}
+				if re.Strategy != "env" || re.Path != unusable {
+					t.Errorf("%s() error = %+v, want strategy env and path %q", resolver, re, unusable)
+				}
+			}
+			entries, err := os.ReadDir(parent)
+			if err != nil {
+				t.Fatalf("ReadDir() error: %v", err)
+			}
+			if len(entries) != 1 || !entries[0].Type().IsRegular() {
+				t.Errorf("entries = %v, want only the file", entries)
+			}
+		})
+	}
+}
+
 // ResolveForUser evaluates the per-user strategy against the home it is
 // given, which is what lets a command run under sudo share the invoking
 // user's ~/.xkey/ instead of root's.

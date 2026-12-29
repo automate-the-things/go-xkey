@@ -36,12 +36,15 @@ func TestNewFIDO2Device_TPM2PasskeySurvivesRestartWithBarrier(t *testing.T) {
 	setViperForTest(t, "fido2.pin_file", pinFile)
 	setViperForTest(t, "fido2.pin_stdin", false)
 
+	unseals := countFIDO2BarrierUnseals(t)
 	start := func() *fido2Device {
+		*unseals = 0
 		openFreshSRKTPM(t, sim)
 		cfg := barrierDeviceConfig(t, "tpm2")
 		cfg.PlatformSRKPIN, cfg.PlatformSRKPINErr = resolveFIDO2PlatformSRKPIN()
 		device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
 		require.NoError(t, err)
+		assert.Equal(t, 1, *unseals, "one start unseals the barrier once")
 		return device
 	}
 

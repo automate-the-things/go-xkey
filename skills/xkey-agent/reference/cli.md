@@ -361,7 +361,7 @@ Usage: `xkey backup create [flags]`
 | `--output`, `-o` | string |  | Output file path (default: ~/.xkey/backups/backup-{timestamp}.xkb) |
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey backup from-device
 
@@ -379,7 +379,7 @@ Usage: `xkey backup from-device [flags]`
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
 | `--timeout` | duration | 1m0s | Operation timeout |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey backup list
 
@@ -401,7 +401,7 @@ Usage: `xkey backup restore <file> [flags]`
 | `--oath-store` | string |  | OATH credential store file, bypassing the barrier (default: the barrier-encrypted store when a barrier is initialized, otherwise {xkey-home}/data/oath.json) |
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey backup to-device
 
@@ -418,7 +418,7 @@ Usage: `xkey backup to-device [flags]`
 | `--password-stdin` | bool | false | Read the backup password from standard input |
 | `--password-store` | string |  | Static password store directory (default: {xkey-home}/data/staticpw) |
 | `--timeout` | duration | 1m0s | Operation timeout |
-| `--trust-store` | string |  | Trust store directory (default: {xkey-home}/data/trust) |
+| `--trust-store` | string |  | Trust store directory (default: trust.store_path of the configuration, otherwise {xkey-home}/data/trust) |
 
 ## xkey barrier
 
@@ -1161,6 +1161,7 @@ Usage: `xkey fido2 provision-attestation [flags]`
 |---|---|---|---|
 | `--profile` | string |  | CA certificate profile to issue the attestation certificate under (default: the CA's own default) |
 | `--rotate` | bool | false | Replace an existing attestation identity (invalidates every statement issued under the old key) |
+| `--so-pin-stdin` | bool | false | Read the SO PIN from standard input |
 | `--tls-ca` | string |  | CA bundle used to verify TLS transports to xkmsd |
 | `--validity-days` | int | 0 | Certificate validity in days (default: the CA's own default) |
 
@@ -2698,7 +2699,7 @@ Usage: `xkey tpm iak csr [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm iak export
 
@@ -2760,8 +2761,10 @@ Usage: `xkey tpm idevid csr [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--model` | string |  | Device model name in the request (default: the configured model) |
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--serial` | string |  | Device serial number in the request (default: the configured serial) |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm idevid csr export
 
@@ -2954,7 +2957,7 @@ Usage: `xkey tpm policy revoke <name>`
 
 ## xkey tpm policy update
 
-Update the PCR values and re-approve the policy
+Re-approve the policy, or set a branch from a signed CoRIM
 
 Usage: `xkey tpm policy update <name> [flags]`
 

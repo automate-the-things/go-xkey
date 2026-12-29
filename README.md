@@ -7,9 +7,9 @@
 [![Go](https://img.shields.io/github/go-mod/go-version/automate-the-things/go-xkey)](go.mod)
 [![License: AGPL-3.0 or commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20commercial-blue)](#license)
 
-xKey is a security key on your computer. Built from source, one `xkey`
-binary is a desktop app and a command-line tool; the release binaries are the
-command-line tool only. It holds FIDO2 passkeys, PIV certificates, SSH keys,
+xKey is a security key on your computer. One `xkey` binary is a desktop app
+and a command-line tool; the `xkey-cli` release binaries are the command-line
+tool only. It holds FIDO2 passkeys, PIV certificates, SSH keys,
 one-time codes and passwords. Depending on the feature, keys can live in
 software, a TPM, a PKCS#11 token, a cloud KMS or your phone.
 
@@ -19,22 +19,38 @@ against a [go-xkms](https://github.com/automate-the-things/go-xkms) server,
 go-quicbaas or go-trusted-platform. It never needs a server. It reaches
 go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 
-- Every feature and its status: [docs/SPEC.md](docs/SPEC.md)
-- Documentation index: [docs/README.md](docs/README.md)
-- First task: [below](#first-task)
-- First run: [docs/README.md](docs/README.md#quick-start)
-- Connect xKey to an xkms server: [docs/configuration/README.md](docs/configuration/README.md#connecting-to-an-xkmsd-server)
-- CLI reference: [docs/README.md](docs/README.md#the-cli)
-- Releases: [docs/release.md](docs/release.md)
-- The plan: [ROADMAP.md](ROADMAP.md)
+## Status
 
-## Components
+The table below gives some of the SPEC features that are not finished.
+[docs/SPEC.md](docs/SPEC.md) lists every feature with its status and
+requirements.
+
+| Feature | Status | Docs |
+|---|---|---|
+| Local CA (`xkey ca --local`) | planned | SPEC row `ca` |
+| Device policy from go-xkms | in progress | [enterprise mode](docs/configuration/enterprise-mode.md) |
+| SDK-only access to go-xkms | in progress | SPEC row `xkey-sdk-only` |
+| Audit reads through go-qrdb RBAC | in progress | SPEC row `authz-xkey-uid0` |
+| Network agent enrolment | in progress | [agent/](docs/agent/) |
+| TCP pairing off by default | in progress | [phone/](docs/phone/) |
+| Signed policy file | planned | [enterprise mode](docs/configuration/enterprise-mode.md) |
+| USB in `cmd/e2eprobe` | in progress | [phone/](docs/phone/) |
+| `usb://` store URLs | planned | [password/](docs/password/) |
+| Hardware DPoP key for OIDC | in progress | [oidc/](docs/oidc/) |
+| Media signing | future | [roadmap/media.md](docs/roadmap/media.md) |
+| PIV-I | future | [roadmap/piv.md](docs/roadmap/piv.md) |
+| Browser mode | future | [roadmap/web.md](docs/roadmap/web.md) |
+| Documentation matches main | in progress | SPEC row `docs-match-main` |
+
+## Features
+
+Every feature, with its requirements and status: [docs/SPEC.md](docs/SPEC.md).
 
 ### Apps and setup
 
 | Component | What it does | Docs |
 |---|---|---|
-| Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. No release binary contains it. | [gui/](docs/gui/) |
+| Desktop app | The Wails desktop app with a Svelte frontend. In a desktop build (`make build`), `xkey` with no arguments opens it in a graphical session; `xkey --gui` asks for it. The `xkey-<version>` release binaries contain it, the `xkey-cli` ones do not. | [gui/](docs/gui/) |
 | CLI | Every feature from the shell. `xkey --no-gui` or any subcommand. | [The CLI](docs/README.md#the-cli) |
 | Setup wizard | First-run personal or enterprise setup and the Security Officer PIN. | [setup-wizard/](docs/setup-wizard/) |
 | Configuration | The config files, enterprise mode and the SO-sealed policy. The CLI reads `~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`), the desktop app `~/.config/xkey/xkey.yaml`; both fall back to `/etc/xkey/xkey.yaml`. | [configuration/](docs/configuration/) |
@@ -89,35 +105,6 @@ go-xkms only through its Go SDK, `github.com/jeremyhahn/go-xkms/sdk/go`.
 | Device | `xkey device`: phone pairing over Bluetooth, paired-device commands and agent certificates. | [device/](docs/device/) |
 | Network agent | The network agent server. In progress: a device cannot enrol yet. | [agent/](docs/agent/) |
 
-### In progress and planned
-
-The table below gives some of the SPEC features that are not finished.
-[docs/SPEC.md](docs/SPEC.md) lists every feature with its status and
-requirements.
-
-| Feature | Status | Docs |
-|---|---|---|
-| Local CA (`xkey ca --local`) | planned | SPEC row `ca` |
-| Device policy from go-xkms | in progress | [enterprise mode](docs/configuration/enterprise-mode.md) |
-| SDK-only access to go-xkms | in progress | SPEC row `xkey-sdk-only` |
-| Audit reads through go-qrdb RBAC | in progress | SPEC row `authz-xkey-uid0` |
-| Network agent enrolment | in progress | [agent/](docs/agent/) |
-| TCP pairing off by default | in progress | [phone/](docs/phone/) |
-| Signed policy file | planned | [enterprise mode](docs/configuration/enterprise-mode.md) |
-| USB in `cmd/e2eprobe` | in progress | [phone/](docs/phone/) |
-| `usb://` store URLs | planned | [password/](docs/password/) |
-| Hardware DPoP key for OIDC | planned | [oidc/](docs/oidc/) |
-| Media signing | future | [roadmap/media.md](docs/roadmap/media.md) |
-| PIV-I | future | [roadmap/piv.md](docs/roadmap/piv.md) |
-| Browser mode | future | [roadmap/web.md](docs/roadmap/web.md) |
-| Documentation matches main | in progress | SPEC row `docs-match-main` |
-
-CI coverage (SPEC row `xkey-ci-coverage`) is shipped: CI fails when unit-test
-coverage falls below the Makefile's `COVERAGE_THRESHOLD`, and when a package
-with tests is in neither CI's unit-test shards (`UNIT_TEST_PKGS`) nor
-`GO_TEST_EXEMPT_PKGS` (`make assert-tests-in-ci`). How the test suites run is
-in [docs/testing/](docs/testing/).
-
 ## Install
 
 Every push to `main` whose CI passes is tagged with the next `-alpha` version
@@ -130,17 +117,29 @@ four variants, each binary with a `.sha256` file:
 
 | Asset | What it is |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: the command-line tool, without the desktop app |
-| `xkey-<version>-linux-<arch>-fips` | FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag; set `GODEBUG=fips140=only` for strict mode) |
-| `xkey-cli-<version>-linux-<arch>` | command-line tool built with the `nogui` tag |
-| `xkey-cli-<version>-linux-<arch>-fips` | command-line tool built with the `nogui` tag, FIPS 140-3 capable |
+| `xkey-<version>-linux-<arch>` | standard: the desktop app and the command-line tool |
+| `xkey-<version>-linux-<arch>-fips` | desktop app and command-line tool, FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag; set `GODEBUG=fips140=only` for strict mode) |
+| `xkey-cli-<version>-linux-<arch>` | command-line tool only, static (`nogui` tag): for a server without a desktop |
+| `xkey-cli-<version>-linux-<arch>-fips` | command-line tool only, static, FIPS 140-3 capable |
 
-None is built with the desktop tags (`production`, `webkit2_41`), and the
-releases published up to 23 December 2026 are built without `ble`.
-`go version -m <binary>` prints a binary's `-tags` line. For the desktop app,
-or to use a phone over Bluetooth with a binary whose tags lack `ble`, build
-from source with `make build` (or `make build-cli` for the CLI only; both
-include `ble`, see [Build](#build)).
+The desktop app uses GTK 3 and WebKitGTK 4.1 of your distribution, and the
+`xkey-<version>` binaries do not start without them, not even as a
+command-line tool:
+
+```sh
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0   # Debian 12 or later, Ubuntu 24.04 or later
+sudo dnf install gtk3 webkit2gtk4.1               # Fedora
+```
+
+On a server without a desktop take `xkey-cli`, which needs no library.
+
+The release workflow builds all four with the `ble` tag and the first two with
+the desktop tags (`production` among them), and stops if a build lacks them.
+Older releases, `v0.67.18-alpha` among them, have no desktop app in any
+binary. `go version -m <binary>` prints a binary's `-tags` line. To use the
+desktop app, or a phone over Bluetooth, with a binary whose tags lack
+`production` or `ble`, take a newer release or build from source with
+`make build` (see [Development](#development)).
 
 ```sh
 sha256sum -c xkey-<version>-linux-amd64.sha256
@@ -148,7 +147,9 @@ sudo install -m 0755 xkey-<version>-linux-amd64 /usr/local/bin/xkey
 xkey --help
 ```
 
-### First task
+<a id="first-task"></a>
+
+## Quick start
 
 Encrypt the local store, then store a one-time-code secret and read a code,
 with no server:
@@ -180,7 +181,20 @@ asks for it in a terminal. Without `xkey barrier init` the two `oath`
 commands work too, but the store is a plain file: do not add a real secret
 to it.
 
-## Build
+## Documentation
+
+- Every feature and its status: [docs/SPEC.md](docs/SPEC.md)
+- Documentation index: [docs/README.md](docs/README.md)
+- First run: [docs/README.md](docs/README.md#quick-start)
+- Connect xKey to an xkms server: [docs/configuration/README.md](docs/configuration/README.md#connecting-to-an-xkmsd-server)
+- CLI reference: [docs/README.md](docs/README.md#the-cli)
+- Releases: [docs/release.md](docs/release.md)
+- The plan: [ROADMAP.md](ROADMAP.md)
+
+<a id="build"></a>
+<a id="building"></a>
+
+## Development
 
 The desktop build needs CGO and the WebKitGTK, libusb and BlueZ headers.
 `make build` builds inside a Docker image that has them.
@@ -204,6 +218,12 @@ Optional features are build toggles: `WITH_PKCS11`, `WITH_AWS_S3`,
 at once. `make print-build-tags` shows the tags a build uses,
 `make print-cli-tags` those of `make build-cli`. `make help` lists every
 target.
+
+CI coverage (SPEC row `xkey-ci-coverage`) is shipped: CI fails when unit-test
+coverage falls below the Makefile's `COVERAGE_THRESHOLD`, and when a package
+with tests is in neither CI's unit-test shards (`UNIT_TEST_PKGS`) nor
+`GO_TEST_EXEMPT_PKGS` (`make assert-tests-in-ci`). How the test suites run is
+in [docs/testing/](docs/testing/).
 
 ## License
 

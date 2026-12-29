@@ -90,9 +90,11 @@ xkey oath list --uri
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
 With neither a name nor `--all` the verb fails (`ErrOATHMissingCredential`).
-A name that is not found is reported on standard error and skipped; the verb
-still exits 0. A TOTP code is printed with its remaining seconds; generating
-an HOTP code advances and saves its counter.
+A name that is not found, or an account that gives no code, is reported on
+standard error and skipped; the verb still exits 0. A TOTP code is printed with
+its remaining seconds. Generating an HOTP code advances the counter and saves it
+before the code is printed. If the counter cannot be saved, or another program
+used it or replaced the account, no code is shown for that account.
 
 ```bash
 xkey oath generate "GitHub"

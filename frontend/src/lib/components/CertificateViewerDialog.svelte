@@ -53,9 +53,12 @@
   }
 
   async function handleCopyPEM(): Promise<void> {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    try {
       await navigator.clipboard.writeText(certPEM);
       addNotification('success', 'Certificate PEM copied to clipboard');
+    } catch {
+      // No clipboard, or the write was refused.
+      addNotification('error', 'Failed to copy certificate PEM');
     }
   }
 </script>
