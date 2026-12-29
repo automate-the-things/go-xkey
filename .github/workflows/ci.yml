@@ -1,4 +1,12 @@
-# ci-template: v1.91.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.91.1 — canonical CI for all first-party Go repos.
+# v1.91.1: two faults of the first merge group with v1.91.0. (1) Two jobs that
+# set one image tag at the same moment: the one that lost built an image main
+# had already published (ci-image-cache.sh v11, ci-image-once.sh v2). A pulled
+# image is now this run's image, like a built one. (2) A stale image lock that
+# could not be removed was tried again without a pause, so the Lease step's
+# 660 s could end after about 4 minutes and fail the job, without docker's
+# reason (reap-stale-ci-stacks.sh v7 has the same fix).
+# (This repository has no Lease step; it takes the three scripts.)
 # v1.91.0 (Tenant Agent order 2026-12-29 06:58Z): an image is built once per
 # run on each self-hosted host. The hand-over of v1.85.0 is for hosted jobs
 # (ruling 862: no artifact over the WAN), so every pool job built the image

@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# ci-image-cache.sh v10 (ci-template v1.91.0): on a pool runner `pull` takes the
+# ci-image-cache.sh v11 (ci-template v1.91.1): `pull` survives another job that
+# sets the same tag at the same moment. Docker replaces a tag by deleting it
+# and creating it again; one of two calls can fail with "AlreadyExists", and
+# v10 then built an image main had already published. The tag is now read
+# again, and pulled and set again, up to 5 times. The pulled image is recorded
+# for the run (ci-image-once.sh v2 `record`), so the run's other jobs on that
+# host take it and none takes the tag off it.
+# v10 (ci-template v1.91.0): on a pool runner `pull` takes the
 # image this run already built on this host (scripts/ci-image-once.sh `built`),
 # in every trust class. Before, each main or merge_group job took the tag off
 # the image its own run's other job had just built, and built it again. A held
@@ -233,6 +240,11 @@ ghcr() {
       case $class in pr | mq | main) ;; *) die "CI_CACHE_CLASS must be pr, mq or main: $class" ;; esac
       held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
       distrust() {
+        # v11: another job of this run may have the image by now; then this
+        # job takes it. Otherwise: what the tag names now, not what it named
+        # before the lookup.
+        if [ -x scripts/ci-image-once.sh ] && scripts/ci-image-once.sh built "$local_tag"; then exit 0; fi
+        held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
         [ -n "$held" ] || return 0
         docker image rm "$local_tag" >/dev/null 2>&1 \
           || { [ -x scripts/ci-image-once.sh ] && scripts/ci-image-once.sh drop "$local_tag" >/dev/null 2>&1; } \
@@ -281,16 +293,37 @@ ghcr() {
       fi
       printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null 2>&1 \
         || { distrust; echo "ci-image-cache: the ghcr.io login failed; the job builds $local_tag"; exit 1; }
-      if ! DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" >/dev/null 2>&1; then
-        distrust
-        echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed; the job builds $local_tag"
-        exit 1
-      fi
-      got=$(docker image inspect -f '{{.Id}}' "ghcr.io/$path@$digest" 2>/dev/null) || got=''
-      if [ -n "$held" ] && [ "$held" != "$got" ]; then
-        echo "ci-image-cache: the daemon's $local_tag ($held) is not main's build ($got); main's replaces it"
-      fi
-      docker tag "ghcr.io/$path@$digest" "$local_tag"
+      # v11: another job on this host may pull the same digest, remove its
+      # digest reference or set the same tag at any point here. A round that
+      # loses such a race starts again; the layers are already there.
+      try=1
+      while :; do
+        if ! DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" >/dev/null 2>&1; then
+          distrust
+          echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed; the job builds $local_tag"
+          exit 1
+        fi
+        got=$(docker image inspect -f '{{.Id}}' "ghcr.io/$path@$digest" 2>/dev/null) || got=''
+        if [ -n "$got" ]; then
+          # The record first: from here on no job of this run takes the tag off.
+          if [ -x scripts/ci-image-once.sh ]; then
+            scripts/ci-image-once.sh record "$local_tag" "$got" >/dev/null 2>&1 || true
+          fi
+          held=$(docker image inspect -f '{{.Id}}' "$local_tag" 2>/dev/null) || held=''
+          [ "$held" != "$got" ] || break
+          if [ -n "$held" ]; then
+            echo "ci-image-cache: the daemon's $local_tag ($held) is not main's build ($got); main's replaces it"
+          fi
+          if docker tag "$got" "$local_tag" >/dev/null 2>&1; then break; fi
+        fi
+        if [ "$try" -ge 5 ]; then
+          distrust
+          echo "ci-image-cache: $local_tag could not be set to main's build in $try tries; the job builds it"
+          exit 1
+        fi
+        try=$((try + 1))
+        sleep "${CI_PULL_WAIT:-1}"
+      done
       docker image rm "ghcr.io/$path@$digest" >/dev/null 2>&1 || true   # untags only
       echo "ci-image-cache: pulled ghcr.io/$path@$digest ($tag) as $local_tag"
       exit 0

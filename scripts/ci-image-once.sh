@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# ci-image-once.sh v1 (ci-template v1.91.0): a runner host builds an image
+# ci-image-once.sh v2 (ci-template v1.91.1): `record`, and a tag two jobs set
+# at the same moment. Docker replaces a tag by deleting it and creating it
+# again, so of two `docker tag` calls for one tag one can fail with
+# "AlreadyExists". v1 took that for "this run has no such image" and built an
+# image main had already published. The tag is now read again and set again.
+# v1 (ci-template v1.91.0): a runner host builds an image
 # once per run, and never builds one image tag twice at the same time.
 #
 # On a GitHub-hosted runner the run's one build is handed over as an artifact
@@ -20,6 +25,11 @@
 #   ci-image-once.sh built <image>
 #       Exits 0 when this run built <image> on this host, and points the tag
 #       at that very image id again; exits 1 otherwise. It never builds.
+#   ci-image-once.sh record <image> <id>
+#       v2: records <id>, which `ci-image-cache.sh pull` took from main's
+#       published build, as this run's <image> on this host. From then on
+#       `built` and `build` answer as if the run had built it, so no job of
+#       the run takes the tag off it or builds it again.
 #   ci-image-once.sh drop <image>
 #       Takes the tag off its image, also when a container uses the image
 #       (`docker image rm` refuses that). The image itself stays.
@@ -48,7 +58,7 @@ set -euo pipefail
 
 die() { echo "::error::ci-image-once: $*" >&2; exit 1; }
 
-usage='usage: ci-image-once.sh build [--own] <image> [--] <command> [args] | built <image> | drop <image>'
+usage='usage: ci-image-once.sh build [--own] <image> [--] <command> [args] | built <image> | record <image> <id> | drop <image>'
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 own=''
@@ -60,6 +70,7 @@ shift
 case $cmd in
   build) [ $# -gt 0 ] || die "$usage" ;;
   built | drop) ;;
+  record) [ $# -eq 1 ] || die "$usage" ;;
   *) die "$usage" ;;
 esac
 
@@ -109,22 +120,38 @@ age() {
   echo $(($(date +%s) - t))
 }
 
+# retag <id>: the tag names <id> after it. Another job may set or remove the
+# same tag at that moment, which makes `docker tag` fail: look and try again.
+retag() {
+  local n
+  for n in 1 2 3 4 5; do
+    [ "$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)" != "$1" ] || return 0
+    if docker tag "$1" "$image" >/dev/null 2>&1; then return 0; fi
+    [ "$n" -eq 5 ] || sleep "${IMAGE_ONCE_RETRY:-1}"
+  done
+  return 1
+}
+
 # built: this run's record names an image id the daemon holds; the tag is
 # pointed at it again when another job moved or removed it.
 built() {
   local id
   id=$(docker inspect -f '{{.Image}}' "$record" 2>/dev/null) || return 1
   [ -n "$id" ] || return 1
-  if [ "$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)" != "$id" ]; then
-    docker tag "$id" "$image" >/dev/null 2>&1 || return 1
-  fi
+  retag "$id"
 }
 
 # drop: the tag moves to the empty image, which has a second name, and goes.
+# Two jobs may drop one tag at the same time: gone is gone, whoever did it.
 drop() {
-  docker image inspect "$image" >/dev/null 2>&1 || return 0
-  empty_image
-  docker tag "$base" "$image" >/dev/null 2>&1 && docker image rm "$image" >/dev/null 2>&1
+  local n
+  for n in 1 2 3 4 5; do
+    docker image inspect "$image" >/dev/null 2>&1 || return 0
+    empty_image
+    if docker tag "$base" "$image" >/dev/null 2>&1 && docker image rm "$image" >/dev/null 2>&1; then return 0; fi
+    [ "$n" -eq 5 ] || sleep "${IMAGE_ONCE_RETRY:-1}"
+  done
+  ! docker image inspect "$image" >/dev/null 2>&1
 }
 
 # shellcheck disable=SC2329 # the EXIT trap calls it
@@ -165,7 +192,14 @@ give_up_after_tries() {
 
 if [ "$cmd" = built ]; then
   built || exit 1
-  echo "ci-image-once: $image was built once in this run on this host"
+  echo "ci-image-once: this run already has $image on this host"
+  exit 0
+fi
+
+if [ "$cmd" = record ]; then
+  docker create --pull never --name "$record" "$1" true >/dev/null 2>&1 \
+    || docker inspect -f '{{.Id}}' "$record" >/dev/null 2>&1 \
+    || die "no record of $image ($1)"
   exit 0
 fi
 
@@ -182,7 +216,7 @@ quiet=''   # the lock id seen without a sign of life, and when
 quiet_at=0
 while :; do
   if built; then
-    echo "ci-image-once: $image was built once in this run on this host; no second build"
+    echo "ci-image-once: this run already has $image on this host; no second build"
     exit 0
   fi
   give_up_after_tries
@@ -220,7 +254,7 @@ beat_pid=$!
 
 # The build that held the lock before may have been this run's.
 if built; then
-  echo "ci-image-once: $image was built once in this run on this host; no second build"
+  echo "ci-image-once: this run already has $image on this host; no second build"
   exit 0
 fi
 # It may also have failed after this job counted and before it took the lock.
