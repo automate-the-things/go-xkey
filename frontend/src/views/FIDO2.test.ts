@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { render, fireEvent, screen, waitFor, cleanup } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import { fido2State } from '$lib/stores/fido2';
+import { setupEventListeners } from '$lib/stores/events';
 import FIDO2 from './FIDO2.svelte';
 
 /**
@@ -90,5 +91,63 @@ describe('FIDO2 view phone bridge', () => {
     expect(await toggleBridge()).toEqual([
       { type: 'error', message: 'Bridge error: fido2_service: bridge is not running' },
     ]);
+  });
+});
+
+describe('FIDO2 view bridge state', () => {
+  const on = { running: true, started_at: '2026-01-01T00:00:00Z', uptime: '5s' };
+  const off = { running: false, started_at: '0001-01-01T00:00:00Z', uptime: '' };
+
+  /** Checks the switch and its label together. */
+  const expectSwitch = (running: boolean) => waitFor(() => expect(
+    screen.getByRole('switch', { name: running ? 'Active' : 'Inactive' }),
+  ).toHaveAttribute('aria-checked', String(running)));
+
+  it('shows the bridge active after a start', async () => {
+    const fido2 = installMock();
+    const status = vi.fn().mockResolvedValue(off);
+    Object.assign(fido2, { GetBridgeStatus: status });
+    fido2.StartPhoneBridge.mockImplementation(async () => { status.mockResolvedValue(on); });
+    await toggleBridge();
+    await expectSwitch(true);
+    expect(get(fido2State).bridgeStatus.uptime).toBeGreaterThan(0);
+  });
+
+  it('shows a bridge that was started elsewhere when the view opens', async () => {
+    Object.assign(installMock(), { GetBridgeStatus: vi.fn().mockResolvedValue(on) });
+    const view = render(FIDO2);
+    await fireEvent.click(view.getByRole('tab', { name: 'Bridge' }));
+    await expectSwitch(true);
+  });
+
+  it.each([
+    { name: 'the backend reports the state', answer: () => Promise.resolve(off) },
+    { name: 'the state cannot be read', answer: () => Promise.reject(new Error('no answer')) },
+  ])('moves the switch back after a failed start: $name', async ({ answer }) => {
+    const fido2 = installMock();
+    Object.assign(fido2, { GetBridgeStatus: vi.fn(answer) });
+    fido2.StartPhoneBridge.mockRejectedValue('fido2_service: start failed');
+    await toggleBridge();
+    await expectSwitch(false);
+  });
+
+  it('follows the started and stopped events', async () => {
+    installMock();
+    const handlers: Record<string, (data: unknown) => void> = {};
+    (window as any).runtime = {
+      EventsOn: (event: string, cb: (data: unknown) => void) => { handlers[event] = cb; },
+    };
+    try {
+      await setupEventListeners();
+    } finally {
+      delete (window as any).runtime;
+    }
+    const view = render(FIDO2);
+    await fireEvent.click(view.getByRole('tab', { name: 'Bridge' }));
+    handlers['fido2:bridge_started'](on);
+    await expectSwitch(true);
+    handlers['fido2:bridge_stopped'](off);
+    await expectSwitch(false);
+    expect(get(notifications)).toHaveLength(0);
   });
 });

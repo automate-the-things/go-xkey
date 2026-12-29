@@ -13,7 +13,7 @@
   import XKeyBrandIcon from '$lib/components/XKeyBrandIcon.svelte';
   import TouchButton from '$lib/components/TouchButton.svelte';
   import LockButton from '$lib/components/LockButton.svelte';
-  import { touchPending } from '$lib/stores/touch';
+  import { touchPending, touchRequest } from '$lib/stores/touch';
   import { callBackend, callBackendVoid, isWailsAvailable } from '$lib/api/backend';
   import { addNotification } from '$lib/stores/notifications';
   import SetupWizard from './views/SetupWizard.svelte';
@@ -151,7 +151,10 @@
   }
 
   async function handleTouch(): Promise<void> {
-    const approved = await callBackend<boolean>('FIDO2DeviceService', 'ApproveTouchRequest');
+    // Answer the request this prompt was shown for, not whichever is pending.
+    const approved = await callBackend<boolean>(
+      'FIDO2DeviceService', 'ApproveTouchRequestByName', $touchRequest?.request ?? '',
+    );
     if (!approved) {
       addNotification('error', 'Touch approval failed — is the authenticator running?');
     }

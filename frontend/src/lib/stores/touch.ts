@@ -1,6 +1,8 @@
 import { writable } from 'svelte/store';
 
 export interface TouchRequestInfo {
+  /** The name of the request; the answer to the prompt sends it back. */
+  request: string;
   operation: string;
   rp_id: string;
   rp_name: string;
