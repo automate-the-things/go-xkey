@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -439,7 +440,7 @@ func TestBridge_CloseEndsBlockedWrite(t *testing.T) {
 	stopped := make(chan struct{}, 1)
 	release := make(chan struct{})
 	answer := successHandler()
-	bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+	ps := newPushableServer(t, func(msg []byte) []byte {
 		if strings.Contains(string(msg), "WebAuthn.addCredential") {
 			stopped <- struct{}{}
 			<-release
@@ -447,9 +448,22 @@ func TestBridge_CloseEndsBlockedWrite(t *testing.T) {
 		}
 		return answer(msg)
 	})
-	defer cleanup()
+	defer ps.close()
+	client := ps.client(t)
+	defer client.Close()
 	defer close(release)
+	bridge := NewBridge(client, testLogger())
 	require.NoError(t, bridge.Start(context.Background()))
+
+	// Fixed, small socket buffers, whatever the limits of the host are.
+	ps.mu.Lock()
+	peer, isTCP := ps.conn.NetConn().(*net.TCPConn)
+	ps.mu.Unlock()
+	require.True(t, isTCP)
+	require.NoError(t, peer.SetReadBuffer(64<<10))
+	own, isTCP := client.conn.NetConn().(*net.TCPConn)
+	require.True(t, isTCP)
+	require.NoError(t, own.SetWriteBuffer(64<<10))
 
 	// The server reads nothing more once it has the first credential.
 	first := make(chan error, 1)
@@ -457,16 +471,16 @@ func TestBridge_CloseEndsBlockedWrite(t *testing.T) {
 	receiveWithin(t, stopped, "the first credential")
 
 	// More than the socket buffers of both ends can hold.
-	large := []StoredCredential{{UserHandle: strings.Repeat("A", 64<<20)}}
+	large := []StoredCredential{{UserHandle: strings.Repeat("A", 4<<20)}}
 	second := make(chan error, 1)
 	go func() { second <- bridge.SyncCredentials(context.Background(), large) }()
 	require.Eventually(t, func() bool {
-		if bridge.client.writeMu.TryLock() {
-			bridge.client.writeMu.Unlock()
+		if client.writeMu.TryLock() {
+			client.writeMu.Unlock()
 			return false
 		}
 		return true
-	}, callTimeout/2, time.Millisecond, "the large credential is being written")
+	}, 3*callTimeout, time.Millisecond, "the large credential is being written")
 
 	require.Error(t, closeWithin(t, bridge, callTimeout/2), "the connection is unusable")
 	require.ErrorIs(t, receiveWithin(t, first, "the first sync"), context.Canceled)
