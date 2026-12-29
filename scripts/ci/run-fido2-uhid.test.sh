@@ -206,7 +206,17 @@ for t in "$R" "$M" "$G"; do has "its log shows $t" "passed: $t"; done
 section "test: the download of the modules fails"
 # go fails its first downloads, as many as the file says, and then passes.
 { result PASS "$R"; result PASS "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
-stub sleep
+stub sleep "echo \"sleep \$*\" >>'$WORK/limits'"
+# timeout runs its command, or ends it when the file end holds a number above
+# 0: the command then does not finish, and the status is that of timeout.
+stub timeout "echo \"timeout \$1\" >>'$WORK/limits'
+shift
+end=\$(cat '$WORK/end')
+[ \"\$end\" -gt 0 ] || exec \"\$@\"
+echo \$((end - 1)) >'$WORK/end'
+exit 124"
+# limits prints the limit of each try and the length of each wait, in order.
+limits() { paste -s -d, "$WORK/limits"; }
 stub go "if [ \"\$1\" != mod ]; then echo tests >>'$WORK/calls'; cat '$LOG'; exit; fi
 left=\$(cat '$WORK/left')
 [ \"\$left\" -gt 0 ] || exit 0
@@ -215,17 +225,32 @@ echo 'read: connection reset by peer' >&2
 exit 1"
 # times NAME: how often the last run called it.
 times() { grep -cx "$1" "$WORK/calls"; }
+echo 0 >"${WORK:?}/end"
 echo 2 >"${WORK:?}/left"
+: >"${WORK:?}/limits"
 runtests
 eq "two failed downloads and a good one pass" 0 "$RC"
 has "it reports the failed try" "go mod download failed (try 2 of 4)"
 eq "it waits after each failed try" 2 "$(times sleep)"
+eq "each try has 180 seconds, each wait is 10" "timeout 180,sleep 10,timeout 180,sleep 10,timeout 180" "$(limits)"
 eq "the tests run once" 1 "$(times tests)"
+echo 1 >"${WORK:?}/end"
+echo 0 >"${WORK:?}/left"
+: >"${WORK:?}/limits"
+runtests
+eq "a try that timeout ends and a good one pass" 0 "$RC"
+has "it reports the ended try" "go mod download failed (try 1 of 4)"
+hasnt "it reports no other try" "(try 2 of 4)"
+eq "the second try has the same limit" "timeout 180,sleep 10,timeout 180" "$(limits)"
+eq "go runs for the second try and for the tests" 2 "$(times go)"
+eq "the tests run after the second try" 1 "$(times tests)"
 echo 9 >"${WORK:?}/left"
+: >"${WORK:?}/limits"
 runtests
 fails "a download that never passes fails" "$RC"
 has "it names the download" "::error::the Go modules could not be downloaded in 4 tries: no FIDO2 daemon test ran"
 eq "it stops after four tries" 4 "$(times go)"
+eq "it waits between the tries only" "timeout 180,sleep 10,timeout 180,sleep 10,timeout 180,sleep 10,timeout 180" "$(limits)"
 eq "no test runs" 0 "$(times tests)"
 hasnt "it blames no test" "did not pass"
 
