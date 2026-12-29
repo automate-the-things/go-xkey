@@ -310,11 +310,15 @@ func (s *BrowserService) SetConfig(config BrowserConfig) error {
 		return err
 	}
 
+	// The setting changes in memory only once it is saved; the lock spans
+	// both, so concurrent calls leave memory and file with the same value.
 	s.mu.Lock()
-	s.config = config
+	err := s.saveConfig(config)
+	if err == nil {
+		s.config = config
+	}
 	s.mu.Unlock()
-
-	if err := s.saveConfig(config); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -361,7 +365,7 @@ func (s *BrowserService) openCustomCommand(ctx context.Context, command, url str
 
 	cmd := s.execCommand(ctx, parts[0], parts[1:]...)
 	s.applyTrustBundle(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.startAndReap(cmd); err != nil {
 		s.logger.Error("custom browser command failed",
 			"command", command,
 			"url", url,
@@ -394,7 +398,7 @@ func (s *BrowserService) openSystemBrowser(ctx context.Context, url string) erro
 
 	cmd := s.execCommand(ctx, name, args...)
 	s.applyTrustBundle(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.startAndReap(cmd); err != nil {
 		s.logger.Error("system browser launch failed",
 			"command", name,
 			"url", url,
@@ -410,7 +414,7 @@ func (s *BrowserService) openSystemBrowser(ctx context.Context, url string) erro
 func (s *BrowserService) openBrowserBinary(ctx context.Context, binary, url string) error {
 	cmd := s.execCommand(ctx, binary, url)
 	s.applyTrustBundle(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := s.startAndReap(cmd); err != nil {
 		s.logger.Error("browser binary launch failed",
 			"binary", binary,
 			"url", url,
@@ -419,6 +423,20 @@ func (s *BrowserService) openBrowserBinary(ctx context.Context, binary, url stri
 		return &SentinelCauseError{Sentinel: ErrBrowserLaunchFailed, Cause: err}
 	}
 
+	return nil
+}
+
+// startAndReap starts cmd and waits for it in the background, so an ended
+// program does not stay as a zombie until xKey ends.
+func (s *BrowserService) startAndReap(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			s.logger.Warn("browser command ended with an error", "command", cmd.Path, "error", err)
+		}
+	}()
 	return nil
 }
 

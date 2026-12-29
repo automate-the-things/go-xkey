@@ -55,6 +55,9 @@ var (
 	// downgraded to unpinned (phone.NewNoiseSession treats a zero-length
 	// PeerStaticKey as "no key to pin," not as an error).
 	ErrTCPServerInvalidPin = errors.New("phone: expected remote static key must be omitted or exactly NoiseKeySize bytes")
+
+	// ErrTCPServerInvalidMaxConnections indicates a negative MaxConnections.
+	ErrTCPServerInvalidMaxConnections = errors.New("phone: max connections must not be negative")
 )
 
 // TCP framing constants matching TCPTransport in pkg/pairing/tcp_transport.go.
@@ -133,8 +136,9 @@ type TCPPairingConfig struct {
 	// Default: 30 seconds.
 	RequestTimeout time.Duration
 
-	// MaxConnections limits concurrent connections. 0 means no limit.
-	// Default: 64.
+	// MaxConnections limits concurrent connections. 0 means the default,
+	// DefaultMaxConnections (64); there is always a limit. A negative value is
+	// refused with ErrTCPServerInvalidMaxConnections.
 	MaxConnections int
 
 	// LiveAttest, when set, is run once per accepted connection immediately
@@ -235,6 +239,9 @@ func NewTCPPairingServer(cfg *TCPPairingConfig) (*TCPPairingServer, error) {
 	// a usable Noise static public key.
 	if cfg.ExpectedRemoteStatic != nil && len(cfg.ExpectedRemoteStatic) != bootstrap.NoiseKeySize {
 		return nil, ErrTCPServerInvalidPin
+	}
+	if cfg.MaxConnections < 0 {
+		return nil, ErrTCPServerInvalidMaxConnections
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = DefaultTCPListenAddr

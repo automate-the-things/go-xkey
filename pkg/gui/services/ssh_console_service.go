@@ -219,8 +219,11 @@ func (s *SSHConsoleService) OpenProfileConsole(profileID string) (*SSHConsoleEnd
 		return nil, ErrSSHConsoleNotConfigured
 	}
 	p, err := s.profiles.GetProfile(profileID)
-	if err != nil {
+	if errors.Is(err, sshclient.ErrProfileNotFound) {
 		return nil, ErrSSHConsoleProfileNotFound
+	}
+	if err != nil {
+		return nil, err
 	}
 	if p.KeySource == sshKeySourceLocal && p.SSHConfigAlias != "" && p.LocalIdentity == "" {
 		return s.OpenConfigHostConsole(p.SSHConfigAlias)

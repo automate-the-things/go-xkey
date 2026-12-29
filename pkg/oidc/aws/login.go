@@ -27,6 +27,10 @@ import (
 // before it gives up.
 const DefaultLoginTimeout = 5 * time.Minute
 
+// exchangeTimeout bounds the token exchange, which starts after the browser
+// callback: one HTTP request timeout for each attempt the client can make.
+const exchangeTimeout = MaxNonceRetries * DefaultTimeout
+
 // LoginOptions configures an interactive AWS sign-in OIDC login.
 type LoginOptions struct {
 	// Region is the AWS region to authenticate against. Required.
@@ -207,7 +211,10 @@ func Login(ctx context.Context, opts LoginOptions, onAuthURL func(authURL string
 		return nil, ErrStateMismatch
 	}
 
-	tokenResp, err := client.Exchange(loginCtx, code, authOpts)
+	// The exchange does not share what the sign-in left of the login timeout.
+	exchangeCtx, cancelExchange := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancelExchange()
+	tokenResp, err := client.Exchange(exchangeCtx, code, authOpts)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTokenExchangeFailed, Cause: err}
 	}
