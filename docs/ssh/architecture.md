@@ -59,22 +59,23 @@ The encrypted store then holds only what the operator chose to put behind
 the barrier, and plaintext key material never enters it unseen. The
 operator re-adds keys, profiles, and pins after initializing the barrier.
 
-## Shape chosen: the CLI has no unlock flow, and fails closed
+## Shape chosen: the CLI opens the barrier with its password
 
-`xkeySSHBackend()` (`cmd/xkey/cmd/ssh.go`) resolves the CLI's SSH
-backend by checking whether a barrier root key exists at the resolved
-data directory. If it does, every SSH command that opens the local store
-returns `ErrSSHStoreBarrierEncrypted` rather than guessing at a passphrase prompt
-or re-implementing the GUI's TPM/PCR-policy auto-unseal machinery a second
-time. The check looks only for the root key, so it fails whether the
-barrier is locked or unlocked: unlocking in the app, which the sentinel's
-message suggests, does not let the CLI in. Barrier-encrypted SSH data is
-managed through the GUI. With `--server` the CLI still runs `keys`,
-`host-keys`, `authorized-keys` and a `connect` without an xkey key (plain
-`ssh`), but a managed-key `connect` and every `console` read host-key pins
-from the local store and fail, and `profile` and `sessions` always use the
-local store. This is a documented, deliberate gap — see
-[engineering.md](engineering.md#known-gaps).
+`xkeySSHBackend()` (`cmd/xkey/cmd/ssh.go`) resolves the CLI's SSH backend by
+checking whether a barrier root key exists at the resolved data directory.
+If it does, the command takes the barrier password from the sources every
+barrier-backed command shares (`resolveBarrierPassword`), opens the barrier
+(`openBarrierBackend`) and reads the entries the app wrote. The check looks
+only for the root key, so it is the same whether the app is locked or
+unlocked. A missing password or a barrier that does not open is an
+error, never a plain store.
+
+`connect` and `console` open the store more than once, so the password is
+kept in the command's context and read once. The local key backends run over
+the barrier the store already opened. With `--server`, `keys`, `host-keys`
+and `authorized-keys` need no local store; profiles, recorded sessions and
+the host-key pins of a managed-key `connect` and of `console` are always
+local.
 
 ## Shape chosen: identical transport selection, one helper per front end
 
@@ -162,18 +163,6 @@ material or live connection state — so restoring it after a reload or
 restart leaves the tab disconnected, with Reconnect one click away.
 `xkey ssh sessions list|rm` is the CLI's read/delete parity for the same
 records.
-
-## Rejected alternative: a CLI-native barrier unlock
-
-The CLI could implement its own TPM/PCR-policy auto-unseal or a
-passphrase prompt so barrier-encrypted SSH data is reachable without the
-GUI running. That would duplicate unlock logic this repository already
-owns once, in the GUI's seal feature (see
-[`../seal/`](../seal/)) — and the CLI's headless, scriptable design (no
-`Connect`-style GUI dialogs) has no natural place for the interactive
-ceremony auto-unseal sometimes requires. Failing closed with a clear
-error, rather than half-implementing unlock a second time, was chosen
-instead.
 
 ## See also
 

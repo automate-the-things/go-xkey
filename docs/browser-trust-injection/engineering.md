@@ -128,7 +128,7 @@ wrapping without inline `fmt.Errorf`.
 `BrowserConfig` is JSON-persisted at `<os-config-dir>/xkey/browser.json`
 (GUI: `configDir()` in `pkg/gui/config.go`, `~/.config/xkey/browser.json` on
 Linux; a file that fails to load is deleted and replaced by defaults,
-`pkg/gui/app.go:1957-1971`) or `<xkey-home>/config/browser.json` (CLI,
+`NewApp` in `pkg/gui/app.go`) or `<xkey-home>/config/browser.json` (CLI,
 resolved via `xhome.Resolve()`; `NewBrowserService("")` also defaults to
 `~/.xkey/config/browser.json`). The GUI and the CLI therefore read
 different files: a profile mode set in the GUI's Browser panel does not
@@ -180,7 +180,7 @@ contains (`classifyBrowser`, `secure_browser_service.go:811`): `chrome`,
   not trust the xkey CA any differently than it would unlaunched.
 - **GUI and CLI resolve `baseDir` through two different paths** — the GUI
   hardcodes `filepath.Join(home, ".xkey", "browsers")`
-  (`resolveBrowsersDir`, `pkg/gui/app.go:1787-1793`) while the CLI resolves
+  (`resolveBrowsersDir` in `pkg/gui/app.go`) while the CLI resolves
   it through `xhome.Resolve()` (`cmd/xkey/cmd/browser.go:113-151`). In the
   common case these resolve to the same directory, but a deployment with a
   non-default `xhome` root (`XKEY_HOME`, a `.xkey-home` marker, `/etc/xkey/`)

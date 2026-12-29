@@ -193,3 +193,37 @@ func TestApplyDataToConfig_PreservesUnrelatedSettingsSave(t *testing.T) {
 		"firmware version must survive on disk after SaveGUIConfig")
 	assert.Equal(t, ThemeDark, reloaded.Theme)
 }
+
+// TestApp_UpdateConfig_KeepsServerSPKIPin saves one setting through the
+// updater that NewApp registers, and not through the merge helper alone: a
+// theme change must leave the stored server pin as it was, both in the
+// running config and in the saved file.
+func TestApp_UpdateConfig_KeepsServerSPKIPin(t *testing.T) {
+	isolateAppEnv(t)
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	const pin = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	stored := DefaultGUIConfig()
+	stored.ServerSPKIPin = pin
+	stored.LocalAppAccessEnabled = false // no IPC socket in this test
+	require.NotEqual(t, ThemeDark, stored.Theme, "the test must change the theme")
+	require.NoError(t, SaveGUIConfig(stored))
+
+	cfg, err := LoadGUIConfig()
+	require.NoError(t, err)
+	require.Equal(t, pin, cfg.ServerSPKIPin)
+	app := NewApp(cfg)
+
+	data := *app.GetConfig()
+	data.Theme = ThemeDark
+	require.NoError(t, app.UpdateConfig(&data))
+
+	assert.Equal(t, ThemeDark, app.config.Theme, "the updater must have run")
+	assert.Equal(t, pin, app.config.ServerSPKIPin, "the running config must keep the pin")
+
+	saved, err := LoadGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, ThemeDark, saved.Theme, "the change must be in the saved file")
+	assert.Equal(t, pin, saved.ServerSPKIPin, "the saved file must keep the pin")
+}

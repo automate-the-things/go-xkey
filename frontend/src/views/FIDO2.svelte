@@ -17,13 +17,14 @@
   import { navigateTo, appState } from '$lib/stores/app';
   import {
     fido2State, fido2Credentials, fido2CredentialCount,
-    bridgeStatus, setCredentials, setFIDO2Search
+    bridgeStatus, setBridgeStatus, setCredentials, setFIDO2Search
   } from '$lib/stores/fido2';
+  import { applyBridgeStatus } from '$lib/stores/events';
   import { formatRelativeTime } from '$lib/utils/format';
   import { addNotification } from '$lib/stores/notifications';
   import type { FIDO2Credential as CredType } from '$lib/stores/fido2';
-  import { isWailsAvailable, callBackend, callBackendVoid } from '$lib/api/backend';
-  import type { BackendFIDO2Credential, FIDO2DeviceStatus } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError } from '$lib/api/backend';
+  import type { BackendBridgeStatus, BackendFIDO2Credential, FIDO2DeviceStatus } from '$lib/api/backend';
 
   const tabs = [
     { id: 'credentials', label: 'Credentials' },
@@ -61,6 +62,7 @@
       const [creds, status] = await Promise.all([
         callBackend<BackendFIDO2Credential[]>('FIDO2Service', 'ListCredentials'),
         callBackend<FIDO2DeviceStatus>('FIDO2DeviceService', 'GetStatus'),
+        refreshBridgeStatus(),
       ]);
       if (creds) {
         setCredentials(creds.map(mapCredential));
@@ -146,23 +148,29 @@
     }
   }
 
+  /** Shows the bridge's real state. The status is always set anew, because a
+   * click moves the switch at once and only a new status moves it back. */
+  async function refreshBridgeStatus(): Promise<void> {
+    const status = await callBackend<BackendBridgeStatus>('FIDO2Service', 'GetBridgeStatus');
+    if (status) {
+      applyBridgeStatus(status);
+    } else {
+      setBridgeStatus({ ...$bridgeStatus });
+    }
+  }
+
   async function handleBridgeToggle(enabled: boolean): Promise<void> {
     if (!isWailsAvailable()) return;
-    try {
-      if (enabled) {
-        await callBackendVoid('FIDO2Service', 'StartPhoneBridge');
-        addNotification('success', 'Phone bridge started');
-      } else {
-        await callBackendVoid('FIDO2Service', 'StopPhoneBridge');
-        addNotification('info', 'Phone bridge stopped');
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('no server connection')) {
-        addNotification('warning', 'Connect to an xkmsd server first');
-      } else {
-        addNotification('error', `Bridge error: ${msg}`);
-      }
+    const { ok, error } = await callBackendVoidWithError(
+      'FIDO2Service', enabled ? 'StartPhoneBridge' : 'StopPhoneBridge',
+    );
+    await refreshBridgeStatus();
+    if (ok) {
+      addNotification(enabled ? 'success' : 'info', `Phone bridge ${enabled ? 'started' : 'stopped'}`);
+    } else if (error?.includes('no server connection')) {
+      addNotification('warning', 'Connect to an xkmsd server first');
+    } else {
+      addNotification('error', `Bridge error: ${error || 'unknown error'}`);
     }
   }
 

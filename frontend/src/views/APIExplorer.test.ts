@@ -124,3 +124,23 @@ describe('APIExplorer response preview iframe sandbox', () => {
     expect(iframe.getAttribute('sandbox')).toBe(SAFE_DEFAULT_SANDBOX_POLICY);
   });
 });
+
+describe('APIExplorer send', () => {
+  it('send is ignored while a request runs', async () => {
+    installWailsMock({}, '<p>hello</p>');
+    const { Execute } = (window as any).go.services.APIExplorerService;
+    let finish: (value: unknown) => void = () => {};
+    Execute.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+
+    const { getByTestId } = render(APIExplorer);
+    const sendButton = getByTestId('send-button').querySelector('button') as HTMLButtonElement;
+    await sendRequest(getByTestId);
+    await fireEvent.keyDown(getByTestId('url-input'), { key: 'Enter' });
+    expect(Execute).toHaveBeenCalledTimes(1);
+
+    finish({ status_code: 200, status: '200 OK', headers: {}, body: '', duration_ms: 1, error: '' });
+    await waitFor(() => expect(sendButton.disabled).toBe(false));
+    await fireEvent.keyDown(getByTestId('url-input'), { key: 'Enter' });
+    expect(Execute).toHaveBeenCalledTimes(2);
+  });
+});

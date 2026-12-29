@@ -132,7 +132,8 @@ func ResolveExisting() (*Home, error) {
 // ResolvePlanned returns the home Resolve would return, probing the same
 // strategies in the same order, but creates nothing: a missing XKEY_HOME,
 // or a missing ~/.xkey/ that Resolve could create, is returned as it would
-// be once created. A command that only inspects the active home's
+// be once created. An XKEY_HOME that Resolve could not create, for example
+// because a parent is a file, is an error. A command that only inspects the active home's
 // configuration uses it so that it reads the same home as a command that
 // resolves with Resolve, without leaving state behind. Unlike
 // ResolveExisting, a missing ~/.xkey/ does not yield to /etc/xkey/.
@@ -178,6 +179,9 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 		case resolvePlanned:
 			// Resolve would create it, or fail: either way no other
 			// strategy is consulted.
+			if !canCreateDir(abs) {
+				return nil, &ResolveError{Strategy: "env", Path: abs, Err: ErrHomeNotResolved}
+			}
 			return &Home{Root: abs}, nil
 		}
 		// If the env var is set, treat it as authoritative even if the

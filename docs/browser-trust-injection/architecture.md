@@ -66,7 +66,7 @@ gate:
   hash was recorded still gets resynced rather than silently skipped.
 - **Automatic rebuild on trust-store mutation**: the GUI wires
   `trustSvc.SetOnMutate(func() { secureBrowserSvc.Rebuild() })`
-  (`pkg/gui/app.go:1984-1988`), so adding, removing, or updating a CA
+  (`pkg/gui/app.go`), so adding, removing, or updating a CA
   certificate in the xkey trust store triggers `Rebuild()`
   (`secure_browser_service.go:300-328`), which resyncs both families
   unconditionally rather than waiting for the hash check on next launch.

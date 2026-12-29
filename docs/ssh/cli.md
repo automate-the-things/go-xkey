@@ -12,6 +12,8 @@ Persistent flags on `xkey ssh` (inherited by every subcommand):
 | `--server` | *(empty)* | Remote xkmsd URL, e.g. `grpcs://host:9443`, `quic://host:8444`, `unix:///path/xkms.sock` |
 | `--tls-ca` | *(empty)* | TLS CA certificate file used to verify the server |
 | `--local` | `false` | Use the local SSH store even when an xkmsd is configured |
+| `--barrier-password-stdin` | `false` | Read the barrier password from standard input, when the local store is in the barrier |
+| `--barrier-password-file` | *(empty)* | Read the barrier password from a file (first line) |
 
 `connect` and `console` define their own `--local`, which shadows this
 one: on those verbs it selects the operator's local ssh-agent/`~/.ssh`
@@ -34,15 +36,28 @@ xkmsd, the SSH key view lists, generates and deletes keys on the server
 refused, and a server whose SSH API cannot be reached fails closed); when
 the connection goes, it returns to the local store.
 
-Once `xkey barrier init` has run, every command that uses the local store
-fails with `ErrSSHStoreBarrierEncrypted`, even while the app is unlocked
-(`xkeySSHBackend`, `ssh.go`). Manage SSH in the app. `--server` helps only
-`keys`, `host-keys`, `authorized-keys` and a `connect` without an xkey key
-(plain passthrough). A `connect` with an xkey key and every `console`, with
-or without `--server`, still open the local pin store and fail
-(`sshClientWithHostKeys`, `ssh.go`; `ssh_console_cmd.go`). `profile` and
-`sessions` always use the local store. Saved profiles live in that store, so
-`connect` and `console` then treat a profile name as a plain hostname.
+Once `xkey barrier init` has run, the local store is in the barrier, and
+every command that opens it needs the barrier password, whether the app is
+locked or unlocked (`xkeySSHBackend`, `ssh.go`). The password comes from
+`--barrier-password-stdin`, `--barrier-password-file`,
+`XKEY_BARRIER_PASSWORD` or a prompt on a terminal, in this order, and is
+read once per command. A missing password, or one that does not
+open the barrier, fails with `ErrBarrierStoreOpenFailed`; the command never
+falls back to a plain store. A `tpm2` barrier is opened by the TPM: a password
+must still be given, but its value is not used.
+Without a barrier no password is read.
+
+With a server, `keys`, `host-keys` and `authorized-keys` do not open the
+local store. `profile` and `sessions` always do. So does `console`, and
+`connect` with a target, with or without `--server`: they look the target up
+in the saved profiles, and a store that cannot be opened is an error. Only
+`connect --ssh-config-alias <alias>` without a target opens no store.
+
+With a barrier, `--barrier-password-stdin` is refused
+(`SSHStdinConflictError`) where the command reads standard input itself:
+`console`, `connect` with a target, and a local `keys import` of an
+encrypted key off a terminal. Use `--barrier-password-file` or
+`XKEY_BARRIER_PASSWORD` there.
 
 ## `xkey ssh keys`
 
@@ -69,7 +84,7 @@ mean to use with them.
 | `--type` | `generate` | `ed25519` | `ed25519`, `rsa`, `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521` |
 | `--bits` | `generate` | `0` (server default; `4096` for `rsa`) | RSA key size |
 | `--comment` | `generate`, `import` | *(empty)* | Free-form key comment |
-| `--backend` | `generate` | *(empty — server/embedded default)* | Crypto backend: `software`, `tpm2`, `pkcs11`, cloud. Works only against an xkmsd (`--server` or a configured one): the local store has no backend provider and rejects any value with `BackendUnavailableError` |
+| `--backend` | `generate` | *(empty — server/embedded default)* | Crypto backend, e.g. `software`, `tpm2`, `pkcs11`. With an xkmsd (`--server` or a configured one), a backend of the server. Without one, a key backend of this machine, which needs an initialized barrier (`ErrSSHKeyBackendRequiresBarrier`); one that is unknown or did not start here fails with `SSHKeyBackendError` |
 
 ```bash
 xkey ssh keys generate --name laptop --type ed25519 --owner local
@@ -81,8 +96,11 @@ xkey ssh keys export --name laptop --owner local | ssh deploy@web1 'cat >> ~/.ss
 xkey ssh keys delete --name laptop --owner local
 ```
 
-For a local hardware key, generate it in the app. `tpm2` has no ed25519,
-so pair `--backend tpm2` with `--type ecdsa-p256`.
+`--backend` also generates a hardware key on this machine, once the barrier
+is initialized. `tpm2` has no ed25519, so pair `--backend tpm2` with
+`--type ecdsa-p256`. For a PKCS#11 token, set `piv.pkcs11_token` (label) and
+`piv.pkcs11_library` in the config file, and give the user PIN in
+`XKEY_PIV_PKCS11_PIN`; `xkey ssh` has no `--pkcs11-*` flags.
 
 `import` reads an encrypted PEM's passphrase without echo from a TTY, or
 from stdin otherwise (see `sshPassphraseProvider`, `ssh.go`).
@@ -157,7 +175,7 @@ Flags of `add`:
 |---|---|---|
 | `--name` | *(required)* | Profile name |
 | `--folder` | *(empty)* | Folder path, e.g. `work/prod` |
-| `--host` | *(required unless `--ssh-config-alias`)* | Target host |
+| `--host` | *(required)* | Target host. With `--ssh-config-alias` too, `connect` uses the alias and `console` uses this host |
 | `--port` | `22` | Target port |
 | `--user` | *(empty)* | Remote user |
 | `--key` | *(empty)* | xkey-managed key name |
@@ -175,7 +193,7 @@ if empty).
 
 ```bash
 xkey ssh profile add --name prod-web --folder work/prod --host web1 --port 2222 --user deploy --key laptop
-xkey ssh profile add --name bastion2 --ssh-config-alias prod-bastion
+xkey ssh profile add --name bastion2 --host bastion2.example.com --ssh-config-alias prod-bastion
 xkey ssh profile list --folder work
 xkey ssh profile get prod-web
 xkey ssh profile mv prod-web --folder work/staging
@@ -194,7 +212,7 @@ binary.
 | `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local` (pass `--key-owner local` per call to reach that owner); `local` for the local store (no server configured), `--local`, `--identity` or `--ssh-config-alias`)* | Key owner |
 | `--port` | `0` (→ `22`) | Target port |
 | `--user` | *(empty)* | Remote user (for `user@host` targets without an inline user) |
-| `--known-hosts-policy` | `barrier` | Where a managed-key `connect` records new pins: `barrier` (xkey's store), `system` (only `~/.ssh/known_hosts`), `both` |
+| `--known-hosts-policy` | `barrier` | Where a managed-key `connect` records new pins: `barrier` (xkey's store), `system` (only `~/.ssh/known_hosts`), `both`. Any other value is refused (`ErrSSHKnownHostsPolicy`) |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities — plain passthrough `ssh` |
 | `--ssh-config-alias` | *(empty)* | `ssh_config(5)` `Host` alias (implies `--local`) |
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`) |
@@ -242,9 +260,11 @@ handshake with no prompt. Connect once with `xkey ssh connect --key
 xkey key records a pin: with no key, `--local`, `--identity` or
 `--ssh-config-alias` it runs plain `ssh`, and `--known-hosts-policy system`
 skips xkey's store. The `--local` and `--identity` examples below therefore
-need a `host-keys add` first. A profile saved
-with `--ssh-config-alias` works with `connect` only: `console` ignores the
-alias.
+need a `host-keys add` first. For a profile saved with
+`--ssh-config-alias`, `connect` runs `ssh <alias>`, while `console` connects
+to the profile's host and does not use the alias. A stored profile with an
+alias and no host is resolved from the local ssh configuration (host, port,
+user; `--port` and `--user` win), and an alias not found there is an error.
 
 ```bash
 xkey ssh console prod-web

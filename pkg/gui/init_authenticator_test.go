@@ -15,10 +15,16 @@ package gui
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/binary"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,6 +32,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // isolateUnifiedConfig points the unified xkey config at an empty temporary
@@ -54,6 +61,203 @@ func newMemoryFIDO2Storage(t *testing.T, backend xkms.StorageBackend) authentica
 	storage, err := authenticator.NewBackendStorage(backend, "xkey/")
 	require.NoError(t, err)
 	return storage
+}
+
+const appPasskeyRPID = "example.com"
+
+// appPasskey is a passkey a test registered: its credential ID and the
+// public key its relying party would have stored.
+type appPasskey struct {
+	id        []byte
+	publicKey *ecdsa.PublicKey
+}
+
+// registerAppPasskey registers a resident ES256 passkey with auth, granting
+// every touch.
+func registerAppPasskey(t *testing.T, auth *authenticator.Authenticator) appPasskey {
+	t.Helper()
+	auth.SetUserPresenceHandler(authenticator.NewAutoGrantHandler())
+	hash := sha256.Sum256([]byte("registration client data"))
+	resp, err := auth.MakeCredential(hash[:],
+		authenticator.RelyingParty{ID: appPasskeyRPID, Name: "Example"},
+		authenticator.User{ID: []byte("user-1"), Name: "user@example.com", DisplayName: "Test User"},
+		[]authenticator.PublicKeyCredentialParam{{Type: "public-key", Alg: authenticator.COSEAlgES256}},
+		&authenticator.MakeCredentialOptions{Options: map[string]bool{"rk": true}})
+	require.NoError(t, err)
+
+	// rpIdHash(32) flags(1) signCount(4) aaguid(16) idLen(2) id coseKey
+	const idLenAt = 32 + 1 + 4 + 16
+	data := resp.AuthData
+	require.Greater(t, len(data), idLenAt+2)
+	idEnd := idLenAt + 2 + int(binary.BigEndian.Uint16(data[idLenAt:]))
+	require.Greater(t, len(data), idEnd)
+	var key struct {
+		X []byte `cbor:"-2,keyasint"`
+		Y []byte `cbor:"-3,keyasint"`
+	}
+	_, err = cbor.UnmarshalFirst(data[idEnd:], &key)
+	require.NoError(t, err)
+	point := make([]byte, 1+32+32)
+	point[0] = 0x04
+	new(big.Int).SetBytes(key.X).FillBytes(point[1:33])
+	new(big.Int).SetBytes(key.Y).FillBytes(point[33:])
+	publicKey, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	require.NoError(t, err)
+	return appPasskey{
+		id:        append([]byte(nil), data[idLenAt+2:idEnd]...),
+		publicKey: publicKey,
+	}
+}
+
+// requireAppPasskeySigns signs in with passkey and verifies the signature
+// with the public key from its registration.
+func requireAppPasskeySigns(t *testing.T, auth *authenticator.Authenticator, passkey appPasskey) {
+	t.Helper()
+	auth.SetUserPresenceHandler(authenticator.NewAutoGrantHandler())
+	hash := sha256.Sum256([]byte("sign-in client data"))
+	resp, err := auth.GetAssertion(hash[:], appPasskeyRPID,
+		[]authenticator.CredentialDescriptor{{Type: "public-key", ID: passkey.id}}, nil)
+	require.NoError(t, err)
+	signed := sha256.Sum256(append(append([]byte(nil), resp.AuthData...), hash[:]...))
+	require.True(t, ecdsa.VerifyASN1(passkey.publicKey, signed[:], resp.Signature),
+		"the signature must verify with the registered key")
+}
+
+// startKeyStoreApp returns an App that ran the key store and authenticator
+// steps of a start over store, the unsealed barrier's backend.
+func startKeyStoreApp(t *testing.T, store xkms.StorageBackend) *App {
+	t.Helper()
+	app := newLifecycleApp(t)
+	app.initLocalKeyStore(store)
+	t.Cleanup(xkms.Reset)
+	app.fido2Storage = newMemoryFIDO2Storage(t, store)
+	app.initializeAuthenticator()
+	require.NotNil(t, app.authenticatorInstance)
+	return app
+}
+
+// The key store's service lets its keys be used: go-xkms refuses each key use
+// of a service that has no key-use audit sink.
+func TestApp_InitLocalKeyStore_LetsKeysBeUsed(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	t.Cleanup(xkms.Reset)
+	newLifecycleApp(t).initLocalKeyStore(xkms.NewStorageMemory())
+	service, err := xkms.Get()
+	require.NoError(t, err)
+	_, err = service.GenerateKey(t.Context(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "audited", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+
+	_, err = service.Sign(t.Context(), &transport.SignRequest{
+		Backend: "software", KeyID: "audited", Data: []byte("data"),
+	})
+
+	require.NoError(t, err)
+}
+
+// A software passkey registered while the barrier backs the key store still
+// signs after the app starts again.
+func TestApp_SoftwarePasskeySurvivesRestartWithBarrier(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	barrier := xkms.NewStorageMemory()
+
+	first := startKeyStoreApp(t, barrier)
+	passkey := registerAppPasskey(t, first.authenticatorInstance)
+
+	second := startKeyStoreApp(t, barrier)
+	require.NotSame(t, first.fido2KeyBackend, second.fido2KeyBackend)
+	requireAppPasskeySigns(t, second.authenticatorInstance, passkey)
+}
+
+// The app log says that passkeys end with the session while no barrier backs
+// the key store, and does not say it once one does.
+func TestApp_InitLocalKeyStore_PasskeyNoticeFollowsTheBarrier(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	app := newLifecycleApp(t)
+	logs := captureLog(app)
+	t.Cleanup(xkms.Reset)
+
+	app.initLocalKeyStore(nil)
+
+	assert.True(t, logs.Contains(sessionOnlyPasskeyNotice), "the app log carries the statement")
+	assert.False(t, logs.Contains(memoryEnginePasskeyNotice))
+
+	logs = captureLog(app)
+	app.initLocalKeyStore(xkms.NewStorageMemory())
+
+	assert.False(t, logs.Contains(sessionOnlyPasskeyNotice))
+	assert.False(t, logs.Contains(memoryEnginePasskeyNotice))
+}
+
+// With state.storage_engine set to memory the barrier's data is in memory
+// too, so the app log says that passkeys end with the session whether the
+// barrier is unsealed or not. The statement covers the passkeys whose key is
+// outside this computer, and says that their record is lost, not that key.
+func TestApp_InitLocalKeyStore_PasskeyNoticeWithMemoryEngine(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	cfg.State.StorageEngine = string(memoryStorageEngine)
+	require.NoError(t, config.Save(cfg))
+	t.Cleanup(xkms.Reset)
+
+	base, err := newLifecycleApp(t).openStore(t.TempDir())
+	require.NoError(t, err)
+	for name, store := range map[string]xkms.StorageBackend{"unsealed": base, "sealed": nil} {
+		t.Run(name, func(t *testing.T) {
+			app := newLifecycleApp(t)
+			logs := captureLog(app)
+
+			app.initLocalKeyStore(store)
+
+			assert.True(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.False(t, logs.Contains(sessionOnlyPasskeyNotice),
+				"the barrier alone does not keep these passkeys")
+			for _, statement := range []string{
+				"All passkeys made here last for this session only",
+				"their records are lost when xKey closes",
+				"A key in a cloud KMS or on a PKCS#11 token stays there",
+			} {
+				assert.True(t, logs.Contains(statement), "missing: %s", statement)
+			}
+		})
+	}
+}
+
+// While the config cannot be loaded the storage engine is unknown: the app log
+// says so, with the cause, and makes no statement about the engine. The keys
+// of a store without a barrier are in memory with any engine, so that notice
+// stays. Once the config is repaired the notice follows its engine.
+func TestApp_ReportPasskeyLifetime_ConfigError(t *testing.T) {
+	const unknown = "storage engine unknown: cannot tell whether passkeys outlast xKey"
+	for name, behindBarrier := range map[string]bool{"barrier": true, "no barrier": false} {
+		t.Run(name, func(t *testing.T) {
+			isolateUnifiedConfig(t)
+			repair := danglingUnifiedConfig(t)
+			app := newMinimalApp(t)
+			logs := captureLog(app)
+
+			app.reportPasskeyLifetime(behindBarrier)
+
+			assert.True(t, logs.Contains(unknown))
+			assert.True(t, logs.Contains(ErrConfigLoad.Error()), "the log names the cause")
+			assert.False(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.Equal(t, !behindBarrier, logs.Contains(sessionOnlyPasskeyNotice))
+
+			repair(engineConfig(t, string(memoryStorageEngine)))
+			logs = captureLog(app)
+			app.reportPasskeyLifetime(behindBarrier)
+
+			assert.False(t, logs.Contains(unknown))
+			assert.True(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.False(t, logs.Contains(sessionOnlyPasskeyNotice))
+		})
+	}
 }
 
 func TestApp_InitializeAuthenticator_NoStorageBuildsNothing(t *testing.T) {

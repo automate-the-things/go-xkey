@@ -40,6 +40,8 @@ export function SetExternalStrategyFunc(arg1:any):Promise<void>;
 
 export function SetLastStrategy(arg1:string):Promise<void>;
 
+export function SetLoginStoreGuard(arg1:any):Promise<void>;
+
 export function SetPostUnsealHook(arg1:any):Promise<void>;
 
 export function SetSealStateHook(arg1:any):Promise<void>;

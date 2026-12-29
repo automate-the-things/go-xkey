@@ -256,17 +256,12 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 		return errors.Join(ErrCertSignerUnavailable, err)
 	}
 
-	// Step 2: Generate CSR using the PIV slot key via xkms.
+	// Step 2: Generate CSR using the key of the PIV slot.
 	ctx := cmd.Context()
-	csrResp, err := xkms.GeneratePIVCSR(ctx, &transport.GeneratePIVCSRRequest{
-		Backend: string(pivCfg.Backend),
-		Slot:    string(slot),
-		Subject: cn,
-	})
+	csrPEM, err := generatePIVSlotCSR(ctx, pivCfg.Backend, slot, xkms.TrustedCASubject{CommonName: cn}, nil)
 	if err != nil {
 		return errors.Join(ErrCertCSRGenerationFailed, err)
 	}
-	csrPEM := csrResp.CSR
 
 	logger.Info("CSR generated",
 		slog.String("cn", cn),

@@ -20,7 +20,7 @@ barrier/SO-PIN flags shared across them) is documented once, in
 |---|---|
 | `device list` | — |
 | `device unpair <device-name>` | `--force` (skip confirmation) |
-| `device status` | `--device` (name filter); prints the stored pairing record and does not contact the phone |
+| `device status` | `--device` (name filter; a name none of the paired devices has fails with `ErrDeviceNotFound`); prints the stored pairing record and does not contact the phone |
 | `device relay` | `--listen` (host:port; default `phone.relay_listen_address`, `127.0.0.1:8444`), `--device` (which paired device to serve), `--name` (accepted, but `relay` never reads it: no effect), `--timeout`, `--attestation-mode`, `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, SO-PIN and barrier-password flags — the same set `device listen` registers — plus `--enable-tcp` (turn TCP on for this run; see below) |
 | `device enroll` | `--server` (required, `host:port`), `--code` (rejected — see below), `--name` (default: hostname), `--cert-profile` (default `client`), `--validity-days` (default `0`, the CA's default) |
 | `device connect <address>` | `--tls-cert`, `--tls-key`, `--tls-ca` |
@@ -73,7 +73,10 @@ xkey device relay --enable-tcp --allow-sync             # also allow this sessio
 ```
 
 TCP is off by default: each example passes `--enable-tcp`, which can be left
-out when the config sets `phone.tcp_transport_enabled: true`.
+out when the config sets `phone.tcp_transport_enabled: true`. A sealed
+enterprise policy can refuse both (`lock_phone_transport_policy`), and on a
+sealed host the relay also needs the SO PIN (`--so-pin-stdin` or `XKEY_SO_PIN`;
+see [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync)).
 
 The built-in default binds loopback only, `127.0.0.1:8444`; a bare `:port`
 binds every interface, so reaching it from the network needs an explicit

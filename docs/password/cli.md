@@ -83,6 +83,10 @@ xkey password remove "DatabaseProd"
 xkey password remove --force "DatabaseProd" "ServiceAccount" "WiFi"
 ```
 
+A name that fails does not stop the others. The command exits with an error
+when any named entry was not removed. Answering the prompt with anything but
+`y` or `yes` is not an error.
+
 ## `xkey password type [name]` (alias `emit`)
 
 Connects to the running `xkey fido2` daemon and types the password through

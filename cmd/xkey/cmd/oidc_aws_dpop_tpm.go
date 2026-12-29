@@ -1,0 +1,369 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package cmd
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+)
+
+var (
+	// ErrAWSTPMNoPlatformSRK indicates a TPM without the key that DPoP keys
+	// are made under.
+	ErrAWSTPMNoPlatformSRK = errors.New("aws: the TPM has no Platform SRK; run 'xkey tpm install' and then 'xkey tpm srk enroll'")
+
+	// ErrAWSTPMBootStateChanged indicates that the machine no longer boots as
+	// it did when the Platform SRK was enrolled. The TPM then uses no key under
+	// that SRK, and makes none.
+	ErrAWSTPMBootStateChanged = errors.New("aws: the firmware, the Secure Boot state or the kernel changed since the Platform SRK was enrolled, so the TPM refuses its keys; " +
+		"enroll the Platform SRK again and then log in again. An enrolled Platform SRK is replaced only by 'xkey tpm clear', 'xkey tpm install' and 'xkey tpm srk enroll', " +
+		"and 'xkey tpm clear' destroys every key in the TPM; to keep them, log in again with --dpop-key software")
+
+	// ErrAWSTPMKeyRefused indicates that the TPM works but did not use the key
+	// of the session, as after the Platform SRK was replaced.
+	ErrAWSTPMKeyRefused = errors.New("aws: the TPM did not use the DPoP key of this session; if this happens again, log in again")
+
+	// ErrAWSTPMTimeout indicates that the TPM did not answer in time.
+	ErrAWSTPMTimeout = errors.New("aws: the TPM did not answer in time")
+
+	// ErrAWSTPMUnsupportedHash indicates a request to sign with another hash
+	// than SHA-256.
+	ErrAWSTPMUnsupportedHash = errors.New("aws: a DPoP key in the TPM signs with SHA-256 only")
+)
+
+// awsTPMTimeout bounds one use of the TPM, from opening it to closing it.
+const awsTPMTimeout = time.Minute
+
+// awsTPMLoginsDir is the directory, in the data directory, that holds one file
+// for each login whose TPM key no session holds yet. The file has the name of
+// the key and contains the process ID of the login.
+const awsTPMLoginsDir = "oidc-aws-dpop-logins"
+
+// awsTPMDevice is an open TPM with its key store.
+type awsTPMDevice interface {
+	TPM() xkms.TrustedPlatformModule
+	Keys() xkms.TPMKeyBackend
+	Close() error
+}
+
+// openAWSTPMDevice opens this host's TPM. Tests replace it to keep one
+// simulator over several uses, because each new simulator is another TPM.
+var openAWSTPMDevice = func(logger *slog.Logger, dataDir string) (awsTPMDevice, error) {
+	return openTPMWithKeyStore(logger, dataDir, "")
+}
+
+// awsTPMKeys makes, opens and deletes DPoP keys in this host's TPM. It opens
+// the TPM for each use and closes it after, so that a refresh loop does not
+// keep the TPM from others between two refreshes.
+type awsTPMKeys struct {
+	dataDir string
+	logger  *slog.Logger
+
+	// mu lets one use at a time reach the TPM.
+	mu sync.Mutex
+
+	// unsaved is the name of the login key that no stored session holds.
+	unsaved string
+}
+
+// newAWSTPMKeys returns the DPoP keys in the TPM that every other xkey command
+// uses.
+func newAWSTPMKeys() (*awsTPMKeys, error) {
+	dataDir, err := resolveDataDir("")
+	if err != nil {
+		return nil, &aws.KeyUnavailableError{Kind: aws.KeyKindTPM, Cause: err}
+	}
+	return &awsTPMKeys{dataDir: dataDir, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, nil
+}
+
+// awsTPMKeyAttrs describes the key under name: P-256, for signatures only.
+func awsTPMKeyAttrs(name string) *xkms.KeyAttributes {
+	return &xkms.KeyAttributes{
+		CN:                 name,
+		Hash:               crypto.SHA256,
+		KeyAlgorithm:       x509.ECDSA,
+		KeyType:            xkms.KeyTypeSigning,
+		StoreType:          xkms.StoreTPM2,
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+		ECCAttributes:      &xkms.ECCAttributes{Curve: elliptic.P256()},
+	}
+}
+
+// awsTPMUse runs use with the open TPM and returns its result. It gives up
+// when ctx ends or after awsTPMTimeout; the TPM may then still finish use, but
+// its result is dropped.
+func awsTPMUse[T any](ctx context.Context, k *awsTPMKeys, use func(device awsTPMDevice) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, awsTPMTimeout, ErrAWSTPMTimeout)
+	defer cancel()
+
+	type outcome struct {
+		value T
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		var o outcome
+		if o.err = ctx.Err(); o.err == nil {
+			var device awsTPMDevice
+			if device, o.err = openAWSTPMDevice(k.logger, k.dataDir); o.err == nil {
+				o.value, o.err = use(device)
+				o.err = errors.Join(o.err, device.Close())
+			}
+		}
+		done <- o
+	}()
+	select {
+	case o := <-done:
+		return o.value, o.err
+	case <-ctx.Done():
+		var none T
+		return none, context.Cause(ctx)
+	}
+}
+
+// awsTPMBackend returns the TPM backend, which makes and loads keys under the
+// Platform SRK and binds them to the platform policy.
+func (k *awsTPMKeys) awsTPMBackend(device awsTPMDevice) (*xkms.TPM2Backend, error) {
+	return xkms.NewTPM2BackendWithTPM(&xkms.TPM2BackendExternalConfig{
+		TPM:        device.TPM(),
+		KeyBackend: device.Keys(),
+		Logger:     k.logger,
+	})
+}
+
+// explainAWSTPMError adds to err the state of the TPM that explains it, or
+// otherwise when the TPM is in order.
+func explainAWSTPMError(device awsTPMDevice, err, otherwise error) error {
+	state, stateErr := device.TPM().State()
+	switch {
+	case stateErr != nil:
+		return errors.Join(err, stateErr)
+	case !state.PlatformSRKPresent:
+		return &SentinelCauseError{Sentinel: ErrAWSTPMNoPlatformSRK, Cause: err}
+	case !state.PlatformSRKPolicyCurrent:
+		return &SentinelCauseError{Sentinel: ErrAWSTPMBootStateChanged, Cause: err}
+	case otherwise != nil:
+		return &SentinelCauseError{Sentinel: otherwise, Cause: err}
+	default:
+		return err
+	}
+}
+
+// awsTPMPublicKey returns the public key of signer, which must be on P-256.
+func awsTPMPublicKey(signer crypto.Signer) (*ecdsa.PublicKey, error) {
+	public, ok := signer.Public().(*ecdsa.PublicKey)
+	if !ok || public.Curve != elliptic.P256() {
+		return nil, aws.ErrInvalidDPoPPublicKey
+	}
+	return public, nil
+}
+
+// MakeKey implements aws.TPMKeys.
+func (k *awsTPMKeys) MakeKey(ctx context.Context, name string) (crypto.MessageSigner, error) {
+	if err := k.recordLogin(name); err != nil {
+		return nil, err
+	}
+	public, err := awsTPMUse(ctx, k, func(device awsTPMDevice) (*ecdsa.PublicKey, error) {
+		backend, err := k.awsTPMBackend(device)
+		if err != nil {
+			return nil, explainAWSTPMError(device, err, nil)
+		}
+		if _, err := backend.GenerateKey(ctx, awsTPMKeyAttrs(name)); err != nil {
+			return nil, explainAWSTPMError(device, err, nil)
+		}
+		signer, err := backend.Signer(ctx, awsTPMKeyAttrs(name))
+		if err == nil {
+			var public *ecdsa.PublicKey
+			if public, err = awsTPMPublicKey(signer); err == nil {
+				return public, nil
+			}
+		}
+		return nil, errors.Join(err, device.Keys().Delete(awsTPMKeyAttrs(name)))
+	})
+	if err != nil {
+		// The TPM may still be busy with the key of a use that timed out. Its
+		// record stays, so that a later login deletes the key.
+		if !errors.Is(err, ErrAWSTPMTimeout) && ctx.Err() == nil {
+			err = errors.Join(err, k.forgetLogin(name))
+		}
+		return nil, err
+	}
+	k.unsaved = name
+	return &awsTPMSigner{keys: k, name: name, public: public}, nil
+}
+
+// OpenKey implements aws.TPMKeys.
+func (k *awsTPMKeys) OpenKey(ctx context.Context, name string) (crypto.MessageSigner, error) {
+	public, err := awsTPMUse(ctx, k, func(device awsTPMDevice) (*ecdsa.PublicKey, error) {
+		backend, err := k.awsTPMBackend(device)
+		if err != nil {
+			return nil, explainAWSTPMError(device, err, nil)
+		}
+		signer, err := backend.Signer(ctx, awsTPMKeyAttrs(name))
+		if err != nil {
+			return nil, explainAWSTPMError(device, err, ErrAWSTPMKeyRefused)
+		}
+		return awsTPMPublicKey(signer)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &awsTPMSigner{keys: k, name: name, public: public}, nil
+}
+
+// DeleteKey implements aws.TPMKeys. The TPM keeps no part of the key: only the
+// two wrapped halves in the key store exist, and they are deleted there. That
+// also works for a key that the TPM no longer loads.
+func (k *awsTPMKeys) DeleteKey(ctx context.Context, name string) error {
+	if !aws.IsTPMKeyName(name) {
+		return aws.ErrNotTPMKeyName
+	}
+	_, err := awsTPMUse(ctx, k, func(device awsTPMDevice) (struct{}, error) {
+		return struct{}{}, device.Keys().Delete(awsTPMKeyAttrs(name))
+	})
+	return err
+}
+
+// awsTPMSigner signs with one key in the TPM.
+type awsTPMSigner struct {
+	keys   *awsTPMKeys
+	name   string
+	public *ecdsa.PublicKey
+}
+
+// Public implements crypto.Signer.
+func (s *awsTPMSigner) Public() crypto.PublicKey { return s.public }
+
+// SignMessage implements crypto.MessageSigner.
+func (s *awsTPMSigner) SignMessage(random io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	digest := sha256.Sum256(msg)
+	return s.Sign(random, digest[:], opts)
+}
+
+// Sign implements crypto.Signer.
+func (s *awsTPMSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts == nil || opts.HashFunc() != crypto.SHA256 {
+		return nil, ErrAWSTPMUnsupportedHash
+	}
+	ctx := context.Background()
+	return awsTPMUse(ctx, s.keys, func(device awsTPMDevice) ([]byte, error) {
+		backend, err := s.keys.awsTPMBackend(device)
+		if err != nil {
+			return nil, explainAWSTPMError(device, err, nil)
+		}
+		signer, err := backend.Signer(ctx, awsTPMKeyAttrs(s.name))
+		if err != nil {
+			return nil, explainAWSTPMError(device, err, ErrAWSTPMKeyRefused)
+		}
+		signature, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		if err != nil {
+			return nil, explainAWSTPMError(device, err, ErrAWSTPMKeyRefused)
+		}
+		return signature, nil
+	})
+}
+
+// recordLogin notes that this process makes the key under name for a login.
+func (k *awsTPMKeys) recordLogin(name string) error {
+	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
+	write := func() error {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, name), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}
+	// Another login can remove the empty directory before the file is in it.
+	err := write()
+	for tries := 1; tries < 3 && errors.Is(err, os.ErrNotExist); tries++ {
+		err = write()
+	}
+	return err
+}
+
+// forgetLogin removes the note of recordLogin, and the directory with the last
+// note: 'xkey barrier init' takes no data directory that has other files.
+func (k *awsTPMKeys) forgetLogin(name string) error {
+	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
+	if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// This fails while the directory has notes of other logins.
+	_ = os.Remove(dir)
+	return nil
+}
+
+// deleteAbandoned deletes the keys of logins whose process ended before a
+// session held the key. The key of a login that still runs is left alone, and
+// so is every key that was given to a session, wherever that is stored.
+func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
+	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			_, _ = fmt.Fprintf(warnings, "Warning: failed to look for DPoP keys of unfinished logins: %v\n", err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !aws.IsTPMKeyName(name) {
+			continue
+		}
+		if _, running := isAWSProcessRunning(filepath.Join(dir, name)); running {
+			continue
+		}
+		k.deleteLoginKey(ctx, name, warnings)
+	}
+}
+
+// deleteLoginKey deletes the key under name and the note of its login. A key
+// that cannot be deleted is named in a warning and keeps its note, so that the
+// next login tries again.
+func (k *awsTPMKeys) deleteLoginKey(ctx context.Context, name string, warnings io.Writer) {
+	err := k.DeleteKey(ctx, name)
+	if err == nil {
+		err = k.forgetLogin(name)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(warnings, "Warning: failed to delete the DPoP key %s from the TPM: %v\n", name, err)
+	}
+}
+
+// discardUnsaved deletes the login key unless a stored session holds it.
+func (k *awsTPMKeys) discardUnsaved(ctx context.Context, warnings io.Writer) {
+	if k.unsaved == "" {
+		return
+	}
+	k.deleteLoginKey(ctx, k.unsaved, warnings)
+	k.unsaved = ""
+}
