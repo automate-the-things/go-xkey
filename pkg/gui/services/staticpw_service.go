@@ -1871,7 +1871,8 @@ func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) 
 	return fmt.Errorf("staticpw_service: password import still writing after %s: %w", timeout, context.DeadlineExceeded)
 }
 
-// importGate stands between the password imports and their stores, for one rule:
+// importGate stands between the password imports, and the changes by the user
+// (see beginChange), and their stores, for one rule:
 // a write that was admitted ends in the data directory its stores were opened
 // on, or it does not happen.
 //
@@ -1887,6 +1888,9 @@ func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) 
 //     imports: they write nothing more, not even when it opens again.
 //   - A wipe, a migration and a new volume end the stores. After them, and after
 //     a shutdown, no unlock and no failed lock opens the gate, only new stores.
+//   - A change by the user is one write, however many entries it touches. It goes
+//     on being admitted until the shutdown waits for the writes in progress, and
+//     also when it is not known whether the directory is on a volume.
 //
 // Order: a write counts itself under mu, releases mu, opens the handle, and only
 // then calls the store, which takes its own locks. It closes the handle before it
