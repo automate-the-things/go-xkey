@@ -4,7 +4,8 @@ import { render, fireEvent, screen, waitFor, cleanup } from '@testing-library/sv
 import { get } from 'svelte/store';
 import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import { fido2State } from '$lib/stores/fido2';
-import { setupEventListeners } from '$lib/stores/events';
+import { applyBridgeStatus, setupEventListeners } from '$lib/stores/events';
+import type { BackendBridgeStatus } from '$lib/api/backend';
 import FIDO2 from './FIDO2.svelte';
 
 /**
@@ -129,6 +130,53 @@ describe('FIDO2 view bridge state', () => {
     fido2.StartPhoneBridge.mockRejectedValue('fido2_service: start failed');
     await toggleBridge();
     await expectSwitch(false);
+  });
+
+  it('reads the state again on each visit of the tab', async () => {
+    const status = vi.fn().mockResolvedValue(off);
+    Object.assign(installMock(), { GetBridgeStatus: status });
+    const view = render(FIDO2);
+    await fireEvent.click(view.getByRole('tab', { name: 'Bridge' }));
+    await expectSwitch(false);
+
+    await fireEvent.click(view.getByRole('tab', { name: 'Credentials' }));
+    status.mockResolvedValue(on);
+    await fireEvent.click(view.getByRole('tab', { name: 'Bridge' }));
+    await expectSwitch(true);
+  });
+
+  it('keeps a newer answer when an older one arrives late', async () => {
+    const answers: ((status: unknown) => void)[] = [];
+    const status = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    Object.assign(installMock(), { GetBridgeStatus: status });
+    const view = render(FIDO2);
+    await fireEvent.click(view.getByRole('tab', { name: 'Bridge' }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+
+    answers[1](on);
+    await expectSwitch(true);
+    answers[0](off);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expectSwitch(true);
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads again when an event reported a state during the read', async () => {
+    const answers: ((status: unknown) => void)[] = [];
+    Object.assign(installMock(), {
+      GetBridgeStatus: vi.fn(() => new Promise((resolve) => { answers.push(resolve); })),
+    });
+    const view = render(FIDO2);
+    await fireEvent.click(view.getByRole('tab', { name: 'Bridge' }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+
+    applyBridgeStatus(on as BackendBridgeStatus);
+    answers[1](off);
+    await waitFor(() => expect(answers).toHaveLength(3));
+    await expectSwitch(true);
+    answers[2](on);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expectSwitch(true);
   });
 
   it('follows the started and stopped events', async () => {
