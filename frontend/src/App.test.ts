@@ -150,7 +150,7 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
     await fireEvent.click(button);
     expect(approve.mock.calls).toEqual([['request-a']]);
 
-    send('fido2:touch_resolved', { approved: true });
+    send('fido2:touch_resolved', { request: 'request-a', approved: true });
     await waitFor(() => expect(button).toBeDisabled(), SLOW);
   });
 });

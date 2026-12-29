@@ -119,6 +119,20 @@ describe('event payloads', () => {
     expect(messages()).toEqual(['Touch required: Example (login)', 'New credential registered: Example']);
   });
 
+  it('a resolved touch request closes only its own prompt', () => {
+    const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
+    handlers['fido2:touch_request']({ ...shown, request: 'request-a' });
+    handlers['fido2:touch_request']({ ...shown, request: 'request-b' });
+
+    handlers['fido2:touch_resolved']({ request: 'request-a', approved: false });
+    expect(get(touchRequest)?.request).toBe('request-b');
+    expect(get(touchPending)).toBe(true);
+
+    handlers['fido2:touch_resolved']({ request: 'request-b', approved: true });
+    expect(get(touchRequest)).toBeNull();
+    expect(get(touchPending)).toBe(false);
+  });
+
   it('a touch notice without a request opens no prompt', () => {
     handlers['fido2:touch_required']({ operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' });
     expect(get(touchRequest)).toBeNull();

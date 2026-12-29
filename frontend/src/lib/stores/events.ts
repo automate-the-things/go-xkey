@@ -4,7 +4,7 @@ import type { DeviceAttestation } from './pairing';
 import { addKey, removeKey } from './keys';
 import { addBridgeAuthentication, bridgeStatus, setBridgeStatus, setCredentials } from './fido2';
 import { addNotification } from './notifications';
-import { setTouchPending, clearTouchPending } from './touch';
+import { setTouchPending, resolveTouch } from './touch';
 import type { TouchRequestInfo } from './touch';
 import { setSetupComplete } from './app';
 import { setProgress } from './wizard';
@@ -224,8 +224,9 @@ export async function setupEventListeners(): Promise<void> {
     addNotification('warning', `Touch required: ${payload.rp_name || payload.rp_id} (${payload.operation})`);
   });
 
-  on('fido2:touch_resolved', (_data) => {
-    clearTouchPending();
+  // The event of an old request can arrive after the prompt of a new one.
+  on('fido2:touch_resolved', (data) => {
+    resolveTouch(eventPayload<{ request: string; approved: boolean }>(data).request);
   });
 
   on('setup:progress', (data) => {
