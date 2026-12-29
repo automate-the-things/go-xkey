@@ -18,6 +18,7 @@ package presence
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -56,7 +57,7 @@ var auditRecords = map[outcome]auditRecord{
 // settle, and only the first of them takes effect.
 type pendingRequest struct {
 	handler *SocketHandler
-	name    string               // identifies this request, never reused
+	name    string               // identifies this request, also in its audit records; never reused
 	prompt  *notify.TouchRequest // the prompt raised for this request
 	ctx     context.Context      // carries the request's deadline
 	state   atomic.Int32         // holds an outcome
@@ -71,7 +72,8 @@ type pendingRequest struct {
 //
 // The outcome's audit record is written before anyone learns the outcome. If
 // that fails, the request fails, and settle, the waiter and the onResolved
-// callback all see it.
+// callback all see it, also when the outcome is the expiry a late answer found.
+// A failed approval gets a further record that says it did not count.
 func (p *pendingRequest) settle(result outcome) (bool, error) {
 	if !p.state.CompareAndSwap(int32(outcomeWaiting), int32(outcomeSettling)) {
 		return false, nil
@@ -81,11 +83,7 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 		settled = outcomeExpired
 	}
 
-	record := auditRecords[settled]
-	err := p.handler.logUserPresence(record.op, "fido2", record.success, map[string]any{
-		"operation": p.prompt.Operation,
-		"rpid":      p.prompt.RPID,
-	})
+	err := recordOutcome(p.handler.auditLogger(), p.name, p.prompt.Operation, p.prompt.RPID, settled)
 	if err != nil {
 		p.err = err
 		p.state.Store(int32(outcomeFailed))
@@ -96,10 +94,42 @@ func (p *pendingRequest) settle(result outcome) (bool, error) {
 	p.handler.pendingReq.CompareAndSwap(p, nil)
 	close(p.settled)
 
-	if settled != result {
-		return false, nil
+	return err == nil && settled == result, err
+}
+
+// recordRequest records in auditLog that a user presence request was made. name
+// is its request id.
+func recordRequest(auditLog audit.Logger, name string, req *authenticator.UserPresenceRequest) error {
+	return logUserPresence(auditLog, audit.OpUserPresenceRequested, "fido2", true, map[string]any{
+		audit.DetailRequestID: name,
+		"ceremony":            req.Operation,
+		"rpid":                req.RPID,
+		"rp_name":             req.RPName,
+		"user_name":           req.UserName,
+	})
+}
+
+// recordOutcome records how the request name was settled. An error means that the
+// outcome does not count. The record of an approval may be stored although its
+// write failed, and the audit history is append-only, so a further record then
+// says that the touch was refused. Both go to auditLog: a correction in another
+// log than the record it corrects would leave that record standing.
+func recordOutcome(auditLog audit.Logger, name, ceremony, rpid string, settled outcome) error {
+	details := func() map[string]any {
+		return map[string]any{audit.DetailRequestID: name, "ceremony": ceremony, "rpid": rpid}
 	}
-	return err == nil, err
+	record := auditRecords[settled]
+	cause := logUserPresence(auditLog, record.op, "fido2", record.success, details())
+	if cause == nil || settled != outcomeApproved {
+		return cause
+	}
+	refusal := details()
+	refusal["reason"] = "the touch was refused: the record of its confirmation failed"
+	refusal["cause"] = cause.Error()
+	if err := logUserPresence(auditLog, audit.OpUserPresenceCancelled, "fido2", false, refusal); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // expired reports whether the request's context was cancelled or its deadline
@@ -123,10 +153,11 @@ func (p *pendingRequest) outcome() outcome {
 // (e.g. from a CLI touch command or desktop agent).
 //
 // The handler uses lock-free atomic operations for pending request management.
-// All methods are safe for concurrent use.
+// All methods are safe for concurrent use. The zero value is ready to use, with
+// notifications and the audit log off.
 type SocketHandler struct {
 	pendingReq atomic.Pointer[pendingRequest]
-	notifier   notify.Notifier
+	notifier   atomic.Pointer[notify.Notifier]
 	logger     *slog.Logger
 	auditLog   atomic.Pointer[audit.Logger]
 	onResolved func(approved bool) // optional callback fired when a request resolves
@@ -135,16 +166,48 @@ type SocketHandler struct {
 // NewSocketHandler creates a SocketHandler that dispatches touch notifications
 // through the provided Notifier and logs diagnostic messages to logger.
 func NewSocketHandler(notifier notify.Notifier, logger *slog.Logger) *SocketHandler {
-	return &SocketHandler{
-		notifier: notifier,
-		logger:   logger,
-	}
+	h := &SocketHandler{logger: logger}
+	h.SetNotifier(notifier)
+	return h
 }
 
-// SetNotifier replaces the notifier, for a notifier that needs the handler to
-// exist first. Call it before the first request.
+// NewSocketHandlerWith creates a SocketHandler whose notifier needs the handler
+// itself, for example to answer the request it prompts for. makeNotifier gets
+// the handler while it is still being made: it must only keep it, and not use
+// it before NewSocketHandlerWith returns. An error of makeNotifier is returned
+// as it is, with no handler.
+func NewSocketHandlerWith(makeNotifier func(*SocketHandler) (notify.Notifier, error), logger *slog.Logger) (*SocketHandler, error) {
+	h := NewSocketHandler(nil, logger)
+	notifier, err := makeNotifier(h)
+	if err != nil {
+		return nil, err
+	}
+	h.SetNotifier(notifier)
+	return h, nil
+}
+
+// SetNotifier replaces the notifier that later requests prompt through. A nil
+// notifier turns the prompts off. A request that has already loaded the old
+// notifier may still call it, so the caller must not close that one before the
+// request has ended.
 func (h *SocketHandler) SetNotifier(notifier notify.Notifier) {
-	h.notifier = notifier
+	h.notifier.Store(&notifier)
+}
+
+// currentNotifier returns the current notifier, or nil if there is none.
+func (h *SocketHandler) currentNotifier() notify.Notifier {
+	if ptr := h.notifier.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// log returns the logger for diagnostic messages, slog's default if none is set.
+func (h *SocketHandler) log() *slog.Logger {
+	if h.logger != nil {
+		return h.logger
+	}
+	return slog.Default()
 }
 
 // SetAuditLogger sets the audit logger for security event logging. A nil
@@ -153,15 +216,22 @@ func (h *SocketHandler) SetAuditLogger(logger audit.Logger) {
 	h.auditLog.Store(&logger)
 }
 
-// logUserPresence logs a user presence event to the audit log. Callers
-// must propagate a non-nil return: op.Severity() (audit package) decides
-// whether that failure is required to fail the caller.
-func (h *SocketHandler) logUserPresence(op audit.OperationType, source string, success bool, details map[string]any) error {
-	ptr := h.auditLog.Load()
-	if ptr == nil || *ptr == nil {
+// auditLogger returns the current audit logger, or nil if there is none.
+func (h *SocketHandler) auditLogger() audit.Logger {
+	if ptr := h.auditLog.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// logUserPresence logs a user presence event to logger; a nil logger drops it.
+// Callers must propagate a non-nil return: op.Severity() (audit package)
+// decides whether that failure is required to fail the caller.
+func logUserPresence(logger audit.Logger, op audit.OperationType, source string, success bool, details map[string]any) error {
+	if logger == nil {
 		return nil
 	}
-	return (*ptr).LogUserPresenceEvent(op, source, success, details)
+	return logger.LogUserPresenceEvent(op, source, success, details)
 }
 
 // SetOnResolved registers a callback that is invoked whenever a user presence
@@ -186,18 +256,14 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 
 	// Log the request before publishing it: a request whose audit record
 	// cannot be written fails closed and leaves nothing for Approve to resolve.
-	if auditErr := h.logUserPresence(audit.OpUserPresenceRequested, "fido2", true, map[string]any{
-		"operation": req.Operation,
-		"rpid":      req.RPID,
-		"rp_name":   req.RPName,
-		"user_name": req.UserName,
-	}); auditErr != nil {
+	name := rand.Text()
+	if auditErr := recordRequest(h.auditLogger(), name, req); auditErr != nil {
 		return nil, auditErr
 	}
 
 	pending := &pendingRequest{
 		handler: h,
-		name:    rand.Text(),
+		name:    name,
 		prompt: &notify.TouchRequest{
 			Operation: req.Operation,
 			RPID:      req.RPID,
@@ -210,9 +276,9 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 	h.pendingReq.Store(pending)
 
 	// Fire notification; failures are logged but do not abort the UP request.
-	if h.notifier != nil {
-		if err := h.notifier.NotifyTouchRequired(pending.prompt); err != nil {
-			h.logger.Warn("failed to send touch notification",
+	if notifier := h.currentNotifier(); notifier != nil {
+		if err := notifier.NotifyTouchRequired(pending.prompt); err != nil {
+			h.log().Warn("failed to send touch notification",
 				slog.String("error", err.Error()),
 				slog.String("rpid", req.RPID))
 		}
@@ -287,8 +353,9 @@ func (h *SocketHandler) HasPending() bool {
 // ApproveRequest approves the named request, and never any other. It returns
 // true only if this call settled the request and the approval was recorded, in
 // which case the waiter gets the approval. It returns false for a request that
-// was answered, expired or replaced, and an error if the audit record of the
-// approval could not be written, in which case the request fails.
+// was answered, expired or replaced, and an error if the audit record it had
+// to write, of the approval or of an expiry it found, could not be written, in
+// which case the request fails.
 func (h *SocketHandler) ApproveRequest(name string) (bool, error) {
 	return h.answer(name, outcomeApproved)
 }
@@ -327,10 +394,58 @@ func (h *SocketHandler) Deny() bool {
 // logAnswerFailure logs an audit failure for the callers that only get a bool.
 func (h *SocketHandler) logAnswerFailure(err error) {
 	if err != nil {
-		h.logger.Error("failed to record the answer to a user presence request",
+		h.log().Error("failed to record the answer to a user presence request",
 			slog.String("error", err.Error()))
 	}
 }
 
-// Ensure SocketHandler implements authenticator.UserPresenceHandler at compile time.
-var _ authenticator.UserPresenceHandler = (*SocketHandler)(nil)
+// AuditedHandler records the user presence requests of a handler that keeps no
+// audit records itself, such as the terminal prompt, by the same rules as
+// SocketHandler: the request is recorded before the user is asked, and an answer
+// counts only once it is recorded. User verification is passed on as it is.
+type AuditedHandler struct {
+	authenticator.UserPresenceHandler
+	auditLog audit.Logger
+}
+
+// NewAuditedHandler returns an AuditedHandler that asks handler and writes its
+// records to auditLog.
+func NewAuditedHandler(handler authenticator.UserPresenceHandler, auditLog audit.Logger) *AuditedHandler {
+	return &AuditedHandler{UserPresenceHandler: handler, auditLog: auditLog}
+}
+
+// RequestUserPresence asks the wrapped handler and returns its answer. If a record
+// cannot be written, it returns that error instead, and the touch is refused.
+func (h *AuditedHandler) RequestUserPresence(ctx context.Context, req *authenticator.UserPresenceRequest) (*authenticator.UserPresenceResult, error) {
+	name := rand.Text()
+	if err := recordRequest(h.auditLog, name, req); err != nil {
+		return nil, err
+	}
+	result, err := h.UserPresenceHandler.RequestUserPresence(ctx, req)
+	if err == nil {
+		// An answer that came after the request was cancelled does not count.
+		err = ctx.Err()
+	}
+	settled := outcomeDenied
+	switch {
+	case err == nil && result != nil && result.Approved:
+		settled = outcomeApproved
+	case errors.Is(err, authenticator.ErrUserPresenceTimeout), ctx.Err() != nil:
+		settled = outcomeExpired
+	case err == nil:
+		err = authenticator.ErrUserPresenceDenied
+	}
+	if auditErr := recordOutcome(h.auditLog, name, req.Operation, req.RPID, settled); auditErr != nil {
+		return nil, auditErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// Ensure the handlers implement authenticator.UserPresenceHandler at compile time.
+var (
+	_ authenticator.UserPresenceHandler = (*SocketHandler)(nil)
+	_ authenticator.UserPresenceHandler = (*AuditedHandler)(nil)
+)

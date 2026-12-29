@@ -386,6 +386,7 @@ func TestOIDCService_Coverage_ExecuteProgram_NonExistentBinary(t *testing.T) {
 	svc := NewOIDCService(nil)
 	entry := &OIDCProviderEntry{Name: "test", Issuer: "https://ex.com", ClientID: "id"}
 	require.NoError(t, svc.AddProvider(entry))
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteProgram("test", "/nonexistent/binary/path")
 	assert.Error(t, err)
@@ -404,6 +405,7 @@ func TestOIDCService_Coverage_ExecuteProgram_NonZeroExit(t *testing.T) {
 	dir := t.TempDir()
 	scriptPath := filepath.Join(dir, "exit7.sh")
 	require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 7\n"), 0700))
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteProgram("test", scriptPath)
 	require.NoError(t, err)
@@ -417,8 +419,8 @@ func TestOIDCService_Coverage_ExecuteProgram_NoTokenStore(t *testing.T) {
 	require.NoError(t, svc.AddProvider(entry))
 
 	result, err := svc.ExecuteProgram("test", "/bin/echo")
-	require.NoError(t, err)
-	assert.True(t, result.Success)
+	require.ErrorIs(t, err, ErrOIDCTokenStoreUnavailable)
+	assert.False(t, result.Success)
 }
 
 // ---------------------------------------------------------------------------

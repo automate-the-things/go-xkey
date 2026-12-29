@@ -212,6 +212,25 @@ DAO factory for every database (`xkms.NewStoreDAOFactory`) and opens
   still round-trips through `oidc-providers.json` in the same data
   directory either way; only the token content is memory-only.
 
+A login needs a store: without one it is refused before the browser opens. A
+login or a refresh succeeds only when its tokens were saved. It fails when the
+store refuses the save, or is removed or replaced meanwhile; the tokens may then
+still be in the previous store. A failed login starts neither its script nor
+the auto-refresh.
+
+`tokenUse` ties all work to the login it uses:
+
+- A logout ends the logins, refreshes and refresh loops of the provider and the
+  scripts that have not started. After it, only a new login works.
+- A deleted or renamed provider ends them too, once the changed list is saved.
+- A completed login ends the older work on the same tokens.
+- Sealing the barrier removes the store, so no waiting script starts;
+  unsealing sets it again.
+
+Providers with one issuer share their stored tokens, so these events apply to
+all of them. The exceptions are deletion and renaming, which end only the work
+of that provider. AWS logins do not use the store.
+
 `DAOStore` (go-qrdb DAO, barrier-encrypted when the factory's store is adapted
 from a barrier backend) is the only `TokenStore` implementation.
 
@@ -283,6 +302,7 @@ The GUI token store's barrier-first decision is covered by:
 | `go-xkms/pkg/oidc/dao_store_test.go` | `DAOStore`'s CRUD, closed-store, duplicate-issuer (upsert), concurrency, and pagination behavior on a real in-process DAO factory; tokens persisting through the factory into the `oidc` database; a nil factory and an unserved `oidc` database refused with `ErrDAOCreation` |
 | `go-xkms/sdk/go/oidc/oidc_test.go` | `NewDAOStore`/`DatabaseName` through the `go-xkms/sdk/go/oidc` re-export, with the nil-factory error reaching `go-xkms/pkg/oidc.ErrDAOCreation` across the alias |
 | `pkg/gui/services/oidc_token_store_security_test.go` | No barrier: no file named `tokens*` is ever written to the data directory, `svc.tokenStore` is an `*oidc.DAOStore`, a token round-trips within the session, and the warning logs exactly once naming the exposure; with a barrier: `SetBackend` still round-trips through the storage backend under the `oidc/tokens/` key prefix |
+| `pkg/gui/services/oidc_token_save_test.go` | Refused saves, a store that is missing, removed or replaced, and what a logout, a deletion, a newer login and a stop end |
 | `pkg/gui/oidc_token_store_warning_test.go` | The same behavior end to end through `App.initializeDataDir()`, mirroring `fido2_passkey_store_warning_test.go`'s pattern for the FIDO2 passkey store: the warning fires without a barrier and does not fire with one, and the `oidc/` data directory carries no token file |
 
 The AWS credentials writer is covered in `pkg/oidc/handlers`:
@@ -365,12 +385,30 @@ together skips discovery for that provider from then on, on both `login` and
 
 ### AWS Session Store
 
-Stores the DPoP private key and refresh token for AWS credential refresh.
+Stores the refresh token and the DPoP key, or a reference to it, for AWS
+credential refresh.
 Barrier-encrypted when `xkey barrier init` has been run, an unencrypted file
 under the xkey data directory with one warning otherwise, or an unencrypted
 store in exactly the directory `--session-store` names when it is explicitly set (directly, or saved on the
 provider). See [architecture.md](architecture.md#where-the-store-lives) and
 [cli.md](cli.md#xkey-oidc-aws) for the full decision.
+
+Three fields of `AWSStoredSession` describe a DPoP key held by hardware:
+
+| Field | Content |
+|---|---|
+| `dpop_key_kind` | `software`, `tpm` or `phone` (`aws.ParseKeyKind`). A session without it is a software session, which carries its key in `dpop_key_pem` |
+| `dpop_key_ref` | The opaque reference that `aws.KeyHolder.RefreshKey` finds the key by |
+| `dpop_key_thumbprint` | The RFC 7638 thumbprint of the public key |
+
+A login with a software key writes none of the three. `awsCLISessionStore.Save`
+refuses a `tpm` or `phone` session that carries `dpop_key_pem` or no reference,
+and a software session that carries a reference or a thumbprint
+(`ErrAWSSessionKeyMaterial`), and a session of an unknown kind. The background
+worker restores the key through `awsSessionProofKey`: an unknown kind is
+`aws.ErrUnknownDPoPKeyKind`, a hardware key that is missing or has another
+thumbprint is `*aws.KeyUnavailableError`, and neither falls back to a software
+key. No holder for `tpm` or `phone` exists yet, so the worker refuses both.
 
 ---
 

@@ -33,6 +33,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
@@ -59,10 +60,11 @@ var (
 	ErrServeRootKeyMissingStrategy  = errors.New("extension serve: root key missing strategy field")
 
 	// ErrServePolicyRefused indicates the config directory is sealed, an SO
-	// PIN was supplied, and the policy section did not verify under it. The
-	// server refuses to start rather than serve under a policy that may have
-	// been edited; the cause (config.ErrPolicyUnverifiable joined with the
-	// HMAC error) is reachable with errors.Is.
+	// PIN was supplied, and the policy section did not verify under it, or
+	// that looking for the seal failed. The server refuses to start rather
+	// than serve under a policy that may have been edited; the cause
+	// (config.ErrPolicyUnverifiable joined with the HMAC error, or the lookup
+	// error) is reachable with errors.Is.
 	ErrServePolicyRefused = errors.New("extension serve: sealed enterprise policy could not be verified")
 
 	// ErrServeNoAuthRefused indicates --no-auth was given and the enterprise
@@ -148,16 +150,26 @@ func init() {
 		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
+// newServeAppLock creates the app lock of one `extension serve` run. Tests
+// replace it to reach the service after the command returned.
+var newServeAppLock = func(pinSvc *services.PINService, barrierSvc *services.BarrierService) *services.AppLockService {
+	return services.NewAppLockService(pinSvc, barrierSvc)
+}
+
 // runExtensionServe is the entry point for the headless IPC server command.
 func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	// 0. Refuse before touching anything unless the user let other apps
 	// use their keys.
-	enabled, err := localAppAccessEnabled()
-	if err != nil {
+	if err := requireLocalAppAccess(gui.LoadReachableGUIConfig); err != nil {
 		return err
 	}
-	if !enabled {
-		return ErrServeLocalAppAccessDisabled
+
+	// The config names the attestation format of the authenticator (8c).
+	// Load it here, so that a config that cannot be loaded stops the start
+	// before the barrier and the PIN state are set up.
+	unified, err := selectedConfig()
+	if err != nil {
+		return err
 	}
 
 	// 1. Resolve xKey home directory.
@@ -182,9 +194,12 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	logger.Info("starting headless autofill IPC server",
 		slog.String("home", home.Root))
 
-	// 3. Ensure data directory exists.
+	// 3. Ensure data directory exists, with the login store in it.
 	dataDir, err := home.EnsureDataDir()
 	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
+	}
+	if err := xhome.RestoreLoginStore(dataDir); err != nil {
 		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
 	}
 
@@ -193,7 +208,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	barrierSvc := services.NewBarrierService(home.Root, logger)
 	barrierSvc.SetDataDir(dataDir)
 
-	appLockSvc := services.NewAppLockService(pinSvc, barrierSvc)
+	appLockSvc := newServeAppLock(pinSvc, barrierSvc)
+	defer services.StopAutoLock(appLockSvc)
 	appLockSvc.SetDataDir(dataDir)
 	pinSvc.SetAppLockService(appLockSvc)
 	passwordSvc := services.NewStaticPasswordService(nil)
@@ -504,7 +520,7 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 		}
 
 		if fido2Backend != nil {
-			auth, authErr := initHeadlessAuthenticator(fido2Backend, pinSvc, logger)
+			auth, authErr := initHeadlessAuthenticator(fido2Backend, pinSvc, unified.FIDO2.Attestation, logger)
 			if authErr != nil {
 				logger.Warn("failed to initialize authenticator, autofill will operate without CTAP2 auth",
 					"error", authErr)
@@ -520,7 +536,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 					auth.SetFIDO2PINHash(hash)
 				})
 				autofillSvc.SetAuthenticator(auth)
-				logger.Info("CTAP2 authentication enabled for autofill")
+				logger.Info("CTAP2 authentication enabled for autofill",
+					slog.String("attestation_format", auth.Config().AttestationFormat))
 			}
 		}
 	}
@@ -587,22 +604,40 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// requireLocalAppAccess returns the error that serve ends with unless local app
+// access is on. The settings are read once, with load, and that outcome alone
+// says whether the setting is off or unknown. When it is unknown and the policy
+// seal, which lives in the same directory, cannot be looked up either, the
+// refused policy is what the user has to know about.
+func requireLocalAppAccess(load func() (*gui.GUIConfig, error)) error {
+	settings, err := load()
+	if err != nil {
+		if _, sealErr := config.PolicySealExists(config.ConfigDir()); sealErr != nil {
+			return &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: errors.Join(sealErr, err)}
+		}
+		return &SentinelCauseError{Sentinel: ErrAppAccessLoadFailed, Cause: err}
+	}
+	if !settings.LocalAppAccessEnabled {
+		return ErrServeLocalAppAccessDisabled
+	}
+	return nil
+}
+
 // initHeadlessAuthenticator creates a CTAP2 authenticator for the headless
 // IPC server. It uses the provided storage backend (barrier-encrypted in
 // production, plain file in development) matching the GUI's credential
 // storage, and an AutoGrantHandler for user presence since terminal
-// interaction is not available in headless mode.
-func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PINService, logger *slog.Logger) (*authenticator.Authenticator, error) {
+// interaction is not available in headless mode. attestationFormat is
+// `fido2.attestation` of the unified xkey config, the same place the GUI and
+// the CLI read it from; empty means no attestation.
+func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PINService, attestationFormat string, logger *slog.Logger) (*authenticator.Authenticator, error) {
 	store, err := authenticator.NewBackendStorage(backend, "fido2/xkey/")
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrServeAuthenticatorInitFailed, Cause: err}
 	}
 
-	// The attestation format lives in the unified xkey config
-	// (`fido2.attestation`), the same place the GUI and the CLI read it from.
-	attestationFormat := authenticator.AttestationFormatNone
-	if ucfg, cfgErr := config.Load(); cfgErr == nil && ucfg.FIDO2.Attestation != "" {
-		attestationFormat = ucfg.FIDO2.Attestation
+	if attestationFormat == "" {
+		attestationFormat = authenticator.AttestationFormatNone
 	}
 
 	auth, err := authenticator.NewAuthenticator(&authenticator.Config{
@@ -675,9 +710,15 @@ func parseSlogLevel(s string) slog.Level {
 // keyboard and the sealed file is a value any local user could have written
 // (#118). With an SO PIN supplied and a section that does not verify, or
 // whose seal is gone by the time it is loaded, it returns
-// ErrServePolicyRefused, and the server does not start.
+// ErrServePolicyRefused, and the server does not start. The same holds, with
+// or without an SO PIN, when looking for the seal fails: only a seal that is
+// confirmed missing means personal mode.
 func serveEnterprisePolicy(cmd *cobra.Command, unified *config.Config, configDir string, logger *slog.Logger) (*config.PolicySection, error) {
-	if !config.IsEnterpriseMode(configDir) {
+	sealed, err := config.PolicySealExists(configDir)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrServePolicyRefused, Cause: err}
+	}
+	if !sealed {
 		return nil, nil
 	}
 

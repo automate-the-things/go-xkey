@@ -261,18 +261,23 @@ func TestPasswordCLI_GetNonExistent(t *testing.T) {
 }
 
 // TestPasswordCLI_RemoveNonExistent verifies that removing a password that
-// does not exist outputs an error indication.
+// does not exist fails and names the entry on exactly one line.
 func TestPasswordCLI_RemoveNonExistent(t *testing.T) {
 	helper := NewPasswordTestHelper(t)
 
 	result := helper.RunPassword("remove", "DoesNotExist", "--force")
-	// The remove command prints errors to stderr per-entry but does not
-	// return a non-zero exit code for individual failures. Verify that
-	// the output indicates the entry was not found.
-	assert.True(t, result.OutputContains("not found") || result.OutputContains("Not found") ||
-		result.OutputContains("error") || result.OutputContains("Error") ||
-		!result.Success(),
-		"Remove non-existent should fail or show error: %s", result.Combined())
+	require.False(t, result.Success(),
+		"Remove non-existent should fail: %s", result.Combined())
+
+	var named []string
+	for _, line := range strings.Split(result.Combined(), "\n") {
+		if strings.Contains(line, "DoesNotExist") {
+			named = append(named, line)
+		}
+	}
+	require.Len(t, named, 1,
+		"One line should name the entry: %s", result.Combined())
+	assert.Contains(t, named[0], "not found")
 }
 
 // TestPasswordCLI_CommandAliases verifies that ls, show, and rm aliases work

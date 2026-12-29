@@ -1,6 +1,6 @@
 # Releases
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-25
 > How `main` is released: `.github/workflows/release-on-push.yml` tags `main`'s head as an `-alpha` after each green CI run, and `.github/workflows/release.yml` builds and publishes it. Cross-cutting, no SPEC feature.
 
 ## Release on push
@@ -70,21 +70,46 @@ leading `v`):
 
 | Asset | Build |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: the release tag set, without the `nogui` tag |
+| `xkey-<version>-linux-<arch>` | standard: desktop app and command line, linked against GTK 3 and WebKitGTK 4.1 |
 | `xkey-<version>-linux-<arch>-fips` | standard, FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag) |
-| `xkey-cli-<version>-linux-<arch>` | CLI only: `make build-cli`, the `nogui` tag, links no Wails or WebKit |
+| `xkey-cli-<version>-linux-<arch>` | CLI only: `make build-cli`, the `nogui` tag, static, links no Wails or WebKit |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
 
-All four are built with `XKEY_RELEASE_TAGS` in `.github/workflows/release.yml`,
-which has no `production` tag. For the releases published up to
-23 December 2026 it was `pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`,
-without `ble`. No release asset opens the desktop GUI: without a
-Wails tag `cmd/xkey/gui_disabled.go` is built in and a bare `xkey` prints build
-instructions. No release asset published up to 23 December 2026 has BLE: the
-phone and BLE commands under `xkey device` are stubs, and `attest-device` and
-`enroll-phone` are missing (they have no stub). `go version -m <binary>` prints
-the `-tags` a binary was built with. The desktop GUI, and BLE in those
-releases, need a source build (`make build` or
+`scripts/release-build.sh` builds and checks each binary in the pinned Go
+image, and `make release-build-selftest` (in `make lint-gates`) tests the
+script on a pull request. All four are built with `XKEY_RELEASE_TAGS` in
+`.github/workflows/release.yml`; the script adds the desktop tags
+(`production`, `webkit2_41`, `usb` and `codec_json`) to the standard and FIPS
+builds. The arm64 builds with the desktop app run on an arm64 runner; the CLI
+builds for arm64 are cross-compiled.
+
+The desktop app needs these packages at run time, and without them the binary
+does not start at all:
+
+| Distribution | Packages |
+|---|---|
+| Debian 12 or later, Ubuntu 24.04 or later | `libgtk-3-0`, `libwebkit2gtk-4.1-0` |
+| Fedora | `gtk3`, `webkit2gtk4.1` |
+
+A server without a desktop takes `xkey-cli`, which is static. The desktop
+binaries name only glibc, GTK, WebKitGTK, the libraries those two need, and
+`libudev`; the list is `DESKTOP_LIBRARIES` in the script, and everything else
+is linked statically.
+
+The release of a variant stops, and uploads nothing for it, when a desktop
+binary lacks a desktop tag, does not name the WebKitGTK library, names a
+library outside the list, or does not reach the desktop app when it is started
+with `--gui`; and when a CLI binary links the desktop app or is not static.
+
+Releases made before those checks, `v0.67.18-alpha` among them, have no
+desktop app in any asset: they were built without the `production` tag, and
+`xkey --gui` prints build instructions. For the releases published up to
+23 December 2026 the tag set was
+`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost`, without `ble`, so they
+have no BLE either: the phone and BLE commands under `xkey device` are stubs,
+and `attest-device` and `enroll-phone` are missing (they have no stub).
+`go version -m <binary>` prints the `-tags` a binary was built with. With such
+a release, take a newer one or build from source (`make build` or
 `make build-local`, see [README.md](README.md#building)). Downloading and
 verifying a release is in
 [configuration/upgrade.md](configuration/upgrade.md#2-download-and-verify-the-release).

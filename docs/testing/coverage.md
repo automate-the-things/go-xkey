@@ -30,7 +30,8 @@ The gate is two jobs of `.github/workflows/ci.yml`:
    the affected packages and uploads a `scoped` marker in place of a
    profile. A docs-only pull request skips `make coverage`.
 2. **`image-coverage`** (Devcontainer image [coverage threshold]) —
-   joins the shards' profiles into one `build/coverage/coverage.out` and
+   joins the shards' profiles into one `build/coverage/coverage.out`
+   (`scripts/ci-join-coverage.sh`) and
    runs `make coverage-check COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD` on
    it, so the threshold judges the whole suite, as a single
    `make coverage` would. After a re-run it takes each shard's newest

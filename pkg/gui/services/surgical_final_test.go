@@ -245,6 +245,11 @@ func (s *sfMockOATHStore) Update(cred *oath.Credential) error {
 	return nil
 }
 
+func (s *sfMockOATHStore) UseCounter(cred *oath.Credential) error {
+	cred.Counter++
+	return s.Update(cred)
+}
+
 func (s *sfMockOATHStore) Delete(id string) error {
 	delete(s.creds, id)
 	return nil

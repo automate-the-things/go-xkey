@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,7 +217,9 @@ func (h *messageSignal) Handle(_ context.Context, record slog.Record) error {
 
 // newSudoDialogHandler returns a presence handler whose requests raise the sudo
 // dialog, run by the fake runuser. The dialog ends with the given exit code.
-func newSudoDialogHandler(t *testing.T, exit string) (h *presence.SocketHandler, dumpFile string, messages <-chan string) {
+// If later is not nil, only the first request raises the dialog, and each one
+// after it goes to later.
+func newSudoDialogHandler(t *testing.T, exit string, later notify.Notifier) (h *presence.SocketHandler, dumpFile string, messages <-chan string) {
 	t.Helper()
 	dir := t.TempDir()
 	writeFakeRunuserScript(t, dir)
@@ -226,8 +229,20 @@ func newSudoDialogHandler(t *testing.T, exit string) (h *presence.SocketHandler,
 	t.Setenv("DIALOG_EXIT", exit)
 
 	log := &messageSignal{Handler: slog.DiscardHandler, messages: make(chan string, 8)}
-	h = presence.NewSocketHandler(nil, discardLogger())
-	h.SetNotifier(newSudoDialogNotifier("alice", h, 30*time.Second, slog.New(log)))
+	h, err := presence.NewSocketHandlerWith(func(h *presence.SocketHandler) (notify.Notifier, error) {
+		dialog := newSudoDialogNotifier("alice", h, 30*time.Second, slog.New(log))
+		if later == nil {
+			return dialog, nil
+		}
+		var raised atomic.Bool
+		return notifierFunc(func(req *notify.TouchRequest) error {
+			if raised.Swap(true) {
+				return later.NotifyTouchRequired(req)
+			}
+			return dialog.NotifyTouchRequired(req)
+		}), nil
+	}, discardLogger())
+	require.NoError(t, err)
 	return h, dumpFile, log.messages
 }
 
@@ -256,7 +271,7 @@ func awaitMessage(t *testing.T, messages <-chan string, want string) {
 }
 
 func TestSudoDialogNotifier_ApprovedAnswersItsRequest(t *testing.T) {
-	h, dumpFile, _ := newSudoDialogHandler(t, "0")
+	h, dumpFile, _ := newSudoDialogHandler(t, "0", nil)
 
 	require.NoError(t, awaitPresence(t, startSudoRequest(t, h)))
 
@@ -268,7 +283,7 @@ func TestSudoDialogNotifier_ApprovedAnswersItsRequest(t *testing.T) {
 }
 
 func TestSudoDialogNotifier_DeniedApprovesNothing(t *testing.T) {
-	h, dumpFile, messages := newSudoDialogHandler(t, "1") // zenity's --cancel-label exit code
+	h, dumpFile, messages := newSudoDialogHandler(t, "1", nil) // zenity's --cancel-label exit code
 
 	done := startSudoRequest(t, h)
 	awaitMessage(t, messages, "denied")
@@ -283,7 +298,10 @@ func TestSudoDialogNotifier_DeniedApprovesNothing(t *testing.T) {
 // request that was settled while the dialog was open. The request waiting by
 // then is not approved.
 func TestSudoDialogNotifier_StaleApprovalIsRefused(t *testing.T) {
-	h, dumpFile, messages := newSudoDialogHandler(t, "0")
+	// The second request raises no dialog, so only the first one's can answer.
+	raised := make(chan struct{}, 1)
+	h, dumpFile, messages := newSudoDialogHandler(t, "0",
+		notifierFunc(func(*notify.TouchRequest) error { raised <- struct{}{}; return nil }))
 	gate := filepath.Join(t.TempDir(), "gate")
 	t.Setenv("DIALOG_GATE", gate)
 
@@ -292,9 +310,6 @@ func TestSudoDialogNotifier_StaleApprovalIsRefused(t *testing.T) {
 	require.True(t, h.Deny())
 	require.ErrorIs(t, awaitPresence(t, first), authenticator.ErrUserPresenceDenied)
 
-	// The second request raises no dialog, so only the first one's can answer.
-	raised := make(chan struct{}, 1)
-	h.SetNotifier(notifierFunc(func(*notify.TouchRequest) error { raised <- struct{}{}; return nil }))
 	second := startSudoRequest(t, h)
 	<-raised
 

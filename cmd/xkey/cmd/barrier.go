@@ -29,6 +29,8 @@ import (
 	"golang.org/x/term"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 const (
@@ -220,6 +222,26 @@ func assembleBarrierStrategy(id xkms.StrategyID, dataDir string) (xkms.SealingSt
 			Message:   fmt.Sprintf("unsupported strategy %q", id),
 		}
 	}
+}
+
+// makeBarrierStorage makes the barrier's storage in dataDir, also when the
+// login store of `xkey auth login` is there already, and refuses a directory
+// that holds anything else. It does nothing when dataDir does not exist.
+func makeBarrierStorage(dataDir string) error {
+	err := xhome.MakeStorage(dataDir, func() error {
+		backend, err := xkms.NewFileStorageBackend(dataDir)
+		if err != nil {
+			return err
+		}
+		return backend.Close()
+	})
+	if err != nil {
+		return &BarrierError{
+			Operation: "create_storage",
+			Err:       err,
+		}
+	}
+	return nil
 }
 
 // createBarrier creates a Barrier instance from the resolved data directory

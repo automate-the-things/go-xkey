@@ -213,6 +213,74 @@ func TestSocketHandler_LateAnswerAfterExpiry(t *testing.T) {
 	})
 }
 
+// TestSocketHandler_LateAnswerGetsTheRecordError answers a request after its
+// deadline, before its waiter noticed, and fails the record of the timeout:
+// the responder and the waiter both get that error.
+func TestSocketHandler_LateAnswerGetsTheRecordError(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name   string
+		answer func(*SocketHandler, string) (bool, error)
+	}{
+		{name: "approval", answer: (*SocketHandler).ApproveRequest},
+		{name: "denial", answer: (*SocketHandler).DenyRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				var h *SocketHandler
+				h = NewSocketHandler(promptHook(func() {
+					seen := h.PendingRequest()
+					time.Sleep(2 * time.Minute) // fake time: the deadline passed
+					answered, err := tt.answer(h, seen)
+					if answered || !errors.Is(err, errAuditWrite) {
+						t.Errorf("late answer = %v, %v; want false and the audit write error", answered, err)
+					}
+				}), newTestLogger())
+				logger := &recordingAuditLogger{failOn: audit.OpUserPresenceTimedOut}
+				h.SetAuditLogger(logger)
+
+				_, err := h.RequestUserPresence(t.Context(), auditTestRequest(time.Minute))
+				if !errors.Is(err, errAuditWrite) {
+					t.Errorf("waiter error = %v, want the audit write error", err)
+				}
+				assertOps(t, logger.recorded(), audit.OpUserPresenceRequested, audit.OpUserPresenceTimedOut)
+			})
+		})
+	}
+}
+
+// TestSocketHandler_RecordsNameTheCeremony checks the key of the ceremony in
+// both records, and that no detail takes the key of the event type.
+func TestSocketHandler_RecordsNameTheCeremony(t *testing.T) {
+	t.Parallel()
+
+	for _, ceremony := range []string{"register", "authenticate"} {
+		var h *SocketHandler
+		h = NewSocketHandler(promptHook(func() { h.Approve() }), newTestLogger())
+		logger := &recordingAuditLogger{}
+		h.SetAuditLogger(logger)
+
+		req := auditTestRequest(time.Hour)
+		req.Operation = ceremony
+		if _, err := h.RequestUserPresence(t.Context(), req); err != nil {
+			t.Fatalf("%s: RequestUserPresence: %v", ceremony, err)
+		}
+		events := logger.recorded()
+		assertOps(t, events, audit.OpUserPresenceRequested, audit.OpUserPresenceConfirmed)
+		for _, event := range events {
+			if event.details["ceremony"] != ceremony {
+				t.Errorf("%s: ceremony = %v, want %s", event.op, event.details["ceremony"], ceremony)
+			}
+			if got, ok := event.details["operation"]; ok {
+				t.Errorf("%s: the details carry operation = %v", event.op, got)
+			}
+		}
+	}
+}
+
 // settlingAudit is an audit logger that calls during while the record of op is
 // being written, and then fails the write with err.
 type settlingAudit struct {

@@ -62,6 +62,12 @@ not a drive already written from it.
 `xkey-linux-arm`, so copy the downloaded `xkey-<version>-linux-<arch>` file
 to that name before you add it.
 
+That file contains the desktop app. It starts only on a computer with GTK 3
+and WebKitGTK 4.1 installed. For computers without them, use
+`xkey-cli-<version>-linux-<arch>` instead: it has only the command line and
+needs no installed libraries. Give `xkey.sh` a command then, for example
+`./xkey.sh --help`.
+
 Check a drive or image's sizes and whether its encrypted part is unlocked
 (the list of binaries is shown only for a drive whose first partition is
 already mounted):
