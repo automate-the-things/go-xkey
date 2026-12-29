@@ -460,6 +460,76 @@ func TestBridge_Close_RunsSweep(t *testing.T) {
 	}
 }
 
+// TestBridge_Close_SilentSweepLeavesTimeForTheTeardown has a server that
+// ignores only GetCredentials. It must still get both teardown calls.
+func TestBridge_Close_SilentSweepLeavesTimeForTheTeardown(t *testing.T) {
+	methods := make(chan string, 100)
+	answer := successHandler()
+	bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+		var req cdpRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return nil
+		}
+		methods <- req.Method
+		if req.Method == "WebAuthn.getCredentials" {
+			return nil
+		}
+		return answer(msg)
+	})
+	defer cleanup()
+	bridge.client.timeout = time.Second
+	bridge.SetCredentialSink(func(StoredCredential) error { return nil })
+	require.NoError(t, bridge.Start(context.Background()))
+
+	require.NoError(t, closeWithin(t, bridge, callTimeout/2))
+
+	for _, want := range []string{
+		"WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.getCredentials",
+		"WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable",
+	} {
+		assert.Equal(t, want, receiveWithin(t, methods, want))
+	}
+}
+
+// TestBridge_Close_FailedTeardownEndsTheConnection covers a Chrome that
+// refuses or ignores a teardown call: it drops the virtual authenticator with
+// its session, so Close ends the session.
+func TestBridge_Close_FailedTeardownEndsTheConnection(t *testing.T) {
+	for _, method := range []string{"WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"} {
+		for _, silent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/silent=%t", method, silent), func(t *testing.T) {
+				answer := successHandler()
+				disabled := make(chan struct{}, 1)
+				bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+					var req cdpRequest
+					if err := json.Unmarshal(msg, &req); err != nil {
+						return nil
+					}
+					if req.Method == "WebAuthn.disable" {
+						disabled <- struct{}{}
+					}
+					switch {
+					case req.Method != method:
+						return answer(msg)
+					case silent:
+						return nil
+					default:
+						return fmt.Appendf(nil, `{"id":%d,"error":{"code":-32000,"message":"refused"}}`, req.ID)
+					}
+				})
+				defer cleanup()
+				bridge.client.timeout = 500 * time.Millisecond
+				require.NoError(t, bridge.Start(context.Background()))
+
+				require.Error(t, closeWithin(t, bridge, callTimeout/2))
+
+				receiveWithin(t, disabled, "WebAuthn.disable")
+				receiveWithin(t, bridge.client.done, "the end of the connection")
+			})
+		}
+	}
+}
+
 // bridgeTestTimeout returns a channel that fires after a generous test timeout.
 // It guards against a hung test rather than introducing real latency: the
 // happy path always completes via the event/round-trip channels first.

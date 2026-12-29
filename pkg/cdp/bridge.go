@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -549,14 +550,18 @@ func (b *Bridge) dropConnection(ctx context.Context) {
 // Close removes the virtual authenticator and disables the WebAuthn domain.
 // It is safe to call Close on a bridge that was never started. The calls under
 // way in other goroutines end first, with an error. That wait and the teardown
-// together take no longer than the limit of one call: Close ends the connection
-// when an operation is not over by then.
+// together take no longer than the limit of one call. When an operation is not
+// over by then, or the teardown fails, Close ends the connection of the client,
+// because Chrome removes the virtual authenticator with its session. The bridge
+// and the client cannot be used again after that.
 func (b *Bridge) Close() error {
 	if b.client == nil {
 		return nil // Start refuses to run without a client.
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), b.client.limit())
+	limit := b.client.limit()
+	end := time.Now().Add(limit)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 
 	b.lifeMu.Lock()
@@ -580,8 +585,13 @@ func (b *Bridge) Close() error {
 	// Complementary shutdown sweep: persist anything the event path may have
 	// missed before the authenticator is torn down. The primary durability
 	// guarantee is the credential event handler, not this sweep.
+	// It ends halfway, so that a Chrome that does not answer it still gets the
+	// calls of the teardown.
 	if b.sink != nil {
-		if err := b.captureAll(ctx); err != nil {
+		sweepCtx, endSweep := context.WithDeadline(ctx, end.Add(-limit/2))
+		err := b.captureAll(sweepCtx)
+		endSweep()
+		if err != nil {
 			b.logger.Warn("CDP shutdown credential sweep failed",
 				slog.String("error", err.Error()))
 		}
@@ -590,15 +600,26 @@ func (b *Bridge) Close() error {
 	// Detach the event handler so a reused client stops delivering to us.
 	b.client.OnEvent(nil)
 
-	if err := b.client.RemoveVirtualAuthenticator(ctx, b.authenticatorID); err != nil {
+	// The removal leaves the last quarter of the time to Disable.
+	removeCtx, endRemove := context.WithDeadline(ctx, end.Add(-limit/4))
+	err := b.client.RemoveVirtualAuthenticator(removeCtx, b.authenticatorID)
+	endRemove()
+	if err != nil {
 		firstErr = err
 		b.logger.Warn("failed to remove virtual authenticator",
 			slog.String("authenticatorId", b.authenticatorID),
 			slog.String("error", err.Error()))
 	}
 
-	if err := b.client.Disable(ctx); err != nil && firstErr == nil {
-		firstErr = err
+	if err := b.client.Disable(ctx); err != nil {
+		b.logger.Warn("failed to disable WebAuthn", slog.String("error", err.Error()))
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if firstErr != nil {
+		b.dropConnection(ctx)
 	}
 
 	b.started.Store(false)
