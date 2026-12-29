@@ -296,19 +296,30 @@ func (s *awsTPMSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) 
 // recordLogin notes that this process makes the key under name for a login.
 func (k *awsTPMKeys) recordLogin(name string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, name), []byte(strconv.Itoa(os.Getpid())), 0o600)
-}
-
-// forgetLogin removes the note of recordLogin.
-func (k *awsTPMKeys) forgetLogin(name string) error {
-	err := os.Remove(filepath.Join(k.dataDir, awsTPMLoginsDir, name))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	var err error
+	// Another login can remove the empty directory before the file is in it.
+	for range 3 {
+		if err = os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		err = os.WriteFile(filepath.Join(dir, name), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return err
+}
+
+// forgetLogin removes the note of recordLogin, and the directory with the last
+// note: 'xkey barrier init' takes no data directory that has other files.
+func (k *awsTPMKeys) forgetLogin(name string) error {
+	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
+	if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// This fails while the directory has notes of other logins.
+	_ = os.Remove(dir)
+	return nil
 }
 
 // deleteAbandoned deletes the keys of logins whose process ended before a

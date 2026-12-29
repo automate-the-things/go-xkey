@@ -36,8 +36,8 @@ var (
 	ErrAWSSessionKeyMismatch = errors.New("aws: the DPoP key is not the one the session was made with")
 
 	// ErrAWSHardwareSessionNotStored indicates a login with a hardware key
-	// whose session could not be stored. The key is of no use without it.
-	ErrAWSHardwareSessionNotStored = errors.New("aws: login failed, the session of the hardware DPoP key could not be stored")
+	// whose session cannot be stored. The key is of no use without it.
+	ErrAWSHardwareSessionNotStored = errors.New("aws: login failed, the session of the hardware DPoP key cannot be stored; --session-store names another directory for it")
 )
 
 // awsDPoPKeyFlag names the flag that chooses what holds the DPoP key.

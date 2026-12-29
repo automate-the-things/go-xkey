@@ -252,6 +252,15 @@ func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile strin
 		_, _ = fmt.Fprintln(out, "Waiting for authorization...")
 	}
 
+	// A hardware login is of no use without its stored session, so its store
+	// is opened before the key is made and before the browser step.
+	var store *awsCLISessionStore
+	var err error
+	if keyKind != aws.KeyKindSoftware && sessionStore != "" {
+		if store, err = openAWSSessionStore(cmd, sessionStoreOverride); err != nil {
+			return &SentinelCauseError{Sentinel: ErrAWSHardwareSessionNotStored, Cause: err}
+		}
+	}
 	loginKey, err := newAWSLoginKey(cmd, keyKind)
 	if err != nil {
 		return err
@@ -314,7 +323,9 @@ func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile strin
 		if err := setAWSSessionKey(&session, result); err != nil {
 			return err
 		}
-		store, err := openAWSSessionStore(cmd, sessionStoreOverride)
+		if store == nil {
+			store, err = openAWSSessionStore(cmd, sessionStoreOverride)
+		}
 		if err == nil {
 			err = loginKey.save(store, session)
 		}
