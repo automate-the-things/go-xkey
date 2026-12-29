@@ -62,12 +62,18 @@ func lockFIDO2Store(dir string) (*fido2StoreLock, error) {
 	if err != nil {
 		return nil, err
 	}
+	return holdLockFile(file, dir, ErrFIDO2StoreInUse)
+}
+
+// holdLockFile takes the lock on file, or closes it and fails: with inUse and
+// dir, the directory the lock protects, when another holder has the lock.
+func holdLockFile(file *os.File, dir string, inUse error) (*fido2StoreLock, error) {
 	locked, err := tryLockFile(file)
 	if err != nil {
 		return nil, errors.Join(&os.PathError{Op: "lock", Path: file.Name(), Err: err}, file.Close())
 	}
 	if !locked {
-		return nil, errors.Join(&DetailError{Err: ErrFIDO2StoreInUse, Detail: ": " + dir}, file.Close())
+		return nil, errors.Join(&DetailError{Err: inUse, Detail: ": " + dir}, file.Close())
 	}
 	return &fido2StoreLock{file: file}, nil
 }
