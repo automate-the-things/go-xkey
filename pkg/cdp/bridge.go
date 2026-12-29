@@ -503,28 +503,77 @@ func (b *Bridge) captureAll(ctx context.Context) error {
 	return nil
 }
 
+// lockOperations takes opMu exclusively and reports whether it did so before
+// ctx ended. Otherwise the bridge counts as closed as soon as the operations
+// that hold opMu are over.
+func (b *Bridge) lockOperations(ctx context.Context) bool {
+	locked := make(chan struct{})
+	go func() {
+		b.opMu.Lock()
+		close(locked)
+	}()
+
+	select {
+	case <-locked:
+		return true
+	case <-ctx.Done():
+	}
+
+	go func() {
+		<-locked
+		defer b.opMu.Unlock()
+		b.renewLife()
+		b.started.Store(false)
+		b.authenticatorID = ""
+	}()
+	return false
+}
+
+// renewLife lets operations run again after Close ended the earlier ones. The
+// caller holds opMu exclusively.
+func (b *Bridge) renewLife() {
+	b.lifeMu.Lock()
+	defer b.lifeMu.Unlock()
+	b.life, b.endLife = context.WithCancel(context.Background())
+}
+
+// dropConnection closes the connection of the client. Chrome removes the
+// virtual authenticator with the session it belongs to.
+func (b *Bridge) dropConnection(ctx context.Context) {
+	deadline, _ := ctx.Deadline()
+	if err := b.client.disconnect(deadline); err != nil {
+		b.logger.Warn("CDP bridge: closing the connection failed", slog.String("error", err.Error()))
+	}
+}
+
 // Close removes the virtual authenticator and disables the WebAuthn domain.
 // It is safe to call Close on a bridge that was never started. The calls under
-// way in other goroutines end first, with an error; the teardown as a whole
-// takes no longer than the limit of one call.
+// way in other goroutines end first, with an error. That wait and the teardown
+// together take no longer than the limit of one call: Close ends the connection
+// when an operation is not over by then.
 func (b *Bridge) Close() error {
-	b.lifeMu.Lock()
-	b.endLife()
-	b.lifeMu.Unlock()
-
-	b.opMu.Lock()
-	defer b.opMu.Unlock()
-
-	b.lifeMu.Lock()
-	b.life, b.endLife = context.WithCancel(context.Background())
-	b.lifeMu.Unlock()
-
-	if !b.started.Load() {
-		return nil
+	if b.client == nil {
+		return nil // Start refuses to run without a client.
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), b.client.limit())
 	defer cancel()
+
+	b.lifeMu.Lock()
+	b.endLife()
+	b.lifeMu.Unlock()
+
+	if !b.lockOperations(ctx) {
+		b.logger.Warn("CDP bridge: an operation did not end in time; closing the connection")
+		b.dropConnection(ctx)
+		return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: ctx.Err()}
+	}
+	defer b.opMu.Unlock()
+	b.renewLife()
+
+	if !b.started.Load() {
+		return nil
+	}
 
 	var firstErr error
 
