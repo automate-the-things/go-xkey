@@ -1216,10 +1216,12 @@ func (a *App) initializeDataDir() error {
 		}
 	}
 	if a.autofillService != nil {
-		// A file that cannot be read is logged there and left as it is; it
-		// must not keep the stores from opening.
-		_ = services.OpenIgnoredDomains(a.autofillService, //nolint:errcheck // logged by the callee
-			filepath.Join(dir, "extension", "autofill", "ignored.json"))
+		// A file that cannot be read is left as it is; it must not keep the
+		// stores from opening.
+		path := filepath.Join(dir, "extension", "autofill", "ignored.json")
+		if err := services.OpenIgnoredDomains(a.autofillService, path); err != nil {
+			a.log.Error("ignored sites not loaded", "path", path, "error", err)
+		}
 	}
 
 	// Audit store, before any store or service is wired: with the barrier

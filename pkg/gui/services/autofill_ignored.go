@@ -16,6 +16,7 @@ package services
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,10 +46,10 @@ type ignoredDomainStore struct {
 
 // OpenIgnoredDomains reads the ignored domains saved at path into s and makes
 // IgnoreDomain save to that file. A file that does not exist is an empty list.
-// A file that cannot be read is logged as an error and returned, and
-// IgnoreDomain then fails instead of overwriting it. It is a function rather
-// than a method because every exported method of AutoFillService is bound to
-// the web page.
+// When the file cannot be read, IgnoreDomain fails instead of overwriting it,
+// and the error is returned but not logged: the caller logs it. It is a
+// function rather than a method because every exported method of
+// AutoFillService is bound to the web page.
 func OpenIgnoredDomains(s *AutoFillService, path string) error {
 	s.ignoredMu.Lock()
 	defer s.ignoredMu.Unlock()
@@ -56,7 +57,6 @@ func OpenIgnoredDomains(s *AutoFillService, path string) error {
 	domains, err := readIgnoredDomains(path)
 	s.ignoredStore = &ignoredDomainStore{path: path, loadErr: err}
 	if err != nil {
-		s.log.Error("ignored sites not loaded", "path", path, "error", err)
 		return err
 	}
 	for _, domain := range domains {
@@ -93,8 +93,10 @@ func (st *ignoredDomainStore) save(domains []string) error {
 	if st.loadErr != nil {
 		return &SentinelCauseError{Sentinel: ErrAutoFillIgnoredSave, Cause: st.loadErr}
 	}
-	// A struct of strings always marshals.
-	data, _ := json.Marshal(ignoredDomainsFile{Domains: domains}) //nolint:errcheck // cannot fail
+	data, err := json.Marshal(ignoredDomainsFile{Domains: domains})
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrAutoFillIgnoredSave, Cause: err}
+	}
 	if err := os.MkdirAll(filepath.Dir(st.path), 0700); err != nil {
 		return &SentinelCauseError{Sentinel: ErrAutoFillIgnoredSave, Cause: err}
 	}
@@ -105,10 +107,11 @@ func (st *ignoredDomainStore) save(domains []string) error {
 }
 
 // readIgnoredDomains returns the domains saved at path, or none when the file
-// does not exist.
+// or its directory does not exist. It reads through os.DirFS and not os.Root,
+// which would refuse a file that is a symlink out of the directory.
 func readIgnoredDomains(path string) ([]string, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // path is in the app's own data directory
-	if errors.Is(err, os.ErrNotExist) {
+	data, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {

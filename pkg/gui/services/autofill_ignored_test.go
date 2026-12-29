@@ -107,3 +107,33 @@ func TestOpenIgnoredDomains_ReadError(t *testing.T) {
 
 	assert.ErrorIs(t, err, ErrAutoFillIgnoredLoad)
 }
+
+func TestOpenIgnoredDomains_MissingFileIsAnEmptyList(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct{ name, path string }{
+		{"missing file", filepath.Join(dir, "ignored.json")},
+		{"missing directory", filepath.Join(dir, "extension", "autofill", "ignored.json")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, _ := newTestAutoFillService(t)
+
+			require.NoError(t, OpenIgnoredDomains(svc, tt.path))
+
+			assert.False(t, svc.IsIgnoredDomain("one.example"))
+			assert.NoFileExists(t, tt.path)
+		})
+	}
+}
+
+func TestOpenIgnoredDomains_FollowsSymlink(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "sites.json")
+	require.NoError(t, os.WriteFile(target, []byte(`{"domains":["one.example"]}`), 0600))
+	path := filepath.Join(t.TempDir(), "ignored.json")
+	require.NoError(t, os.Symlink(target, path))
+	svc, _ := newTestAutoFillService(t)
+
+	require.NoError(t, OpenIgnoredDomains(svc, path))
+
+	assert.True(t, svc.IsIgnoredDomain("one.example"))
+}
