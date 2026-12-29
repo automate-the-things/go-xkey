@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 )
 
