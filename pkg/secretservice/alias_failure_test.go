@@ -328,6 +328,117 @@ func TestSetAlias_AfterARestart(t *testing.T) {
 	c.requireAlias(t, store, "mine", "Work")
 }
 
+// failCollectionExport makes the export of the collection of folder fail
+// until the returned function is called.
+func failCollectionExport(t *testing.T, folder string) (repair func()) {
+	t.Helper()
+	orig := exportStoredCollection
+	repair = func() { exportStoredCollection = orig }
+	t.Cleanup(repair)
+	exportStoredCollection = func(d *Daemon, name string) (dbus.ObjectPath, error) {
+		if name == folder {
+			return "", errStoreUnavailable
+		}
+		return orig(d, name)
+	}
+	return repair
+}
+
+// requireUnset checks that alias answers as if it was never set: with the
+// default collection for "default" and "login", else with nothing. Only
+// aliases/default has an object then.
+func (c *busClient) requireUnset(t *testing.T, alias string) {
+	t.Helper()
+	fallback := c.config.DefaultCollectionFolder
+	want := dbus.ObjectPath("/")
+	if alias == DefaultCollection || alias == LoginCollection {
+		want = c.mapper.CollectionPathFromFolder(fallback)
+	}
+	read, dbusErr := c.ReadAlias(alias)
+	require.Nil(t, dbusErr)
+	assert.Equal(t, want, read)
+
+	path := dbus.ObjectPath(AliasPathPrefix + alias)
+	if alias == DefaultCollection {
+		assert.Equal(t, (&collectionObject{folder: fallback}).label(), c.label(t, path))
+		return
+	}
+	c.requireNoObject(t, path)
+}
+
+// TestRestoreAliases_NeedsAServedCollection starts a daemon that cannot
+// export the collection of a stored alias. The alias answers as if it was
+// never set, its record stays, and the next unlock that exports the
+// collection brings it back.
+func TestRestoreAliases_NeedsAServedCollection(t *testing.T) {
+	for _, record := range []string{"table", "old record"} {
+		for _, name := range []string{DefaultCollection, LoginCollection, "mine"} {
+			t.Run(record+"/"+name, func(t *testing.T) {
+				store := newAliasStore(t)
+				first := newBusClient(t, store)
+				work := first.newCollection(t, "Work", "")
+				if record == "table" {
+					first.setAlias(t, name, work)
+				} else {
+					require.NoError(t, store.SetAlias(name, "Work"))
+				}
+
+				repair := failCollectionExport(t, "Work")
+				c := newBusClient(t, store)
+				c.requireNoObject(t, work)
+				c.requireUnset(t, name)
+				c.requireStored(t, name, "Work")
+
+				repair()
+				require.NoError(t, c.exportExistingCollections())
+				c.requireAlias(t, store, name, "Work")
+			})
+		}
+	}
+}
+
+// TestReadAlias_BuiltInNeedsAServedCollection does not answer a configured
+// alias with a collection that has no object.
+func TestReadAlias_BuiltInNeedsAServedCollection(t *testing.T) {
+	store := newAliasStore(t)
+	require.NoError(t, store.CreateFolder("ssh"))
+	repair := failCollectionExport(t, "ssh")
+	c := newBusClient(t, store)
+	c.requireUnset(t, "ssh")
+
+	repair()
+	require.NoError(t, c.exportExistingCollections())
+	read, dbusErr := c.ReadAlias("ssh")
+	require.Nil(t, dbusErr)
+	assert.Equal(t, c.mapper.CollectionPathFromFolder("ssh"), read)
+}
+
+// TestCreateCollection_RestoresTheAliases creates a collection again whose
+// export failed at the start. Its stored alias is served at once, so the
+// deletion of the collection finds and removes it.
+func TestCreateCollection_RestoresTheAliases(t *testing.T) {
+	for _, name := range []string{DefaultCollection, "mine"} {
+		t.Run(name, func(t *testing.T) {
+			store := newAliasStore(t)
+			first := newBusClient(t, store)
+			first.setAlias(t, name, first.newCollection(t, "Work", ""))
+
+			repair := failCollectionExport(t, "Work")
+			c := newBusClient(t, store)
+			c.requireUnset(t, name)
+			repair()
+
+			work := c.newCollection(t, "Work", "")
+			assert.Equal(t, "Work", c.label(t, dbus.ObjectPath(AliasPathPrefix+name)))
+			require.NoError(t, c.deleteCollection(work))
+			c.requireUnset(t, name)
+			_, found, err := c.lookupAliasLocked(name)
+			require.NoError(t, err)
+			assert.False(t, found, "the alias of the deleted collection is still stored")
+		})
+	}
+}
+
 // TestDelete_PermanentCollectionStaysServed deletes the root collection, and
 // a default collection in a folder of its own: the items go, and every path
 // in Collections still answers.
