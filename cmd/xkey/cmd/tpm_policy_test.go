@@ -94,6 +94,39 @@ func TestTPMPolicyCreate_ServerModeCapturesAndRenders(t *testing.T) {
 	assert.Contains(t, out, "aa")
 }
 
+// create --pcrs says on stderr, not in the output, that a change of the PCR
+// values ends the use of what is bound to the policy.
+func TestTPMPolicyCreate_PCRsWarnThatObjectsAreLostWithTheValues(t *testing.T) {
+	create := func(t *testing.T, stderr io.Writer) (string, error) {
+		serverTPMPolicies(t)
+		cmd := &cobra.Command{}
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(stderr)
+		cmd.SetContext(t.Context())
+		err := runTPMPolicyCreate(cmd, []string{"boot"})
+		return out.String(), err
+	}
+
+	withTPMPolicyFlags(t, "0,7", "sha256", false, false)
+	var stderr bytes.Buffer
+	out, err := create(t, &stderr)
+	require.NoError(t, err)
+	assert.Contains(t, stderr.String(), `Warning: a key or sealed object bound to TPM policy "boot" cannot be used after`)
+	assert.Contains(t, stderr.String(), "created or sealed again")
+	assert.NotContains(t, out, "Warning")
+
+	_, err = create(t, failingWriter{})
+	require.NoError(t, err, "the policy was created")
+
+	withTPMPolicyFlags(t, "", "", false, false)
+	withTPMPolicyBranches(t, []string{"auth_value"}, "")
+	stderr.Reset()
+	_, err = create(t, &stderr)
+	require.NoError(t, err)
+	assert.Empty(t, stderr.String())
+}
+
 func TestTPMPolicyCreate_CompositeBranchesAndDescription(t *testing.T) {
 	fake := serverTPMPolicies(t)
 	withTPMPolicyFlags(t, "", "", false, false)
@@ -179,10 +212,13 @@ func TestTPMPolicyGetUpdateRevoke(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "Approved:     yes")
 
+	// A pcr policy is re-approved only from a signed CoRIM: update by name
+	// alone is refused, and the refusal says so.
 	fake.SetPCR(7, []byte{0xbb})
-	out, err = runTPMPolicyCommand(t, runTPMPolicyUpdate, "boot")
-	require.NoError(t, err)
-	assert.Contains(t, out, "bb")
+	_, err = runTPMPolicyCommand(t, runTPMPolicyUpdate, "boot")
+	assert.ErrorIs(t, err, services.ErrTPMPolicyCoRIMRequired)
+	assert.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)
+	assert.Contains(t, err.Error(), "signed CoRIM")
 
 	out, err = runTPMPolicyCommand(t, runTPMPolicyRevoke, "boot")
 	require.NoError(t, err)
@@ -379,7 +415,7 @@ func TestTPMPolicyCreate_RefusesAnExistingName(t *testing.T) {
 
 func TestOpenLocalTPMPolicies_FailsWithoutATPM(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, err := openLocalTPMPolicies(logger, t.TempDir(), filepath.Join(t.TempDir(), "no-such-tpm"), false)
+	_, err := openLocalTPMPolicies(logger, t.TempDir(), filepath.Join(t.TempDir(), "no-such-tpm"))
 	assert.ErrorIs(t, err, ErrLocalTPMPoliciesOpenFailed)
 }
 
@@ -387,7 +423,7 @@ func TestTryBarrierPolicyAutoUnseal_FailsWithoutATPM(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	barrierSvc := services.NewBarrierService(t.TempDir(), logger)
 	unsealed, closer, err := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, t.TempDir(),
-		xkms.StrategyPassphrase, filepath.Join(t.TempDir(), "no-such-tpm"), false)
+		xkms.StrategyPassphrase, filepath.Join(t.TempDir(), "no-such-tpm"))
 	assert.False(t, unsealed)
 	assert.Nil(t, closer)
 	assert.ErrorIs(t, err, ErrLocalTPMPoliciesOpenFailed)

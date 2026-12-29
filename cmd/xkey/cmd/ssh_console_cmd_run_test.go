@@ -74,7 +74,7 @@ func TestRunSSHConsole_ProfileSuppliesLocalIdentity(t *testing.T) {
 	withCLIHome(t)
 	missing := filepath.Join(t.TempDir(), "profile_key")
 
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	require.NoError(t, err)
 	require.NoError(t, store.Add(&sshsdk.Profile{
 		Name: "console-profile", Host: "console.example.com", User: "ops",

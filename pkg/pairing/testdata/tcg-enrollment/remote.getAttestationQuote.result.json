@@ -1,0 +1,16 @@
+{
+  "quoted": "AQIDBA==",
+  "signature": "+/8=",
+  "pcrValues": {
+    "0": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "1": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8=",
+    "2": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "3": "MDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk8=",
+    "4": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8=",
+    "5": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8=",
+    "6": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8=",
+    "7": "cHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo8="
+  },
+  "pcrBank": "sha256",
+  "nonce": "Bwg="
+}

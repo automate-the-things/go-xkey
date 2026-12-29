@@ -72,15 +72,22 @@ authority, so a reachable xkmsd server is required: set --xkmsd-url or
 XKMSD_URL. The command fails closed when no authority is reachable; xkey
 never signs certificates locally.
 
+The server needs a TLS certificate and key: set --tls-cert and --tls-key,
+or agent.tls_cert_file and agent.tls_key_file, and it accepts only TLS 1.3.
+With --tls-ca (or agent.tls_ca_file) it also requires every agent to
+present a certificate from that CA; without one it does not check client
+certificates, and says so.
+
 The process records its PID and bound listen address under the xKey home
 directory so 'xkey agent status' and 'xkey agent stop' can find it, and
 removes that record on shutdown. A second 'agent start' against the same
 home fails with an already-running error.
 
 Examples:
-  xkey agent start --xkmsd-url unix:///var/run/xkmsd.sock
-  xkey agent start --xkmsd-url grpcs://xkms.example.com:8443 --listen :9443
-  xkey agent start --tls-cert server.pem --tls-key server-key.pem`,
+  xkey agent start --xkmsd-url unix:///var/run/xkmsd.sock \
+    --tls-cert server.pem --tls-key server-key.pem --tls-ca agents-ca.pem
+  xkey agent start --xkmsd-url grpcs://xkms.example.com:8443 --listen :9443 \
+    --tls-cert server.pem --tls-key server-key.pem --tls-ca agents-ca.pem`,
 	RunE: runAgentStart,
 }
 
@@ -124,28 +131,32 @@ Examples:
 // runAgentStart starts the agent server.
 func runAgentStart(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
-	tlsCert, _ := cmd.Flags().GetString("tls-cert")
-	tlsKey, _ := cmd.Flags().GetString("tls-key")
-	tlsCA, _ := cmd.Flags().GetString("tls-ca")
 
 	cfg := agent.DefaultConfig()
-	// The listen address is configuration: --listen over agent.listen_address
-	// over the built-in default.
+	// The listen address and the TLS files are configuration: each flag
+	// over its agent.* key, and the address over the built-in default.
 	cfg.ListenAddress = agentListenAddress(cmd)
-	cfg.TLSCertFile = tlsCert
-	cfg.TLSKeyFile = tlsKey
-	cfg.TLSCAFile = tlsCA
+	cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile = agentTLSFiles(cmd)
 
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	// The server needs a certificate and key. Refuse before the run state
+	// is claimed, so a refused start leaves no record behind.
+	if err := cfg.RequireTLSCertificate(); err != nil {
+		return &SentinelCauseError{Sentinel: ErrAgentStartFailed, Cause: &DetailError{
+			Err:    err,
+			Detail: ": set --tls-cert and --tls-key, or agent.tls_cert_file and agent.tls_key_file",
+		}}
+	}
+	clientCertsVerified := cfg.TLSCAFile != ""
 
 	logger := slog.Default()
 
 	// Claim the run-state file before binding anything so a second
 	// "agent start" fails fast with a clear error instead of racing the
 	// listener bind.
-	state, err := newAgentServerState(cfg.ListenAddress, tlsCert != "")
+	state, err := newAgentServerState(cfg.ListenAddress, clientCertsVerified)
 	if err != nil {
 		return err
 	}
@@ -215,11 +226,7 @@ func runAgentStart(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintf(out, "Agent server started\n")
 	_, _ = fmt.Fprintf(out, "  PID:    %d\n", state.PID)
 	_, _ = fmt.Fprintf(out, "  Listen: %s\n", server.Addr())
-	if tlsCert != "" {
-		_, _ = fmt.Fprintf(out, "  TLS:    enabled (mTLS)\n")
-	} else {
-		_, _ = fmt.Fprintf(out, "  TLS:    disabled (development mode)\n")
-	}
+	_, _ = fmt.Fprintf(out, "  TLS:    %s\n", agentTLSMode(clientCertsVerified))
 
 	// Wait for signal.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -235,6 +242,15 @@ func runAgentStart(cmd *cobra.Command, args []string) error {
 	}
 
 	return server.Stop()
+}
+
+// agentTLSMode describes the agent server's TLS for start and status. The
+// server always uses TLS; it checks client certificates when it has a CA.
+func agentTLSMode(clientCertsVerified bool) string {
+	if clientCertsVerified {
+		return "enabled (mTLS)"
+	}
+	return "enabled (client certificates not checked)"
 }
 
 // runAgentStop stops the running agent server, returning
@@ -270,11 +286,7 @@ func runAgentStatus(cmd *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintln(out, "Agent server: running")
 		_, _ = fmt.Fprintf(out, "  PID:     %d\n", state.PID)
 		_, _ = fmt.Fprintf(out, "  Listen:  %s\n", state.ListenAddr)
-		if state.TLS {
-			_, _ = fmt.Fprintf(out, "  TLS:     enabled (mTLS)\n")
-		} else {
-			_, _ = fmt.Fprintf(out, "  TLS:     disabled (development mode)\n")
-		}
+		_, _ = fmt.Fprintf(out, "  TLS:     %s\n", agentTLSMode(state.ClientCertsVerified))
 		_, _ = fmt.Fprintf(out, "  Started: %s\n", state.StartedAt.Format(time.RFC3339))
 	} else {
 		_, _ = fmt.Fprintln(out, "Agent server: not running")
@@ -355,10 +367,10 @@ func init() {
 
 	// Agent start flags.
 	agentStartCmd.Flags().String("listen", "", "Listen address as host:port (default: agent.listen_address, :9443)")
-	agentStartCmd.Flags().String("tls-cert", "", "TLS certificate file")
-	agentStartCmd.Flags().String("tls-key", "", "TLS private key file")
+	agentStartCmd.Flags().String("tls-cert", "", "TLS certificate file, required (default: agent.tls_cert_file)")
+	agentStartCmd.Flags().String("tls-key", "", "TLS private key file, required (default: agent.tls_key_file)")
 	agentStartCmd.Flags().String("tls-ca", "",
-		"TLS CA certificate file used to verify connecting agents (the xkmsd trust bundle comes from XKMSD_TLS_CA)")
+		"TLS CA certificate file used to verify connecting agents (default: agent.tls_ca_file; the xkmsd trust bundle comes from XKMSD_TLS_CA)")
 	agentStartCmd.Flags().String("cert-profile", agent.CertProfileDefault,
 		"xkmsd CA profile used to sign enrolling agent CSRs")
 	agentStartCmd.Flags().Int("cert-validity-days", 0,

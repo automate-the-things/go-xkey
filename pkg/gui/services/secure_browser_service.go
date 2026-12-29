@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -56,6 +57,9 @@ const nssdbCertLabelPrefix = "xkey-"
 
 // firefoxPoliciesFile is the standard Firefox enterprise policies filename.
 const firefoxPoliciesFile = "policies.json"
+
+// blankPageURL is the one URL without a web scheme that a launch accepts.
+const blankPageURL = "about:blank"
 
 // LaunchResult describes the outcome of a successful browser launch.
 type LaunchResult struct {
@@ -125,6 +129,28 @@ type SecureBrowserService struct {
 	// execCommand creates exec.Cmd instances. Defaults to exec.CommandContext
 	// and can be overridden in tests.
 	execCommand func(ctx context.Context, name string, arg ...string) *exec.Cmd
+
+	// openNSSDB opens the certificate database in a directory for writing.
+	// Defaults to nssdb.NewWriter and can be overridden in tests.
+	openNSSDB func(dir string) (nssdbWriter, error)
+}
+
+// nssdbWriter is the part of *nssdb.Writer a certificate sync uses.
+type nssdbWriter interface {
+	RemoveByPrefix(prefix string) error
+	AddTrustedCA(cert *x509.Certificate, label string) error
+	Close() error
+}
+
+// partialSyncError reports a sync that wrote only some of the certificates.
+// The database is usable, but it must be written again.
+type partialSyncError struct {
+	written int
+	total   int
+}
+
+func (e *partialSyncError) Error() string {
+	return fmt.Sprintf("secure browser: wrote %d of %d certificates", e.written, e.total)
 }
 
 // NewSecureBrowserService creates a new SecureBrowserService. The baseDir
@@ -144,6 +170,9 @@ func NewSecureBrowserService(
 		browserService: browserSvc,
 		baseDir:        baseDir,
 		execCommand:    exec.CommandContext,
+		openNSSDB: func(dir string) (nssdbWriter, error) {
+			return nssdb.NewWriter(dir)
+		},
 	}
 }
 
@@ -180,14 +209,16 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		return nil, ErrSecureBrowserEmptyURL
 	}
 
-	// Only http and https may be launched into the browser binary below
-	// (go-xkms#1275); the normalized form is what actually gets passed as
-	// an argument.
-	validated, err := urlsafety.ValidateLaunchURL(url)
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrSecureBrowserInvalidURL, Cause: err}
+	// Apart from the blank page, only http and https may be launched into
+	// the browser binary below (go-xkms#1275); the normalized form is what
+	// actually gets passed as an argument.
+	if url != blankPageURL {
+		validated, err := urlsafety.ValidateLaunchURL(url)
+		if err != nil {
+			return nil, &SentinelCauseError{Sentinel: ErrSecureBrowserInvalidURL, Cause: err}
+		}
+		url = validated.String()
 	}
-	url = validated.String()
 
 	family := classifyBrowser(browserPath)
 	if family == "" {
@@ -203,7 +234,8 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 	}
 
 	// Synchronize certs if the trust store has changed.
-	if err := s.syncIfChanged(family, certs); err != nil {
+	certCount, err := s.syncForLaunch(family, certs)
+	if err != nil {
 		return nil, err
 	}
 
@@ -264,7 +296,7 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		"browser", browserPath,
 		"family", string(family),
 		"mode", mode,
-		"certs", len(certs),
+		"certs", certCount,
 		"extensions", extImported,
 		"pid", pid,
 	)
@@ -273,7 +305,7 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		Browser:            browserPath,
 		Family:             string(family),
 		Mode:               mode,
-		CertCount:          len(certs),
+		CertCount:          certCount,
 		PID:                pid,
 		ExtensionsImported: extImported,
 	}, nil
@@ -307,24 +339,63 @@ func (s *SecureBrowserService) Rebuild() error {
 	}
 
 	// Rebuild both families. The hash is recorded per resolved target
-	// store (family + current mode) only when that family's sync
-	// succeeds, so a failed sync does not falsely mark its store as up
-	// to date.
+	// store (family + current mode) only when that family's sync wrote
+	// every certificate, so a failed or partial sync does not falsely mark
+	// its store as up to date.
 	hash := computeTrustHash(certs)
 
-	if syncErr := s.syncChrome(certs); syncErr != nil {
-		s.log.Warn("chrome cert sync failed during rebuild", "error", syncErr)
-	} else if writeErr := s.writeTrustHash(nativemsg.BrowserChrome, hash); writeErr != nil {
-		return writeErr
-	}
-
-	if syncErr := s.syncFirefox(certs); syncErr != nil {
-		s.log.Warn("firefox cert sync failed during rebuild", "error", syncErr)
-	} else if writeErr := s.writeTrustHash(nativemsg.BrowserFirefox, hash); writeErr != nil {
-		return writeErr
+	for _, store := range []struct {
+		family nativemsg.Browser
+		sync   func([]*x509.Certificate) error
+	}{
+		{nativemsg.BrowserChrome, s.syncChrome},
+		{nativemsg.BrowserFirefox, s.syncFirefox},
+	} {
+		syncErr := s.recordSync(store.family, hash, store.sync(certs))
+		if errors.Is(syncErr, ErrSecureBrowserHashWrite) {
+			return syncErr
+		}
+		if syncErr != nil {
+			s.log.Warn(string(store.family)+" cert sync failed during rebuild", "error", syncErr)
+		}
 	}
 
 	return nil
+}
+
+// syncForLaunch synchronizes the target store of the family and returns how
+// many certificates of the trust store it holds. A partial write does not
+// stop the launch: the lower number is returned, and the next launch writes
+// again. The number is 0 when the mode has no database to write to.
+func (s *SecureBrowserService) syncForLaunch(family nativemsg.Browser, certs []*x509.Certificate) (int, error) {
+	err := s.syncIfChanged(family, certs)
+	var partial *partialSyncError
+	if errors.As(err, &partial) {
+		return partial.written, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := s.targetNSSDBDir(family); !ok {
+		return 0, nil
+	}
+	return len(certs), nil
+}
+
+// recordSync stores the trust hash after a complete sync. After a partial one
+// it removes the stored hash, which may be that of the same certificates from
+// an earlier sync. It returns syncErr, or the failure to update the hash.
+func (s *SecureBrowserService) recordSync(family nativemsg.Browser, hash string, syncErr error) error {
+	if syncErr == nil {
+		return s.writeTrustHash(family, hash)
+	}
+	var partial *partialSyncError
+	if errors.As(syncErr, &partial) {
+		if err := os.Remove(s.trustHashPath(family)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return &SentinelCauseError{Sentinel: ErrSecureBrowserHashWrite, Cause: err}
+		}
+	}
+	return syncErr
 }
 
 // syncIfChanged ensures the resolved target store for the launched
@@ -344,6 +415,8 @@ func (s *SecureBrowserService) Rebuild() error {
 // profile directory wiped externally — without this existence check the
 // next launch silently skips the sync and the browser rejects all
 // platform certificates as untrusted.
+//
+// A sync that wrote only some certificates returns a *partialSyncError.
 func (s *SecureBrowserService) syncIfChanged(family nativemsg.Browser, certs []*x509.Certificate) error {
 	currentHash := computeTrustHash(certs)
 	storedHash, hashErr := s.readTrustHash(family)
@@ -371,11 +444,7 @@ func (s *SecureBrowserService) syncIfChanged(family nativemsg.Browser, certs []*
 	default:
 		return ErrSecureBrowserUnknownFamily
 	}
-	if syncErr != nil {
-		return syncErr
-	}
-
-	return s.writeTrustHash(family, currentHash)
+	return s.recordSync(family, currentHash, syncErr)
 }
 
 // syncChrome writes certificates to the NSS database for Chrome.
@@ -391,32 +460,44 @@ func (s *SecureBrowserService) syncChrome(certs []*x509.Certificate) error {
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
 	}
 
-	writer, err := nssdb.NewWriter(nssdbDir)
+	return s.writeCertificates(nssdbDir, certs)
+}
+
+// writeCertificates replaces the xkey-managed certificates in the NSS
+// database in nssdbDir with certs. A certificate that cannot be added is
+// logged and skipped; the sync then returns a *partialSyncError.
+func (s *SecureBrowserService) writeCertificates(nssdbDir string, certs []*x509.Certificate) error {
+	writer, err := s.openNSSDB(nssdbDir)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
 	}
 	defer func() {
 		if closeErr := writer.Close(); closeErr != nil {
-			s.log.Warn("failed to close nssdb writer", "error", closeErr)
+			s.log.Warn("failed to close nssdb writer", "dir", nssdbDir, "error", closeErr)
 		}
 	}()
 
 	// Remove all existing xkey-managed certs then re-add.
 	if removeErr := writer.RemoveByPrefix(nssdbCertLabelPrefix); removeErr != nil {
-		s.log.Warn("failed to remove existing certs from nssdb", "error", removeErr)
+		s.log.Warn("failed to remove existing certs from nssdb", "dir", nssdbDir, "error", removeErr)
 	}
 
+	written := 0
 	for _, cert := range certs {
-		fingerprint := certFingerprint(cert)
-		label := nssdbCertLabelPrefix + fingerprint[:16]
+		label := nssdbCertLabelPrefix + certFingerprint(cert)[:16]
 		if addErr := writer.AddTrustedCA(cert, label); addErr != nil {
 			s.log.Warn("failed to add cert to nssdb",
+				"dir", nssdbDir,
 				"label", label,
 				"error", addErr,
 			)
+			continue
 		}
+		written++
 	}
-
+	if written < len(certs) {
+		return &partialSyncError{written: written, total: len(certs)}
+	}
 	return nil
 }
 
@@ -499,31 +580,7 @@ func (s *SecureBrowserService) injectFirefoxNSSDB(certs []*x509.Certificate) err
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
 	}
 
-	writer, err := nssdb.NewWriter(nssdbDir)
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
-	}
-	defer func() {
-		if closeErr := writer.Close(); closeErr != nil {
-			s.log.Warn("failed to close firefox nssdb writer", "error", closeErr)
-		}
-	}()
-
-	if removeErr := writer.RemoveByPrefix(nssdbCertLabelPrefix); removeErr != nil {
-		s.log.Warn("failed to remove existing xkey certs from firefox nssdb", "error", removeErr)
-	}
-
-	for _, cert := range certs {
-		fingerprint := certFingerprint(cert)
-		label := nssdbCertLabelPrefix + fingerprint[:16]
-		if addErr := writer.AddTrustedCA(cert, label); addErr != nil {
-			s.log.Warn("failed to add cert to firefox nssdb",
-				"label", label,
-				"error", addErr,
-			)
-		}
-	}
-	return nil
+	return s.writeCertificates(nssdbDir, certs)
 }
 
 // writeFirefoxPolicies generates and writes the Firefox enterprise policies
@@ -835,8 +892,9 @@ func classifyBrowser(browserPath string) nativemsg.Browser {
 // itself changes. Bump this whenever the set of files written by
 // syncChrome/syncFirefox changes in a way that requires a rebuild for
 // previously-synced profiles. v2: Firefox now writes its NSS DB
-// directly (the policies.json env-var path was non-functional).
-const trustHashImplVersion = "v2"
+// directly (the policies.json env-var path was non-functional). v3: the
+// hash is stored only after every certificate was written.
+const trustHashImplVersion = "v3"
 
 // computeTrustHash computes a deterministic SHA-256 hash over the
 // implementation version and all certificate fingerprints in sorted

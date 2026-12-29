@@ -56,9 +56,9 @@ type lakSimulator struct {
 // configuration, which does, the way the keybackend LAK harness builds it.
 func withLAKSimulatorTPM(t *testing.T) *lakSimulator {
 	t.Helper()
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = ""
-		c.useSimulator = true
 		c.outputFormat = "text"
 		c.hierarchyAuth = ""
 	})
@@ -220,7 +220,6 @@ func TestRunLAKCertImport_RejectsAForeignKey(t *testing.T) {
 func TestLAKCertCommands_MissingDevice(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = filepath.Join(t.TempDir(), "no-such-tpm-device")
-		c.useSimulator = false
 		c.outputFormat = "text"
 	})
 
@@ -323,7 +322,6 @@ func TestRunTPMClear_Confirmation(t *testing.T) {
 func TestRunTPMClear_MissingDevice(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = filepath.Join(t.TempDir(), "no-such-tpm-device")
-		c.useSimulator = false
 	})
 	setVar(t, clearCfg, tpmClearConfig{yes: true})
 

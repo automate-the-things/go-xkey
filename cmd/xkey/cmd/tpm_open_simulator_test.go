@@ -49,9 +49,7 @@ func withTPMCfg(t *testing.T, mutate func(*tpmConfig)) {
 // with the error: every caller closes only a TPM it got without an error
 // (go-xkms#704).
 func TestOpenTPM_Simulator_NotInitialized(t *testing.T) {
-	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
-	})
+	useTPMSimulator(t)
 
 	opens := map[string]func() (xkms.TrustedPlatformModule, error){
 		"openTPM": openTPM,
@@ -100,7 +98,6 @@ func requireSimulatorReleased(t *testing.T) {
 func TestOpenTPM_DeviceNotFound(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-tpm-device")
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = false
 		c.device = missing
 	})
 
@@ -117,9 +114,7 @@ func TestOpenTPM_DeviceNotFound(t *testing.T) {
 }
 
 func TestOpenTPMForProvisioning_Simulator_Success(t *testing.T) {
-	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
-	})
+	useTPMSimulator(t)
 
 	tpm, err := openTPMForProvisioning()
 	if err != nil {
@@ -139,7 +134,6 @@ func TestOpenTPMForProvisioning_Simulator_Success(t *testing.T) {
 func TestOpenTPMForProvisioning_DeviceNotFound(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-tpm-device")
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = false
 		c.device = missing
 	})
 
@@ -156,9 +150,7 @@ func TestOpenTPMForProvisioning_DeviceNotFound(t *testing.T) {
 }
 
 func TestOpenTPMForProvisioningWithPCROverrides_Simulator_Success(t *testing.T) {
-	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
-	})
+	useTPMSimulator(t)
 
 	tpm, err := openTPMForProvisioningWithPCROverrides("sha256", []uint{0, 1, 7}, []uint{7, 14})
 	if err != nil {
@@ -178,7 +170,6 @@ func TestOpenTPMForProvisioningWithPCROverrides_Simulator_Success(t *testing.T) 
 func TestOpenTPMForProvisioningWithPCROverrides_DeviceNotFound(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-tpm-device")
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = false
 		c.device = missing
 	})
 

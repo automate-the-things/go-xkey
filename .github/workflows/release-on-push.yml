@@ -1,0 +1,163 @@
+# release-on-push (go-xkey, #56): publish an -alpha for every green CI run of
+# main's head (handbook release-versioning.md, "Publish on every push to
+# `main`"). The method is go-luks2's.
+#
+#   1. CI completes with success for a push to main (workflow_run). A pull
+#      request run, a merge-queue run or a failed run publishes nothing.
+#   2. Only the commit that run tested is tagged. The job token may not create
+#      a tag on an older commit whose workflow files differ from main's
+#      ("refusing to allow a GitHub App to create or update workflow", run
+#      51175005209), and the next green push contains every commit skipped.
+#   3. A head some v* tag already names is not tagged again. One exception to
+#      "nothing to do": an -alpha this job made (tagger github-actions[bot])
+#      that has no GitHub release, as when an earlier dispatch failed, is
+#      dispatched again, unless a release.yml run for it has not completed.
+#   4. The next version is the highest v* tag with its pre-release dropped and
+#      PATCH + 1, as `-alpha`: v1.0.3-rc.1 and v1.0.3-alpha both give
+#      v1.0.4-alpha. No +metadata.
+#   5. Versions follow main's commit order: a head that is not a strict
+#      descendant of the highest tag's commit publishes nothing, with success.
+#   6. The tag is annotated and signed keyless with Sigstore gitsign under
+#      this workflow's OIDC identity, and `git verify-tag` must pass before the
+#      push. gitsign checks the public Rekor transparency log, which may not
+#      return a new entry at once, so the check (never the signing) is retried
+#      for about two minutes. A tag is never forced or moved: a name already
+#      taken fails the push, and so the job.
+#   7. release.yml is dispatched on the tag, with the tag as its input. A tag
+#      pushed with the job token starts no workflow by itself, so the dispatch
+#      is what releases.
+name: Release on push
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, never cancelled: two runs must not derive the same version.
+# GitHub keeps one pending run in the group and replaces it with a newer one;
+# the newer run's head contains the dropped run's commit.
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+jobs:
+  tag-and-release:
+    name: Tag the tested head and dispatch its release
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # push the tag
+      actions: write    # list release.yml's runs and dispatch it
+      id-token: write   # gitsign's keyless signing identity
+    steps:
+      # The job token stays in the checkout's git config: the tag push uses it.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0      # the history and every tag, to derive the version from
+          fetch-tags: true
+
+      - name: Install gitsign
+        env:
+          GITSIGN_VERSION: 0.18.0
+          GITSIGN_SHA256: 2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/gitsign-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -o "$bin/gitsign" \
+            "https://github.com/sigstore/gitsign/releases/download/v${GITSIGN_VERSION}/gitsign_${GITSIGN_VERSION}_linux_amd64"
+          printf '%s  %s\n' "$GITSIGN_SHA256" "$bin/gitsign" | sha256sum --check --strict -
+          chmod 0755 "$bin/gitsign"
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          git config --global gpg.format x509
+          git config --global gpg.x509.program gitsign
+
+      # HEAD_SHA is data: it reaches the script through env:, never spliced in.
+      - name: Tag the next alpha and dispatch the release
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the workflow_run head '$HEAD_SHA' is not a commit sha"; exit 1; }
+
+          core='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          bot='41898282+github-actions[bot]@users.noreply.github.com'
+
+          existing=$(git tag --list 'v*' --points-at "$HEAD_SHA")
+          if [ -n "$existing" ]; then
+            # An alpha this job made whose dispatch failed: dispatch again, on
+            # the same tag. Anything else here is done.
+            for t in $existing; do
+              [[ $t =~ ^v${core}-alpha$ ]] || continue
+              [ "$(git for-each-ref --format='%(taggeremail)' "refs/tags/$t")" = "<$bot>" ] || continue
+              if view=$(gh release view "$t" --json tagName 2>&1); then
+                continue
+              fi
+              case $view in
+                *"release not found"*) ;;
+                *) printf '::error::gh release view %s failed: %s\n' "$t" "$view"; exit 1 ;;
+              esac
+              # A run dispatched on the tag has it as its head branch; one
+              # dispatched by hand from main has it in its run-name only.
+              inflight=$(TAG=$t gh api "repos/${GH_REPO}/actions/workflows/release.yml/runs?per_page=100" \
+                --jq '[.workflow_runs[] | select(.status != "completed") | select(.head_branch == env.TAG or .display_title == "Release " + env.TAG)] | length')
+              if [ "$inflight" != 0 ]; then
+                printf '%s has no release yet, and a release.yml run for it has not completed; nothing to dispatch\n' "$t"
+                exit 0
+              fi
+              printf '%s has no release yet; dispatching release.yml on it again\n' "$t"
+              gh workflow run release.yml --ref "$t" -f tag="$t"
+              printf 'Dispatched release.yml on %s\n' "$t"
+              exit 0
+            done
+            printf '%s is already tagged (%s); nothing to release\n' "$HEAD_SHA" "$(printf '%s' "$existing" | tr '\n' ' ')"
+            exit 0
+          fi
+
+          # Captured, not piped into head: under pipefail, head closing the
+          # pipe early can fail the step with git's SIGPIPE.
+          tags=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname)
+          last=${tags%%$'\n'*}
+          [[ $last =~ ^v${core}(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::the highest v* tag '$last' is not a version to count from"; exit 1; }
+          next="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-alpha"
+
+          # The highest tag's commit must be a strict ancestor of this one.
+          base=$(git rev-parse --verify "refs/tags/$last^{commit}")
+          if [ "$base" = "$HEAD_SHA" ] || ! git merge-base --is-ancestor "$base" "$HEAD_SHA"; then
+            printf '%s is not a descendant of %s (the highest tag, %s): it is older or off main, and a higher version must not name older code; nothing to release\n' "$HEAD_SHA" "$base" "$last"
+            exit 0
+          fi
+          printf 'Next alpha: %s (PATCH + 1 on the highest tag, %s), on %s\n' "$next" "$last" "$HEAD_SHA"
+
+          # Signed and verified before anything is pushed.
+          GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL="$bot" \
+            git tag -s "$next" -m "Pre-release $next: CI passed for this push to main" "$HEAD_SHA"
+          # The tag is signed once; only the check repeats, with growing
+          # waits, and it is never skipped or run offline.
+          waits=(5 10 20 30 55)
+          attempts=$(( ${#waits[@]} + 1 ))
+          attempt=1
+          until git verify-tag "$next"; do
+            if [ "$attempt" -ge "$attempts" ]; then
+              git tag -d "$next"
+              echo "::error::the signature on $next does not verify after $attempts attempts; nothing pushed"
+              exit 1
+            fi
+            wait=${waits[attempt - 1]}
+            printf 'git verify-tag %s: attempt %d of %d failed; the transparency log may not return the entry yet; retrying in %ds\n' "$next" "$attempt" "$attempts" "$wait"
+            sleep "$wait"
+            attempt=$((attempt + 1))
+          done
+          # Never forced: an existing tag of this name refuses the push.
+          git push origin "refs/tags/$next"
+
+          gh workflow run release.yml --ref "$next" -f tag="$next"
+          printf 'Dispatched release.yml on %s\n' "$next"

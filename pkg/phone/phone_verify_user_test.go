@@ -392,7 +392,7 @@ func TestVerifyUser_NoVerifierRefuses(t *testing.T) {
 func TestVerifyUser_NotConnectedNeverCallsTheVerifier(t *testing.T) {
 	called := false
 	backend := &PhoneKeyBackend{
-		cfg: &PhoneKeyBackendConfig{VerifyUser: func(context.Context, pairingproto.RPCExchange, []byte, string) error {
+		cfg: &PhoneKeyBackendConfig{OperationTimeout: time.Second, VerifyUser: func(context.Context, pairingproto.RPCExchange, []byte, string) error {
 			called = true
 			return nil
 		}},

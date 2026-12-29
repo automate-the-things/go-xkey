@@ -51,7 +51,7 @@ func TestOpenSSHConsole_CancelDuringSignatureEndsSetup(t *testing.T) {
 	signer := &ctxBlockingSigner{Signer: local, started: make(chan struct{})}
 	savedClient := sshConnectClient
 	sshConnectClient = func(*cobra.Command) (sshsdk.Client, sshsdk.HostKeyStore, sshConnectRelease, error) {
-		hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+		hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 		if err != nil {
 			return nil, nil, sshConnectRelease{}, err
 		}
@@ -61,7 +61,7 @@ func TestOpenSSHConsole_CancelDuringSignatureEndsSetup(t *testing.T) {
 	t.Cleanup(func() { sshConnectClient = savedClient })
 
 	host, port, hostPub, _ := stalledSSHServer(t)
-	hostKeys, closeHostKeys, err := xkeyHostKeyStore()
+	hostKeys, closeHostKeys, err := xkeyHostKeyStore(nil)
 	require.NoError(t, err)
 	require.NoError(t, hostKeys.Add(context.Background(), xkmssdk.SSHPinFromPublicKey(host, xkmssdk.SSHScopeUser, "local", hostPub, "test")))
 	closeHostKeys()

@@ -152,9 +152,13 @@ func (e *SudoElevator) Run(args []string, stdinData []byte) ([]byte, error) {
 				"stderr", stderrStr,
 				"error", err)
 
-			// sudo returns exit code 1 when the password is incorrect.
+			// sudo returns exit code 1 when the password is incorrect, and
+			// passes on the exit code of the command when it ran.
 			if exitCode == 1 {
-				return nil, ErrElevationDenied
+				stderrStr = commandError(stderrStr)
+				if stderrStr == "" {
+					return nil, ErrElevationDenied
+				}
 			}
 
 			return nil, &DetailError{Err: ErrElevationFailed, Detail: fmt.Sprintf(": exit code %d: %s", exitCode, stderrStr)}
@@ -173,6 +177,20 @@ func (e *SudoElevator) Run(args []string, stdinData []byte) ([]byte, error) {
 		"stdout_length", stdout.Len())
 
 	return stdout.Bytes(), nil
+}
+
+// commandError returns the part of a sudo run's standard error that starts at
+// the error line of this binary, or "" when the binary reported none, which
+// means that sudo refused to run it. The line is searched by the binary's own
+// prefixes because sudo translates its messages, and not at a line start
+// because sudo's password prompt ends without a newline.
+func commandError(stderr string) string {
+	for _, prefix := range []string{"Error: ", "xkey: process hardening: "} {
+		if i := strings.Index(stderr, prefix); i >= 0 {
+			return stderr[i:]
+		}
+	}
+	return ""
 }
 
 // zeroBytes overwrites a byte slice with zeros to clear sensitive data

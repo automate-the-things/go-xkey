@@ -15,15 +15,26 @@ package gui
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/agent"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -63,6 +74,54 @@ func connectAgentApp(t *testing.T, app *App) {
 	require.NoError(t, err)
 }
 
+// configureAgentTLS writes a self-signed loopback certificate and key and
+// sets agent.tls_cert_file, agent.tls_key_file and agent.tls_ca_file to
+// them in the unified configuration.
+func configureAgentTLS(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	certFile := filepath.Join(dir, "server.pem")
+	keyFile := filepath.Join(dir, "server-key.pem")
+	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
+
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	ucfg.Agent.TLSCertFile = certFile
+	ucfg.Agent.TLSKeyFile = keyFile
+	ucfg.Agent.TLSCAFile = certFile
+	require.NoError(t, config.Save(ucfg))
+}
+
+func TestApp_AgentServer_RefusesWithoutConfiguredCertificate(t *testing.T) {
+	app, window := newAgentApp(t)
+	connectAgentApp(t, app)
+	t.Cleanup(func() { assert.NoError(t, app.connectionService.Disconnect()) })
+
+	err := app.agentService.StartServer(agentTestListenAddress)
+
+	assert.ErrorIs(t, err, services.ErrAgentServerCertificateRequired)
+	assert.False(t, app.agentService.GetServerStatus().Running)
+	assert.False(t, slices.Contains(window.Events(), string(events.EventAgentServerStarted)),
+		"no started event without a certificate and key")
+}
+
 func TestApp_AgentServer_NotReadyWithoutAServerConnection(t *testing.T) {
 	app, _ := newAgentApp(t)
 
@@ -74,6 +133,7 @@ func TestApp_AgentServer_NotReadyWithoutAServerConnection(t *testing.T) {
 
 func TestApp_AgentServer_StartsOnceConnected(t *testing.T) {
 	app, window := newAgentApp(t)
+	configureAgentTLS(t)
 	connectAgentApp(t, app)
 	t.Cleanup(func() { assert.NoError(t, app.connectionService.Disconnect()) })
 
@@ -87,10 +147,14 @@ func TestApp_AgentServer_StartsOnceConnected(t *testing.T) {
 	assert.True(t, app.agentService.GetServerStatus().Running)
 	assert.True(t, slices.Contains(window.Events(), string(events.EventAgentServerStarted)),
 		"the agent service's events reach the window")
+
+	require.NoError(t, app.agentService.StopServer())
+	assert.False(t, app.agentService.GetServerStatus().Running)
 }
 
 func TestApp_AgentServer_DisconnectStopsIt(t *testing.T) {
 	app, window := newAgentApp(t)
+	configureAgentTLS(t)
 	connectAgentApp(t, app)
 	require.NoError(t, app.agentService.StartServer(agentTestListenAddress))
 
@@ -104,6 +168,7 @@ func TestApp_AgentServer_DisconnectStopsIt(t *testing.T) {
 
 func TestApp_Shutdown_StopsTheAgentServer(t *testing.T) {
 	app, _ := newAgentApp(t)
+	configureAgentTLS(t)
 	connectAgentApp(t, app)
 	require.NoError(t, app.agentService.StartServer(agentTestListenAddress))
 

@@ -15,7 +15,10 @@ package pairing
 
 import (
 	"crypto/rand"
+	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,7 +45,7 @@ func TestNewLaptopAttestor_WithConfig(t *testing.T) {
 	assert.False(t, attestor.IsTPM2Available())
 }
 
-func TestLaptopAttestor_SoftwareAttestation(t *testing.T) {
+func TestLaptopAttestor_SoftwareModeGivesNoEvidence(t *testing.T) {
 	attestor, err := NewLaptopAttestor(&LaptopAttestorConfig{
 		Mode: AttestationModeSoftware,
 	})
@@ -53,19 +56,8 @@ func TestLaptopAttestor_SoftwareAttestation(t *testing.T) {
 	require.NoError(t, err)
 
 	result, err := attestor.GenerateAttestation(nonce)
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	assert.Equal(t, "software", result.Format)
-	assert.Equal(t, "software", result.SecurityLevel)
-	assert.Equal(t, nonce, result.Nonce)
-	assert.False(t, result.BootStateVerified)
-	assert.Nil(t, result.CertificateChain)
-	assert.Nil(t, result.PlatformPCRs)
-	assert.Nil(t, result.QuoteData)
-	assert.Nil(t, result.QuoteSignature)
-	assert.Empty(t, result.BootHashHex)
-	assert.Empty(t, result.FirmwareVersion)
+	require.ErrorIs(t, err, ErrAttestationNoEvidence)
+	assert.Nil(t, result)
 }
 
 func TestLaptopAttestor_InvalidNonce_TooShort(t *testing.T) {
@@ -117,12 +109,37 @@ func TestLaptopAttestor_AutoMode_NoTPM(t *testing.T) {
 	require.NoError(t, err)
 
 	result, err := attestor.GenerateAttestation(nonce)
+	require.ErrorIs(t, err, ErrAttestationNoEvidence)
+	assert.Nil(t, result)
+}
+
+func TestLaptopAttestor_AutoMode_TPMOpenErr(t *testing.T) {
+	nonce := make([]byte, 32)
+	for _, openErr := range []error{
+		pairingproto.ErrTPMNotConfigured,
+		&pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrTPMUnavailable, Cause: errors.New("permission denied")},
+	} {
+		attestor, err := NewLaptopAttestor(&LaptopAttestorConfig{
+			Mode:       AttestationModeAuto,
+			TPMOpenErr: openErr,
+		})
+		require.NoError(t, err)
+
+		result, err := attestor.GenerateAttestation(nonce)
+		require.ErrorIs(t, err, openErr)
+		assert.Nil(t, result)
+	}
+}
+
+func TestLaptopAttestor_SoftwareMode_IgnoresTPMOpenErr(t *testing.T) {
+	attestor, err := NewLaptopAttestor(&LaptopAttestorConfig{
+		Mode:       AttestationModeSoftware,
+		TPMOpenErr: pairingproto.ErrTPMUnavailable,
+	})
 	require.NoError(t, err)
 
-	// Should fall back to software
-	assert.Equal(t, "software", result.Format)
-	assert.Equal(t, "software", result.SecurityLevel)
-	assert.Equal(t, nonce, result.Nonce)
+	_, err = attestor.GenerateAttestation(make([]byte, 32))
+	require.ErrorIs(t, err, ErrAttestationNoEvidence)
 }
 
 func TestLaptopAttestor_TPM2Required_NoTPM(t *testing.T) {
@@ -278,25 +295,6 @@ func TestLaptopAttestor_CustomPCRs(t *testing.T) {
 	assert.Equal(t, customPCRs, cfg.PCRs)
 }
 
-func TestLaptopAttestor_SoftwareAttestationNonceEchoed(t *testing.T) {
-	attestor, err := NewLaptopAttestor(&LaptopAttestorConfig{
-		Mode: AttestationModeSoftware,
-	})
-	require.NoError(t, err)
-
-	// Generate a specific nonce pattern
-	nonce := make([]byte, 32)
-	for i := range nonce {
-		nonce[i] = byte(i)
-	}
-
-	result, err := attestor.GenerateAttestation(nonce)
-	require.NoError(t, err)
-
-	// Nonce should be echoed exactly
-	assert.Equal(t, nonce, result.Nonce)
-}
-
 func TestLaptopAttestor_UnknownModeDefaultsToAuto(t *testing.T) {
 	attestor, err := NewLaptopAttestor(&LaptopAttestorConfig{
 		Mode: AttestationMode("unknown"),
@@ -308,8 +306,8 @@ func TestLaptopAttestor_UnknownModeDefaultsToAuto(t *testing.T) {
 	_, err = rand.Read(nonce)
 	require.NoError(t, err)
 
-	// Unknown mode with no TPM should fall back to software
+	// Unknown mode with no TPM behaves as auto: no evidence, no attestation.
 	result, err := attestor.GenerateAttestation(nonce)
-	require.NoError(t, err)
-	assert.Equal(t, "software", result.Format)
+	require.ErrorIs(t, err, ErrAttestationNoEvidence)
+	assert.Nil(t, result)
 }

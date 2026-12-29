@@ -101,8 +101,10 @@ type agentServerState struct {
 	// It anchors the PID-reuse sanity check.
 	Executable string `json:"executable"`
 
-	// TLS reports whether the server was started with mTLS credentials.
-	TLS bool `json:"tls"`
+	// ClientCertsVerified reports whether the server requires and verifies
+	// agent certificates (it was started with a CA file). The server
+	// always uses TLS.
+	ClientCertsVerified bool `json:"client_certificates_verified"`
 
 	// StartedAt is the UTC time the server claimed the state file.
 	StartedAt time.Time `json:"started_at"`
@@ -120,18 +122,18 @@ func agentStateFile() (string, error) {
 }
 
 // newAgentServerState captures the run state of the current process for
-// the given listen address and TLS mode.
-func newAgentServerState(listenAddr string, tlsEnabled bool) (*agentServerState, error) {
+// the given listen address, and whether it verifies client certificates.
+func newAgentServerState(listenAddr string, clientCertsVerified bool) (*agentServerState, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrAgentStateWrite, Cause: err}
 	}
 	return &agentServerState{
-		PID:        os.Getpid(),
-		ListenAddr: listenAddr,
-		Executable: executable,
-		TLS:        tlsEnabled,
-		StartedAt:  time.Now().UTC(),
+		PID:                 os.Getpid(),
+		ListenAddr:          listenAddr,
+		Executable:          executable,
+		ClientCertsVerified: clientCertsVerified,
+		StartedAt:           time.Now().UTC(),
 	}, nil
 }
 

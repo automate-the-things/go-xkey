@@ -55,8 +55,8 @@ func init() {
 // xkeySessionStore builds the shared persistent-session store (same shared
 // SSH store as profiles/host keys — see xkey/pkg/sshstore) and the closer that
 // releases its backend.
-func xkeySessionStore() (sshsdk.ConsoleSessionStore, func(), error) {
-	return openSSHStore(sshsdk.NewConsoleSessionStore)
+func xkeySessionStore(cmd *cobra.Command) (sshsdk.ConsoleSessionStore, func(), error) {
+	return openSSHStore(cmd, sshsdk.NewConsoleSessionStore)
 }
 
 // sessionOrigin renders a record's reconnect origin for display.
@@ -80,7 +80,7 @@ func sessionOrigin(s *sshsdk.ConsoleSessionRecord) string {
 
 func runSSHSessionsList(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
-	store, closeStore, err := xkeySessionStore()
+	store, closeStore, err := xkeySessionStore(cmd)
 	if err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func runSSHSessionsList(cmd *cobra.Command, _ []string) error {
 
 func runSSHSessionsRemove(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
-	store, closeStore, err := xkeySessionStore()
+	store, closeStore, err := xkeySessionStore(cmd)
 	if err != nil {
 		return err
 	}

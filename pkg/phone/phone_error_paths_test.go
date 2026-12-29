@@ -487,8 +487,12 @@ func TestPhoneKeyBackend_TransportSendFailurePropagates(t *testing.T) {
 
 	assert.ErrorIs(t, backend.Ping(ctx), errMockRecv)
 
+	// The failed exchange lost the session, so the next request reconnects
+	// first; the reconnect fails on the same broken transport.
+	assert.False(t, backend.IsConnected())
 	_, err := backend.GetDeviceInfo(ctx)
-	assert.ErrorIs(t, err, errMockRecv)
+	assert.ErrorIs(t, err, ErrNoiseHandshakeFailed)
+	assert.ErrorContains(t, err, errMockRecv.Error())
 }
 
 // TestPhoneKeyBackend_SignShortCredentialID is a regression test: Sign used to

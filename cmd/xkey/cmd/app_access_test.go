@@ -23,15 +23,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // isolateGUISettings points the xKey settings file at a fresh temporary
-// config directory, so a test never reads or writes the host's settings.
+// config directory, so a test never reads or writes the host's settings. The
+// directory comes from XDG_CONFIG_HOME on Linux, HOME on macOS and AppData on
+// Windows. config.ConfigDir names it, and it is not made.
 func isolateGUISettings(t *testing.T) {
 	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	home := t.TempDir()
+	base := filepath.Join(home, ".config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", base)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", base)
+	rel, err := filepath.Rel(home, config.ConfigDir())
+	require.NoError(t, err)
+	require.True(t, filepath.IsLocal(rel), "the config directory must lie below the test's home")
 }
 
 // enableLocalAppAccessForTest isolates the settings file and turns local
@@ -48,7 +59,7 @@ func enableLocalAppAccessForTest(t *testing.T) {
 func writeGUISettings(t *testing.T, contents []byte) {
 	t.Helper()
 	isolateGUISettings(t)
-	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "xkey")
+	dir := config.ConfigDir()
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "gui.json"), contents, 0o600))
 }

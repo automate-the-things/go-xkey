@@ -120,6 +120,18 @@ func TestHandleStateBarrier_ReportsTheServiceSealState(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, result.Initialized)
 	assert.True(t, result.Sealed)
+
+	require.NoError(t, svc.Initialize("state-pw", "passphrase"))
+	fault := errors.New("storage fault")
+	svc.SetBaseBackendFactory(func(string) (xkms.StorageBackend, error) { return nil, fault })
+	result, err = handler.HandleStateBarrier()
+	require.NoError(t, err, "an open barrier has a known state")
+	assert.True(t, result.Initialized)
+	assert.False(t, result.Sealed)
+
+	require.NoError(t, svc.Seal())
+	_, err = handler.HandleStateBarrier()
+	assert.ErrorIs(t, err, fault)
 }
 
 func TestHandleStateBarrier_WithoutABarrierServiceReportsUnavailable(t *testing.T) {

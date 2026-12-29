@@ -44,6 +44,27 @@ var ErrSSHProfileAddRequired = errors.New("ssh profile add: --name and (--host o
 // ErrSSHProfileMoveFolder is returned when `ssh profile mv` gets no target folder.
 var ErrSSHProfileMoveFolder = errors.New("ssh profile mv: --folder is required")
 
+// ErrSSHKnownHostsPolicy is returned when --known-hosts-policy is not one of
+// barrier, system and both.
+var ErrSSHKnownHostsPolicy = errors.New("ssh connect: --known-hosts-policy must be barrier, system or both")
+
+// Values of --known-hosts-policy: where host-key pins are read and recorded.
+const (
+	sshKnownHostsBarrier = "barrier"
+	sshKnownHostsSystem  = "system"
+	sshKnownHostsBoth    = "both"
+)
+
+// checkSSHKnownHostsPolicy refuses a policy value the command does not know,
+// so that a typing error never selects a place for the pins.
+func checkSSHKnownHostsPolicy(policy string) error {
+	switch policy {
+	case sshKnownHostsBarrier, sshKnownHostsSystem, sshKnownHostsBoth:
+		return nil
+	}
+	return &DetailError{Err: ErrSSHKnownHostsPolicy, Detail: fmt.Sprintf(": %q", policy)}
+}
+
 var sshConnectCmd = &cobra.Command{
 	Use:   "connect [profile|user@host]",
 	Short: "Open an SSH session in the current terminal using an xkey key",
@@ -104,7 +125,7 @@ func init() {
 	sshConnectCmd.Flags().String("key-owner", "", "Key owner (default: none sent to an xkmsd server, which uses the caller; local for the local store, --local, --identity or --ssh-config-alias)")
 	sshConnectCmd.Flags().Int("port", 0, "Target port (default 22)")
 	sshConnectCmd.Flags().String("user", "", "Remote user (for user@host targets without an inline user)")
-	sshConnectCmd.Flags().String("known-hosts-policy", "barrier", "Where to record host-key pins: barrier|system|both")
+	sshConnectCmd.Flags().String("known-hosts-policy", sshKnownHostsBarrier, "Where to record host-key pins: barrier|system|both")
 	sshConnectCmd.Flags().Bool("local", false, "Authenticate using the local ssh-agent/~/.ssh identities instead of an xkey-managed key (plain passthrough `ssh`, no in-process agent)")
 	sshConnectCmd.Flags().String("ssh-config-alias", "", "ssh_config(5) Host alias to connect through (implies --local)")
 	sshConnectCmd.Flags().String("identity", "", "Local identity to authenticate with: an identity file path (passed to ssh as -i) or agent:<SHA256-fingerprint> for an agent-held key (implies --local)")
@@ -130,14 +151,14 @@ func init() {
 
 // xkeyProfileStore builds the shared SSH profile store (see xkey/pkg/sshstore)
 // and the closer that releases its backend.
-func xkeyProfileStore() (sshsdk.ProfileStore, func(), error) {
-	return openSSHStore(sshsdk.NewProfileStore)
+func xkeyProfileStore(cmd *cobra.Command) (sshsdk.ProfileStore, func(), error) {
+	return openSSHStore(cmd, sshsdk.NewProfileStore)
 }
 
 // xkeyHostKeyStore builds the shared SSH host-key pin store (see
 // xkey/pkg/sshstore) and the closer that releases its backend.
-func xkeyHostKeyStore() (sshsdk.HostKeyStore, func(), error) {
-	return openSSHStore(sshsdk.NewHostKeyStore)
+func xkeyHostKeyStore(cmd *cobra.Command) (sshsdk.HostKeyStore, func(), error) {
+	return openSSHStore(cmd, sshsdk.NewHostKeyStore)
 }
 
 // sshConnectResolved is the fully-resolved connection target for `ssh
@@ -180,6 +201,9 @@ func resolveSSHConnect(cmd *cobra.Command, args []string) (*sshConnectResolved, 
 	r.Port, _ = cmd.Flags().GetInt("port")
 	r.User, _ = cmd.Flags().GetString("user")
 	r.KnownHostsPolicy, _ = cmd.Flags().GetString("known-hosts-policy")
+	if err := checkSSHKnownHostsPolicy(r.KnownHostsPolicy); err != nil {
+		return nil, err
+	}
 	r.Local, _ = cmd.Flags().GetBool("local")
 	r.Alias, _ = cmd.Flags().GetString("ssh-config-alias")
 	r.Alias = strings.TrimSpace(r.Alias)
@@ -191,7 +215,15 @@ func resolveSSHConnect(cmd *cobra.Command, args []string) (*sshConnectResolved, 
 
 	r.Host = target
 	// If the target matches a saved profile, use its settings.
-	p, ok := lookupSSHProfile(target)
+	if target != "" {
+		if err := refuseSSHStdinConflict(cmd, "ssh connect, whose session reads standard input"); err != nil {
+			return nil, err
+		}
+	}
+	p, ok, err := lookupSSHProfile(cmd, target)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		r.KeyOwner = defaultSSHKeyOwner(r.KeyOwner, r.Local || !sshTargetsServer(cmd))
 		return r, nil
@@ -265,24 +297,27 @@ func sshHostPinOwner(keyOwner string) string {
 var sshConnectClient = sshClientWithHostKeys
 
 // lookupSSHProfile returns the saved profile named name. It reports false
-// when name is empty, names no profile, or the profile store cannot be
-// opened: a target that is not a profile is a plain host. The store is
-// closed before it returns, so the caller may open the shared SSH store
-// again.
-func lookupSSHProfile(name string) (*sshsdk.Profile, bool) {
+// only when name is empty or the store opened and holds no such profile: such
+// a target is a plain host. A store that cannot be opened or read is an error,
+// because whether name is a profile is then not known. The store is closed
+// before it returns, so the caller may open the shared SSH store again.
+func lookupSSHProfile(cmd *cobra.Command, name string) (*sshsdk.Profile, bool, error) {
 	if name == "" {
-		return nil, false
+		return nil, false, nil
 	}
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(cmd)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	defer closeStore()
 	p, err := store.Get(name)
-	if err != nil {
-		return nil, false
+	if errors.Is(err, sshsdk.ErrProfileNotFound) {
+		return nil, false, nil
 	}
-	return p, true
+	if err != nil {
+		return nil, false, err
+	}
+	return p, true, nil
 }
 
 func runSSHConnect(cmd *cobra.Command, args []string) error {
@@ -323,11 +358,11 @@ func runSSHConnect(cmd *cobra.Command, args []string) error {
 
 	var extraKnownHosts []string
 	skipStore := false
-	if r.KnownHostsPolicy == "system" || r.KnownHostsPolicy == "both" {
+	if r.KnownHostsPolicy == sshKnownHostsSystem || r.KnownHostsPolicy == sshKnownHostsBoth {
 		if home, herr := os.UserHomeDir(); herr == nil {
 			extraKnownHosts = []string{home + "/.ssh/known_hosts"}
 		}
-		skipStore = r.KnownHostsPolicy == "system"
+		skipStore = r.KnownHostsPolicy == sshKnownHostsSystem
 	}
 
 	session, err := sshsdk.StartConnect(context.Background(), sshsdk.ConnectOptions{
@@ -470,7 +505,7 @@ func runSSHProfileAdd(cmd *cobra.Command, _ []string) error {
 	// resolved there. Only a local key source is pinned to the local store.
 	keyOwner = defaultSSHKeyOwner(keyOwner, keySource == "local")
 
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(cmd)
 	if err != nil {
 		return err
 	}
@@ -490,7 +525,7 @@ func runSSHProfileAdd(cmd *cobra.Command, _ []string) error {
 func runSSHProfileList(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	folder, _ := cmd.Flags().GetString("folder")
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(cmd)
 	if err != nil {
 		return err
 	}
@@ -520,7 +555,7 @@ func runSSHProfileList(cmd *cobra.Command, _ []string) error {
 
 func runSSHProfileGet(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(cmd)
 	if err != nil {
 		return err
 	}
@@ -537,7 +572,7 @@ func runSSHProfileGet(cmd *cobra.Command, args []string) error {
 
 func runSSHProfileRemove(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(cmd)
 	if err != nil {
 		return err
 	}
@@ -555,7 +590,7 @@ func runSSHProfileMove(cmd *cobra.Command, args []string) error {
 	if folder == "" {
 		return ErrSSHProfileMoveFolder
 	}
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(cmd)
 	if err != nil {
 		return err
 	}

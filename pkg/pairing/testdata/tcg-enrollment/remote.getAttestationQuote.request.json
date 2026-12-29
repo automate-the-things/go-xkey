@@ -1,0 +1,14 @@
+{
+  "nonce": "8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8=",
+  "pcrIndices": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "pcrBank": "sha256"
+}

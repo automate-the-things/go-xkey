@@ -66,7 +66,12 @@ type fakePairingTransport struct {
 	*attesttest.MemTransport
 	device    phone.ScanResult
 	connected string
+	// keptTrust records a KeepTrust call: the command keeps the BlueZ trust
+	// the link granted only for a pairing it saved.
+	keptTrust bool
 }
+
+func (t *fakePairingTransport) KeepTrust() { t.keptTrust = true }
 
 func (t *fakePairingTransport) Scan(context.Context) ([]phone.ScanResult, error) {
 	return []phone.ScanResult{t.device}, nil
@@ -91,6 +96,8 @@ type pairFlow struct {
 	saved  *DevicesConfig
 	saves  int
 	done   chan error
+	// link is the transport runDevicePair opened.
+	link *fakePairingTransport
 }
 
 // newPairFlow wires runDevicePair to a simulated phone. The phone's attested
@@ -123,10 +130,11 @@ func newPairFlow(t *testing.T, phoneCA, trustCA *attesttest.CA, existing *Device
 	t.Cleanup(func() { pairSeams = previous })
 	pairSeams = pairingSeams{
 		newTransport: func(*phone.BLETransportConfig) (pairingTransport, error) {
-			return &fakePairingTransport{
+			flow.link = &fakePairingTransport{
 				MemTransport: initiator,
 				device:       phone.ScanResult{Address: "AA:BB:CC:DD:EE:FF", LocalName: "Test Pixel"},
-			}, nil
+			}
+			return flow.link, nil
 		},
 		loadDevices: func() (*DevicesConfig, error) {
 			if existing == nil {
@@ -181,6 +189,8 @@ func TestRunDevicePair_RefusesAnUnattestableDeviceBeforeSavingUnderDefaultPolicy
 	require.False(t, errors.Is(err, ErrPairingPolicyRefused), "the refusal must be the attestation, not the policy plane: %v", err)
 	assert.Nil(t, flow.saved, "nothing may be written for a refused device")
 	assert.Equal(t, 0, flow.saves)
+	require.NotNil(t, flow.link)
+	assert.False(t, flow.link.keptTrust, "a refused device must not keep the BlueZ trust granted to connect")
 	require.NoError(t, <-flow.done, "the phone simulator must have served both exchanges")
 }
 

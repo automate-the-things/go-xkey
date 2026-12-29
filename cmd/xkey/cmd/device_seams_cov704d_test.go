@@ -182,11 +182,16 @@ func TestRunDeviceRelay_TPM2AttestationServesAndClosesTPM(t *testing.T) {
 	assert.True(t, tpm.closed, "the relay closes the TPM it opened")
 }
 
-func TestRunDeviceRelay_AutoModeFallsBackToSoftware(t *testing.T) {
+// A TPM device node that will not open: the relay still starts in auto mode,
+// and says that it gives no device attestation because it cannot open the TPM.
+func TestRunDeviceRelay_AutoModeTPMThatWillNotOpen(t *testing.T) {
 	c704dDeliverSignal(t)
 	c704dStubAttestationTPM(t, nil, errC704dTPMOpenFailed)
+	device := filepath.Join(t.TempDir(), "tpmrm0")
+	require.NoError(t, os.WriteFile(device, nil, 0o600))
 	cmd, out := pairedRelayCommand(t, "0s")
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "attestation-mode", "auto"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tpm-device", device))
 
 	err := runDeviceRelay(cmd, nil)
 	if !relayOutsideFIPS(t, err) {
@@ -194,30 +199,41 @@ func TestRunDeviceRelay_AutoModeFallsBackToSoftware(t *testing.T) {
 	}
 	require.NoError(t, err)
 
-	assert.Contains(t, out.String(), "Attestation mode: software")
+	assert.Contains(t, out.String(), "Attestation mode: none (no TPM evidence; this host has a TPM that xkey cannot open)")
 }
 
 func TestInitTPMForAttestation_OpensTheConfiguredDevice(t *testing.T) {
 	tests := []struct {
-		name       string
-		device     string
-		wantDevice string
+		name        string
+		device      string
+		pcrBank     string
+		wantDevice  string
+		wantPCRBank string
 	}{
-		{name: "default device", device: "", wantDevice: defaultTPMDevice},
-		{name: "explicit device", device: "/dev/tpmrm7", wantDevice: "/dev/tpmrm7"},
+		{name: "default device", device: "", wantDevice: defaultTPMDevice, wantPCRBank: xkms.DefaultTPMConfig.PlatformPCRBank},
+		{name: "explicit device", device: "/dev/tpmrm7", wantDevice: "/dev/tpmrm7", wantPCRBank: xkms.DefaultTPMConfig.PlatformPCRBank},
+		{name: "configured PCR bank", device: "/dev/tpmrm7", pcrBank: "sha384", wantDevice: "/dev/tpmrm7", wantPCRBank: "sha384"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tpm := &c704dClosingTPM{}
 			opened := c704dStubAttestationTPM(t, tpm, nil)
 
-			got, err := initTPMForAttestation(tt.device, discardLogger())
+			got, err := initTPMForAttestation(tt.device, tt.pcrBank, discardLogger())
 
 			require.NoError(t, err)
 			assert.Same(t, tpm, got)
 			require.NotNil(t, *opened)
 			assert.Equal(t, tt.wantDevice, (*opened).Config.Device)
 			assert.Equal(t, "SHA-256", (*opened).Config.Hash)
+			// The bridge shares this handle for TCG enrollment: an empty PCR
+			// bank fails every EK read before the EK certificate's NV index
+			// is looked up, so a missing certificate would not reach the
+			// phone as -32010.
+			require.NotEmpty(t, tt.wantPCRBank)
+			assert.Equal(t, tt.wantPCRBank, (*opened).Config.PlatformPCRBank)
+			assert.False(t, (*opened).Config.UseSimulator)
+			assert.Nil(t, (*opened).CertStore, "the EK certificate is read from NV RAM")
 		})
 	}
 }
@@ -234,7 +250,7 @@ func TestInitTPMForAttestation_ReturnsTheOpenError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c704dStubAttestationTPM(t, nil, tt.err)
 
-			got, err := initTPMForAttestation("", discardLogger())
+			got, err := initTPMForAttestation("", "", discardLogger())
 
 			require.ErrorIs(t, err, tt.err)
 			assert.Nil(t, got)

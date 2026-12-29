@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
@@ -121,24 +122,7 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 		return nil, unreachableTPM(logger, device, err)
 	}
 
-	// Everything except the device and the hash comes from the pkg/tpm2
-	// defaults, so the enrollment TPM agrees with the rest of xkey on the EK
-	// handle, the IAK and IDevID profiles and the platform PCR bank. Building
-	// a bare Config instead would zero PlatformPCRBank and every EK read would
-	// fail computing the platform policy digest. UseSimulator defaults to true
-	// and must be cleared for the device path to be taken at all.
-	tpmConfig := xkms.DefaultTPMConfig
-	tpmConfig.Device = device
-	tpmConfig.Hash = hash
-	tpmConfig.UseSimulator = false
-	if config.PlatformPCRBank != "" {
-		tpmConfig.PlatformPCRBank = config.PlatformPCRBank
-	}
-
-	tpm, err := xkms.NewTPM2(&xkms.TPMParams{
-		Config: &tpmConfig,
-		Logger: logger,
-	})
+	tpm, err := xkms.NewTPM2(tpmEnrollerParams(device, hash, config.PlatformPCRBank, logger))
 	if err != nil {
 		// NewTPM2 can hand back a partially initialized TPM alongside its
 		// error; leaving it open would hold the device handle for the life of
@@ -155,6 +139,16 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 
 	logger.Info("TPM opened for TCG device enrollment", slog.String("device", device))
 	return tpm, nil
+}
+
+// tpmEnrollerParams are the parameters OpenTPMEnroller opens the TPM at
+// device with: the pkg/tpm2 defaults with this device, hash and, when set,
+// platform PCR bank, and no certificate store, so a TPM without an EK
+// certificate in NV RAM is refused with ErrEKCertificateMissing. "xkey device
+// listen" and "xkey device relay" open their attestation TPM, which the
+// bridge shares for enrollment, through the same internal/tpmparams.Host.
+func tpmEnrollerParams(device, hash, pcrBank string, logger *slog.Logger) *xkms.TPMParams {
+	return tpmparams.Host(device, hash, pcrBank, logger)
 }
 
 // unreachableTPM logs why a TPM that is present could not be used and returns

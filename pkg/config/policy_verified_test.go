@@ -15,6 +15,8 @@ package config
 
 import (
 	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -131,6 +133,50 @@ func TestLoadVerifiedPolicy_SealedWithCorruptHMACFileIsRefused(t *testing.T) {
 	assert.Nil(t, vp)
 	assert.ErrorIs(t, err, ErrPolicyUnverifiable)
 	assert.ErrorIs(t, err, ErrPolicyHMACLoadFailed)
+}
+
+// TestLoadVerifiedPolicy_SealLookupErrorIsRefused covers a seal that can be
+// neither found nor confirmed missing: the section is not returned as the
+// user's own, whether or not an SO PIN was supplied.
+func TestLoadVerifiedPolicy_SealLookupErrorIsRefused(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			vp, err := LoadVerifiedPolicy(permissiveEnterpriseConfig(), sealLoopDir(t), soPIN)
+
+			require.ErrorIs(t, err, ErrPolicyUnverifiable)
+			assert.ErrorIs(t, err, syscall.ELOOP)
+			assert.NotErrorIs(t, err, ErrPolicySOPINRequired)
+			assert.Nil(t, vp)
+		})
+	}
+}
+
+// TestLoadVerifiedPolicy_DanglingSealLinkIsRefused covers a seal entry whose
+// target is missing: the entry is there, so this is not personal mode.
+func TestLoadVerifiedPolicy_DanglingSealLinkIsRefused(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			vp, err := LoadVerifiedPolicy(permissiveEnterpriseConfig(), danglingSealDir(t), soPIN)
+
+			require.ErrorIs(t, err, ErrPolicyUnverifiable)
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			assert.NotErrorIs(t, err, ErrPolicySOPINRequired)
+			assert.Nil(t, vp)
+		})
+	}
+}
+
+// TestLoadVerifiedPolicy_ConfigDirBelowDanglingLinkIsRefused covers a config
+// directory that cannot be reached because a link above it has no target.
+func TestLoadVerifiedPolicy_ConfigDirBelowDanglingLinkIsRefused(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink("absent", link))
+
+	vp, err := LoadVerifiedPolicy(permissiveEnterpriseConfig(), filepath.Join(link, "xkey"), "")
+	require.ErrorIs(t, err, ErrPolicyUnverifiable)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.NotErrorIs(t, err, ErrPolicySOPINRequired)
+	assert.Nil(t, vp)
 }
 
 func TestLoadVerifiedPolicy_NilConfigIsRefused(t *testing.T) {

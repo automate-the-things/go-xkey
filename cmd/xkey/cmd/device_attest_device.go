@@ -160,20 +160,28 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 		return ErrDeviceNotFound
 	}
 
-	// Check grace period unless force is set
-	if !force && !isDeviceAttestationRequired(device, cfg.AttestationPolicy) {
+	// Check grace period unless force is set. A period given with
+	// --set-grace-period is saved here too, but it can only shorten the window
+	// this check uses: a device whose current period has run out is attested,
+	// however long the new period is.
+	updated := *device
+	if setGracePeriod > 0 {
+		updated.AttestationGracePeriod = Duration(setGracePeriod)
+	}
+	if !force && !isDeviceAttestationRequired(device, cfg.AttestationPolicy) &&
+		!isDeviceAttestationRequired(&updated, cfg.AttestationPolicy) {
+		if setGracePeriod > 0 {
+			*device = updated
+			if err := saveAttestedDevice(cfg, device); err != nil {
+				return err
+			}
+		}
 		remaining := timeRemaining(device, cfg.AttestationPolicy)
 		timeSinceLastAttestation := time.Since(device.LastDeviceAttestationTime)
 		fmt.Printf("Device \"%s\" was attested %s ago.\n", device.Name, formatAttestationDuration(timeSinceLastAttestation))
 
-		gracePeriod := time.Duration(device.AttestationGracePeriod)
-		if gracePeriod == 0 && cfg.AttestationPolicy != nil {
-			gracePeriod = time.Duration(cfg.AttestationPolicy.DefaultGracePeriod)
-		}
-		if gracePeriod == 0 {
-			gracePeriod = defaultAttestationGracePeriod
-		}
-		fmt.Printf("Grace period: %s (remaining: %s)\n", gracePeriod, formatAttestationDuration(remaining))
+		fmt.Printf("Grace period: %s (remaining: %s)\n",
+			attestationGracePeriod(device, cfg.AttestationPolicy), formatAttestationDuration(remaining))
 		fmt.Println("\nUse --force to re-attest anyway.")
 		return nil
 	}
@@ -377,42 +385,60 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 		device.AttestationGracePeriod = Duration(setGracePeriod)
 	}
 
-	// Find and update the device in the config
+	if err := saveAttestedDevice(cfg, device); err != nil {
+		return err
+	}
+
+	printAttestedDevice(device, cfg.AttestationPolicy, verified)
+	return nil
+}
+
+// printAttestedDevice prints the result of a verified attestation.
+func printAttestedDevice(device *PairedDevice, policy *AttestationPolicy, verified *attestation.Verified) {
+	fmt.Println()
+	fmt.Printf("Device \"%s\" attestation VERIFIED\n", device.Name)
+	fmt.Println("============================================================")
+	fmt.Printf("  Trust Anchor:     %s\n", verified.TrustAnchor)
+	fmt.Printf("  Attested Key:     %s\n", truncateDeviceInfoHash(verified.Result.DeviceFingerprint))
+	fmt.Printf("  Security Level:   %s\n", verified.Result.SecurityLevel)
+	fmt.Printf("  Boot State:       %s\n", verified.BootState)
+	if verified.Result.BootHashHex != "" {
+		fmt.Printf("  Boot Hash:        %s\n", truncateBootHash(verified.Result.BootHashHex))
+	}
+	fmt.Printf("  Attested At:      %s\n", device.LastDeviceAttestationTime.Format(time.RFC3339))
+	fmt.Printf("  Grace Period:     %s\n", attestationGracePeriod(device, policy))
+}
+
+// attestationGracePeriod is the grace period in force for a device: its own,
+// else the policy default, else the built-in default. It is the period
+// isDeviceAttestationRequired applies.
+func attestationGracePeriod(device *PairedDevice, policy *AttestationPolicy) time.Duration {
+	gracePeriod := time.Duration(device.AttestationGracePeriod)
+	if gracePeriod == 0 && policy != nil {
+		gracePeriod = time.Duration(policy.DefaultGracePeriod)
+	}
+	if gracePeriod == 0 {
+		gracePeriod = defaultAttestationGracePeriod
+	}
+	return gracePeriod
+}
+
+// truncateBootHash truncates a hex hash for display, showing first and last parts.
+// saveAttestedDevice puts the device record back into the configuration and
+// saves it.
+func saveAttestedDevice(cfg *DevicesConfig, device *PairedDevice) error {
 	for i := range cfg.Devices {
 		if cfg.Devices[i].Address == device.Address {
 			cfg.Devices[i] = *device
 			break
 		}
 	}
-
-	// Save updated configuration
 	if err := saveDevicesConfig(cfg); err != nil {
 		return &SentinelCauseError{Sentinel: ErrDeviceConfigSaveFailed, Cause: err}
 	}
-
-	// Display results
-	fmt.Println()
-	fmt.Printf("Device \"%s\" attestation VERIFIED\n", device.Name)
-	fmt.Println("============================================================")
-	fmt.Printf("  Trust Anchor:     %s\n", verified.TrustAnchor)
-	fmt.Printf("  Attested Key:     %s\n", truncateDeviceInfoHash(deviceFingerprint))
-	fmt.Printf("  Security Level:   %s\n", securityLevel)
-	fmt.Printf("  Boot State:       %s\n", verified.BootState)
-	if bootHashHex != "" {
-		fmt.Printf("  Boot Hash:        %s\n", truncateBootHash(bootHashHex))
-	}
-	fmt.Printf("  Attested At:      %s\n", device.LastDeviceAttestationTime.Format(time.RFC3339))
-
-	gracePeriod := time.Duration(device.AttestationGracePeriod)
-	if gracePeriod == 0 {
-		gracePeriod = defaultAttestationGracePeriod
-	}
-	fmt.Printf("  Grace Period:     %s\n", gracePeriod)
-
 	return nil
 }
 
-// truncateBootHash truncates a hex hash for display, showing first and last parts.
 func truncateBootHash(hash string) string {
 	if len(hash) <= 20 {
 		return hash

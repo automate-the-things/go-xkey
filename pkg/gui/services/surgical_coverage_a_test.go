@@ -233,9 +233,9 @@ func TestSA_SealService_CanSeal_Panic(t *testing.T) {
 	saWirePanicClient(svc)
 
 	result, err := svc.CanSeal()
-	// The panic is recovered; the function returns its zero values.
+	// The panic is recovered and reported as a failed check.
 	assert.False(t, result)
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrSealCheckFailed)
 }
 
 // TestSA_SealService_ListBlobs_Empty covers L284-290 defer registration:

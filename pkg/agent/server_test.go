@@ -31,8 +31,7 @@ import (
 
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	cfg := DefaultConfig()
-	cfg.ListenAddress = "localhost:0" // Use ephemeral port.
+	cfg := testTLSServerConfig(generateTestCerts(t))
 	enrollment, _ := testEnrollmentService(t)
 
 	server, err := NewServer(cfg, enrollment, testLogger())
@@ -168,34 +167,23 @@ func TestServer_RecordActivity(t *testing.T) {
 	}
 }
 
-func TestServer_GRPCServerOptions_Plaintext(t *testing.T) {
+func TestServer_GRPCServerOptions_AlwaysCarryCredentials(t *testing.T) {
 	server := testServer(t)
 
-	opts := server.grpcServerOptions(nil)
+	opts := server.grpcServerOptions(&tls.Config{MinVersion: tls.VersionTLS13})
 
 	// MaxRecvMsgSize, MaxSendMsgSize, ConnectionTimeout, MaxConcurrentStreams,
-	// KeepaliveEnforcementPolicy, the tracking interceptor, and the stats
-	// handler -- no grpc.Creds without a TLS config (go-xkms#1263).
-	const wantPlaintext = 7
-	if len(opts) != wantPlaintext {
-		t.Errorf("expected %d server options without TLS, got %d", wantPlaintext, len(opts))
-	}
-}
-
-func TestServer_GRPCServerOptions_TLSAddsCredentials(t *testing.T) {
-	server := testServer(t)
-
-	plaintext := server.grpcServerOptions(nil)
-	withTLS := server.grpcServerOptions(&tls.Config{MinVersion: tls.VersionTLS13})
-
-	if len(withTLS) != len(plaintext)+1 {
-		t.Errorf("expected TLS config to add exactly one option (grpc.Creds), got %d vs %d", len(withTLS), len(plaintext))
+	// KeepaliveEnforcementPolicy, the tracking interceptor, the stats
+	// handler (go-xkms#1263), and grpc.Creds, which performs the TLS
+	// handshake of each connection.
+	const want = 8
+	if len(opts) != want {
+		t.Errorf("expected %d server options, got %d", want, len(opts))
 	}
 }
 
 func TestServer_GRPCServerOptions_HonorsCustomHardeningConfig(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.ListenAddress = "localhost:0"
+	cfg := testTLSServerConfig(generateTestCerts(t))
 	cfg.MaxRecvMsgSize = 1024
 	cfg.MaxSendMsgSize = 1024
 	cfg.ConnectionTimeout = 5 * time.Second
@@ -220,9 +208,12 @@ func TestServer_GRPCServerOptions_HonorsCustomHardeningConfig(t *testing.T) {
 func TestServer_BuildTLSConfig_NoCerts(t *testing.T) {
 	server := testServer(t)
 
+	server.config.TLSCertFile = ""
+	server.config.TLSKeyFile = ""
+
 	tlsConfig, err := server.buildTLSConfig()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if !errors.Is(err, ErrTLSCertificateRequired) {
+		t.Fatalf("expected ErrTLSCertificateRequired, got %v", err)
 	}
 	if tlsConfig != nil {
 		t.Error("TLS config should be nil when no cert files are configured")

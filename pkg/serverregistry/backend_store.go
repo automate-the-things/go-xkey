@@ -25,6 +25,23 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
+// CorruptEntryError is returned by BackendServerRegistry.Lookup when the storage
+// gave the server's entry back, but its content cannot be decoded. A failure of
+// the storage itself is returned as it is.
+type CorruptEntryError struct {
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *CorruptEntryError) Error() string {
+	return "serverregistry: the stored server entry is corrupt: " + e.Cause.Error()
+}
+
+// Unwrap returns the decoding error.
+func (e *CorruptEntryError) Unwrap() error {
+	return e.Cause
+}
+
 // BackendServerRegistry implements ServerRegistry using a xkms.StorageBackend
 // for persistence. When backed by a barrier, server entries are encrypted at rest.
 type BackendServerRegistry struct {
@@ -121,7 +138,7 @@ func (s *BackendServerRegistry) Lookup(_ context.Context, url string) (*ServerEn
 
 	var entry ServerEntry
 	if err := json.Unmarshal(data, &entry); err != nil {
-		return nil, err
+		return nil, &CorruptEntryError{Cause: err}
 	}
 
 	return &entry, nil

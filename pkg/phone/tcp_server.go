@@ -55,6 +55,9 @@ var (
 	// downgraded to unpinned (phone.NewNoiseSession treats a zero-length
 	// PeerStaticKey as "no key to pin," not as an error).
 	ErrTCPServerInvalidPin = errors.New("phone: expected remote static key must be omitted or exactly NoiseKeySize bytes")
+
+	// ErrTCPServerInvalidMaxConnections indicates a negative MaxConnections.
+	ErrTCPServerInvalidMaxConnections = errors.New("phone: max connections must not be negative")
 )
 
 // TCP framing constants matching TCPTransport in pkg/pairing/tcp_transport.go.
@@ -133,8 +136,9 @@ type TCPPairingConfig struct {
 	// Default: 30 seconds.
 	RequestTimeout time.Duration
 
-	// MaxConnections limits concurrent connections. 0 means no limit.
-	// Default: 64.
+	// MaxConnections limits concurrent connections. 0 means the default,
+	// DefaultMaxConnections (64); there is always a limit. A negative value is
+	// refused with ErrTCPServerInvalidMaxConnections.
 	MaxConnections int
 
 	// LiveAttest, when set, is run once per accepted connection immediately
@@ -160,11 +164,24 @@ type TCPPairingConfig struct {
 	// (DefaultLiveAttestTimeout), matching the CLI's own connect-and-call
 	// budget for the same proof.
 	LiveAttestTimeout time.Duration
+
+	// TCPEnabled is the resolved TCP transport opt-in (config key
+	// phone.tcp_transport_enabled or flag --enable-tcp; SPEC row
+	// phone-tcp-opt-in). The zero value refuses:
+	// NewTCPPairingServer returns *pairing.TCPTransportDisabledError before
+	// anything is bound, and before it adopts a supplied static key, so a
+	// refused construction leaves the key with the caller.
+	TCPEnabled bool
 }
 
 // TCPPairingServer accepts TCP connections from remote devices.
 // Each connection performs a Noise XX handshake then handles
 // JSON-RPC requests over the encrypted channel.
+// listenTCP is the one point where the TCP pairing server creates its
+// listener. A test replaces it to observe binds: a server refused by the
+// opt-in check (SPEC row phone-tcp-opt-in) never reaches it.
+var listenTCP = net.Listen
+
 type TCPPairingServer struct {
 	cfg      *TCPPairingConfig
 	listener net.Listener
@@ -211,6 +228,10 @@ func NewTCPPairingServer(cfg *TCPPairingConfig) (*TCPPairingServer, error) {
 	if cfg == nil {
 		cfg = &TCPPairingConfig{}
 	}
+	// The opt-in is checked first: a refused server never binds.
+	if err := pairing.CheckTCPTransportEnabled(cfg.TCPEnabled); err != nil {
+		return nil, err
+	}
 
 	// Validated before anything below takes ownership of a supplied key: a
 	// refused construction must not leave a transferred key adopted with
@@ -218,6 +239,9 @@ func NewTCPPairingServer(cfg *TCPPairingConfig) (*TCPPairingServer, error) {
 	// a usable Noise static public key.
 	if cfg.ExpectedRemoteStatic != nil && len(cfg.ExpectedRemoteStatic) != bootstrap.NoiseKeySize {
 		return nil, ErrTCPServerInvalidPin
+	}
+	if cfg.MaxConnections < 0 {
+		return nil, ErrTCPServerInvalidMaxConnections
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = DefaultTCPListenAddr
@@ -286,7 +310,7 @@ func (s *TCPPairingServer) Start() error {
 		return ErrTCPServerAlreadyRunning
 	}
 
-	listener, err := net.Listen("tcp", s.cfg.ListenAddr)
+	listener, err := listenTCP("tcp", s.cfg.ListenAddr)
 	if err != nil {
 		s.running.Store(false)
 		s.log.Error("failed to listen", "address", s.cfg.ListenAddr, "error", err)

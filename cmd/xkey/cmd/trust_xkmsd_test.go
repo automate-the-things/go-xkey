@@ -472,7 +472,7 @@ func TestTrustUninstallXKMSd_RootGoneFromServer(t *testing.T) {
 func startTrustBootstrapServer(t *testing.T, bundlePEM []byte) string {
 	t.Helper()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/ca/bootstrap" {
 			http.NotFound(w, r)
 			return
@@ -481,6 +481,7 @@ func startTrustBootstrapServer(t *testing.T, bundlePEM []byte) string {
 		_, _ = w.Write(bundlePEM)
 	}))
 	t.Cleanup(srv.Close)
+	trustServerCertificate(t, srv.Certificate())
 
 	for _, key := range []string{"trust.bootstrap.server_url", "trust.bootstrap.direct.server_url"} {
 		previous := viper.Get(key)

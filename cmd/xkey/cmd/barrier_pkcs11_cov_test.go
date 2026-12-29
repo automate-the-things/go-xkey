@@ -30,7 +30,6 @@ import (
 func withoutBarrierTPM(t *testing.T) {
 	t.Helper()
 	setBarrierFlagForTest(t, &barrierTPMDevice, filepath.Join(t.TempDir(), "tpmrm0"))
-	setBarrierFlagForTest(t, &barrierTPMSimulator, false)
 }
 
 func TestInitBarrierPKCS11_PINReadFailureSavesNothing(t *testing.T) {
@@ -65,7 +64,7 @@ func TestInitBarrierPKCS11_WithoutTPMSavesNothing(t *testing.T) {
 func TestBuildPKCS11BarrierStrategy_NoConfigLoaded(t *testing.T) {
 	setBarrierFlagForTest(t, &loadedConfig, nil)
 
-	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), "", false)
+	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), "")
 	require.ErrorIs(t, err, ErrBarrierConfigNotLoaded)
 	assert.Nil(t, strategy)
 	assert.Nil(t, closer)
@@ -74,7 +73,7 @@ func TestBuildPKCS11BarrierStrategy_NoConfigLoaded(t *testing.T) {
 func TestBuildPKCS11BarrierStrategy_RequiresASavedToken(t *testing.T) {
 	setBarrierFlagForTest(t, &loadedConfig, config.DefaultConfig())
 
-	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), "", false)
+	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), "")
 	require.ErrorIs(t, err, config.ErrBarrierPKCS11ConfigInvalid)
 	assert.Nil(t, strategy)
 	assert.Nil(t, closer)
@@ -86,7 +85,7 @@ func TestBuildPKCS11BarrierStrategy_WithoutTPMIsError(t *testing.T) {
 	setBarrierFlagForTest(t, &loadedConfig, cfg)
 	missing := filepath.Join(t.TempDir(), "tpmrm0")
 
-	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), missing, false)
+	strategy, closer, err := buildPKCS11BarrierStrategy(context.Background(), t.TempDir(), missing)
 
 	var barrierErr *BarrierError
 	require.ErrorAs(t, err, &barrierErr)
