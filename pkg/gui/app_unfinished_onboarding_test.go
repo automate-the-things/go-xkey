@@ -35,7 +35,7 @@ func startApp(t *testing.T) (app *App, stop func()) {
 	cfg.AppLockOnScreenLock = false
 	cfg.FIDO2AuthenticatorEnabled = false
 	cfg.LocalAppAccessEnabled = false
-	app = offWails(NewApp(cfg))
+	app = offWails(t, NewApp(cfg))
 	withoutTPM(t, app)
 	ctx, cancel := context.WithCancel(context.Background())
 	app.ctx = ctx
@@ -251,7 +251,7 @@ func TestApp_Startup_CompleteInGUIConfigAlone(t *testing.T) {
 // written beneath the mount point.
 func TestApp_Startup_UnfinishedOnboardingLockedVolume(t *testing.T) {
 	isolateAppEnv(t)
-	app := offWails(NewApp(DefaultGUIConfig()))
+	app := offWails(t, NewApp(DefaultGUIConfig()))
 	withoutTPM(t, app)
 	logs := captureLog(app)
 	require.NoError(t, config.WritePolicyHMAC(

@@ -27,7 +27,7 @@ func newReturningUserApp(t *testing.T, mutate func(cfg *GUIConfig)) *App {
 	cfg.FIDO2AuthenticatorEnabled = false
 	mutate(cfg)
 
-	app := offWails(NewApp(cfg))
+	app := offWails(t, NewApp(cfg))
 	require.Nil(t, app.ctx)
 	return app
 }
