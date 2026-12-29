@@ -87,6 +87,17 @@ describe('Seal view', () => {
     expect(req.label).toBe('db-password');
   });
 
+  it('offers no storage choice and seals to disk', async () => {
+    const seal = installMock();
+    // A failed seal keeps the dialog open.
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    const view = render(Seal);
+    await submitSeal(view);
+    await waitFor(() => expect(seal.SealData).toHaveBeenCalled());
+    expect(seal.SealData.mock.calls[0][0]).toMatchObject({ backend: 'tpm2', storage_type: 'disk' });
+    expect(within(view.getByRole('dialog')).queryByText('NV RAM')).toBeNull();
+  });
+
   it('falls back to the password when the TPM policy is not satisfied', async () => {
     const seal = installMock();
     seal.UnsealData
@@ -109,14 +120,37 @@ describe('Seal view', () => {
     getByRole(role: string): HTMLElement;
   }
 
-  async function submitSeal(view: SealFormQueries): Promise<void> {
+  async function submitSeal(view: SealFormQueries, text = 'hunter2'): Promise<void> {
     await waitFor(() => expect(view.getByText('Seal New Data')).not.toBeDisabled());
     await fireEvent.click(view.getByText('Seal New Data'));
     const dialog = view.getByRole('dialog');
     await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
-    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: text } });
     await fireEvent.click(within(dialog).getByText('Seal'));
   }
+
+  it('seals text outside Latin-1 as UTF-8 and enables the buttons again', async () => {
+    const seal = installMock();
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    const view = render(Seal);
+    await submitSeal(view, 'päss €');
+    await waitFor(() => expect(seal.SealData).toHaveBeenCalled());
+    expect(seal.SealData.mock.calls[0][0].data).toBe('cMOkc3Mg4oKs');
+    const dialog = view.getByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).not.toBeDisabled());
+    expect(within(dialog).getByRole('button', { name: 'Seal' })).not.toBeDisabled();
+  });
+
+  it.each([
+    ['UTF-8', 'cMOkc3Mg4oKs', 'päss €'],
+    ['Latin-1 from an older version', btoa('päss'), 'päss'],
+  ])('shows unsealed %s text as it was sealed', async (_name, encoded, text) => {
+    const seal = installMock();
+    seal.UnsealData.mockResolvedValue(encoded);
+    const view = render(Seal);
+    await fireEvent.click(await view.findByTitle('Unseal & Copy'));
+    expect(await view.findByText(text)).toBeInTheDocument();
+  });
 
   it('shows why sealing failed and reads the list again', async () => {
     clearAllNotifications();
