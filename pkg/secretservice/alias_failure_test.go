@@ -264,6 +264,70 @@ func TestSetAlias_RefusesPathsWithoutAnObject(t *testing.T) {
 	c.requireAlias(t, store, "mine", "Work")
 }
 
+// TestSetAlias_RefusesAFolderWithoutAnObject passes a folder that another
+// process created after the start, by its own path and by an alias that names
+// it, until an unlock exports it.
+func TestSetAlias_RefusesAFolderWithoutAnObject(t *testing.T) {
+	store := newAliasStore(t)
+	c := newBusClient(t, store)
+	require.NoError(t, store.CreateFolder("Late"))
+	require.NoError(t, store.SetAlias("old", "Late"))
+	late := c.mapper.CollectionPathFromFolder("Late")
+
+	c.requireNoObject(t, late)
+	for _, target := range []dbus.ObjectPath{late, AliasPathPrefix + "old"} {
+		c.requireNoSuchObject(t, "mine", target)
+	}
+	_, found, err := store.GetAlias(aliasTableName)
+	require.NoError(t, err)
+	assert.False(t, found, "an alias was stored")
+	c.requireNoObject(t, mineAlias)
+
+	require.NoError(t, c.exportExistingCollections())
+	c.setAlias(t, "mine", late)
+	c.requireAlias(t, store, "mine", "Late")
+}
+
+// TestSetAlias_AfterTheCollectionWasDeleted refuses the path of a deleted
+// collection, also when only its folder is back, and accepts it again once
+// the collection was created again.
+func TestSetAlias_AfterTheCollectionWasDeleted(t *testing.T) {
+	store := newAliasStore(t)
+	c := newBusClient(t, store)
+	work := c.newCollection(t, "Work", "")
+	c.setAlias(t, "mine", work)
+	require.NoError(t, c.deleteCollection(work))
+	c.requireNoSuchObject(t, "mine", work)
+
+	require.NoError(t, store.CreateFolder("Work"))
+	c.requireNoObject(t, work)
+	c.requireNoSuchObject(t, "mine", work)
+
+	require.Equal(t, work, c.newCollection(t, "Work", ""))
+	c.setAlias(t, "mine", work)
+	c.requireAlias(t, store, "mine", "Work")
+}
+
+// TestSetAlias_AfterARestart stops the daemon and connects it to a second
+// bus: a collection served on the first one is refused until it is exported
+// again.
+func TestSetAlias_AfterARestart(t *testing.T) {
+	store := newAliasStore(t)
+	c := newBusClient(t, store)
+	work := c.newCollection(t, "Work", "")
+	c.running.Store(true)
+	require.NoError(t, c.Stop())
+
+	c.conn, c.client = newPeerBus(t)
+	require.NoError(t, c.exportObjects())
+	c.requireNoObject(t, work)
+	c.requireNoSuchObject(t, "mine", work)
+
+	require.NoError(t, c.exportExistingCollections())
+	c.setAlias(t, "mine", work)
+	c.requireAlias(t, store, "mine", "Work")
+}
+
 // TestDelete_PermanentCollectionStaysServed deletes the root collection, and
 // a default collection in a folder of its own: the items go, and every path
 // in Collections still answers.

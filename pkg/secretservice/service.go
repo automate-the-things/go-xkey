@@ -129,6 +129,12 @@ type Daemon struct {
 	aliases map[string]string
 	aliasMu sync.Mutex
 
+	// servedFolders holds the folder of every collection that has an object
+	// on its own path. A stored folder has none when its export failed or
+	// when another process created it since the last export. aliasMu guards
+	// it.
+	servedFolders map[string]struct{}
+
 	// aliasDB is the store's alias capability, nil when it has none.
 	aliasDB aliasStore
 
@@ -167,17 +173,18 @@ func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier, config *Se
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Daemon{
-		config:   config,
-		store:    &serviceNameStore{StaticPasswordStore: store},
-		barrier:  barrier,
-		mapper:   NewPathMapper(config),
-		logger:   logger,
-		sessions: make(map[dbus.ObjectPath]*SessionInfo),
-		prompts:  make(map[dbus.ObjectPath]*PromptInfo),
-		aliases:  make(map[string]string),
-		aliasDB:  aliasDB,
-		ctx:      ctx,
-		cancel:   cancel,
+		config:        config,
+		store:         &serviceNameStore{StaticPasswordStore: store},
+		barrier:       barrier,
+		mapper:        NewPathMapper(config),
+		logger:        logger,
+		sessions:      make(map[dbus.ObjectPath]*SessionInfo),
+		prompts:       make(map[dbus.ObjectPath]*PromptInfo),
+		aliases:       make(map[string]string),
+		servedFolders: make(map[string]struct{}),
+		aliasDB:       aliasDB,
+		ctx:           ctx,
+		cancel:        cancel,
 	}, nil
 }
 
@@ -313,10 +320,11 @@ func (d *Daemon) Stop() error {
 	d.prompts = make(map[dbus.ObjectPath]*PromptInfo)
 	d.promptsMu.Unlock()
 
-	// The alias objects go away with the connection; the next Start serves
-	// the stored ones again.
+	// The collection and alias objects go away with the connection; the next
+	// Start serves the stored ones again.
 	d.aliasMu.Lock()
 	d.aliases = make(map[string]string)
+	d.servedFolders = make(map[string]struct{})
 	d.aliasMu.Unlock()
 
 	// Close D-Bus connection
@@ -896,7 +904,9 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 // folderForTargetLocked returns the folder of the existing collection served
 // at path, which is the collection's own path or the path of an alias that
 // exists. No other path is accepted, even if a folder name could be read from
-// it. The caller holds aliasMu.
+// it, and neither is a stored folder whose collection has no object of its
+// own. A daemon without a bus connection serves no objects, so there the
+// stored folder is enough. The caller holds aliasMu.
 func (d *Daemon) folderForTargetLocked(path dbus.ObjectPath) (string, bool, error) {
 	var folder string
 	var ok bool
@@ -911,7 +921,7 @@ func (d *Daemon) folderForTargetLocked(path dbus.ObjectPath) (string, bool, erro
 		folder, ok = d.mapper.folderForCollectionPath(path)
 		ok = ok && d.mapper.CollectionPathFromFolder(folder) == path
 	}
-	if !ok {
+	if _, served := d.servedFolders[folder]; !ok || (!served && d.conn != nil) {
 		return "", false, nil
 	}
 	folders, err := d.collectionFolders()

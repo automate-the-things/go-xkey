@@ -65,6 +65,7 @@ func (d *Daemon) exportCollectionLocked(folder string) (dbus.ObjectPath, error) 
 	if err := d.exportCollectionAt(folder, path); err != nil {
 		return "", err
 	}
+	d.servedFolders[folder] = struct{}{}
 	if folder == d.config.DefaultCollectionFolder {
 		if err := d.exportDefaultAliasLocked(); err != nil {
 			return "", err
@@ -200,6 +201,7 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	if !d.permanentFolder(c.folder) {
 		signal = ".CollectionDeleted"
 		d.unexportCollection(c.path, nil)
+		delete(d.servedFolders, c.folder)
 	}
 	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+signal, c.path); emitErr != nil {
 		d.logger.Warn("failed to emit collection signal",
