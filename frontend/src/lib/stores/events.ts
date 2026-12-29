@@ -69,6 +69,17 @@ export function applyBridgeStatus(status: BackendBridgeStatus): void {
   });
 }
 
+/**
+ * Returns the fields of an event. App.EmitEvent sends a whole events.Event
+ * ({ type, payload, time }); the FIDO2 and app lock emitters send the fields
+ * themselves. An event without a payload gives an object without fields.
+ */
+function eventPayload<T extends object>(data: unknown): Partial<T> {
+  if (typeof data !== 'object' || data === null) return {};
+  const fields = 'payload' in data ? data.payload : data;
+  return typeof fields === 'object' && fields !== null ? (fields as Partial<T>) : {};
+}
+
 export async function setupEventListeners(): Promise<void> {
   try {
     wailsRuntime = wailsRuntimeModule as unknown as WailsRuntime;
@@ -80,17 +91,18 @@ export async function setupEventListeners(): Promise<void> {
   }
 
   on('phone:connected', (data) => {
-    const payload = data as { name: string; address: string; securityLevel: string };
+    const payload = eventPayload<{ device_name: string; address: string }>(data);
+    const deviceName = payload.device_name || 'Unknown device';
     pairingState.update((s) => ({
       ...s,
       connected: true,
-      deviceName: payload.name,
-      deviceAddress: payload.address,
-      securityLevel: payload.securityLevel,
+      deviceName,
+      deviceAddress: payload.address || null,
+      securityLevel: null,
       connectedSince: new Date().toISOString(),
     }));
-    updateDeviceConnection(payload.name, true);
-    addNotification('success', `Connected to ${payload.name}`);
+    updateDeviceConnection(deviceName, true);
+    addNotification('success', `Connected to ${deviceName}`);
   });
 
   on('phone:disconnected', (_data) => {
@@ -114,28 +126,28 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('key:created', (data) => {
-    const key = data as KeyEntry;
+    const key = eventPayload<KeyEntry>(data) as KeyEntry;
     addKey(key);
     addNotification('success', `Key created: ${key.alias}`);
   });
 
   on('key:deleted', (data) => {
-    const payload = data as { id: string; alias: string };
+    const payload = eventPayload<{ id: string; alias: string }>(data) as { id: string; alias: string };
     removeKey(payload.id);
     addNotification('info', `Key deleted: ${payload.alias}`);
   });
 
   on('key:used', (data) => {
-    const payload = data as { keyAlias: string; operation: string };
+    const payload = eventPayload<{ keyAlias: string; operation: string }>(data);
     addNotification('info', `Key used: ${payload.keyAlias} (${payload.operation})`);
   });
 
   // No notification here: the Bridge tab reports the start or stop it asked for.
-  on('fido2:bridge_started', (data) => applyBridgeStatus(data as BackendBridgeStatus));
-  on('fido2:bridge_stopped', (data) => applyBridgeStatus(data as BackendBridgeStatus));
+  on('fido2:bridge_started', (data) => applyBridgeStatus(eventPayload<BackendBridgeStatus>(data) as BackendBridgeStatus));
+  on('fido2:bridge_stopped', (data) => applyBridgeStatus(eventPayload<BackendBridgeStatus>(data) as BackendBridgeStatus));
 
   on('fido2:authentication', (data) => {
-    const auth = data as BridgeAuthentication;
+    const auth = eventPayload<BridgeAuthentication>(data) as BridgeAuthentication;
     addBridgeAuthentication(auth);
     const statusText = auth.success ? 'successful' : 'failed';
     const type = auth.success ? 'success' : 'error';
@@ -161,8 +173,8 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('server:connected', (data) => {
-    const payload = data as { protocol: string; address: string; version: string };
-    addNotification('success', `Connected to ${payload.address} via ${payload.protocol}`);
+    const payload = eventPayload<{ protocol: string; address: string; version: string }>(data);
+    addNotification('success', `Connected to ${payload.address || 'server'} via ${payload.protocol || 'unknown protocol'}`);
   });
 
   on('server:disconnected', (_data) => {
@@ -170,8 +182,8 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('server:error', (data) => {
-    const payload = data as { message: string; operation: string };
-    addNotification('error', `Server error: ${payload.message}`);
+    const payload = eventPayload<{ message: string; operation: string }>(data);
+    addNotification('error', `Server error: ${payload.message || 'unknown error'}`);
   });
 
   on('fido2:credential_created', async (_data) => {
@@ -196,19 +208,19 @@ export async function setupEventListeners(): Promise<void> {
         })));
       }
     }
-    const payload = _data as { relying_party?: string; user_name?: string };
+    const payload = eventPayload<{ relying_party: string }>(_data);
     const rpName = payload.relying_party || 'Unknown';
     addNotification('success', `New credential registered: ${rpName}`);
   });
 
   on('fido2:touch_request', (data) => {
-    const payload = data as TouchRequestInfo;
+    const payload = eventPayload<TouchRequestInfo>(data) as TouchRequestInfo;
     // No name: the request was settled before its prompt could be shown.
     if (payload.request) setTouchPending(payload);
   });
 
   on('fido2:touch_required', (data) => {
-    const payload = data as { operation: string; rp_id: string; rp_name: string; user_name: string };
+    const payload = eventPayload<TouchRequestInfo>(data) as TouchRequestInfo;
     addNotification('warning', `Touch required: ${payload.rp_name || payload.rp_id} (${payload.operation})`);
   });
 
@@ -250,14 +262,14 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('auth:mode_changed', (data) => {
-    const payload = data as { mode: string };
+    const payload = eventPayload<{ mode: string }>(data);
     setAuthMode(payload.mode as AuthMode);
   });
 
   on('policy:tamper_detected', (data) => {
-    const payload = data as { fields?: string[] };
+    const payload = eventPayload<{ changed_fields: string[] }>(data);
     setTamperDetected(true);
-    const fieldList = payload.fields?.join(', ') || 'unknown fields';
+    const fieldList = payload.changed_fields?.join(', ') || 'unknown fields';
     addNotification('error', `Policy tamper detected: ${fieldList}`);
   });
 

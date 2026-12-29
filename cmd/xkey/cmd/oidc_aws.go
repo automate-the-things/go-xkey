@@ -63,6 +63,10 @@ var (
 	// never be used to refresh credentials.
 	ErrAWSDPoPKeySerializationFailed = errors.New("aws: failed to serialize DPoP key")
 
+	// ErrAWSSessionNotStored indicates a --background login whose session
+	// could not be stored: the worker would load an older session, or none.
+	ErrAWSSessionNotStored = errors.New("aws: background refresh not started, failed to store session")
+
 	// ErrAWSExpirationParseFailed indicates the AWS token response's
 	// credential expiration could not be parsed.
 	ErrAWSExpirationParseFailed = errors.New("aws: failed to parse credential expiration")
@@ -290,6 +294,9 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 			err = store.Save(session)
 		}
 		if err != nil {
+			if background && autoRefresh > 0 {
+				return &SentinelCauseError{Sentinel: ErrAWSSessionNotStored, Cause: err}
+			}
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: failed to store session: %v\n", err)
 		} else {
 			saveRefreshToken = awsRefreshTokenSaver(store, session.RefreshToken)

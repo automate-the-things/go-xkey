@@ -8,7 +8,7 @@ import {
 
 // The table is read as pairs, not object keys, so that a scanner never reads a
 // model name as the key of the next line's identifier, and so that a duplicate
-// AAGUID is visible here (Object.fromEntries would keep only the last one).
+// AAGUID is visible here (a Map would keep only the last one).
 type Pair = readonly [string, string];
 
 const AAGUID_FORM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -66,6 +66,12 @@ describe('AAGUID table', () => {
   it('shows xKey through the resolver the GUI uses, over the metadata vendor', () => {
     const factor = fido2Factor({ aaguid: OWN_AAGUID, vendor: 'Acme' });
     expect(resolveVendorBadge(factor).name).toBe('xKey');
+  });
+
+  it('unknown keys give null', () => {
+    for (const key of ['constructor', '__proto__', 'toString', '']) {
+      expect(vendorFromAAGUID(key)).toBeNull();
+    }
   });
 
   it('falls back for an unknown AAGUID', () => {
