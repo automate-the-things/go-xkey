@@ -4794,7 +4794,9 @@ jobs:
     needs: [preflight, toolchain]   # #19: beside the image job, not after it
     # #19: as the image job's if:, so the shards run exactly when it runs.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
-    timeout-minutes: 30       # #19: CUSTOMIZE: ceil(1.5 x this job's 72-hour p95), ci-standard.md §12
+    # LOCAL: 45, not 30: a shard needs 11 to 13 minutes on a quiet runner and
+    # went past 30 on busy self-hosted ones with no test failed.
+    timeout-minutes: 45       # #19: CUSTOMIZE: ceil(1.5 x this job's 72-hour p95), ci-standard.md §12
     strategy:
       fail-fast: false        # every shard reports its failures
       matrix:
