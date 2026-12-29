@@ -296,16 +296,16 @@ func (s *awsTPMSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) 
 // recordLogin notes that this process makes the key under name for a login.
 func (k *awsTPMKeys) recordLogin(name string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
-	var err error
+	write := func() error {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, name), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	}
 	// Another login can remove the empty directory before the file is in it.
-	for range 3 {
-		if err = os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-		err = os.WriteFile(filepath.Join(dir, name), []byte(strconv.Itoa(os.Getpid())), 0o600)
-		if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	err := write()
+	for tries := 1; tries < 3 && errors.Is(err, os.ErrNotExist); tries++ {
+		err = write()
 	}
 	return err
 }
