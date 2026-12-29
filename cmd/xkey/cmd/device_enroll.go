@@ -311,7 +311,8 @@ func (a *deviceEnrollArtifact) backupPath() string {
 }
 
 // backup copies the file the artifact replaces, if there is one, to
-// backupPath. It refuses a path that does not hold a regular file.
+// backupPath. The copy keeps the permissions of the file, so that restore brings
+// them back. It refuses a path that does not hold a regular file.
 func (a *deviceEnrollArtifact) backup() error {
 	info, err := os.Lstat(a.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -327,7 +328,7 @@ func (a *deviceEnrollArtifact) backup() error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.WriteFileAtomic(a.backupPath(), previous, a.mode); err != nil {
+	if err := fsutil.WriteFileAtomic(a.backupPath(), previous, info.Mode().Perm()); err != nil {
 		return err
 	}
 	a.replaces = true

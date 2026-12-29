@@ -570,6 +570,28 @@ func TestWriteDeviceEnrollment_RestoresAfterPartialWrite(t *testing.T) {
 	}
 }
 
+func TestWriteDeviceEnrollment_RestoresPermissions(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first")
+	require.NoError(t, os.WriteFile(first, []byte("old"), 0600))
+	require.NoError(t, os.Chmod(first, 0400))
+	before, err := os.Stat(first)
+	require.NoError(t, err)
+
+	require.Error(t, writeDeviceEnrollment([]deviceEnrollArtifact{
+		{path: first, data: []byte("new"), mode: 0644},
+		{path: filepath.Join(dir, "missing", "second"), data: []byte("new"), mode: 0600},
+	}))
+
+	got, err := os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Equal(t, "old", string(got))
+	after, err := os.Stat(first)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+	requireNoEnrollBackups(t, dir)
+}
+
 func TestDeviceEnrollArtifact_Errors(t *testing.T) {
 	dir := t.TempDir()
 
