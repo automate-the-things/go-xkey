@@ -290,6 +290,7 @@ type OIDCProvider struct {
 	AWSOutput          string `json:"aws_output,omitempty"`
 	AWSCrossDevice     bool   `json:"aws_cross_device,omitempty"`
 	AWSSessionStore    string `json:"aws_session_store,omitempty"`
+	AWSDPoPKey         string `json:"aws_dpop_key,omitempty"`
 }
 
 // registration identifies the client p stands for: its name, issuer, client
@@ -1201,6 +1202,9 @@ func runOIDCProvidersList(cmd *cobra.Command, args []string) error {
 			if provider.AWSSessionStore != "" {
 				_, _ = fmt.Fprintf(out, "  Session Store: %s\n", provider.AWSSessionStore)
 			}
+			if provider.AWSDPoPKey != "" {
+				_, _ = fmt.Fprintf(out, "  DPoP key:     %s\n", provider.AWSDPoPKey)
+			}
 		} else {
 			// Standard OIDC display
 			_, _ = fmt.Fprintf(out, "  Issuer:       %s\n", provider.Issuer)
@@ -1237,6 +1241,10 @@ func runOIDCProvidersList(cmd *cobra.Command, args []string) error {
 
 // runOIDCProvidersAdd adds a new provider.
 func runOIDCProvidersAdd(cmd *cobra.Command, args []string) error {
+	awsDPoPKey, err := awsDPoPKeyFromFlag(cmd)
+	if err != nil {
+		return err
+	}
 	if handled, err := runOnOIDCServer(cmd, func() error { return runOIDCServerProvidersAdd(cmd) }); handled {
 		return err
 	}
@@ -1392,6 +1400,7 @@ func runOIDCProvidersAdd(cmd *cobra.Command, args []string) error {
 		AWSOutput:          awsOutput,
 		AWSCrossDevice:     awsCrossDevice,
 		AWSSessionStore:    awsSessionStore,
+		AWSDPoPKey:         savedAWSDPoPKey(awsDPoPKey),
 	}
 
 	config.Providers = append(config.Providers, provider)
@@ -2744,6 +2753,11 @@ func stopProcess(out io.Writer, pidFile, providerName string) error {
 
 // runAWSProviderLogin handles login for AWS-type providers.
 func runAWSProviderLogin(cmd *cobra.Command, provider *OIDCProvider) error {
+	keyKind, err := awsDPoPKeySetting(provider.AWSDPoPKey)
+	if err != nil {
+		return err
+	}
+
 	// Get CLI flag overrides
 	background, _ := cmd.Flags().GetBool("background")
 	logFile, _ := cmd.Flags().GetString("log-file")
@@ -2799,7 +2813,7 @@ func runAWSProviderLogin(cmd *cobra.Command, provider *OIDCProvider) error {
 	}
 
 	// Call the AWS login implementation directly
-	return runAWSLogin(
+	return runAWSLoginWithKey(
 		cmd,
 		cmd.OutOrStdout(),
 		region,
@@ -2816,6 +2830,7 @@ func runAWSProviderLogin(cmd *cobra.Command, provider *OIDCProvider) error {
 		logFile,
 		provider.Name,
 		callback,
+		keyKind,
 	)
 }
 
@@ -2917,6 +2932,7 @@ func init() {
 	oidcProvidersAddCmd.Flags().String("profile", "default", "AWS profile name")
 	oidcProvidersAddCmd.Flags().String("credentials-file", "~/.aws/credentials", "AWS credentials file path")
 	oidcProvidersAddCmd.Flags().StringP("output", "o", "aws-credentials", "AWS output mode: aws-credentials, json, exec, none")
+	registerAWSDPoPKeyFlag(oidcProvidersAddCmd.Flags())
 	oidcProvidersAddCmd.Flags().Bool("cross-device", false, "Enable AWS cross-device authentication")
 	oidcProvidersAddCmd.Flags().String("session-store", "~/.xkey/aws-session", "Directory of an unencrypted AWS session store (bypasses the barrier when set)")
 
