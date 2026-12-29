@@ -119,7 +119,6 @@ func exitRecorder() (func(int), <-chan int) {
 	}, codes
 }
 
-// windowedApp is a fully wired App started on a recording window.
 // offWails gives an App that NewApp built a recording window and an exit
 // recorder, and returns it. NewApp wires the Wails runtime and os.Exit: with a
 // context that is not Wails' own, any window call or event, also one from a
@@ -137,6 +136,7 @@ func offWails(t *testing.T, app *App) *App {
 	return app
 }
 
+// windowedApp is a fully wired App started on a recording window.
 func windowedApp(t *testing.T) (*App, *recordingWindow, <-chan int) {
 	t.Helper()
 	return onRecordingWindow(t, newWiredApp(t))
