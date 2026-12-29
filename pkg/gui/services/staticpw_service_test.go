@@ -1604,6 +1604,9 @@ func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 	}
 	autoFill, _ := newTestAutoFillService(t)
 	autoFill.passwordSvc = svc
+	policy := xkms.DefaultAutoFillPolicy()
+	policy.MaxFillsPerMinute = rounds + 1 // every save counts
+	require.NoError(t, autoFill.SetPolicy(policy))
 	wg.Go(func() {
 		for round := range rounds {
 			result, err := autoFill.SaveCredential(fmt.Sprintf("site-%02d.example", round), "user", "saved", "")
@@ -1629,7 +1632,7 @@ func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 		require.Equal(t, fmt.Sprintf("%s-%d", names[i], rounds-1), pw.Password)
 	}
 	for round, pw := range all[editors:] {
-		require.Equal(t, fmt.Sprintf("site-%02d.example", round), pw.Name)
+		require.Equal(t, fmt.Sprintf("site-%02d.example (user)", round), pw.Name)
 		require.Equal(t, "saved", pw.Password)
 	}
 }
