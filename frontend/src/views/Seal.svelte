@@ -64,8 +64,15 @@
   let unsealBlobId = '';
   let unsealBlobLabel = '';
   let unsealedData = '';
+  // The same bytes as an older version sealed them; empty when they read the same.
+  let unsealedOlderData = '';
+  let showOlderReading = false;
   let unsealing = false;
   let unsealTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $: shownUnsealedData = showOlderReading ? unsealedOlderData : unsealedData;
+  // The choice belongs to one unsealed text, however its dialog is closed.
+  $: if (!showUnsealDialog) showOlderReading = false;
 
   // Password unseal dialog
   let showPasswordUnsealDialog = false;
@@ -314,21 +321,31 @@
   /**
    * Decodes unsealed base64 as UTF-8. Bytes that are not UTF-8, such as text
    * sealed as Latin-1 by an older version, are shown one character per byte.
+   * Such text can be valid UTF-8 as well: older is then its other reading, and
+   * empty when there is none.
    */
-  function decodeUnsealed(encoded: string): string {
+  function decodeUnsealed(encoded: string): { text: string; older: string } {
     const binary = atob(encoded);
     const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
     try {
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      return { text, older: text === binary ? '' : binary };
     } catch {
-      return binary;
+      return { text: binary, older: '' };
     }
+  }
+
+  /** Removes every reading of the unsealed text and the choice between them. */
+  function clearUnsealedData(): void {
+    unsealedData = '';
+    unsealedOlderData = '';
+    showOlderReading = false;
   }
 
   async function performUnseal(id: string, label: string, password: string, reportFailure = true): Promise<boolean> {
     unsealBlobId = id;
     unsealBlobLabel = label;
-    unsealedData = '';
+    clearUnsealedData();
     unsealing = true;
     showUnsealDialog = true;
 
@@ -337,13 +354,15 @@
 
     if (result) {
       try {
-        unsealedData = decodeUnsealed(result);
+        const { text, older } = decodeUnsealed(result);
+        unsealedData = text;
+        unsealedOlderData = older;
       } catch {
         unsealedData = result;
       }
       if (unsealTimer) clearTimeout(unsealTimer);
       unsealTimer = setTimeout(() => {
-        unsealedData = '';
+        clearUnsealedData();
         showUnsealDialog = false;
         callBackendVoid('ClipboardService', 'ClearClipboard');
         addNotification('info', 'Unsealed data cleared for security');
@@ -359,7 +378,7 @@
 
   function handleCloseUnseal(): void {
     showUnsealDialog = false;
-    unsealedData = '';
+    clearUnsealedData();
     if (unsealTimer) {
       clearTimeout(unsealTimer);
       unsealTimer = null;
@@ -654,8 +673,18 @@
         <p class="text-body-medium">Unsealing data...</p>
       {:else if unsealedData}
         <div class="unseal-data-box">
-          <pre class="unseal-data-text">{unsealedData}</pre>
+          <pre class="unseal-data-text">{shownUnsealedData}</pre>
         </div>
+        {#if unsealedOlderData}
+          <div class="unseal-reading">
+            <p class="text-body-small">
+              Use the older reading if this text was sealed by an older version and looks wrong.
+            </p>
+            <Button variant="outline" size="sm" on:click={() => (showOlderReading = !showOlderReading)}>
+              {showOlderReading ? 'Show current reading' : 'Show older reading'}
+            </Button>
+          </div>
+        {/if}
         <p class="text-body-small unseal-warning">This data will auto-clear in {clipboardTimeout} seconds for security.</p>
       {:else}
         <p class="text-body-medium">No data available.</p>
@@ -663,7 +692,7 @@
     </div>
     <svelte:fragment slot="actions">
       {#if unsealedData}
-        <Button variant="outline" size="sm" icon={mdiContentCopy} on:click={() => copyToClipboard(unsealedData)}>
+        <Button variant="outline" size="sm" icon={mdiContentCopy} on:click={() => copyToClipboard(shownUnsealedData)}>
           Copy
         </Button>
       {/if}
@@ -923,6 +952,17 @@
     color: var(--color-on-surface);
     white-space: pre-wrap;
     word-break: break-all;
+  }
+
+  .unseal-reading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .unseal-reading p {
+    margin: 0;
   }
 
   .unseal-warning {
