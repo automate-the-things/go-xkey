@@ -24,6 +24,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,8 +95,8 @@ var (
 	// error (go-xkms#936).
 	ErrBackupSourceMissing = errors.New("backup: source does not exist")
 
-	// ErrBackupRestoreIncomplete indicates the backup held data in a
-	// category the CLI cannot write back, so the restore was partial.
+	// ErrBackupRestoreIncomplete indicates the restore was partial: the CLI
+	// cannot write back a category of the backup, or a store refused an item.
 	ErrBackupRestoreIncomplete = errors.New("backup: restore incomplete")
 
 	// ErrBackupBarrierEncrypted indicates the trust store or password store
@@ -445,13 +446,23 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 	}
 
 	skipped := 0
+	var incomplete []string
 	for _, result := range results {
-		_, _ = fmt.Fprintf(out, "  %-18s restored %d, skipped %d\n",
-			result.ItemType+":", result.Restored, result.Skipped)
+		_, _ = fmt.Fprintf(out, "  %-18s restored %d, skipped %d",
+			result.ItemType+":", result.Restored, result.Skipped-len(result.Failed))
+		if len(result.Failed) > 0 {
+			_, _ = fmt.Fprintf(out, ", failed %d", len(result.Failed))
+		}
+		_, _ = fmt.Fprintln(out)
 		for _, msg := range result.Errors {
-			_, _ = fmt.Fprintf(out, "      skipped: %s\n", msg)
+			outcome := "skipped"
+			if slices.Contains(result.Failed, msg) {
+				outcome = "failed"
+			}
+			_, _ = fmt.Fprintf(out, "      %s: %s\n", outcome, msg)
 		}
 		skipped += result.Skipped
+		incomplete = append(incomplete, result.Failed...)
 	}
 
 	// Categories present in the archive that the CLI has no writer for are
@@ -459,10 +470,11 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 	if archive.CAData != nil {
 		_, _ = fmt.Fprintln(out)
 		_, _ = fmt.Fprintf(out, "  %s: not restored (%s)\n", backup.ItemCAData, backupCASkipReason)
-		return &DetailError{
-			Err:    ErrBackupRestoreIncomplete,
-			Detail: fmt.Sprintf(": %s could not be restored: %s", backup.ItemCAData, backupCASkipReason),
-		}
+		incomplete = append(incomplete,
+			fmt.Sprintf("%s could not be restored: %s", backup.ItemCAData, backupCASkipReason))
+	}
+	if len(incomplete) > 0 {
+		return &DetailError{Err: ErrBackupRestoreIncomplete, Detail: ": " + strings.Join(incomplete, "; ")}
 	}
 
 	_, _ = fmt.Fprintln(out)
