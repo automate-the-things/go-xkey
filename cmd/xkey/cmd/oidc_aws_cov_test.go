@@ -26,17 +26,25 @@ type awsLoginArgs struct {
 	logFile      string
 }
 
+// awsLoginFunc returns the login command with the parameters a.
+func awsLoginFunc(t *testing.T, h *awsLoginHarness, out *bytes.Buffer, credentialsFile string, a awsLoginArgs) func() error {
+	t.Helper()
+
+	cmd, _ := awsTestCmd(t)
+	return func() error {
+		return runAWSLogin(cmd, out, "us-east-1", "dev", false, true, a.output, credentialsFile, "",
+			a.autoRefresh, a.sessionStore, a.sessionStore != "", a.background, a.logFile, "", h.callback)
+	}
+}
+
 // startAWSLogin runs runAWSLogin in a goroutine; the returned channel
 // yields its result.
 func startAWSLogin(t *testing.T, h *awsLoginHarness, out *bytes.Buffer, credentialsFile string, a awsLoginArgs) <-chan error {
 	t.Helper()
 
-	cmd, _ := awsTestCmd(t)
+	run := awsLoginFunc(t, h, out, credentialsFile, a)
 	done := make(chan error, 1)
-	go func() {
-		done <- runAWSLogin(cmd, out, "us-east-1", "dev", false, true, a.output, credentialsFile, "",
-			a.autoRefresh, a.sessionStore, a.sessionStore != "", a.background, a.logFile, "", h.callback)
-	}()
+	go func() { done <- run() }()
 	return done
 }
 
@@ -47,9 +55,8 @@ func TestRunAWSLogin_WritesCredentialsAndStoresSession(t *testing.T) {
 	sessionStore := filepath.Join(dir, "session")
 
 	var out bytes.Buffer
-	done := startAWSLogin(t, h, &out, credentialsFile, awsLoginArgs{output: "aws-credentials", sessionStore: sessionStore})
-	h.redirect(t, url.Values{"code": {"auth-code"}})
-	require.NoError(t, <-done)
+	login := awsLoginFunc(t, h, &out, credentialsFile, awsLoginArgs{output: "aws-credentials", sessionStore: sessionStore})
+	require.NoError(t, completeAWSLogin(t, h, login, url.Values{"code": {"auth-code"}}))
 
 	assert.Contains(t, out.String(), "Open the following URL in your browser:")
 	assert.Contains(t, out.String(), "AWS login successful!")
@@ -75,10 +82,9 @@ func TestRunAWSLogin_TokenExchangeFailure(t *testing.T) {
 	})
 
 	var out bytes.Buffer
-	done := startAWSLogin(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none"})
-	h.redirect(t, url.Values{"code": {"auth-code"}})
+	login := awsLoginFunc(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none"})
 
-	err := <-done
+	err := completeAWSLogin(t, h, login, url.Values{"code": {"auth-code"}})
 	assert.ErrorIs(t, err, ErrAWSTokenExchangeFailed)
 	assert.ErrorIs(t, err, aws.ErrTokenExchangeFailed)
 }
@@ -87,10 +93,9 @@ func TestRunAWSLogin_AuthorizationDenied(t *testing.T) {
 	h := newAWSLoginHarness(t, awsTokenHandler("AKIAUNUSED", ""))
 
 	var out bytes.Buffer
-	done := startAWSLogin(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none"})
-	h.redirect(t, url.Values{"error": {"access_denied"}})
+	login := awsLoginFunc(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none"})
 
-	err := <-done
+	err := completeAWSLogin(t, h, login, url.Values{"error": {"access_denied"}})
 	assert.ErrorIs(t, err, ErrAWSCallbackFailed)
 	assert.ErrorIs(t, err, aws.ErrAuthorizationFailed)
 }
@@ -99,10 +104,9 @@ func TestRunAWSLogin_AutoRefreshWithoutRefreshTokenWarns(t *testing.T) {
 	h := newAWSLoginHarness(t, awsTokenHandler("AKIANOREFRESH", ""))
 
 	var out bytes.Buffer
-	done := startAWSLogin(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none", autoRefresh: 60})
-	h.redirect(t, url.Values{"code": {"auth-code"}})
+	login := awsLoginFunc(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none", autoRefresh: 60})
 
-	require.NoError(t, <-done)
+	require.NoError(t, completeAWSLogin(t, h, login, url.Values{"code": {"auth-code"}}))
 	assert.Contains(t, out.String(), "No refresh token received. Auto-refresh will not work.")
 }
 
@@ -115,13 +119,12 @@ func TestRunAWSLogin_BackgroundRefusesWhenAlreadyRunning(t *testing.T) {
 	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600))
 
 	var out bytes.Buffer
-	done := startAWSLogin(t, h, &out, filepath.Join(dir, "credentials"), awsLoginArgs{
+	login := awsLoginFunc(t, h, &out, filepath.Join(dir, "credentials"), awsLoginArgs{
 		output: "none", autoRefresh: 60, sessionStore: sessionStore, background: true,
 		logFile: filepath.Join(dir, "logs", "aws.log"),
 	})
-	h.redirect(t, url.Values{"code": {"auth-code"}})
 
-	err := <-done
+	err := completeAWSLogin(t, h, login, url.Values{"code": {"auth-code"}})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "background refresh for AWS region 'us-east-1' is already running")
 }
