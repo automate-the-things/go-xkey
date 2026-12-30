@@ -356,7 +356,10 @@ func TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack(t *testing.T) {
 				}
 				// Stands for the cleanups of the flags: it is registered before
 				// the login begins, so it runs after the cleanup of the login.
-				t.Cleanup(func() { assert.True(t, ended.Load(), "the login still runs") })
+				t.Cleanup(func() {
+					assert.True(t, ended.Load(), "the login still runs")
+					h.cancel() // a login that was left running fails the test and does not hang it
+				})
 
 				tt.login(ctx, t, h, run)
 				assert.Equal(t, tt.endedOnReturn, ended.Load(), "the command has ended")
