@@ -318,10 +318,15 @@ A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
   a failed deletion does not fail the login.
 
   - The note of a login that has not stored its session has the process ID of that
-    login. It is due only when that process ID is no longer in use.
+    login. It is due only when the system says that this process has ended. A
+    process of another user counts as running.
   - The note of a key that is no longer needed says `retired`. That is the key of
     a replaced session, or of a login that failed. The note is due at once, also
     while the process that wrote it still runs.
+  - A note that cannot be read, or that has neither a valid process ID nor
+    `retired`, is not due. The same holds when the system does not say whether the
+    process has ended. The key and the note stay, and each login prints a warning
+    with the name of the note and the reason.
 
   The note is removed just before the session is stored. A login that stops
   between these two steps leaves its key in the key store, and no later login
