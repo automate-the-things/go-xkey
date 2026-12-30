@@ -15,6 +15,8 @@ package attesttest
 
 import (
 	"context"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -329,6 +331,28 @@ func TestPhoneRun_RefusesAMalformedIdentityMessage(t *testing.T) {
 	require.NoError(t, initiator.Send(context.Background(), []byte{0x02, 0x00}))
 
 	require.Error(t, phone.Run(context.Background(), responder, false, 0))
+}
+
+func TestPhone_CleanCloseIsNoError(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	l := NewStoredPhone(t, t.TempDir(), newTestDAK(t)).Listen(timed(t), t)
+
+	conn, err := net.Dial("tcp", l.Addr())
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	waitSessions(t, l, 1)
+	require.NoError(t, l.Err())
+
+	// A peer that hangs up inside its first message did break the session.
+	conn, err = net.Dial("tcp", l.Addr())
+	require.NoError(t, err)
+	_, err = conn.Write([]byte{0})
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	waitSessions(t, l, 2)
+	require.ErrorIs(t, l.Err(), io.ErrUnexpectedEOF)
 }
 
 func TestPhoneRun_StopsWhenTheContextEnds(t *testing.T) {

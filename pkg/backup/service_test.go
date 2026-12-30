@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/oath"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -961,6 +963,48 @@ func TestRestorePasswords_WriterError(t *testing.T) {
 	assert.Equal(t, 0, result.Restored)
 	assert.Equal(t, 1, result.Skipped)
 	assert.Len(t, result.Errors, 1)
+}
+
+// An item that exists already is skipped but has not failed.
+func TestRestore_ExistingItemIsNoFailure(t *testing.T) {
+	svc, err := NewService(testConfig())
+	require.NoError(t, err)
+	archive := &Archive{
+		TrustStore: &TrustStoreData{Certificates: []TrustStoreCert{{PEM: "cert1", Fingerprint: "fp1", Purpose: "general"}}},
+		OATHCreds:  []OATHCredential{{ID: "c1", Name: "Test", Secret: mustSecretText("secret")}},
+		Passwords:  []PasswordEntry{{ID: "p1", Name: "pw1", Password: mustSecretText("secret")}},
+	}
+
+	for name, tt := range map[string]struct {
+		err    error
+		failed bool
+	}{
+		"credential exists":    {oath.ErrCredentialExists, false},
+		"duplicate credential": {fmt.Errorf("add: %w", oath.ErrDuplicateCredential), false},
+		"password exists":      {xkms.ErrStaticPasswordExists, false},
+		"write failed":         {errors.New("disk full"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			creds, err := svc.RestoreOATH(archive, &mockOATHWriter{err: tt.err})
+			require.NoError(t, err)
+			passwords, err := svc.RestorePasswords(archive, &mockPasswordWriter{err: tt.err})
+			require.NoError(t, err)
+
+			for _, result := range []*RestoreResult{creds, passwords} {
+				assert.Equal(t, 1, result.Skipped)
+				require.Len(t, result.Errors, 1)
+				if tt.failed {
+					assert.Equal(t, result.Errors, result.Failed)
+				} else {
+					assert.Empty(t, result.Failed)
+				}
+			}
+		})
+	}
+
+	certs, err := svc.RestoreTrustStore(archive, &mockTrustStoreWriter{err: errors.New("disk full")})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"cert fp1: disk full"}, certs.Failed)
 }
 
 func TestManifest_ItemCounts(t *testing.T) {

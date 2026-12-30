@@ -1301,6 +1301,77 @@ func TestBackupRestore_ExistingItemsAreReportedSkipped(t *testing.T) {
 	assert.NotContains(t, out, "Restore completed successfully.")
 }
 
+// oathBackupReader and passwordBackupReader back up fixed items, also items
+// that no store accepts.
+type oathBackupReader []*backup.OATHCredentialInfo
+
+func (r oathBackupReader) List() ([]*backup.OATHCredentialInfo, error) { return r, nil }
+
+type passwordBackupReader []*backup.PasswordInfo
+
+func (r passwordBackupReader) List() ([]*backup.PasswordInfo, error) { return r, nil }
+
+// TestRunBackupRestore_WriteFailureIsError restores an OATH account the store
+// refuses. The passwords are still restored, and the command fails. An item
+// that exists already is left out on purpose and is no failure.
+func TestRunBackupRestore_WriteFailureIsError(t *testing.T) {
+	const passphrase = "correct-horse-battery-staple"
+
+	restore := func(t *testing.T, digits int, times int) (string, error) {
+		t.Helper()
+		home := isolatedBackupHome(t)
+
+		account := &backup.OATHCredentialInfo{
+			ID: "oath-1", Name: "Account", Type: oath.TypeTOTP,
+			Algorithm: oath.AlgorithmSHA256, Digits: digits, Period: 30,
+		}
+		require.NoError(t, account.SetSecret([]byte("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")))
+		password := &backup.PasswordInfo{ID: "pw-1", Name: "Entry"}
+		require.NoError(t, password.SetPassword([]byte("s3cret-value")))
+
+		svc, err := backup.NewService(&backup.Config{DeviceName: "test"},
+			backup.WithOATH(oathBackupReader{account}),
+			backup.WithPasswords(passwordBackupReader{password}))
+		require.NoError(t, err)
+		key, err := backup.NewPasswordKey([]byte(passphrase))
+		require.NoError(t, err)
+		defer key.Wipe()
+		sealed, err := svc.CreateBackup(key)
+		require.NoError(t, err)
+		file := filepath.Join(home, "restore.xkb")
+		require.NoError(t, writeEncryptedBackup(file, sealed))
+
+		setBackupFlags(t, backupRestoreCmd, map[string]string{"password": passphrase, "key": ""})
+		var out bytes.Buffer
+		backupRestoreCmd.SetOut(&out)
+		for range times - 1 {
+			require.NoError(t, runBackupRestore(backupRestoreCmd, []string{file}))
+			out.Reset()
+		}
+		err = runBackupRestore(backupRestoreCmd, []string{file})
+		return out.String(), err
+	}
+
+	t.Run("refused by the store", func(t *testing.T) {
+		out, err := restore(t, 3, 1)
+
+		require.ErrorIs(t, err, ErrBackupRestoreIncomplete)
+		assert.ErrorContains(t, err, "oath-1")
+		assert.Contains(t, out, "failed: oath oath-1: "+oath.ErrInvalidDigits.Error())
+		assert.Contains(t, out, "static-passwords:  restored 1, skipped 0", "the next category must still be restored")
+		assert.NotContains(t, out, "Restore completed")
+	})
+
+	t.Run("exists already", func(t *testing.T) {
+		out, err := restore(t, 6, 2)
+
+		require.NoError(t, err)
+		assert.Contains(t, out, "skipped: oath oath-1: "+oath.ErrCredentialExists.Error())
+		assert.Contains(t, out, "Restore completed with 2 skipped item(s).")
+		assert.NotContains(t, out, "failed")
+	})
+}
+
 func TestBackupRestore_WrongPasswordFails(t *testing.T) {
 	home := isolatedBackupHome(t)
 	seedBackupStores(t, home)

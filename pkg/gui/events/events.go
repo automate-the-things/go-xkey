@@ -323,9 +323,12 @@ type TouchRequiredPayload struct {
 	UserName  string `json:"user_name"`
 }
 
-// TouchResolvedPayload carries data for the fido2:touch_resolved event.
+// TouchResolvedPayload carries data for the fido2:touch_resolved event. Request
+// is the name that fido2:touch_request carried: a newer prompt may be open when
+// the event arrives, and it must stay open.
 type TouchResolvedPayload struct {
-	Approved bool `json:"approved"`
+	Request  string `json:"request"`
+	Approved bool   `json:"approved"`
 }
 
 // CredentialCreatedPayload carries data for the fido2:credential_created event.

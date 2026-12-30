@@ -3,17 +3,19 @@ import { get } from 'svelte/store';
 import { setupEventListeners } from './events';
 import { authMode } from './auth';
 import { bridgeStatus } from './fido2';
+import { keysState, setKeys } from './keys';
+import type { KeyEntry } from './keys';
 import { notificationsState } from './notifications';
 import { pairingState, setDisconnected } from './pairing';
-import { clearTouchPending, touchRequest } from './touch';
+import { clearTouchPending, touchPending, touchRequest } from './touch';
 
-type Handler = (data: unknown) => void;
+type Handler = (data: unknown) => unknown;
 
 let handlers: Record<string, Handler>;
 
 /** Sends fields the way App.EmitEvent does: as the payload of an event. */
-function emit(type: string, payload: unknown): void {
-  handlers[type]({ type, payload, time: '2026-01-01T00:00:00Z' });
+function emit(type: string, payload: unknown): unknown {
+  return handlers[type]({ type, payload, time: '2026-01-01T00:00:00Z' });
 }
 
 function messages(): string[] {
@@ -28,6 +30,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as any).runtime;
+  delete (window as any).go;
+  setKeys([]);
   notificationsState.set({ items: [] });
   setDisconnected();
   clearTouchPending();
@@ -84,32 +88,108 @@ describe('event payloads', () => {
     expect(messages()).toEqual(['Connected to Pixel', 'Disconnected from Pixel']);
   });
 
-  it('key events unwrap the payload', () => {
-    emit('key:created', { id: 'k1', alias: 'signer' });
-    emit('key:used', { keyAlias: 'signer', operation: 'sign' });
-    emit('key:deleted', { id: 'k1', alias: 'signer' });
-    expect(messages()).toEqual(['Key created: signer', 'Key used: signer (sign)', 'Key deleted: signer']);
+  // The payload is KeyEventPayload of pkg/gui/events/events.go.
+  const signer = { key_id: 'signer', algorithm: 'ECDSA', backend: 'tpm2' };
+  const listedSigner = { key_id: 'signer', key_type: 'EC', algorithm: 'ECDSA-P256', backend: 'tpm2' };
+  const installKeys = (listKeys: unknown) => {
+    (window as any).go = { services: { KeyService: { ListKeys: listKeys } } };
+  };
+
+  it('key events keep the key store', async () => {
+    const other: KeyEntry = {
+      id: 'signer', alias: 'signer', algorithm: 'RSA', backend: 'software',
+      keyType: 'RSA', created: '', lastUsed: null, attestationStatus: '',
+    };
+    setKeys([other]);
+    const listKeys = vi.fn().mockResolvedValue([{ ...listedSigner, key_id: 'x', key_type: 'RSA' }, listedSigner]);
+    installKeys(listKeys);
+
+    emit('key:created', signer);
+    const created = {
+      id: 'signer', alias: 'signer', algorithm: 'ECDSA-P256', backend: 'tpm2', keyType: 'EC',
+      created: '2026-01-01T00:00:00Z', lastUsed: null, attestationStatus: '',
+    };
+    await vi.waitFor(() => expect(get(keysState).keys).toEqual([other, created]));
+    expect(listKeys.mock.calls).toEqual([['local', 'tpm2']]);
+
+    emit('key:used', signer);
+    expect(get(keysState).keys).toEqual([other, { ...created, lastUsed: '2026-01-01T00:00:00Z' }]);
+
+    emit('key:deleted', signer);
+    expect(get(keysState).keys).toEqual([other]);
+    expect(messages()).toEqual(['Key created: signer', 'Key used: signer', 'Key deleted: signer']);
+  });
+
+  it('a created key is in the store once, also when its list cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installKeys(vi.fn().mockRejectedValue(new Error('no backend')));
+    await emit('key:created', signer);
+    await emit('key:created', signer);
+    expect(get(keysState).keys).toMatchObject([{ id: 'signer', algorithm: 'ECDSA', backend: 'tpm2', keyType: '' }]);
+  });
+
+  it('a key that is deleted while its list is read stays deleted', async () => {
+    let answer: (keys: unknown) => void = () => {};
+    installKeys(vi.fn(() => new Promise((resolve) => { answer = resolve; })));
+    const created = emit('key:created', signer);
+    emit('key:deleted', signer);
+    answer([listedSigner]);
+    await created;
+    expect(get(keysState).keys).toEqual([]);
+  });
+
+  it('a key event without a key changes nothing', () => {
+    for (const type of ['key:created', 'key:used', 'key:deleted']) emit(type, null);
+    expect(get(keysState).keys).toEqual([]);
+    expect(messages()).toEqual([]);
   });
 
   it('bridge, mode and policy events unwrap the payload', () => {
-    emit('fido2:bridge_started', { running: true, deviceName: 'Pixel', connectionType: 'ble', uptime: 1, recentAuthentications: [] });
-    expect(get(bridgeStatus).deviceName).toBe('Pixel');
+    const started = new Date(Date.now() - 60_000).toISOString();
+    emit('fido2:bridge_started', { running: true, started_at: started, uptime: '1m0s', requests: 0 });
+    expect(get(bridgeStatus).running).toBe(true);
+    expect(get(bridgeStatus).uptime).toBeGreaterThanOrEqual(60_000);
+    emit('fido2:bridge_stopped', { running: false, started_at: '0001-01-01T00:00:00Z', requests: 0 });
+    expect(get(bridgeStatus)).toMatchObject({ running: false, uptime: 0 });
     emit('fido2:authentication', { success: true, relyingParty: 'example.com' });
     emit('auth:mode_changed', { mode: 'so_admin' });
     expect(get(authMode)).toBe('so_admin');
     emit('policy:tamper_detected', { changed_fields: ['pin', 'mode'] });
     expect(messages()).toEqual([
-      'FIDO2 phone bridge started',
       'Authentication successful: example.com',
       'Policy tamper detected: pin, mode',
     ]);
   });
 
   it('FIDO2 device events carry their fields at the top level', async () => {
-    const request = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
-    handlers['fido2:touch_required'](request);
+    const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
+    const request = { ...shown, request: 'request-a' };
+    handlers['fido2:touch_request'](request);
+    expect(get(touchRequest)).toEqual(request);
+    handlers['fido2:touch_required'](shown);
     expect(get(touchRequest)).toEqual(request);
     await handlers['fido2:credential_created']({ relying_party: 'Example' });
     expect(messages()).toEqual(['Touch required: Example (login)', 'New credential registered: Example']);
+  });
+
+  it('a resolved touch request closes only its own prompt', () => {
+    const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
+    handlers['fido2:touch_request']({ ...shown, request: 'request-a' });
+    handlers['fido2:touch_request']({ ...shown, request: 'request-b' });
+
+    handlers['fido2:touch_resolved']({ request: 'request-a', approved: false });
+    expect(get(touchRequest)?.request).toBe('request-b');
+    expect(get(touchPending)).toBe(true);
+
+    handlers['fido2:touch_resolved']({ request: 'request-b', approved: true });
+    expect(get(touchRequest)).toBeNull();
+    expect(get(touchPending)).toBe(false);
+  });
+
+  it('a touch notice without a request opens no prompt', () => {
+    handlers['fido2:touch_required']({ operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' });
+    expect(get(touchRequest)).toBeNull();
+    expect(get(touchPending)).toBe(false);
+    expect(messages()).toEqual(['Touch required: Example (login)']);
   });
 });

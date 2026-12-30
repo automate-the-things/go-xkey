@@ -59,15 +59,27 @@ func resolveDataDir(flagValue string) (string, error) {
 // caller's question — while the xhome fallback only resolves to a home
 // that already exists, returning xhome.ErrHomeNotResolved otherwise.
 func resolveDataDirExisting(flagValue string) (string, error) {
+	dir, err := findDataDir(flagValue)
+	if err != nil {
+		return "", err
+	}
+	return dir, xhome.RestoreLoginStore(dir)
+}
+
+// findDataDir is resolveDataDirExisting without its repair: it also leaves a
+// login store alone that the setup of the storage set aside. A caller that
+// opens no store in the data directory uses it, because the setup can still run
+// in another process.
+func findDataDir(flagValue string) (string, error) {
 	if dir, ok := dataDirOverride(flagValue); ok {
-		return dir, xhome.RestoreLoginStore(dir)
+		return dir, nil
 	}
 
 	home, err := xhome.ResolveExisting()
 	if err != nil {
 		return "", err
 	}
-	return home.DataDir(), xhome.RestoreLoginStore(home.DataDir())
+	return home.DataDir(), nil
 }
 
 // dataDirOverride returns the explicitly configured data directory, if

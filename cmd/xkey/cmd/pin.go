@@ -194,7 +194,7 @@ func pinStateDir(dataDir string) string {
 // PIN state directory if it does not exist. Only commands that legitimately
 // initialize PIN state (set-so, set-user) call it; everything else opens
 // the store with openPINService.
-func createPINService(dataDir string) (*qrdbsdk.PINService, error) {
+func createPINService(dataDir string) (*cliPINService, error) {
 	pinDir := pinStateDir(dataDir)
 	if err := os.MkdirAll(pinDir, 0700); err != nil {
 		return nil, &PINCommandError{
@@ -210,7 +210,7 @@ func createPINService(dataDir string) (*qrdbsdk.PINService, error) {
 // *PINStoreNotFoundError instead of fabricating a fresh store: an absent
 // store is a distinct fact ("not initialized, or wrong data directory")
 // that must never be reported as a confident "PIN not set".
-func openPINService(dataDir string) (*qrdbsdk.PINService, error) {
+func openPINService(dataDir string) (*cliPINService, error) {
 	pinDir := pinStateDir(dataDir)
 	info, err := os.Stat(pinDir)
 	if err != nil || !info.IsDir() {
@@ -254,7 +254,9 @@ func (p cliSoftwarePINProvider) HashConfig() qrdbsdk.PINHashConfig {
 // *xkms.PINProviderUnavailableError instead of silently answering
 // from the software store: that silent fallback is the bug go-xkms#307
 // reports.
-func newPINService(dataDir string) (*qrdbsdk.PINService, error) {
+//
+// The caller closes the service after its last use.
+func newPINService(dataDir string) (*cliPINService, error) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 		Level: slog.LevelWarn,
 	}))
@@ -264,10 +266,11 @@ func newPINService(dataDir string) (*qrdbsdk.PINService, error) {
 	persisted, loadErr := xkms.LoadPINStrategy(pinDir)
 	persistedTPM2 := loadErr == nil && persisted == qrdbsdk.PINStrategyTPM2
 
+	tpmProvider, tpm := newPINTPMProvider(logger, dataDir, pinTPMDevice, persistedTPM2)
 	backend, _, err := xkms.ResolvePINBackend(xkms.PINResolveConfig{
 		PINDir: pinDir,
 		Config: xkms.PINSelectConfig{
-			TPM:      newPINTPMProvider(logger, dataDir, pinTPMDevice, persistedTPM2),
+			TPM:      tpmProvider,
 			Software: cliSoftwarePINProvider{pinDir: pinDir},
 			Logger:   logger,
 		},
@@ -275,11 +278,15 @@ func newPINService(dataDir string) (*qrdbsdk.PINService, error) {
 	if err != nil {
 		return nil, &PINCommandError{
 			Operation: "create_service",
-			Err:       err,
+			Err:       errors.Join(err, tpm.Close()),
 		}
 	}
 
-	return qrdbsdk.NewPINService(backend, logger), nil
+	return &cliPINService{
+		PINService: qrdbsdk.NewPINService(backend, logger),
+		tpm:        tpm,
+		logger:     logger,
+	}, nil
 }
 
 // readPIN reads a PIN from terminal or piped stdin.

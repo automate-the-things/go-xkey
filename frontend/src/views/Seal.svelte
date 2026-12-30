@@ -12,6 +12,7 @@
   import BackendBadge from '$lib/components/BackendBadge.svelte';
   import SealPolicyPicker from '$lib/components/SealPolicyPicker.svelte';
   import { mdiFilter } from '$lib/utils/icons';
+  import { textToBase64 } from '$lib/utils/encoding';
   import {
     mdiPlus, mdiLockOutline, mdiDelete,
     mdiShieldCheckOutline, mdiContentCopy, mdiShieldOutline, mdiAlert
@@ -51,15 +52,9 @@
   let sealPasswordConfirm = '';
   let sealing = false;
   let sealBackend: string = '';
-  let sealStorageType: string = 'disk';
 
   // Effective backend: use sealBackend directly, fallback to first available
   $: effectiveBackend = sealBackend || (availableSealers.length > 0 ? availableSealers[0].id : '');
-
-  // Reset the TPM-only storage type when switching away from TPM2
-  $: if (effectiveBackend !== 'tpm2' && sealStorageType === 'nvram') {
-    sealStorageType = 'disk';
-  }
 
   // Clipboard / auto-clear timeout (seconds), loaded from backend config
   let clipboardTimeout = 30;
@@ -69,8 +64,15 @@
   let unsealBlobId = '';
   let unsealBlobLabel = '';
   let unsealedData = '';
+  // The same bytes as an older version sealed them; empty when they read the same.
+  let unsealedOlderData = '';
+  let showOlderReading = false;
   let unsealing = false;
   let unsealTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $: shownUnsealedData = showOlderReading ? unsealedOlderData : unsealedData;
+  // The choice belongs to one unsealed text, however its dialog is closed.
+  $: if (!showUnsealDialog) showOlderReading = false;
 
   // Password unseal dialog
   let showPasswordUnsealDialog = false;
@@ -256,7 +258,7 @@
 
     sealing = true;
 
-    const encoded = btoa(sealData);
+    const encoded = textToBase64(sealData);
 
     const req: SealRequest = {
       label: sealLabel,
@@ -264,7 +266,7 @@
       tpm_policy: effectiveBackend === 'tpm2' ? sealTPMPolicy : '',
       password: sealRequirePassword ? sealPassword : '',
       backend: sealBackend || undefined,
-      storage_type: sealStorageType,
+      storage_type: 'disk',
     };
 
     const { result, error } = await callBackendWithError<SealedBlobEntry>('SealService', 'SealData', req);
@@ -316,10 +318,34 @@
     await performUnseal(pendingUnsealId, pendingUnsealLabel, unsealPassword);
   }
 
+  /**
+   * Decodes unsealed base64 as UTF-8. Bytes that are not UTF-8, such as text
+   * sealed as Latin-1 by an older version, are shown one character per byte.
+   * Such text can be valid UTF-8 as well: older is then its other reading, and
+   * empty when there is none.
+   */
+  function decodeUnsealed(encoded: string): { text: string; older: string } {
+    const binary = atob(encoded);
+    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+      return { text, older: text === binary ? '' : binary };
+    } catch {
+      return { text: binary, older: '' };
+    }
+  }
+
+  /** Removes every reading of the unsealed text and the choice between them. */
+  function clearUnsealedData(): void {
+    unsealedData = '';
+    unsealedOlderData = '';
+    showOlderReading = false;
+  }
+
   async function performUnseal(id: string, label: string, password: string, reportFailure = true): Promise<boolean> {
     unsealBlobId = id;
     unsealBlobLabel = label;
-    unsealedData = '';
+    clearUnsealedData();
     unsealing = true;
     showUnsealDialog = true;
 
@@ -328,13 +354,15 @@
 
     if (result) {
       try {
-        unsealedData = atob(result);
+        const { text, older } = decodeUnsealed(result);
+        unsealedData = text;
+        unsealedOlderData = older;
       } catch {
         unsealedData = result;
       }
       if (unsealTimer) clearTimeout(unsealTimer);
       unsealTimer = setTimeout(() => {
-        unsealedData = '';
+        clearUnsealedData();
         showUnsealDialog = false;
         callBackendVoid('ClipboardService', 'ClearClipboard');
         addNotification('info', 'Unsealed data cleared for security');
@@ -350,7 +378,7 @@
 
   function handleCloseUnseal(): void {
     showUnsealDialog = false;
-    unsealedData = '';
+    clearUnsealedData();
     if (unsealTimer) {
       clearTimeout(unsealTimer);
       unsealTimer = null;
@@ -401,7 +429,6 @@
     sealPassword = '';
     sealPasswordConfirm = '';
     sealBackend = availableSealers.length > 0 ? availableSealers[0].id : '';
-    sealStorageType = 'disk';
   }
 
   function formatDate(iso: string): string {
@@ -598,39 +625,6 @@
         </div>
       {/if}
 
-      <!-- Storage Location (only shown when TPM2 offers NV RAM option) -->
-      {#if effectiveBackend === 'tpm2'}
-        <div class="form-field">
-          <span class="text-label-large">Storage Location</span>
-          <div class="storage-options">
-            <label class="storage-radio" class:storage-radio-selected={sealStorageType === 'disk'}>
-              <input type="radio" name="storage-type" value="disk" bind:group={sealStorageType} class="storage-radio-input" />
-              <div class="storage-radio-indicator">
-                {#if sealStorageType === 'disk'}
-                  <div class="storage-radio-dot"></div>
-                {/if}
-              </div>
-              <div class="storage-radio-content">
-                <span class="text-title-small">Disk</span>
-                <span class="text-body-small storage-radio-desc">Store sealed blob on filesystem (barrier-encrypted)</span>
-              </div>
-            </label>
-            <label class="storage-radio" class:storage-radio-selected={sealStorageType === 'nvram'}>
-              <input type="radio" name="storage-type" value="nvram" bind:group={sealStorageType} class="storage-radio-input" />
-              <div class="storage-radio-indicator">
-                {#if sealStorageType === 'nvram'}
-                  <div class="storage-radio-dot"></div>
-                {/if}
-              </div>
-              <div class="storage-radio-content">
-                <span class="text-title-small">NV RAM</span>
-                <span class="text-body-small storage-radio-desc">Store sealed blob in TPM non-volatile memory</span>
-              </div>
-            </label>
-          </div>
-        </div>
-      {/if}
-
       <!-- Protection Policy -->
       <div class="policy-section">
         <span class="text-title-small policy-heading">Protection Policy</span>
@@ -679,8 +673,18 @@
         <p class="text-body-medium">Unsealing data...</p>
       {:else if unsealedData}
         <div class="unseal-data-box">
-          <pre class="unseal-data-text">{unsealedData}</pre>
+          <pre class="unseal-data-text">{shownUnsealedData}</pre>
         </div>
+        {#if unsealedOlderData}
+          <div class="unseal-reading">
+            <p class="text-body-small">
+              Use the older reading if this text was sealed by an older version and looks wrong.
+            </p>
+            <Button variant="outline" size="sm" on:click={() => (showOlderReading = !showOlderReading)}>
+              {showOlderReading ? 'Show current reading' : 'Show older reading'}
+            </Button>
+          </div>
+        {/if}
         <p class="text-body-small unseal-warning">This data will auto-clear in {clipboardTimeout} seconds for security.</p>
       {:else}
         <p class="text-body-medium">No data available.</p>
@@ -688,7 +692,7 @@
     </div>
     <svelte:fragment slot="actions">
       {#if unsealedData}
-        <Button variant="outline" size="sm" icon={mdiContentCopy} on:click={() => copyToClipboard(unsealedData)}>
+        <Button variant="outline" size="sm" icon={mdiContentCopy} on:click={() => copyToClipboard(shownUnsealedData)}>
           Copy
         </Button>
       {/if}
@@ -950,81 +954,21 @@
     word-break: break-all;
   }
 
+  .unseal-reading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .unseal-reading p {
+    margin: 0;
+  }
+
   .unseal-warning {
     color: var(--color-security-warning);
     margin: 0;
     font-style: italic;
-  }
-
-  /* Storage Location (TPM2 disk vs NVRAM) */
-  .storage-options {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  .storage-radio {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--color-outline-variant);
-    border-radius: 12px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .storage-radio:hover {
-    background: var(--color-surface-variant);
-  }
-
-  .storage-radio-selected {
-    border-color: var(--color-primary);
-    background-color: var(--color-primary-95);
-  }
-
-  :global([data-theme="dark"]) .storage-radio-selected {
-    background-color: var(--color-primary-container);
-  }
-
-  .storage-radio-input {
-    position: absolute;
-    opacity: 0;
-    width: 0;
-    height: 0;
-  }
-
-  .storage-radio-indicator {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 2px solid var(--color-outline);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    margin-top: 2px;
-  }
-
-  .storage-radio-selected .storage-radio-indicator {
-    border-color: var(--color-primary);
-  }
-
-  .storage-radio-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--color-primary);
-  }
-
-  .storage-radio-content {
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
-  }
-
-  .storage-radio-desc {
-    color: var(--color-on-surface-variant);
   }
 
 </style>

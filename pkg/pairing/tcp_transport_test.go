@@ -1193,7 +1193,82 @@ func TestTCPTransport_ClassifyReadError_GenericError(t *testing.T) {
 
 	// Directly test classifyReadError with a non-EOF, non-timeout error.
 	genericErr := errors.New("generic read error")
-	result := transport.classifyReadError(genericErr)
+	result := transport.classifyReadError(nil, genericErr, false)
 	assert.ErrorIs(t, result, pairingproto.ErrConnectionFailed)
 	assert.False(t, transport.IsConnected())
+}
+
+// deadlineAfterRead is a connection whose write deadline takes effect once
+// stopped is closed, so a write cannot time out before the peer read its part.
+type deadlineAfterRead struct {
+	net.Conn
+	stopped <-chan struct{}
+}
+
+func (c *deadlineAfterRead) SetWriteDeadline(deadline time.Time) error {
+	go func() {
+		<-c.stopped
+		_ = c.Conn.SetWriteDeadline(deadline)
+	}()
+	return nil
+}
+
+// TestTCPTransport_SendTimeout proves a timed-out write costs the connection
+// only when the peer got part of the frame: it would take the next frame for
+// the rest of that one.
+func TestTCPTransport_SendTimeout(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		peerRead int // bytes the peer reads before it stops
+		wantUp   bool
+	}{
+		{name: "nothing written keeps the connection", wantUp: true},
+		{name: "part of the length written", peerRead: 1},
+		{name: "part of the payload written", peerRead: tcpFrameHeaderSize + 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			transport, err := NewTCPTransport(&TCPTransportConfig{
+				TCPEnabled:       true,
+				Address:          "127.0.0.1:1",
+				OperationTimeout: 100 * time.Millisecond,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { transport.Close() })
+
+			// A pipe has no buffer, so the peer decides how much is written.
+			conn, peer := net.Pipe()
+			t.Cleanup(func() { peer.Close() })
+			peerStopped := make(chan struct{})
+			transport.conn = &deadlineAfterRead{Conn: conn, stopped: peerStopped}
+			transport.connected.Store(true)
+
+			peerDone := make(chan error, 1)
+			go func() {
+				defer close(peerStopped)
+				_, err := io.ReadFull(peer, make([]byte, tc.peerRead))
+				peerDone <- err
+			}()
+
+			require.ErrorIs(t, transport.Send(context.Background(), []byte("hello")), pairingproto.ErrTimeout)
+			select {
+			case err := <-peerDone:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the peer did not get its part of the frame")
+			}
+
+			assert.Equal(t, tc.wantUp, transport.IsConnected())
+			next := transport.Send(context.Background(), []byte("next"))
+			if tc.wantUp {
+				require.ErrorIs(t, next, pairingproto.ErrTimeout)
+			} else {
+				require.ErrorIs(t, next, pairingproto.ErrNotConnected)
+			}
+		})
+	}
 }

@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
@@ -273,6 +274,61 @@ func TestRPPolicyList_WithPolicies(t *testing.T) {
 	}
 	if !strings.Contains(output, "RPID") {
 		t.Error("policy list output missing table header 'RPID'")
+	}
+}
+
+// countingBackend counts the calls of its Close.
+type countingBackend struct {
+	xkms.StorageBackend
+	closed *int
+}
+
+func (b countingBackend) Close() error {
+	*b.closed++
+	return b.StorageBackend.Close()
+}
+
+// TestRunRPPolicyList_ClosesStore pins that each policy command closes the
+// storage backend it opened, exactly once, whether it succeeds or not.
+func TestRunRPPolicyList_ClosesStore(t *testing.T) {
+	resetCommandFlagsForTest(t, RootCmd)
+	storePath := newRPPolicyTestDir(t, "rp-policy-close-*")
+	defer resetFIDO2Viper()
+
+	var opened, closed int
+	previous := openRPPolicyBackend
+	openRPPolicyBackend = func(dir string) (xkms.StorageBackend, error) {
+		backend, err := previous(dir)
+		if err != nil {
+			return nil, err
+		}
+		opened++
+		return countingBackend{StorageBackend: backend, closed: &closed}, nil
+	}
+	defer func() { openRPPolicyBackend = previous }()
+
+	for _, tc := range []struct {
+		args    []string
+		wantErr error
+	}{
+		{args: []string{"list"}},
+		{args: []string{"set", "--rpid", "example.com", "--uv", "required"}},
+		{args: []string{"get", "--rpid", "example.com"}},
+		{args: []string{"delete", "--rpid", "example.com"}},
+		{args: []string{"get", "--rpid", "example.com"}, wantErr: ErrRPPolicyGetFailed},
+	} {
+		opened, closed = 0, 0
+		resetFIDO2PolicyFlags()
+		setFIDO2ViperFile(storePath)
+		captureRPPolicyStdout(t, func() {
+			RootCmd.SetArgs(append([]string{"fido2", "policy"}, tc.args...))
+			if err := RootCmd.Execute(); !errors.Is(err, tc.wantErr) {
+				t.Errorf("fido2 policy %v: got error %v, want %v", tc.args, err, tc.wantErr)
+			}
+		})
+		if opened != 1 || closed != 1 {
+			t.Errorf("fido2 policy %v: opened %d and closed %d backends, want one each", tc.args, opened, closed)
+		}
 	}
 }
 

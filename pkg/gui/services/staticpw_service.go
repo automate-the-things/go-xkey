@@ -98,6 +98,16 @@ var (
 	// locked, or it was created, replaced or wiped since the app started.
 	ErrStaticPWImportsLocked = errors.New("staticpw_service: import refused, the encrypted volume is locked or was replaced; unlock it or restart xKey")
 
+	// ErrStaticPWDataDirLocked indicates that a change was refused before its
+	// first write: the data directory is being moved or removed, or it is not
+	// the one the store was opened on.
+	ErrStaticPWDataDirLocked = errors.New("staticpw_service: nothing was changed: the data directory is being moved or removed, " +
+		"or the encrypted volume is locked or was replaced; try again, unlock it or restart xKey")
+
+	// ErrStaticPWClosing indicates that a change was refused before its first
+	// write because the app is closing.
+	ErrStaticPWClosing = errors.New("staticpw_service: nothing was changed: the app is closing")
+
 	// ErrStaticPWBarrierSealed indicates the barrier is sealed and passwords cannot be accessed.
 	ErrStaticPWBarrierSealed = errors.New("staticpw_service: barrier is sealed, unlock required")
 )
@@ -199,6 +209,8 @@ type StaticPasswordService struct {
 	// changeMu serialises the changes of entries and folders, so that none
 	// overlaps with RenameFolder, and guards renameUndo. Every exported method
 	// that changes the store holds it; such a method never calls another one.
+	// Except for an import, each change also holds the lock of the data directory
+	// (see beginChange and holdStore).
 	changeMu sync.Mutex
 
 	// renameUndo holds the steps that take back the current rename, or a
@@ -390,11 +402,11 @@ func (s *StaticPasswordService) GetPassword(idOrName string) (*StaticPasswordEnt
 
 // AddPassword creates a new static password entry with all supported fields.
 func (s *StaticPasswordService) AddPassword(params AddPasswordParams) (*StaticPasswordEntry, error) {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return nil, ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return nil, err
 	}
+	defer end()
 	if params.Name == "" {
 		return nil, ErrStaticPWInvalidName
 	}
@@ -431,15 +443,42 @@ func (s *StaticPasswordService) AddPassword(params AddPasswordParams) (*StaticPa
 	return &entry, nil
 }
 
+// beginChange begins a change of the store. It takes changeMu and the shared lock
+// of the data directory and holds both until end is called, so that a change of
+// several writes happens as a whole or not at all. It changes nothing when it
+// returns an error (ErrStaticPWDataDirLocked, ErrStaticPWClosing or
+// ErrStaticPWStoreNotSet).
+func (s *StaticPasswordService) beginChange() (end func(), err error) {
+	s.changeMu.Lock()
+	release, err := s.holdStore()
+	if err != nil {
+		s.changeMu.Unlock()
+		return nil, err
+	}
+	return func() {
+		release()
+		s.changeMu.Unlock()
+	}, nil
+}
+
+// holdStore holds the shared lock of the data directory for a change of the
+// store until release is called. The caller holds changeMu.
+func (s *StaticPasswordService) holdStore() (release func(), err error) {
+	if s.store == nil {
+		return nil, ErrStaticPWStoreNotSet
+	}
+	return s.imports.holdChange()
+}
+
 // addEntry stores pw for another service of this package. Such a service must
 // not write to the store itself: only a write under changeMu cannot overlap with
 // RenameFolder.
 func (s *StaticPasswordService) addEntry(pw *staticpw.StaticPassword) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	return s.store.Add(pw)
 }
 
@@ -447,11 +486,11 @@ func (s *StaticPasswordService) addEntry(pw *staticpw.StaticPassword) error {
 // supported fields. loadedAt is the UpdatedAt of the entry as the caller loaded
 // it: an entry that has changed since is left as it is (see loadedEntry).
 func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams, loadedAt string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	if params.ID == "" {
 		return ErrStaticPWInvalidID
 	}
@@ -498,11 +537,11 @@ func (s *StaticPasswordService) UpdatePassword(params UpdatePasswordParams, load
 // name only: an argument with the form of an ID is never taken for a name.
 // Returns ErrStaticPWReadOnly if the entry is read-only.
 func (s *StaticPasswordService) DeletePassword(idOrName string, loadedAt string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	if idOrName == "" {
 		return ErrStaticPWInvalidID
 	}
@@ -532,11 +571,11 @@ func (s *StaticPasswordService) DeletePassword(idOrName string, loadedAt string)
 // (e.g. policy deletion cleaning up auto-generated password entries). See
 // DeletePassword for the arguments.
 func (s *StaticPasswordService) DeletePasswordForce(idOrName string, loadedAt string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	if idOrName == "" {
 		return ErrStaticPWInvalidID
 	}
@@ -567,11 +606,11 @@ func (s *StaticPasswordService) ListFolders() ([]string, error) {
 
 // CreateFolder persists an empty folder so it survives across app restarts.
 func (s *StaticPasswordService) CreateFolder(path string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	if path == "" {
 		return ErrStaticPWInvalidFolderPath
 	}
@@ -603,11 +642,11 @@ func (s *StaticPasswordService) ListPasswordsByFolder(folderPath string) ([]Stat
 // MovePassword moves a password entry to a new folder. loadedAt is the UpdatedAt
 // of the entry as the caller loaded it (see loadedEntry).
 func (s *StaticPasswordService) MovePassword(id string, folderPath string, loadedAt string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	if id == "" {
 		return ErrStaticPWInvalidID
 	}
@@ -660,11 +699,11 @@ func entriesInFolder(all []*staticpw.StaticPassword, folder string) ([]*staticpw
 // A repeat of the rename that succeeded last moves only what is not in newPath
 // yet, so that a caller that has lost the answer can repeat the call.
 func (s *StaticPasswordService) RenameFolder(oldPath string, newPath string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	if oldPath == "" || newPath == "" {
 		return ErrStaticPWInvalidFolderPath
 	}
@@ -1239,11 +1278,11 @@ func (s *StaticPasswordService) moveFolderMarkers(markers, listedBefore []string
 // also deletes nothing when the entries or folders cannot be listed. A folder
 // that cannot be removed does not keep the others from being removed.
 func (s *StaticPasswordService) DeleteFolder(folderPath string) error {
-	s.changeMu.Lock()
-	defer s.changeMu.Unlock()
-	if s.store == nil {
-		return ErrStaticPWStoreNotSet
+	end, err := s.beginChange()
+	if err != nil {
+		return err
 	}
+	defer end()
 	if folderPath == "" {
 		return ErrStaticPWInvalidFolderPath
 	}
@@ -1460,6 +1499,13 @@ func (s *StaticPasswordService) RestorePasswords(filePath string, encrypted bool
 	if err := json.Unmarshal(jsonBytes, &entries); err != nil {
 		return 0, ErrRestoreParseFailed
 	}
+
+	// Taken only here, so that no lock waits for the file to be decrypted.
+	release, err := s.holdStore()
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 
 	// The ID the store derives from the name and the folder tells duplicates.
 	stored, err := s.store.List()
@@ -1816,6 +1862,7 @@ func StopPasswordImports(svc *StaticPasswordService) {
 // so that the window does not bind it.
 func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) error {
 	svc.imports.shutdown()
+	svc.imports.refuseChanges()
 	idle := svc.imports.wait(timeout)
 	svc.imports.endWait()
 	if idle {
@@ -1824,7 +1871,8 @@ func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) 
 	return fmt.Errorf("staticpw_service: password import still writing after %s: %w", timeout, context.DeadlineExceeded)
 }
 
-// importGate stands between the password imports and their stores, for one rule:
+// importGate stands between the password imports, and the changes by the user
+// (see beginChange), and their stores, for one rule:
 // a write that was admitted ends in the data directory its stores were opened
 // on, or it does not happen.
 //
@@ -1840,6 +1888,9 @@ func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) 
 //     imports: they write nothing more, not even when it opens again.
 //   - A wipe, a migration and a new volume end the stores. After them, and after
 //     a shutdown, no unlock and no failed lock opens the gate, only new stores.
+//   - A change by the user is one write, however many entries it touches. It goes
+//     on being admitted until the shutdown waits for the writes in progress, and
+//     also when it is not known whether the directory is on a volume.
 //
 // Order: a write counts itself under mu, releases mu, opens the handle, and only
 // then calls the store, which takes its own locks. It closes the handle before it
@@ -1849,8 +1900,10 @@ type importGate struct {
 	closed   bool // the volume is locked or is being locked, or the stores ended
 	ended    bool // the directory of the stores is gone
 	home     *importHome
+	unsure   *importHome // for changes by the user when home is not known (see bind)
 	shutDown bool
 	waited   bool // the shutdown has waited for the writes in progress
+	closing  bool // the shutdown waits or has waited; no change by the user begins
 	locks    int  // locks in progress; none may open the gate for another
 	runs     map[*importRun]struct{}
 	writes   int           // writes in progress
@@ -1884,21 +1937,81 @@ type importHome struct {
 }
 
 // openImportHome returns the directory at path. It is an error when look fails
-// or does not find it usable.
+// or does not find it usable. When look fails, the directory that it returns with
+// the error is one for the changes by the user (see unsureHome).
 func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*importHome, error) {
-	home := &importHome{path: path, look: look}
 	dir, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if home.state, err = home.lookAt(dir); err != nil {
-		return nil, errors.Join(err, dir.Close())
+	failed := false
+	home := &importHome{path: path, look: func(dir *os.File) (homeState, error) {
+		state, err := look(dir)
+		failed = err != nil
+		return state, err
+	}}
+	home.state, err = home.lookAt(dir)
+	home.look = look
+	if err != nil {
+		var unsure *importHome
+		if failed {
+			unsure = unsureHome(path, dir, home.state.mountPoint, look)
+		}
+		return unsure, errors.Join(err, dir.Close())
 	}
 	if home.state.volume != "" {
 		return home, dir.Close()
 	}
 	home.held = dir
 	return home, nil
+}
+
+// unsureHome returns the directory open as dir for changes that need no more than
+// the lock and the same directory at path. It keeps no handle open, because the
+// directory can be on a volume. It returns nil when dir cannot be looked at.
+//
+// lookAgain is the look that failed (see lookForChange).
+func unsureHome(path string, dir *os.File, mountPoint string, lookAgain func(dir *os.File) (homeState, error)) *importHome {
+	opened, err := identifyDir(dir)
+	if err != nil {
+		return nil
+	}
+	return &importHome{path: path, look: lookForChange(opened, lookAgain), state: homeState{mountPoint: mountPoint}}
+}
+
+// lookForChange returns the look of a change by the user at a directory that was
+// opened when lookAgain failed. The change is refused in another directory than
+// opened. Otherwise it asks lookAgain once more, and the change
+//
+//   - goes on when lookAgain fails again, and when there is no volume.
+//   - is refused when there is a volume that is not mounted.
+//   - goes on when the volume is mounted, but only when it is proven that the
+//     directory is the opened one, on the same mount. Another volume can have the
+//     device and the inode number of the one before it, and a copy of a volume
+//     also the birth time and the generation. A volume that was mounted again is
+//     another mount. Where the system does not give the proof, the change is
+//     refused.
+func lookForChange(opened dirIdentity, lookAgain func(dir *os.File) (homeState, error)) func(dir *os.File) (homeState, error) {
+	return func(dir *os.File) (homeState, error) {
+		now, err := identifyDir(dir)
+		if err != nil {
+			return homeState{}, err
+		}
+		usable := usableForChange(opened, now, func() (homeState, error) { return lookAgain(dir) })
+		return homeState{usable: usable}, nil
+	}
+}
+
+// usableForChange decides for lookForChange about the directory now.
+func usableForChange(opened, now dirIdentity, lookAgain func() (homeState, error)) bool {
+	if !opened.same(now) {
+		return false
+	}
+	state, err := lookAgain()
+	if err != nil {
+		return true
+	}
+	return state.usable && (state.volume == "" || opened.certainlySame(now))
 }
 
 // lookAt returns the state of the directory open as dir. It is an error when the
@@ -2014,32 +2127,78 @@ func (r *importRun) end() {
 // the data directory is not the one of the stores. fn must not begin a file once
 // its context has ended.
 func (r *importRun) write(fn func(ctx context.Context) error) error {
-	g := r.gate
-	g.mu.Lock()
-	if r.ctx.Err() != nil {
-		g.mu.Unlock()
-		return pwimport.ErrImportStopped
-	}
-	g.writes++
-	home := g.home
-	g.mu.Unlock()
-
-	// Deferred before the handle is closed, so that it runs after that.
-	defer func() {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		g.writes--
-		if g.writes == 0 && g.idle != nil {
-			close(g.idle)
-			g.idle = nil
-		}
-	}()
-	release, err := home.pin(datadir.Shared)
+	release, err := r.gate.hold(func() (*importHome, error) {
+		return r.gate.home, r.ctx.Err()
+	})
 	if err != nil {
 		return pwimport.ErrImportStopped
 	}
 	defer release()
-	return fn(g.writeCtx)
+	return fn(r.gate.writeCtx)
+}
+
+// hold counts one write in and holds the shared lock of its data directory until
+// release is called. admit runs under mu; it returns the directory, or the reason
+// to refuse the write.
+func (g *importGate) hold(admit func() (*importHome, error)) (release func(), err error) {
+	g.mu.Lock()
+	home, err := admit()
+	if err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
+	g.writes++
+	g.mu.Unlock()
+
+	unpin, err := home.pin(datadir.Shared)
+	if err != nil {
+		g.countOut()
+		return nil, err
+	}
+	return func() {
+		unpin()
+		g.countOut()
+	}, nil
+}
+
+// countOut counts one write out, after its handle on the directory is closed.
+func (g *importGate) countOut() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.writes--
+	if g.writes == 0 && g.idle != nil {
+		close(g.idle)
+		g.idle = nil
+	}
+}
+
+// holdChange does what hold does for a change by the user, which is no import: it
+// also goes on after stopRuns and while the app only stops its imports.
+func (g *importGate) holdChange() (release func(), err error) {
+	release, err = g.hold(func() (*importHome, error) {
+		switch {
+		case g.closing:
+			return nil, ErrStaticPWClosing
+		case g.locks > 0:
+			return nil, ErrStaticPWDataDirLocked
+		case g.unsure != nil:
+			return g.unsure, nil
+		case g.closed:
+			return nil, ErrStaticPWDataDirLocked
+		}
+		return g.home, nil
+	})
+	if err != nil && !errors.Is(err, ErrStaticPWClosing) {
+		return nil, ErrStaticPWDataDirLocked
+	}
+	return release, err
+}
+
+// refuseChanges makes the gate refuse each new change by the user, for good.
+func (g *importGate) refuseChanges() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closing = true
 }
 
 // stopRuns stops each running import. The caller holds mu.
@@ -2135,18 +2294,23 @@ func (g *importGate) endStores() {
 func (g *importGate) dropHome() {
 	g.closed, g.ended = true, true
 	g.home.release()
-	g.home = nil
+	g.home, g.unsure = nil, nil
 }
 
 // bind opens the gate for new stores in the directory at path. It stays closed
 // while a lock is in progress, and when look fails or does not find the directory
 // usable. Each later write looks at it again.
+//
+// When look fails, as it does on a system without encrypted volumes, only the
+// imports stay off. A change by the user needs the lock and the same directory,
+// and no later look that finds the volume locked.
 func (g *importGate) bind(path string, look func(dir *os.File) (homeState, error)) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.dropHome()
 	home, err := openImportHome(path, look)
 	if err != nil {
+		g.unsure = home
 		return err
 	}
 	g.home, g.ended = home, false

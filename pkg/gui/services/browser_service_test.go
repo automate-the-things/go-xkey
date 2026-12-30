@@ -20,9 +20,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -665,6 +667,62 @@ func TestBrowserService_SetConfig_SaveFails(t *testing.T) {
 	err := svc.SetConfig(BrowserConfig{DefaultBrowser: BrowserSystem})
 	assert.Error(t, err)
 	assert.ErrorIs(t, err, ErrBrowserConfigSave)
+}
+
+// TestBrowserService_SetSaveFailure proves a setting that could not be saved
+// does not change in memory either.
+func TestBrowserService_SetSaveFailure(t *testing.T) {
+	// A regular file where the configuration directory should be: the save
+	// fails for every user, root included.
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+	old := BrowserConfig{DefaultBrowser: BrowserSystem}
+	svc := &BrowserService{
+		configPath:  filepath.Join(blocker, "browser.json"),
+		logger:      testLogger(),
+		execCommand: exec.CommandContext,
+		config:      old,
+	}
+
+	err := svc.SetConfig(BrowserConfig{DefaultBrowser: "firefox", IncludeTrustBundle: true})
+	require.ErrorIs(t, err, ErrBrowserConfigSave)
+	assert.Equal(t, old, svc.GetConfig())
+}
+
+// TestBrowserService_ReapsProcess proves a started program that ends does not
+// stay as a zombie, whichever way the browser is launched and whatever its
+// exit status is.
+func TestBrowserService_ReapsProcess(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config  BrowserConfig
+		program string
+	}{
+		"system browser":   {BrowserConfig{DefaultBrowser: BrowserSystem}, "true"},
+		"custom command":   {BrowserConfig{DefaultBrowser: BrowserSystem, CustomCommand: "launcher {url}"}, "true"},
+		"specific browser": {BrowserConfig{DefaultBrowser: "firefox"}, "true"},
+		"failing program":  {BrowserConfig{DefaultBrowser: "firefox"}, "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var started *exec.Cmd
+			svc := &BrowserService{
+				logger: testLogger(),
+				config: tc.config,
+				execCommand: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+					started = exec.CommandContext(ctx, tc.program)
+					return started
+				},
+			}
+			require.NoError(t, svc.OpenURL("https://example.com"))
+			require.NotNil(t, started)
+
+			// The kernel keeps the entry of a zombie until its parent waits.
+			entry := filepath.Join("/proc", strconv.Itoa(started.Process.Pid))
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(entry)
+				return os.IsNotExist(err)
+			}, 10*time.Second, 10*time.Millisecond, "the ended program is still in the process table")
+		})
+	}
 }
 
 // --- openCustomCommand with empty fields result ---
