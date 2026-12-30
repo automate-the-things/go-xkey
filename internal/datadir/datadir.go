@@ -54,16 +54,25 @@ func Exclusive(dir string) (*os.File, error) {
 }
 
 // ExclusiveContext is Exclusive with an end to the wait: when ctx ends before
-// the lock is free, it returns an error that wraps the one of ctx. It calls
+// the lock is taken, it returns an error that wraps the one of ctx. It calls
 // waiting once, before the first wait, and not at all when the lock is free.
 func ExclusiveContext(ctx context.Context, dir string, waiting func()) (*os.File, error) {
 	waits := false
+	ended := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("datadir: no exclusive lock on %s: %w", dir, err)
+		}
+		return nil
+	}
 	return exclusive(dir, func(f *os.File) error {
 		for {
-			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("datadir: no exclusive lock on %s: %w", dir, err)
+			if err := ended(); err != nil {
+				return err
 			}
-			if err := tryLockExclusive(f); !errors.Is(err, ErrLocked) {
+			if err := tryLockExclusive(f); err == nil {
+				// ctx can have ended since the look above.
+				return ended()
+			} else if !errors.Is(err, ErrLocked) {
 				return err
 			}
 			if !waits {
