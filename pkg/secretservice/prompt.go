@@ -43,6 +43,7 @@ func (d *Daemon) createPrompt(promptType PromptType, objects []dbus.ObjectPath) 
 		Type:      promptType,
 		Objects:   objects,
 		CreatedAt: time.Now(),
+		ctx:       d.startContext(),
 		done:      make(chan struct{}),
 	}
 
@@ -171,7 +172,9 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 		return nil
 	}
 
-	ctx := d.startContext()
+	// Not the context of the current start: this call may have read info before
+	// a Stop and go on only after the next Start.
+	ctx := info.ctx
 	creds, err := (*fnPtr)(ctx)
 	if err != nil {
 		auditErr := d.logSecretServiceEvent(audit.OpSecretServiceUnlock, false, err, nil)
@@ -223,7 +226,7 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 		return dbus.MakeFailedError(errors.Join(auditErr, sealErr))
 	}
 
-	if expErr := d.exportExistingCollections(); expErr != nil {
+	if expErr := d.exportOrRetry(ctx); expErr != nil {
 		d.logger.Warn("failed to export collections after unlock", slog.String("error", expErr.Error()))
 	}
 	d.completePrompt(info, false, info.Objects)

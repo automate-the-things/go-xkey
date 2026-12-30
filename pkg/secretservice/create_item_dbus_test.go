@@ -14,8 +14,11 @@
 package secretservice
 
 import (
+	"errors"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
@@ -166,8 +169,8 @@ func TestCreateItem_ConcurrentReplace(t *testing.T) {
 	done := make(chan error, writers)
 	for range writers {
 		go func() {
-			_, _, err := c.storeItem("Mail", map[string]string{"k": "v"}, "secret", true)
-			done <- err
+			_, _, storeErr, exportErr := c.addItem("Mail", map[string]string{"k": "v"}, "secret", true)
+			done <- errors.Join(storeErr, exportErr)
 		}()
 	}
 	for range writers {
@@ -176,6 +179,111 @@ func TestCreateItem_ConcurrentReplace(t *testing.T) {
 	entries, err := store.List()
 	require.NoError(t, err)
 	assert.Len(t, entries, 1)
+}
+
+// createItemHeld starts a CreateItem on path and holds it after the call has
+// found its collection, where it looks up the session of the secret. finish
+// lets it go on and returns its answer.
+func (c *busClient) createItemHeld(t *testing.T, path dbus.ObjectPath) (finish func() error) {
+	t.Helper()
+	secret := testSecret(t, c.Daemon, "s3cret")
+	properties := map[string]dbus.Variant{"org.freedesktop.Secret.Item.Label": dbus.MakeVariant("Late")}
+	c.sessionsMu.Lock()
+	created := make(chan error, 1)
+	go func() {
+		created <- c.call(path, CollectionInterface+".CreateItem", []any{properties, secret, false})
+	}()
+	stacks := make([]byte, 1<<20)
+	held := assert.Eventually(t, func() bool {
+		for stack := range strings.SplitSeq(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+			if strings.Contains(stack, ".CreateItem(") && strings.Contains(stack, "sync.(*RWMutex).RLock") {
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, time.Millisecond)
+	if !held {
+		c.sessionsMu.Unlock()
+		t.FailNow()
+	}
+	return func() error {
+		c.sessionsMu.Unlock()
+		return <-created
+	}
+}
+
+// TestCreateItem_CollectionGoesAway deletes the collection, or moves the alias
+// of the call, while a CreateItem has found its collection but not yet stored
+// the item. The client gets an error and the item is stored nowhere.
+func TestCreateItem_CollectionGoesAway(t *testing.T) {
+	workPath := NewPathMapper(DefaultConfig()).CollectionPathFromFolder("Work")
+	remove := func(t *testing.T, c *busClient) { require.NoError(t, c.deleteCollection(workPath)) }
+	for name, tc := range map[string]struct {
+		path   dbus.ObjectPath
+		change func(t *testing.T, c *busClient)
+	}{
+		"delete, own path":      {workPath, remove},
+		"delete, alias":         {mineAlias, remove},
+		"delete, default alias": {defaultAlias, remove},
+		"alias moves":           {mineAlias, func(t *testing.T, c *busClient) { c.setAlias(t, "mine", defaultPath) }},
+		"default alias removed": {defaultAlias, func(t *testing.T, c *busClient) { c.setAlias(t, DefaultCollection, "/") }},
+		"deleted and created again under the alias": {mineAlias, func(t *testing.T, c *busClient) {
+			remove(t, c)
+			c.newCollection(t, "Work", "")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newAliasStore(t)
+			c := newBusClient(t, store)
+			work := c.newCollection(t, "Work", "")
+			require.Equal(t, workPath, work)
+			c.setAlias(t, "mine", work)
+			c.setAlias(t, DefaultCollection, work)
+
+			finish := c.createItemHeld(t, tc.path)
+			tc.change(t, c)
+			var dbusErr dbus.Error
+			require.ErrorAs(t, finish(), &dbusErr)
+			assert.Equal(t, dbusErrNoSuchObject, dbusErr.Name)
+			passwords, err := store.List()
+			require.NoError(t, err)
+			assert.Empty(t, passwords)
+		})
+	}
+}
+
+// TestCreateItem_DuringADelete creates an item while a Delete has begun and is
+// about to remove the aliases of the collection. It is refused at once; when
+// the Delete fails after that, the collection takes items again.
+func TestCreateItem_DuringADelete(t *testing.T) {
+	store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+	c := newBusClient(t, store)
+	work := c.newCollection(t, "Work", "")
+	c.setAlias(t, "mine", work)
+	entered, release := make(chan struct{}), make(chan struct{})
+	store.onSet = func(string) error {
+		close(entered)
+		<-release
+		return errStoreUnavailable
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- c.deleteCollection(work) }()
+	<-entered
+	for _, path := range []dbus.ObjectPath{work, mineAlias} {
+		_, err := c.createItem(t, path, "Token", nil, "s3cret", false)
+		var dbusErr dbus.Error
+		if assert.ErrorAs(t, err, &dbusErr) {
+			assert.Equal(t, dbusErrNoSuchObject, dbusErr.Name)
+		}
+	}
+	other := c.mustCreateItem(t, defaultPath, "Other", nil, "kept", false)
+	close(release)
+	require.Error(t, <-deleted)
+	store.onSet = nil
+
+	c.mustCreateItem(t, mineAlias, "Token", nil, "s3cret", false)
+	assert.Len(t, c.search(t, work, nil), 1)
+	assert.Equal(t, "kept", c.secret(t, other))
 }
 
 // TestCreateItem_LookupFails reports a folder that cannot be listed, instead

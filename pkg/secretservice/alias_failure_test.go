@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // folderErrStore is hookedAliasStore with a RemoveFolder and a CreateFolder
@@ -100,6 +102,108 @@ func TestDelete_RetryThroughTheDefaultAlias(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDelete_FailureKeepsTheCollection lets one step of a Delete fail while no
+// folder can be created. The call fails, and a new daemon on the same store
+// finds the collection with its item and its aliases. A repeated call works.
+func TestDelete_FailureKeepsTheCollection(t *testing.T) {
+	for _, failure := range []string{"audit", "alias", "folder"} {
+		t.Run(failure, func(t *testing.T) {
+			store := &folderErrStore{hookedAliasStore: hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}}
+			barrier := newTestBarrier(t)
+			c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			work := c.newCollection(t, "Work", "")
+			item := c.mustCreateItem(t, work, "Token", nil, "s3cret", false)
+			c.setAlias(t, "mine", work)
+			c.setAlias(t, DefaultCollection, work)
+
+			store.createFolderErr = errStoreUnavailable
+			recorded := &recordingAudit{}
+			c.SetAuditLogger(recorded)
+			switch failure {
+			case "audit":
+				c.SetAuditLogger(failingAuditLogger{})
+			case "alias":
+				store.onSet = failWrites
+			case "folder":
+				store.removeFolderErr = errStoreUnavailable
+			}
+			require.Error(t, c.deleteCollection(work))
+			store.removeFolderErr, store.onSet = nil, nil
+			c.SetAuditLogger(recorded)
+
+			var results []bool
+			for _, entry := range recorded.recorded() {
+				if entry.Operation == audit.OpSecretServiceCollectionDeleted {
+					results = append(results, entry.Success)
+				}
+			}
+			if failure == "audit" {
+				assert.Empty(t, results)
+			} else {
+				assert.Equal(t, []bool{true, false}, results, "the failure is the last record")
+			}
+
+			again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			for _, client := range []*busClient{c, again} {
+				for _, path := range []dbus.ObjectPath{work, mineAlias, defaultAlias} {
+					assert.Equal(t, "Work", client.label(t, path))
+				}
+				assert.Equal(t, "s3cret", client.secret(t, item))
+			}
+			require.NoError(t, again.deleteCollection(work))
+			again.requireNoObject(t, work)
+			again.requireUnset(t, "mine")
+			again.requireUnset(t, DefaultCollection)
+		})
+	}
+}
+
+// keptItemsStore refuses to delete the items in kept.
+type keptItemsStore struct {
+	xkms.StaticPasswordStore
+	kept map[string]error
+}
+
+func (s *keptItemsStore) Delete(id string) error {
+	if err := s.kept[id]; err != nil {
+		return err
+	}
+	return s.StaticPasswordStore.Delete(id)
+}
+
+// TestDelete_RecordsTheItemsItKeeps deletes a collection with an item the
+// store fails to delete and a read-only one. The call succeeds. Its record
+// does not count the read-only item, and the other one has a failure record.
+func TestDelete_RecordsTheItemsItKeeps(t *testing.T) {
+	store := &keptItemsStore{StaticPasswordStore: newMemoryStore(), kept: map[string]error{
+		"stuck": errStoreUnavailable,
+		"ro":    xkms.ErrStaticPasswordReadOnly,
+	}}
+	for _, id := range []string{"gone", "stuck", "ro"} {
+		require.NoError(t, store.Add(&xkms.StaticPassword{ID: id, Name: id, FolderPath: "Work", Password: "s3cret", ReadOnly: id == "ro"}))
+	}
+	d := newBusDaemon(t, store).Daemon
+	path, err := d.exportCollection("Work")
+	require.NoError(t, err)
+	recorded := &recordingAudit{}
+	d.SetAuditLogger(recorded)
+
+	_, dbusErr := (&collectionObject{daemon: d, path: path, folder: "Work"}).Delete()
+	require.Nil(t, dbusErr)
+
+	entries := recorded.recorded()
+	require.Len(t, entries, 2)
+	assert.Equal(t, audit.OpSecretServiceCollectionDeleted, entries[0].Operation)
+	assert.True(t, entries[0].Success)
+	assert.Equal(t, 2, entries[0].Details["item_count"])
+	assert.Equal(t, audit.OpSecretServiceItemDeleted, entries[1].Operation)
+	assert.False(t, entries[1].Success)
+	assert.Equal(t, "Work", entries[1].Details["folder"])
+	left, err := store.ListByFolderDirect("Work")
+	require.NoError(t, err)
+	assert.Len(t, left, 2)
 }
 
 // TestRemoveDefaultAlias_ReturnsTheFallbackError removes "default" and a
@@ -467,13 +571,6 @@ func TestCreateDefaultCollection_KeepsTheStoredAlias(t *testing.T) {
 			failing, store.onSet = false, nil
 			require.Equal(t, defaultPath, c.newCollection(t, "", ""))
 			again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
-			if removal == "Delete" {
-				// Work is gone, so the name means the default collection in a
-				// new daemon, where no client repeats a call.
-				c.requireNoObject(t, defaultAlias)
-				assert.Equal(t, DefaultCollection, again.label(t, defaultAlias))
-				return
-			}
 			assert.Equal(t, "Work", c.label(t, defaultAlias))
 			assert.Equal(t, "Work", again.label(t, defaultAlias))
 		})
