@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -338,10 +339,11 @@ func TestNewAWSLoginKey_UnclearNoteKeepsTheKey(t *testing.T) {
 	content := func(content string) func(t *testing.T, dataDir string) string {
 		return func(t *testing.T, dataDir string) string { return putAWSTPMNote(t, dataDir, content) }
 	}
-	for name, test := range map[string]struct {
+	type unclearNote struct {
 		prepare func(t *testing.T, dataDir string) string
 		reason  string
-	}{
+	}
+	tests := map[string]unclearNote{
 		// Also root cannot read a directory as a file.
 		"cannot be read": {func(t *testing.T, dataDir string) string {
 			note := filepath.Join(dataDir, awsTPMLoginsDir, testAWSTPMKeyName)
@@ -359,7 +361,12 @@ func TestNewAWSLoginKey_UnclearNoteKeepsTheKey(t *testing.T) {
 		"process ID 0":         {content("0"), "process ID"},
 		"negative process ID":  {content("-1"), "process ID"},
 		"process ID too large": {content("4294967297"), "process ID"},
-	} {
+	}
+	if runtime.GOOS == "linux" {
+		tests["first number that Linux gives to no process"] = unclearNote{content("4194304"), "no valid process ID"}
+		tests["largest number of 32 bits"] = unclearNote{content("2147483647"), "no valid process ID"}
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			dataDir := t.TempDir()
 			t.Setenv("XKEY_DATA_DIR", dataDir)
@@ -375,6 +382,18 @@ func TestNewAWSLoginKey_UnclearNoteKeepsTheKey(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestIsAWSTPMNoteDue_LargestProcessIDIsProbed has the largest number that
+// Linux gives to a process. The system answers for it, so the note is not
+// unclear. A process can have that number, so the test asks the system too.
+func TestIsAWSTPMNoteDue_LargestProcessIDIsProbed(t *testing.T) {
+	const largest = 4194303
+	note := putAWSTPMNote(t, t.TempDir(), strconv.Itoa(largest))
+
+	due, err := isAWSTPMNoteDue(note)
+	require.NoError(t, err)
+	assert.Equal(t, errors.Is(syscall.Kill(largest, 0), syscall.ESRCH), due)
 }
 
 // TestAWSTPMLoginEnded has the answers of the system that a test cannot cause.

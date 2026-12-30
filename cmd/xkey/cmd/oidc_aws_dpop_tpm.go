@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +80,13 @@ const awsTPMRetiredNote = "retired"
 // awsTPMNoteWriteLimit is the age from which the temporary file of a note was
 // left by a process that was stopped. Writing a note takes far less time.
 const awsTPMNoteWriteLimit = time.Hour
+
+// linuxPIDLimit is the number from which Linux gives no process ID, the
+// PID_MAX_LIMIT of a 64-bit kernel. The system says of such a number that there
+// is no process, which is no proof that a login ended. The setting
+// kernel.pid_max is not used: it can be lowered while a process with a higher
+// number runs.
+const linuxPIDLimit = 1 << 22
 
 // awsTPMDevice is an open TPM with its key store.
 type awsTPMDevice interface {
@@ -402,7 +410,7 @@ func isAWSTPMNoteDue(file string) (bool, error) {
 	// A process ID has 32 bits. The system would cut a longer number, and so
 	// answer for another process.
 	pid, err := strconv.ParseInt(content, 10, 32)
-	if err != nil || pid <= 0 {
+	if err != nil || pid <= 0 || (runtime.GOOS == "linux" && pid >= linuxPIDLimit) {
 		return false, fmt.Errorf("%s has no valid process ID and does not say %q", file, awsTPMRetiredNote)
 	}
 	process, err := os.FindProcess(int(pid))
