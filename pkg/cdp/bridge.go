@@ -182,11 +182,15 @@ type CredentialSink func(cred StoredCredential) error
 // and captures credentials created inside that authenticator back into xkey
 // storage. It manages the lifecycle of a single virtual authenticator instance.
 type Bridge struct {
-	client          *Client
-	authenticatorID string
-	logger          *slog.Logger
-	started         atomic.Bool
-	sink            CredentialSink
+	client  *Client
+	logger  *slog.Logger
+	started atomic.Bool
+	sink    CredentialSink
+
+	// authenticatorID holds the ID as a string. It is atomic because
+	// AuthenticatorID reads it without opMu, which a running operation can hold
+	// for long.
+	authenticatorID atomic.Value
 
 	// opMu is held shared by an operation that calls Chrome for a started
 	// bridge, and exclusively by Start and by the teardown in Close.
@@ -371,7 +375,7 @@ func (b *Bridge) Start(ctx context.Context) error {
 		return err
 	}
 
-	b.authenticatorID = authID
+	b.authenticatorID.Store(authID)
 	b.started.Store(true)
 
 	b.logger.Info("CDP bridge started",
@@ -420,7 +424,7 @@ func (b *Bridge) SyncCredentials(ctx context.Context, credentials []StoredCreden
 			SignCount:            credentials[i].SignCount,
 		}
 
-		addErr := b.client.AddCredential(ctx, b.authenticatorID, cred)
+		addErr := b.client.AddCredential(ctx, b.AuthenticatorID(), cred)
 		secure.Wipe(privateKey)
 		if err := addErr; err != nil {
 			failCount++
@@ -444,7 +448,7 @@ func (b *Bridge) SyncCredentials(ctx context.Context, credentials []StoredCreden
 
 	b.logger.Info("credentials synced",
 		slog.Int("count", len(credentials)),
-		slog.String("authenticatorId", b.authenticatorID))
+		slog.String("authenticatorId", b.AuthenticatorID()))
 
 	return nil
 }
@@ -458,9 +462,11 @@ func chromeUnreachable(err error) bool {
 }
 
 // AuthenticatorID returns the CDP authenticator identifier, or an empty
-// string if the bridge has not been started.
+// string if the bridge is not started. It does not wait for an operation or for
+// Close.
 func (b *Bridge) AuthenticatorID() string {
-	return b.authenticatorID
+	id, _ := b.authenticatorID.Load().(string) // Nothing is stored before the first Start.
+	return id
 }
 
 // CaptureAll performs a one-shot sweep of every credential currently held by
@@ -482,11 +488,11 @@ func (b *Bridge) CaptureAll(ctx context.Context) error {
 		return nil
 	}
 
-	creds, err := b.client.GetCredentials(ctx, b.authenticatorID)
+	creds, err := b.client.GetCredentials(ctx, b.AuthenticatorID())
 	if err != nil {
 		return err
 	}
-	return b.saveSwept(ctx, creds, b.authenticatorID)
+	return b.saveSwept(ctx, creds, b.AuthenticatorID())
 }
 
 // saveSwept forwards the credentials of a sweep to the sink and wipes them.
@@ -520,13 +526,13 @@ func (b *Bridge) sweep(ctx context.Context, askUntil time.Time) <-chan struct{} 
 	askCtx, cancel := context.WithDeadline(ctx, askUntil)
 	defer cancel()
 
-	creds, err := b.client.GetCredentials(askCtx, b.authenticatorID)
+	creds, err := b.client.GetCredentials(askCtx, b.AuthenticatorID())
 	if err != nil {
 		b.logger.Warn("CDP shutdown credential sweep failed", slog.String("error", err.Error()))
 		return nil
 	}
 
-	authenticatorID := b.authenticatorID
+	authenticatorID := b.AuthenticatorID()
 	saved := make(chan struct{})
 	go func() {
 		defer close(saved)
@@ -580,7 +586,7 @@ func (b *Bridge) lockOperations(ctx context.Context) bool {
 		defer b.opMu.Unlock()
 		b.renewLife()
 		b.started.Store(false)
-		b.authenticatorID = ""
+		b.authenticatorID.Store("")
 	}()
 	return false
 }
@@ -653,12 +659,12 @@ func (b *Bridge) Close() error {
 
 	// The removal leaves the last quarter of the time to Disable.
 	removeCtx, endRemove := context.WithDeadline(ctx, end.Add(-limit/4))
-	err := b.client.RemoveVirtualAuthenticator(removeCtx, b.authenticatorID)
+	err := b.client.RemoveVirtualAuthenticator(removeCtx, b.AuthenticatorID())
 	endRemove()
 	if err != nil {
 		firstErr = err
 		b.logger.Warn("failed to remove virtual authenticator",
-			slog.String("authenticatorId", b.authenticatorID),
+			slog.String("authenticatorId", b.AuthenticatorID()),
 			slog.String("error", err.Error()))
 	}
 
@@ -678,7 +684,7 @@ func (b *Bridge) Close() error {
 	b.awaitSaves(ctx, swept, b.client.detachHandler())
 
 	b.started.Store(false)
-	b.authenticatorID = ""
+	b.authenticatorID.Store("")
 
 	b.logger.Info("CDP bridge closed")
 
