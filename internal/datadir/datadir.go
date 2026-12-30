@@ -34,7 +34,7 @@ var ErrLocked = errors.New("datadir: the directory is being moved or removed")
 // ErrLocked while the exclusive lock is held. Closing the file ends the lock.
 // The directory at the path can be another one by the time Shared returns.
 func Shared(dir string) (*os.File, error) {
-	f, err := os.Open(dir)
+	f, err := openDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -88,10 +88,10 @@ func ExclusiveContext(ctx context.Context, dir string, waiting func()) (*os.File
 }
 
 // exclusive opens dir and locks it with lock, again when the directory at the
-// path is another one by then.
+// path is another one by then. What is no directory by then is an error.
 func exclusive(dir string, lock func(*os.File) error) (*os.File, error) {
 	for {
-		f, err := os.Open(dir)
+		f, err := openDir(dir)
 		if err != nil {
 			return nil, err
 		}

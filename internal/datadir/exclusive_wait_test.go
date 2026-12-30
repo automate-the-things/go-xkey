@@ -20,9 +20,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // notWaiting is the callback of a call that must not wait.
@@ -152,4 +154,71 @@ func TestExclusiveContext_EndsWhileTheLockIsTaken(t *testing.T) {
 func TestExclusiveContext_NoDirectory(t *testing.T) {
 	_, err := ExclusiveContext(t.Context(), filepath.Join(t.TempDir(), "none"), notWaiting(t))
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// endsSoon runs call, which must not block on the named pipe at path, and
+// returns its error.
+func endsSoon(t *testing.T, path string, call func() error) error {
+	t.Helper()
+	ended := make(chan error, 1)
+	go func() { ended <- call() }()
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(10 * time.Second):
+		// A writer ends the open that blocks.
+		writer, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
+		require.NoError(t, err)
+		<-ended
+		require.NoError(t, writer.Close())
+		t.Fatal("the call blocks on the named pipe")
+		return nil
+	}
+}
+
+// TestExclusiveContext_NamedPipeDuringTheWait replaces the directory with a
+// named pipe during the wait: its open would block, whatever ctx says.
+func TestExclusiveContext_NamedPipeDuringTheWait(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	writing, err := Shared(dir)
+	require.NoError(t, err)
+
+	err = endsSoon(t, dir, func() error {
+		held, err := ExclusiveContext(t.Context(), dir, func() {
+			assert.NoError(t, os.Rename(dir, dir+".old"))
+			assert.NoError(t, unix.Mkfifo(dir, 0600))
+			assert.NoError(t, writing.Close())
+		})
+		assert.Nil(t, held)
+		return err
+	})
+	require.ErrorIs(t, err, unix.ENOTDIR)
+}
+
+// TestLock_NoDirectoryAtThePath has something else than a directory at the path
+// from the start.
+func TestLock_NoDirectoryAtThePath(t *testing.T) {
+	calls := map[string]func(path string) (*os.File, error){
+		"shared":    Shared,
+		"exclusive": Exclusive,
+	}
+	for name, put := range map[string]func(path string) error{
+		"file":       func(path string) error { return os.WriteFile(path, nil, 0600) },
+		"named pipe": func(path string) error { return unix.Mkfifo(path, 0600) },
+	} {
+		for lock, call := range calls {
+			t.Run(name+", "+lock, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "data")
+				require.NoError(t, put(path))
+
+				err := endsSoon(t, path, func() error {
+					held, err := call(path)
+					assert.Nil(t, held)
+					return err
+				})
+				require.ErrorIs(t, err, unix.ENOTDIR)
+			})
+		}
+	}
 }

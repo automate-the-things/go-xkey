@@ -15,7 +15,27 @@
 
 package datadir
 
-import "os"
+import (
+	"errors"
+	"os"
+	"syscall"
+)
+
+// openDir opens the directory at the path dir. Anything else there is an error.
+func openDir(dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.IsDir() {
+		err = &os.PathError{Op: "open", Path: dir, Err: syscall.ENOTDIR}
+	}
+	if err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return f, nil
+}
 
 // There are no encrypted volumes on these systems, so nothing moves a data
 // directory into one.
