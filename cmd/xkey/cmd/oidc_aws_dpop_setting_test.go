@@ -17,6 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -274,50 +277,10 @@ func TestRunOIDCLogin_AWSProviderDPoPKeyDrivesTheLogin(t *testing.T) {
 	}
 }
 
-// errTestNoAuthURL says that a login gave the browser step nothing to open.
-var errTestNoAuthURL = errors.New("login never produced an authorization URL")
-
 // finishAWSLogin runs cmd as `xkey oidc aws` with the browser step.
 func finishAWSLogin(t *testing.T, h *awsLoginHarness, cmd *cobra.Command) error {
 	t.Helper()
-	return finishAWSLoginWithin(t, h, cmd, awsLoginLimit)
-}
-
-// finishAWSLoginWithin is finishAWSLogin with a limit on the wait for the
-// authorization URL. It returns errTestNoAuthURL at the limit, and the login's
-// own error at once when the login ends without a URL.
-//
-// A login that still runs when the test ends is cancelled and waited for before
-// the cleanups registered earlier, which set back the flags the login reads.
-func finishAWSLoginWithin(t *testing.T, h *awsLoginHarness, cmd *cobra.Command, limit time.Duration) error {
-	t.Helper()
-	done := make(chan error, 1) // the login ends even when nobody reads its result
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		done <- runOIDCAWS(cmd, nil)
-	}()
-	t.Cleanup(func() {
-		select {
-		case <-ended: // the harness may still serve a later login
-		default:
-			h.cancel()
-			<-ended
-		}
-	})
-
-	select {
-	case authURL := <-h.authURLs:
-		h.deliver(t, authURL, url.Values{"code": {"auth-code"}})
-		return <-done
-	case err := <-done:
-		if err == nil {
-			return errTestNoAuthURL
-		}
-		return err
-	case <-time.After(limit):
-		return errTestNoAuthURL
-	}
+	return completeAWSLogin(t, h, func() error { return runOIDCAWS(cmd, nil) }, url.Values{"code": {"auth-code"}})
 }
 
 // loginKeyFunc is a holder of software keys that makes the login's key.
@@ -363,8 +326,10 @@ func TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack(t *testing.T) {
 	// Runs after the cleanup of the login and before those of the flags.
 	t.Cleanup(func() { assert.True(t, ended.Load(), "the login still runs") })
 
-	require.ErrorIs(t, finishAWSLoginWithin(t, h, cmd, 50*time.Millisecond), errTestNoAuthURL)
-	assert.False(t, ended.Load(), "the login ended before the test did")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	run := func() error { return runOIDCAWS(cmd, nil) }
+	require.ErrorIs(t, completeAWSLoginBy(ctx, t, h, run, url.Values{}), errTestNoAuthURL)
 }
 
 // TestFinishAWSLogin_ReturnsTheErrorOfALoginWithoutURL covers a login that
@@ -378,6 +343,79 @@ func TestFinishAWSLogin_ReturnsTheErrorOfALoginWithoutURL(t *testing.T) {
 	})
 
 	require.ErrorIs(t, finishAWSLogin(t, h, cmd), errTestNoLoginKey)
+}
+
+// awsLoginHangLimit is what is left of the limit of a login when it hangs.
+const awsLoginHangLimit = 50 * time.Millisecond
+
+// TestCompleteAWSLogin_AHungLoginEndsAtTheOneDeadline covers a login that gives
+// its authorization URL and hangs after it. The limit starts when it hangs.
+func TestCompleteAWSLogin_AHungLoginEndsAtTheOneDeadline(t *testing.T) {
+	tests := []struct {
+		name string
+		// hang returns the harness of a login that calls hung when it hangs.
+		hang    func(t *testing.T, hung func()) *awsLoginHarness
+		wantErr error
+	}{
+		{name: "callback", hang: hangAWSCallback, wantErr: errTestCallbackHung},
+		{name: "token exchange", hang: hangAWSTokenExchange, wantErr: ErrAWSTokenExchangeFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withoutTPM(t)
+			ctx, expire := context.WithCancel(context.Background())
+			defer expire()
+			h := tt.hang(t, func() { time.AfterFunc(awsLoginHangLimit, expire) })
+			cmd, _ := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software"})
+			var ended atomic.Bool
+			run := func() error {
+				defer ended.Store(true)
+				return runOIDCAWS(cmd, nil)
+			}
+
+			err := completeAWSLoginBy(ctx, t, h, run, url.Values{"code": {"auth-code"}})
+			assert.True(t, ended.Load(), "the login still runs")
+			require.ErrorIs(t, err, errTestLoginLimit)
+			assert.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+// errTestCallbackHung is the error of a login whose callback never answered.
+var errTestCallbackHung = errors.New("the callback of this test never answers")
+
+// hangAWSCallback has the login take the callback request and not answer it.
+func hangAWSCallback(t *testing.T, hung func()) *awsLoginHarness {
+	t.Helper()
+	h := newAWSLoginHarness(t, nil) // restores awsLogin after the test
+	awsLogin = func(_ context.Context, opts aws.LoginOptions, _ func(string)) (*aws.LoginResult, error) {
+		listener, err := net.Listen("tcp", net.JoinHostPort(opts.Callback.Host, strconv.Itoa(opts.Callback.Port)))
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = listener.Close() }()
+		h.authURLs <- opts.Callback.AWSRedirectURL() + "?state=test-state"
+		conn, err := listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = conn.Close() }()
+		hung()
+		<-h.ctx.Done()
+		return nil, errTestCallbackHung
+	}
+	return h
+}
+
+// hangAWSTokenExchange has the token endpoint take the request of the login and
+// not answer it.
+func hangAWSTokenExchange(t *testing.T, hung func()) *awsLoginHarness {
+	t.Helper()
+	return newAWSLoginHarness(t, func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // the server sees the client leave only after the body
+		hung()
+		<-r.Context().Done()
+	})
 }
 
 func TestRunOIDCAWS_SoftwareDPoPKeyOpensNoTPM(t *testing.T) {
