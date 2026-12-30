@@ -259,8 +259,9 @@ func TestStaticPasswordService_ChangeAsksForTheVolumeAgain(t *testing.T) {
 			}
 
 			lookErr = tt.lookErr
-			// On a volume the directory must be certain to be the same one.
-			if tt.refused || tt.mounted && !identityOf(t, v.dir).certain() {
+			// On a volume it must be proven that the directory is the same one.
+			id := identityOf(t, v.dir)
+			if tt.refused || tt.mounted && !id.certainlySame(id) {
 				requireRefused(t, v.svc, one, ErrStaticPWDataDirLocked)
 			} else {
 				require.NoError(t, v.svc.DeletePassword(one.ID, one.UpdatedAt))
