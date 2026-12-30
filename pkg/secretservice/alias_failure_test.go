@@ -160,6 +160,52 @@ func TestDelete_FailureKeepsTheCollection(t *testing.T) {
 	}
 }
 
+// keptItemsStore refuses to delete the items in kept.
+type keptItemsStore struct {
+	xkms.StaticPasswordStore
+	kept map[string]error
+}
+
+func (s *keptItemsStore) Delete(id string) error {
+	if err := s.kept[id]; err != nil {
+		return err
+	}
+	return s.StaticPasswordStore.Delete(id)
+}
+
+// TestDelete_RecordsTheItemsItKeeps deletes a collection with an item the
+// store fails to delete and a read-only one. The call succeeds. Its record
+// does not count the read-only item, and the other one has a failure record.
+func TestDelete_RecordsTheItemsItKeeps(t *testing.T) {
+	store := &keptItemsStore{StaticPasswordStore: newMemoryStore(), kept: map[string]error{
+		"stuck": errStoreUnavailable,
+		"ro":    xkms.ErrStaticPasswordReadOnly,
+	}}
+	for _, id := range []string{"gone", "stuck", "ro"} {
+		require.NoError(t, store.Add(&xkms.StaticPassword{ID: id, Name: id, FolderPath: "Work", Password: "s3cret", ReadOnly: id == "ro"}))
+	}
+	d := newBusDaemon(t, store).Daemon
+	path, err := d.exportCollection("Work")
+	require.NoError(t, err)
+	recorded := &recordingAudit{}
+	d.SetAuditLogger(recorded)
+
+	_, dbusErr := (&collectionObject{daemon: d, path: path, folder: "Work"}).Delete()
+	require.Nil(t, dbusErr)
+
+	entries := recorded.recorded()
+	require.Len(t, entries, 2)
+	assert.Equal(t, audit.OpSecretServiceCollectionDeleted, entries[0].Operation)
+	assert.True(t, entries[0].Success)
+	assert.Equal(t, 2, entries[0].Details["item_count"])
+	assert.Equal(t, audit.OpSecretServiceItemDeleted, entries[1].Operation)
+	assert.False(t, entries[1].Success)
+	assert.Equal(t, "Work", entries[1].Details["folder"])
+	left, err := store.ListByFolderDirect("Work")
+	require.NoError(t, err)
+	assert.Len(t, left, 2)
+}
+
 // TestRemoveDefaultAlias_ReturnsTheFallbackError removes "default" and a
 // second alias while the default collection cannot be exported in its place:
 // the client gets the error, every alias keeps its target on the bus and in
