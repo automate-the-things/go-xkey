@@ -454,6 +454,51 @@ func TestStart_GivesEachStartItsOwnContext(t *testing.T) {
 	assert.False(t, d.barrier.IsSealed(), "a prompt after the second start did not unlock")
 }
 
+// startOnNewBus starts d on a new peer bus and returns the client side of it.
+func startOnNewBus(t *testing.T, d *Daemon) *busClient {
+	t.Helper()
+	server, client := newPeerBus(t)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return server, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+	require.NoError(t, d.Start())
+	return &busClient{Daemon: d, client: client}
+}
+
+// TestPrompt_HeldOverARestart holds a Prompt call between the read of its
+// entry and the question for the password, and restarts the daemon meanwhile.
+// The answer is correct, but the prompt belongs to the start that has ended.
+func TestPrompt_HeldOverARestart(t *testing.T) {
+	d := newBusClient(t, newAliasStore(t)).Daemon
+	d.running.Store(true)
+	require.NoError(t, d.barrier.Seal())
+	auditLog := &recordingAudit{}
+	d.SetAuditLogger(auditLog)
+	var asked context.Context
+	d.SetUnlockFunc(func(ctx context.Context) (xkms.SealCredentials, error) {
+		asked = ctx
+		return testCredentials(t), nil
+	})
+	path, err := d.createPrompt(PromptTypeUnlock, nil)
+	require.NoError(t, err)
+
+	// The first half of Prompt.
+	d.promptsMu.Lock()
+	info := d.prompts[path]
+	d.promptsMu.Unlock()
+	require.NotNil(t, info)
+
+	require.NoError(t, d.Stop())
+	startOnNewBus(t, d)
+	require.Nil(t, d.resolveUnlockPrompt(info))
+
+	assert.True(t, d.barrier.IsSealed(), "a prompt of an earlier start unlocked the barrier")
+	require.NotNil(t, asked)
+	require.ErrorIs(t, asked.Err(), context.Canceled)
+	entries := auditLog.recorded()
+	require.NotEmpty(t, entries)
+	assert.False(t, entries[len(entries)-1].Success)
+}
+
 // TestStop_DuringAnUnlockPrompt stops the daemon while a prompt waits for the
 // password. Stop does not wait for a person to answer, and the answer given
 // after it does not unlock the barrier.
