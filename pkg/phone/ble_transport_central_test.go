@@ -109,6 +109,23 @@ func (c *endableContext) Err() error {
 	}
 }
 
+// giveUpRunningSend starts a Send, lets its deadline pass once the write is
+// running at the phone, and returns the result. The caller blocks the write.
+func giveUpRunningSend(t *testing.T, tr *BLETransport) error {
+	t.Helper()
+	ctx := newEndableContext(context.DeadlineExceeded)
+	defer ctx.end()
+	sent := make(chan error, 1)
+	go func() { sent <- tr.Send(ctx, []byte("x")) }()
+	require.Eventually(t, func() bool {
+		tr.writesMu.Lock()
+		defer tr.writesMu.Unlock()
+		return tr.writes.InFlight() == 1
+	}, 5*time.Second, time.Millisecond, "the write did not start")
+	ctx.end()
+	return waitFor(t, sent, "the Send that was given up")
+}
+
 // endingCentral calls end, which ends a context, while the adapter connects.
 type endingCentral struct {
 	*fakeCentral
@@ -1112,10 +1129,8 @@ func TestBLETransport_Send_CancelledDuringBlockedWrite(t *testing.T) {
 	tr, phone, _ := connectedTransport(t)
 	phone.control.release = make(chan struct{})
 	defer close(phone.control.release)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
 
-	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
+	if err := giveUpRunningSend(t, tr); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
 	}
 }
@@ -1133,11 +1148,10 @@ func TestBLETransport_Connect_WaitsForTheWriteOfTheLostConnection(t *testing.T) 
 	}
 	release := make(chan struct{})
 	phone.control.release = release
+	endWrite := sync.OnceFunc(func() { close(release) })
+	defer endWrite()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
-		close(release)
+	if err := giveUpRunningSend(t, tr); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
 	}
 	if err := tr.Disconnect(); err != nil {
@@ -1156,7 +1170,7 @@ func TestBLETransport_Connect_WaitsForTheWriteOfTheLostConnection(t *testing.T) 
 	tr.writeDrainTimeout = 10 * time.Second
 	reconnected := make(chan error, 1)
 	go func() { reconnected <- tr.Connect(context.Background(), phoneAddr) }()
-	close(release)
+	endWrite()
 	if err := <-reconnected; err != nil {
 		t.Fatalf("Connect() after the write ended error = %v", err)
 	}
@@ -1173,9 +1187,7 @@ func TestBLETransport_Connect_WaitForAnOldWriteEndsWithTheContext(t *testing.T) 
 	defer close(release)
 	tr.writeDrainTimeout = time.Minute
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
+	if err := giveUpRunningSend(t, tr); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
 	}
 	if err := tr.Disconnect(); err != nil {
