@@ -1160,9 +1160,10 @@ func (d *Daemon) lookupAliasLocked(name string) (string, bool, error) {
 }
 
 // bindAliasLocked stores alias name for the collection of folder and then
-// serves that collection on the path of the alias. The object changes only
-// after the store did, so no call reaches a target that is not stored. When
-// either fails, the alias keeps its former target on the bus and in the store.
+// serves that collection on the path of the alias. The store write is the last
+// step that can fail, and no call reaches the new target before it is done (see
+// switchAliasLocked). When either fails, the alias keeps its former target on
+// the bus and in the store, and no second write has to succeed for that.
 // The caller holds aliasMu.
 func (d *Daemon) bindAliasLocked(name, folder string) error {
 	table, err := d.loadAliasesLocked()
@@ -1173,15 +1174,8 @@ func (d *Daemon) bindAliasLocked(name, folder string) error {
 	if ok && stored == folder {
 		return d.serveAliasLocked(name, folder)
 	}
-	former := maps.Clone(table)
 	table[name] = folder
-	if err := d.saveAliasesLocked(table); err != nil {
-		return err
-	}
-	if err := d.serveAliasLocked(name, folder); err != nil {
-		return errors.Join(err, d.saveAliasesLocked(former))
-	}
-	return nil
+	return d.switchAliasLocked(name, folder, func() error { return d.saveAliasesLocked(table) })
 }
 
 // serveAliasLocked serves the collection of folder on the path of alias name,

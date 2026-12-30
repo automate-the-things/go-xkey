@@ -480,6 +480,42 @@ func TestCreateDefaultCollection_KeepsTheStoredAlias(t *testing.T) {
 	}
 }
 
+// TestSetAlias_ExportAndRestoreFail points an alias at a collection that
+// cannot be served there, while every store write after the first one fails.
+// The daemon and a new one on the same store then give the same answer.
+func TestSetAlias_ExportAndRestoreFail(t *testing.T) {
+	store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+	barrier := newTestBarrier(t)
+	c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	work := c.newCollection(t, "Work", "")
+	home := c.newCollection(t, "Home", "")
+	c.setAlias(t, "mine", work)
+
+	failing, writes := true, 0
+	hookAliasExport(t, func(_ *Daemon, folder string, _ dbus.ObjectPath) error {
+		if failing && folder == "Home" {
+			return errStoreUnavailable
+		}
+		return nil
+	})
+	store.onSet = func(string) error {
+		if writes++; writes > 1 {
+			return errStoreUnavailable
+		}
+		return nil
+	}
+	require.Error(t, c.call(ServicePath, ServiceInterface+".SetAlias", []any{"mine", home}))
+	failing, store.onSet = false, nil
+
+	assert.Equal(t, "Work", c.label(t, mineAlias))
+	for _, client := range []*busClient{newBusClientOnBarrier(t, store, DefaultConfig(), barrier), c} {
+		assert.Equal(t, "Work", client.label(t, mineAlias))
+		read, dbusErr := client.ReadAlias("mine")
+		require.Nil(t, dbusErr)
+		assert.Equal(t, work, read)
+	}
+}
+
 // TestDelete_RefusesAnAliasThatMoved calls Delete on objects that were served
 // on an alias path before the alias got its present target, as a call does
 // that waited for the change: neither collection loses anything.
@@ -618,7 +654,9 @@ func TestSetAlias_AfterARestart(t *testing.T) {
 	c.running.Store(true)
 	require.NoError(t, c.Stop())
 
+	// The steps of Start that this test does one by one.
 	c.conn, c.client = newPeerBus(t)
+	c.changes.refuse(false)
 	require.NoError(t, c.exportObjects())
 	c.requireNoObject(t, work)
 	c.requireNoSuchObject(t, "mine", work)
