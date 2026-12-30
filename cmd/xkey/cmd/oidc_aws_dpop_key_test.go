@@ -4,8 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,6 +259,192 @@ func TestRunAWSLogin_SoftwareSessionKeepsItsForm(t *testing.T) {
 	for _, member := range []string{"dpop_key_kind", "dpop_key_ref", "dpop_key_thumbprint"} {
 		assert.NotContains(t, session, member)
 	}
+}
+
+// testAWSTPMKeyName has the form of the name of a login key in the TPM.
+const testAWSTPMKeyName = "oidc-aws-dpop-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// countAWSTPMOpenings puts a host without a TPM in the place of this one, and
+// returns the number of attempts to open its TPM.
+func countAWSTPMOpenings(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	require.True(t, aws.IsTPMKeyName(testAWSTPMKeyName))
+	openings := &atomic.Int32{}
+	previous := openAWSTPMDevice
+	openAWSTPMDevice = func(*slog.Logger, string) (awsTPMDevice, error) {
+		openings.Add(1)
+		return nil, errTestNoTPM
+	}
+	t.Cleanup(func() { openAWSTPMDevice = previous })
+	return openings
+}
+
+// putAWSTPMNote writes a note of testAWSTPMKeyName in dataDir and returns its
+// path.
+func putAWSTPMNote(t *testing.T, dataDir, content string) string {
+	t.Helper()
+	dir := filepath.Join(dataDir, awsTPMLoginsDir)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	note := filepath.Join(dir, testAWSTPMKeyName)
+	require.NoError(t, os.WriteFile(note, []byte(content), 0o600))
+	return note
+}
+
+// requireSoftwareAWSLogin prepares a software login, whose session has no key
+// in hardware, and returns what the login printed.
+func requireSoftwareAWSLogin(t *testing.T) string {
+	t.Helper()
+	cmd, out := awsTestCmd(t)
+	login, err := newAWSLoginKey(cmd, aws.KeyKindSoftware)
+	require.NoError(t, err)
+	assert.False(t, login.isHardware())
+	assert.Nil(t, login.keys)
+	login.close()
+	return out.String()
+}
+
+func TestNewAWSLoginKey_SoftwareWithoutADueNoteLeavesTheTPMAlone(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, dataDir string){
+		"no data directory": func(*testing.T, string) {},
+		"no notes":          func(t *testing.T, dataDir string) { require.NoError(t, os.Mkdir(dataDir, 0o700)) },
+		"note of a login that runs": func(t *testing.T, dataDir string) {
+			note := putAWSTPMNote(t, dataDir, strconv.Itoa(os.Getpid()))
+			t.Cleanup(func() { assert.FileExists(t, note) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "data")
+			t.Setenv("XKEY_DATA_DIR", dataDir)
+			openings := countAWSTPMOpenings(t)
+			prepare(t, dataDir)
+
+			assert.Empty(t, requireSoftwareAWSLogin(t))
+			assert.Zero(t, openings.Load())
+		})
+	}
+}
+
+// TestAWSTPMKeys_ANoteIsReplacedInOneStep opens a note before it is written
+// again. A write in place would change, and first empty, what the reader sees.
+func TestAWSTPMKeys_ANoteIsReplacedInOneStep(t *testing.T) {
+	const earlier = "earlier note"
+	for name, test := range map[string]struct {
+		want  string
+		write func(t *testing.T, keys *awsTPMKeys)
+	}{
+		"login that runs": {strconv.Itoa(os.Getpid()), func(t *testing.T, keys *awsTPMKeys) {
+			require.NoError(t, keys.recordLogin(testAWSTPMKeyName))
+		}},
+		"retired key": {awsTPMRetiredNote, func(_ *testing.T, keys *awsTPMKeys) {
+			keys.deleteRetiredKey(context.Background(), testAWSTPMKeyName, io.Discard)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			countAWSTPMOpenings(t) // no key is deleted, so the note stays
+			dataDir := t.TempDir()
+			note := putAWSTPMNote(t, dataDir, earlier)
+			reader, err := os.Open(note)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, reader.Close()) }()
+
+			test.write(t, awsTPMKeysIn(dataDir))
+
+			seen, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			assert.Equal(t, earlier, string(seen))
+			written, err := os.ReadFile(note)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, string(written))
+			entries, err := os.ReadDir(filepath.Dir(note))
+			require.NoError(t, err)
+			assert.Len(t, entries, 1)
+		})
+	}
+}
+
+// TestAWSTPMKeys_TheTemporaryFileOfANoteIsNoNote has the file that
+// fsutil.WriteFileAtomic makes beside a note. It is empty at first.
+func TestAWSTPMKeys_TheTemporaryFileOfANoteIsNoNote(t *testing.T) {
+	for name, test := range map[string]struct {
+		age  time.Duration
+		kept bool
+	}{
+		"of a write that runs":     {age: 0, kept: true},
+		"left by a killed process": {age: 2 * awsTPMNoteWriteLimit, kept: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			openings := countAWSTPMOpenings(t)
+			dataDir := t.TempDir()
+			t.Setenv("XKEY_DATA_DIR", dataDir)
+			dir := filepath.Join(dataDir, awsTPMLoginsDir)
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			temporary := filepath.Join(dir, "."+testAWSTPMKeyName+".123456789.tmp")
+			require.NoError(t, os.WriteFile(temporary, nil, 0o600))
+			written := time.Now().Add(-test.age)
+			require.NoError(t, os.Chtimes(temporary, written, written))
+
+			assert.Empty(t, requireSoftwareAWSLogin(t))
+			assert.Zero(t, openings.Load())
+			if test.kept {
+				assert.FileExists(t, temporary)
+			} else {
+				assert.NoDirExists(t, dir)
+			}
+		})
+	}
+}
+
+// TestAWSTPMKeys_KeyWhoseNoteIsGoneIsLeftAlone lets a login store its session,
+// and so remove its note, after deleteAbandoned listed the notes.
+func TestAWSTPMKeys_KeyWhoseNoteIsGoneIsLeftAlone(t *testing.T) {
+	dataDir := t.TempDir()
+	keys := awsTPMKeysIn(dataDir)
+	putAWSTPMNote(t, dataDir, awsTPMRetiredNote)
+	const stored = "oidc-aws-dpop-ZZZZZZZZZZZZZZZZZZZZZZZZZZ" // listed after the retired key
+	require.True(t, aws.IsTPMKeyName(stored))
+	require.NoError(t, keys.recordLogin(stored))
+	countAWSTPMOpenings(t) // restores openAWSTPMDevice after the test
+	openAWSTPMDevice = func(*slog.Logger, string) (awsTPMDevice, error) {
+		return nil, errors.Join(errTestNoTPM, awsTPMKeysIn(dataDir).forgetLogin(stored))
+	}
+
+	var warnings bytes.Buffer
+	keys.deleteAbandoned(context.Background(), &warnings)
+	assert.Contains(t, warnings.String(), testAWSTPMKeyName)
+	assert.NotContains(t, warnings.String(), stored)
+}
+
+// TestNewAWSLoginKey_SoftwareMakesNoHome has no xkey home, which has no notes.
+func TestNewAWSLoginKey_SoftwareMakesNoHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("XKEY_DATA_DIR", "")
+	t.Setenv("XKEY_HOME", home)
+	openings := countAWSTPMOpenings(t)
+
+	assert.Empty(t, requireSoftwareAWSLogin(t))
+	assert.Zero(t, openings.Load())
+	assert.NoDirExists(t, home)
+}
+
+// TestRunAWSLogin_SoftwareLoginSucceedsWithoutTheTPM has a note that is due on
+// a host whose TPM does not open.
+func TestRunAWSLogin_SoftwareLoginSucceedsWithoutTheTPM(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	t.Setenv("XKEY_DATA_DIR", dataDir)
+	openings := countAWSTPMOpenings(t)
+	note := putAWSTPMNote(t, dataDir, awsTPMRetiredNote)
+	h := useAWSProvider(t, awstest.NewProvider(t))
+	store := filepath.Join(t.TempDir(), "session")
+	cmd, out := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software", "session-store": store})
+
+	require.NoError(t, finishAWSLogin(t, h, cmd))
+	assert.Contains(t, out.String(), "Warning: failed to delete the DPoP key "+testAWSTPMKeyName)
+	assert.EqualValues(t, 1, openings.Load())
+	assert.FileExists(t, note)
+	stored, err := loadAWSSession(&cobra.Command{}, store)
+	require.NoError(t, err)
+	assert.Empty(t, stored.DPoPKeyKind)
+	assert.NotEmpty(t, stored.DPoPKeyPEM)
 }
 
 // TestAWSLoginProofKey_HardwareLoginWithoutAKey also gives the result a software
