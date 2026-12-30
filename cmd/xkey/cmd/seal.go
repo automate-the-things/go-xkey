@@ -22,8 +22,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -431,16 +433,41 @@ func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase
 }
 
 // lockMigrationSource takes the exclusive lock of dataDir. It says on out that
-// it waits, and gives up after sealWaitLimit or when ctx ends. It is called
-// before the volume is created, and its errors say so.
+// it waits, and gives up after sealWaitLimit, when ctx ends, or on SIGINT and
+// SIGTERM. When it returns, the signals do again what they did before. It is
+// called before the volume is created, and its errors say so.
 func lockMigrationSource(ctx context.Context, out io.Writer, dataDir string) (*os.File, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, sealWaitLimit)
+	signalCtx, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	waitCtx, cancel := context.WithTimeout(signalCtx, sealWaitLimit)
 	defer cancel()
+
+	signals := make(chan os.Signal, 1)
+	received := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		defer close(received)
+		if sig, ok := <-signals; ok {
+			received <- sig
+			interrupt()
+		}
+	}()
 
 	source, err := datadir.ExclusiveContext(waitCtx, dataDir, func() {
 		_, _ = fmt.Fprintf(out, "Waiting up to %s for a running write to %s to end...\n", sealWaitLimit, dataDir)
 	})
 
+	// No signal is sent to the channel after Stop. One that came before it must
+	// not be lost, even when the lock was taken at the same moment.
+	signal.Stop(signals)
+	close(signals)
+	if sig, ok := <-received; ok {
+		if source != nil {
+			_ = source.Close()
+		}
+		return nil, fmt.Errorf("%s: the wait for a write to %s was stopped, "+
+			"no volume was created and no data was moved: %w", sig, dataDir, context.Canceled)
+	}
 	switch {
 	case err == nil:
 		return source, nil

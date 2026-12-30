@@ -20,8 +20,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -179,6 +182,56 @@ func TestSeal_WaitStopsWithTheCommandContext(t *testing.T) {
 	assert.ErrorContains(t, err, "no volume was created and no data was moved")
 	assert.NotContains(t, err.Error(), "run the command again")
 	m.requireNothingDone(t)
+}
+
+func TestSeal_SignalEndsTheWait(t *testing.T) {
+	for _, sig := range []unix.Signal{unix.SIGINT, unix.SIGTERM} {
+		t.Run(unix.SignalName(sig), func(t *testing.T) {
+			m := newWaitingSeal(t, 10*time.Second)
+			// The test process survives the signal even if the command does
+			// not handle it.
+			guard := make(chan os.Signal, 1)
+			signal.Notify(guard, sig)
+			defer signal.Stop(guard)
+
+			_, err := m.run(t.Context(), func() { assert.NoError(t, unix.Kill(os.Getpid(), sig)) })
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.ErrorContains(t, err, sig.String())
+			assert.ErrorContains(t, err, "no volume was created and no data was moved")
+			m.requireNothingDone(t)
+		})
+	}
+}
+
+// signalledSealEnv makes TestSeal_SignalKillsFromTheCreationOn the process that
+// is killed.
+const signalledSealEnv = "XKEY_TEST_SIGNALLED_SEAL"
+
+// TestSeal_SignalKillsFromTheCreationOn runs itself as another process, which
+// waits for the lock, takes it, and gets a signal when it creates the volume. The
+// signal is SIGTERM: a process that a shell started in the background ignores
+// SIGINT.
+func TestSeal_SignalKillsFromTheCreationOn(t *testing.T) {
+	if os.Getenv(signalledSealEnv) != "" {
+		m := newWaitingSeal(t, time.Minute)
+		m.host.before = func(string) {
+			assert.NoError(t, unix.Kill(os.Getpid(), unix.SIGTERM))
+			time.Sleep(time.Minute) // the signal ends the process here
+		}
+		_, err := m.run(t.Context(), func() { assert.NoError(t, m.writing.Close()) })
+		t.Fatalf("the signal did not end the process: %v", err)
+	}
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+	child.Env = append(os.Environ(), signalledSealEnv+"=1", "TMPDIR="+t.TempDir())
+	out, err := child.CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "output: %s", out)
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	require.True(t, ok)
+	require.True(t, status.Signaled(), "status %v, output: %s", exit, out)
+	assert.Equal(t, syscall.SIGTERM, status.Signal())
 }
 
 // TestSeal_ContainerCreatedDuringTheWait has another command create the
