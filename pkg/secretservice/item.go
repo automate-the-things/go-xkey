@@ -56,6 +56,12 @@ func (d *Daemon) unexportItem(path dbus.ObjectPath) {
 // (xkms.ErrStaticPasswordReadOnly) and surfaced as-is.
 func (i *itemObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	d := i.daemon
+	done, err := d.beginChange()
+	if err != nil {
+		return "/", dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, false, ErrCollectionLocked, nil); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
@@ -97,6 +103,12 @@ func (i *itemObject) GetSecret(session dbus.ObjectPath) (SecretStruct, *dbus.Err
 // (or plain) secret.
 func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 	d := i.daemon
+	done, err := d.beginChange()
+	if err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, ErrCollectionLocked, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
@@ -200,6 +212,12 @@ func (i *itemObject) Set(iface, property string, value dbus.Variant) *dbus.Error
 		return dbus.MakeFailedError(ErrInterfaceNotFound)
 	}
 	d := i.daemon
+	done, err := d.beginChange()
+	if err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	if d.barrier.IsSealed() {
 		return dbusIsLockedError(ErrCollectionLocked)
 	}
