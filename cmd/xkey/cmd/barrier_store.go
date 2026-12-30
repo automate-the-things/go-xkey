@@ -211,8 +211,9 @@ var openBarrierTPM = probeTPMModule
 // ssh, fido2): TPM-policy auto-unseal first (see `xkey tpm policy
 // auto-unseal`), then a direct TPM unseal. The direct unseal uses no password
 // unless the barrier was made with one (tpm2BarrierHasPassword); only then,
-// and only once the TPM is open, is password resolved. A password that was
-// given but that the barrier did not need is reported, not dropped in silence.
+// and only once the TPM is open, is password resolved, and an empty one is
+// refused with ErrServeBarrierPasswordRequired. A password that was given but
+// that the barrier did not need is reported, not dropped in silence.
 //
 // Both unseals need the TPM transport to stay live for as long as the returned
 // barrier-backed store is used, so unlike `xkey extension serve` (which threads
@@ -243,6 +244,10 @@ func unsealTPM2BarrierService(barrierSvc *services.BarrierService, password barr
 		pw, err := password.resolve()
 		if err != nil {
 			return err
+		}
+		if pw == "" {
+			// The TPM would count it as a failed authorisation.
+			return ErrServeBarrierPasswordRequired
 		}
 		return barrierSvc.Unseal(pw, string(xkms.StrategyTPM2))
 	}
