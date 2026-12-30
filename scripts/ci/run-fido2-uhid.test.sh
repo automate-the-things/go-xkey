@@ -178,9 +178,9 @@ eq "the download has the tag of the xkey build" "GOFLAGS=-buildvcs=false -tags=c
 eq "PATH reaches go" "PATH=$STUBS:$PATH" "$(var PATH)"
 eq "GOFLAGS reaches go" "GOFLAGS=-buildvcs=false -tags=codec_json" "$(var GOFLAGS)"
 eq "GOTOOLCHAIN of the job reaches go" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN)"
-eq "go test fetches from the proxy only, not the caller's" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY)"
-eq "the build of the daemon does too" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY build-env)"
-eq "the download of the modules does too" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY mod-env)"
+eq "the download fetches from the proxy only, not the caller's" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY mod-env)"
+eq "go test fetches nothing" "GOPROXY=off" "$(var GOPROXY)"
+eq "the build of the daemon fetches nothing" "GOPROXY=off" "$(var GOPROXY build-env)"
 eq "GOTOOLCHAIN of the job reaches the download" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN mod-env)"
 eq "HOME is root's" "HOME=/root" "$(var HOME)"
 eq "the download fills root's module cache" "HOME=/root" "$(var HOME mod-env)"
@@ -188,7 +188,9 @@ for t in GOCACHE GOMODCACHE GOPATH EXAMPLE_TOKEN; do eq "$t of the user does not
 runtests
 eq "without GOTOOLCHAIN the tests pass too" 0 "$RC"
 eq "an unset GOTOOLCHAIN stays unset" "no GOTOOLCHAIN" "$(var GOTOOLCHAIN)"
-eq "without GOPROXY go test fetches from the proxy only" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY)"
+eq "without GOPROXY the download fetches from the proxy only" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY mod-env)"
+eq "without GOPROXY go test fetches nothing" "GOPROXY=off" "$(var GOPROXY)"
+eq "without GOPROXY the build of the daemon fetches nothing" "GOPROXY=off" "$(var GOPROXY build-env)"
 
 section "test: go exits 0 and one test was skipped"
 { result PASS "$R"; result SKIP "$M"; result PASS "$G"; echo PASS; } >"${LOG:?}"
