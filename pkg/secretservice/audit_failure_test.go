@@ -16,6 +16,7 @@ package secretservice
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -117,4 +118,75 @@ func TestItem_Delete_AuditWriteFailureFailsTheCall(t *testing.T) {
 	_, dbusErr := item.Delete()
 	require.NotNil(t, dbusErr)
 	assert.Contains(t, dbusErr.Error(), errAuditSinkDown.Error())
+}
+
+// TestDelete_RecordsNoSuccessBeforeTheRemoval reads the audit log when the
+// store is asked to remove the folder. A daemon that ends there leaves that
+// log, so it must not say that the collection was deleted.
+func TestDelete_RecordsNoSuccessBeforeTheRemoval(t *testing.T) {
+	store := &folderErrStore{hookedAliasStore: hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}}
+	c := newBusClient(t, store)
+	work := c.newCollection(t, "Work", "")
+	c.mustCreateItem(t, work, "Token", nil, "s3cret", false)
+	recorded := &recordingAudit{}
+	c.SetAuditLogger(recorded)
+	var atRemoval []audit.Entry
+	store.onRemoveFolder = func() { atRemoval = recorded.deletes() }
+
+	require.NoError(t, c.deleteCollection(work))
+	require.Len(t, atRemoval, 1)
+	requireStarted(t, atRemoval[0], "Work", 1)
+	entries := recorded.deletes()
+	require.Len(t, entries, 2)
+	requireStarted(t, entries[0], "Work", 1)
+	requireDeleted(t, entries[1], "Work", 1)
+}
+
+// secondFailsAudit records every entry but the second one, which it fails to
+// write.
+type secondFailsAudit struct {
+	recordingAudit
+	calls atomic.Int32
+}
+
+func (l *secondFailsAudit) Log(e audit.Entry) error {
+	if l.calls.Add(1) == 2 {
+		return errAuditSinkDown
+	}
+	return l.recordingAudit.Log(e)
+}
+
+// TestDelete_CompletesWhenTheOutcomeIsNotRecorded deletes a collection through
+// aliases/default while the record of the outcome cannot be written. The call
+// succeeds, so the client does not repeat it on the alias, which names the
+// default collection by then: that one keeps its items.
+func TestDelete_CompletesWhenTheOutcomeIsNotRecorded(t *testing.T) {
+	store := newAliasStore(t)
+	c := newBusClient(t, store)
+	kept := c.mustCreateItem(t, defaultPath, "Mail", nil, "kept secret", false)
+	work := c.newCollection(t, "Work", "")
+	c.mustCreateItem(t, work, "Token", nil, "s3cret", false)
+	c.setAlias(t, DefaultCollection, work)
+	var out lockedBuffer
+	c.logger = captureLogger(&out)
+	auditLog := &secondFailsAudit{}
+	c.SetAuditLogger(auditLog)
+
+	require.NoError(t, c.deleteCollection(defaultAlias))
+	assert.Equal(t, int32(2), auditLog.calls.Load())
+	entries := auditLog.recorded()
+	require.Len(t, entries, 1)
+	requireStarted(t, entries[0], "Work", 1)
+	logged := out.String()
+	assert.Contains(t, logged, "failed to audit the finished delete")
+	assert.Contains(t, logged, errAuditSinkDown.Error())
+	assert.NotContains(t, logged, "Token")
+	assert.NotContains(t, logged, "s3cret")
+
+	c.requireNoObject(t, work)
+	left, err := store.ListByFolderDirect("Work")
+	require.NoError(t, err)
+	assert.Empty(t, left)
+	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
+	assert.Equal(t, "kept secret", c.secret(t, kept))
 }

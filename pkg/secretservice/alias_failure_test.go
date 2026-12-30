@@ -27,9 +27,10 @@ import (
 )
 
 // folderErrStore is hookedAliasStore with a RemoveFolder and a CreateFolder
-// that can fail.
+// that can fail, and a hook before each RemoveFolder.
 type folderErrStore struct {
 	hookedAliasStore
+	onRemoveFolder  func()
 	removeFolderErr error
 	createFolderErr error
 }
@@ -42,6 +43,9 @@ func (s *folderErrStore) CreateFolder(path string) error {
 }
 
 func (s *folderErrStore) RemoveFolder(path string) error {
+	if s.onRemoveFolder != nil {
+		s.onRemoveFolder()
+	}
 	if s.removeFolderErr != nil {
 		return s.removeFolderErr
 	}
@@ -60,6 +64,36 @@ func (c *busClient) requireNoSuchObject(t *testing.T, name string, target dbus.O
 // TestDelete_RetryThroughTheDefaultAlias repeats a failed Delete through
 // aliases/default, which points at a second folder: whatever step failed, the
 // alias stays there, and the passwords of the default folder are kept.
+// deletes returns the recorded entries of collection deletes.
+func (l *recordingAudit) deletes() []audit.Entry {
+	var entries []audit.Entry
+	for _, entry := range l.recorded() {
+		if entry.Operation == audit.OpSecretServiceCollectionDeleted {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+// requireStarted checks the record written before the first change of a
+// Delete, which must not read as a success.
+func requireStarted(t *testing.T, entry audit.Entry, folder string, items int) {
+	t.Helper()
+	require.Equal(t, audit.OpSecretServiceCollectionDeleted, entry.Operation)
+	require.False(t, entry.Success)
+	require.Empty(t, entry.Error)
+	require.Equal(t, map[string]any{"phase": "started", "folder": folder, "item_count": items}, entry.Details)
+}
+
+// requireDeleted checks the record of a Delete that removed the collection.
+func requireDeleted(t *testing.T, entry audit.Entry, folder string, items int) {
+	t.Helper()
+	require.Equal(t, audit.OpSecretServiceCollectionDeleted, entry.Operation)
+	require.True(t, entry.Success)
+	require.Empty(t, entry.Error)
+	require.Equal(t, map[string]any{"phase": "finished", "folder": folder, "item_count": items}, entry.Details)
+}
+
 func TestDelete_RetryThroughTheDefaultAlias(t *testing.T) {
 	for _, failure := range []string{"folder", "alias", "audit"} {
 		t.Run(failure, func(t *testing.T) {
@@ -133,16 +167,15 @@ func TestDelete_FailureKeepsTheCollection(t *testing.T) {
 			store.removeFolderErr, store.onSet = nil, nil
 			c.SetAuditLogger(recorded)
 
-			var results []bool
-			for _, entry := range recorded.recorded() {
-				if entry.Operation == audit.OpSecretServiceCollectionDeleted {
-					results = append(results, entry.Success)
-				}
-			}
+			records := recorded.deletes()
 			if failure == "audit" {
-				assert.Empty(t, results)
+				assert.Empty(t, records)
 			} else {
-				assert.Equal(t, []bool{true, false}, results, "the failure is the last record")
+				require.Len(t, records, 2)
+				requireStarted(t, records[0], "Work", 1)
+				assert.False(t, records[1].Success)
+				assert.Contains(t, records[1].Error, errStoreUnavailable.Error())
+				assert.Equal(t, map[string]any{"phase": "finished", "folder": "Work"}, records[1].Details)
 			}
 
 			again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
@@ -194,13 +227,12 @@ func TestDelete_RecordsTheItemsItKeeps(t *testing.T) {
 	require.Nil(t, dbusErr)
 
 	entries := recorded.recorded()
-	require.Len(t, entries, 2)
-	assert.Equal(t, audit.OpSecretServiceCollectionDeleted, entries[0].Operation)
-	assert.True(t, entries[0].Success)
-	assert.Equal(t, 2, entries[0].Details["item_count"])
-	assert.Equal(t, audit.OpSecretServiceItemDeleted, entries[1].Operation)
-	assert.False(t, entries[1].Success)
-	assert.Equal(t, "Work", entries[1].Details["folder"])
+	require.Len(t, entries, 3)
+	requireStarted(t, entries[0], "Work", 2)
+	requireDeleted(t, entries[1], "Work", 2)
+	assert.Equal(t, audit.OpSecretServiceItemDeleted, entries[2].Operation)
+	assert.False(t, entries[2].Success)
+	assert.Equal(t, "Work", entries[2].Details["folder"])
 	left, err := store.ListByFolderDirect("Work")
 	require.NoError(t, err)
 	assert.Len(t, left, 2)
