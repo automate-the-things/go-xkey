@@ -1970,24 +1970,36 @@ func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*i
 // the lock and the same directory at path. It keeps no handle open, because the
 // directory can be on a volume. It returns nil when dir cannot be looked at.
 //
-// Each change asks lookAgain, the look that failed, once more. The change is
-// refused when that look finds a volume that is not mounted. It goes on when the
-// look fails again and when there is no volume. It also goes on when the volume is
-// mounted now, because the directory at path is still the one that was open.
+// lookAgain is the look that failed (see lookForChange).
 func unsureHome(path string, dir *os.File, mountPoint string, lookAgain func(dir *os.File) (homeState, error)) *importHome {
-	opened, err := dir.Stat()
+	opened, err := identifyDir(dir)
 	if err != nil {
 		return nil
 	}
-	look := func(now *os.File) (homeState, error) {
-		info, err := now.Stat()
-		if err != nil || !os.SameFile(opened, info) {
+	return &importHome{path: path, look: lookForChange(opened, lookAgain), state: homeState{mountPoint: mountPoint}}
+}
+
+// lookForChange returns the look of a change by the user at a directory that was
+// opened when lookAgain failed. The change is refused in another directory than
+// opened. Otherwise it asks lookAgain once more, and the change
+//
+//   - goes on when lookAgain fails again, and when there is no volume.
+//   - is refused when there is a volume that is not mounted.
+//   - goes on when the volume is mounted, but only when it is certain that the
+//     directory is the opened one. Another volume can have the device and the
+//     inode number of the one before it.
+func lookForChange(opened dirIdentity, lookAgain func(dir *os.File) (homeState, error)) func(dir *os.File) (homeState, error) {
+	return func(dir *os.File) (homeState, error) {
+		now, err := identifyDir(dir)
+		if err != nil || !opened.same(now) {
 			return homeState{}, err
 		}
-		state, err := lookAgain(now)
-		return homeState{usable: err != nil || state.usable}, nil
+		state, err := lookAgain(dir)
+		if err != nil {
+			return homeState{usable: true}, nil
+		}
+		return homeState{usable: state.usable && (state.volume == "" || opened.certain())}, nil
 	}
-	return &importHome{path: path, look: look, state: homeState{mountPoint: mountPoint}}
 }
 
 // lookAt returns the state of the directory open as dir. It is an error when the
