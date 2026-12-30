@@ -762,6 +762,21 @@ func TestAWSCredentialsHandler_LineEndings(t *testing.T) {
 			want:    "[work]\r" + newID + "\n" + newSecret + "\n\n[prod]\routput = json\r",
 		},
 		{
+			name:    "blank line after a removed key",
+			content: "[work]\naws_access_key_id = OLD\naws_secret_access_key = OLD\raws_session_token = STALE\n\n[prod]\n" + prodKeys,
+			want:    "[work]\n" + newID + "\n" + newSecret + "\r\n\n[prod]\n" + prodKeys,
+		},
+		{
+			name:    "blank line after a removed key that follows a kept key",
+			content: "[work]\naws_access_key_id = OLD\naws_secret_access_key = OLD\noutput = json\raws_session_token = STALE\n\n[prod]\n" + prodKeys,
+			want:    "[work]\n" + newID + "\n" + newSecret + "\noutput = json\r\n\n[prod]\n" + prodKeys,
+		},
+		{
+			name:    "blank line after a removed key with a continuation line",
+			content: "[work]\naws_access_key_id = OLD\naws_secret_access_key = OLD\raws_session_token = STALE\n  STALE\n\n[prod]\n" + prodKeys,
+			want:    "[work]\n" + newID + "\n" + newSecret + "\r\n\n[prod]\n" + prodKeys,
+		},
+		{
 			name:    "only line without an ending",
 			content: "[work]",
 			want:    "[work]\n" + newID + "\n" + newSecret + "\n",

@@ -256,9 +256,11 @@ func (h *AWSCredentialsHandler) buildProfileSection(creds *AWSCredentials) map[s
 
 // setCredentialsProfile returns content with the managed keys of profile set
 // to values; a managed key that values lacks is removed. Every other line is
-// kept byte for byte, except that an indented header directly after a section
-// that got new keys loses its indentation. A profile that content lacks is
-// added at the end.
+// kept byte for byte, with two exceptions: an indented header directly after a
+// section that got new keys loses its indentation, and a line that ends in a
+// lone "\r" ends in "\r\n" when the removal of a key puts it before a blank
+// line "\n". A last line without an ending gets one when a line is added after
+// it. A profile that content lacks is added at the end.
 //
 // When content opens the same profile more than once, every copy gets the
 // values: some readers merge the copies and others take one of them, and all
@@ -277,7 +279,23 @@ func setCredentialsProfile(content []byte, profile string, values map[string]str
 		e.startSection(true)
 		e.endSection()
 	}
-	return []byte(strings.Join(e.out, ""))
+	return []byte(joinLines(e.out))
+}
+
+// joinLines puts the lines of an edited file together. When a removed line
+// stood between a line that ends in a lone "\r" and a blank line "\n", the two
+// would become one line ending, and the blank line would be gone: the first
+// line then ends in "\r\n". splitLines never returns such a pair, so only an
+// edit makes one.
+func joinLines(lines []string) string {
+	var b strings.Builder
+	for i, line := range lines {
+		b.WriteString(line)
+		if strings.HasSuffix(line, "\r") && i+1 < len(lines) && lines[i+1] == "\n" {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
 
 // splitLines splits content into lines that keep their endings. Python ends a
