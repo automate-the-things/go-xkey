@@ -32,6 +32,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -588,6 +589,57 @@ func TestDeviceEnroll_RefusedWhileAnotherRuns(t *testing.T) {
 	require.NoError(t, lock.release())
 	require.NoError(t, enrollForTest(t))
 	assert.NotEqual(t, before, readEnrollDir(t, certDir))
+}
+
+// TestDeviceEnroll_HoldsLockWhileItWrites pauses a first enrollment between its
+// key and its certificate: a second one must find the directory locked.
+func TestDeviceEnroll_HoldsLockWhileItWrites(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	certDir := mustAgentCertDir(t)
+	certPath := filepath.Join(certDir, deviceEnrollCertFile)
+
+	paused := make(chan struct{})
+	resume := make(chan struct{})
+	var wasPaused atomic.Bool
+	originalWrite := deviceEnrollWriteFile
+	deviceEnrollWriteFile = func(path string, data []byte, mode os.FileMode) error {
+		if path == certPath && wasPaused.CompareAndSwap(false, true) {
+			close(paused)
+			<-resume
+		}
+		return originalWrite(path, data, mode)
+	}
+	t.Cleanup(func() { deviceEnrollWriteFile = originalWrite })
+
+	var out bytes.Buffer
+	cmd := newDeviceEnrollCmd(t, &out)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "server", "master.example.com:9443"))
+	first := make(chan error, 1)
+	go func() { first <- runDeviceEnroll(cmd, nil) }()
+	select {
+	case <-paused:
+	case err := <-first:
+		require.FailNow(t, "the first enrollment ended before it wrote its certificate", "error: %v", err)
+	}
+
+	before := readEnrollDir(t, certDir)
+	secondErr := enrollForTest(t)
+	after := readEnrollDir(t, certDir)
+	close(resume)
+	firstErr := <-first
+
+	require.ErrorIs(t, secondErr, ErrDeviceEnrollInUse)
+	assert.Contains(t, before, deviceEnrollKeyFile)
+	assert.NotContains(t, before, deviceEnrollCertFile)
+	assert.Equal(t, before, after)
+
+	require.NoError(t, firstErr)
+	assert.Contains(t, out.String(), "Enrollment complete")
+	_, err := tls.LoadX509KeyPair(certPath, filepath.Join(certDir, deviceEnrollKeyFile))
+	require.NoError(t, err)
+	assert.Equal(t, before[deviceEnrollKeyFile], readEnrollDir(t, certDir)[deviceEnrollKeyFile])
+	requireNoEnrollBackups(t, certDir)
 }
 
 func TestDeviceEnroll_FreesTheLock(t *testing.T) {
