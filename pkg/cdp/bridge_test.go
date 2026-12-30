@@ -475,11 +475,7 @@ func TestBridge_CloseEndsBlockedWrite(t *testing.T) {
 	second := make(chan error, 1)
 	go func() { second <- bridge.SyncCredentials(context.Background(), large) }()
 	require.Eventually(t, func() bool {
-		if client.writeMu.TryLock() {
-			client.writeMu.Unlock()
-			return false
-		}
-		return true
+		return len(client.writeTurn) == 1
 	}, 3*callTimeout, time.Millisecond, "the large credential is being written")
 
 	require.Error(t, closeWithin(t, bridge, callTimeout/2), "the connection is unusable")
