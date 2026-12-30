@@ -301,53 +301,109 @@ var _ migrateVolume = (*luks.Volume)(nil)
 // from before the creation until the migration has ended, so nothing is created
 // while a write to the directory runs. The passphrase and the wait for that write
 // can take long, so it looks for a container and for data under the lock. A
-// directory that does not exist has no lock and no data. Every other error ends
-// the command before the creation: the mounted volume would hide data that was
-// not moved. hadData says that there was data when the command started, so that
-// the output reports when none is left.
+// directory that does not exist is created for the lock, and removed again when
+// no volume is created. Every error before the creation ends the command: the
+// mounted volume would hide data that was not moved. hadData says that there was
+// data when the command started, so that the output reports when none is left.
 func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, hadData bool, create func() error) error {
 	dataDir := vol.GetMountPoint()
-	// This comes before the lock, because the open of a named pipe can block.
 	if info, err := os.Stat(dataDir); err == nil && !info.IsDir() {
 		return notADirectory(dataDir)
 	}
-	source, err := lockMigrationSource(ctx, out, dataDir)
-	gone := errors.Is(err, fs.ErrNotExist)
-	if err != nil && !gone {
-		return &SealError{Operation: "lock_source", Err: err}
-	}
-	if !gone {
-		defer func() { _ = source.Close() }()
+	source, created, err := lockOrCreateSource(ctx, out, dataDir)
+	defer func() {
+		// Before the lock ends: nothing can be saved there until then.
+		removeEmptyDirs(created)
+		if source != nil {
+			_ = source.Close()
+		}
+	}()
+	if err != nil {
+		return err
 	}
 	if vol.Exists() {
 		return luks.ErrVolumeAlreadyExists
 	}
-	hasData := false
-	if gone {
-		// A link without a target does not exist for the open either. With a
-		// separator at the end, Lstat would follow it.
-		if _, err := os.Lstat(trimSeparators(dataDir)); err == nil {
-			return notADirectory(dataDir)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return &SealError{Operation: "read_source", Err: err}
-		}
-	} else {
-		entries, err := os.ReadDir(dataDir)
-		if err != nil {
-			return &SealError{Operation: "read_source", Err: err}
-		}
-		hasData = len(entries) > 0
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return &SealError{Operation: "read_source", Err: err}
 	}
-	if !hasData {
-		if hadData {
-			_, _ = fmt.Fprintf(out, "No data is left in %s, so none is migrated.\n", dataDir)
-		}
-		return create()
+	hasData := len(entries) > 0
+	if !hasData && hadData {
+		_, _ = fmt.Fprintf(out, "No data is left in %s, so none is migrated.\n", dataDir)
 	}
 	if err := create(); err != nil {
 		return err
 	}
+	created = nil // the volume needs its mount point
+	if !hasData {
+		return nil
+	}
 	return migrateExistingData(out, vol, container, passphrase)
+}
+
+// lockOrCreateSource takes the exclusive lock of dataDir as lockMigrationSource
+// does, and creates the directory when it does not exist. It returns what it
+// created also with an error, see createDirs.
+func lockOrCreateSource(ctx context.Context, out io.Writer, dataDir string) (source *os.File, created []string, err error) {
+	path := trimSeparators(dataDir)
+	for {
+		source, err = lockMigrationSource(ctx, out, dataDir)
+		if err == nil {
+			return source, created, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, created, &SealError{Operation: "lock_source", Err: err}
+		}
+		// A link without a target does not exist for the open either. With a
+		// separator at the end, Lstat would follow it.
+		info, err := os.Lstat(path)
+		if err == nil && !info.IsDir() {
+			return nil, created, notADirectory(dataDir)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, created, &SealError{Operation: "read_source", Err: err}
+		}
+		dirs, err := createDirs(path)
+		created = append(dirs, created...)
+		if err != nil {
+			return nil, created, &SealError{Operation: "create_source", Err: err}
+		}
+	}
+}
+
+// createDirs creates the directory path and the missing ones above it, with the
+// mode and the owner that the unlock gives a missing mount point. It returns the
+// ones it created itself, the deepest first, also with an error.
+func createDirs(path string) (created []string, err error) {
+	var missing []string
+	for dir := path; dir != ""; {
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		missing = append(missing, dir)
+		parent, _ := filepath.Split(dir)
+		dir = trimSeparators(parent)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		err := os.Mkdir(missing[i], 0700)
+		if err == nil {
+			created = append([]string{missing[i]}, created...)
+		} else if !errors.Is(err, fs.ErrExist) {
+			return created, err
+		}
+	}
+	return created, nil
+}
+
+// removeEmptyDirs removes the directories in their order, up to the first one
+// that is not empty. Rmdir removes nothing else, in contrast to os.Remove.
+func removeEmptyDirs(dirs []string) {
+	for _, dir := range dirs {
+		if err := syscall.Rmdir(dir); err != nil {
+			return
+		}
+	}
 }
 
 // notADirectory is the error for a path of the data directory that has

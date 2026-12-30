@@ -448,6 +448,128 @@ func TestSeal_HomeWithoutData(t *testing.T) {
 	}
 }
 
+// requireLocked checks that nothing can be saved to dir under its shared lock.
+func requireLocked(t *testing.T, dir, when string) {
+	t.Helper()
+	saving, err := datadir.Shared(dir)
+	if !assert.ErrorIs(t, err, datadir.ErrLocked, when) && err == nil {
+		assert.NoError(t, saving.Close())
+	}
+}
+
+// requireFree checks that dir is there and that no command holds its lock.
+func requireFree(t *testing.T, dir string) {
+	t.Helper()
+	after, err := datadir.ExclusiveContext(t.Context(), dir, func() { t.Error("the command left its lock") })
+	require.NoError(t, err)
+	require.NoError(t, after.Close())
+}
+
+// TestSeal_MissingDirectoryIsLockedForTheCreation has no data directory: the
+// command creates it as an unlock does, and holds its lock for the creation.
+func TestSeal_MissingDirectoryIsLockedForTheCreation(t *testing.T) {
+	for name, below := range map[string]string{
+		"missing":                 "",
+		"slash at the end":        "/",
+		"missing with its parent": "/deep/er",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			m.dataDir += below
+			sealMountPoint = m.dataDir
+			m.host.before = func(call string) { requireLocked(t, m.dataDir, call) }
+
+			_, err := m.run(t.Context(), func() { t.Error("the command waits") })
+			require.NoError(t, err)
+
+			assert.Equal(t, []string{"create xkey.luks"}, m.host.calls)
+			info, err := os.Stat(m.dataDir)
+			require.NoError(t, err)
+			assert.Equal(t, os.ModeDir|0o700, info.Mode())
+			requireFree(t, m.dataDir)
+		})
+	}
+}
+
+// atEachWait is a context that calls hook when a wait for the lock starts: each
+// one derives its own context, and that asks for Done.
+type atEachWait struct {
+	context.Context
+	hook func()
+}
+
+func (c atEachWait) Done() <-chan struct{} {
+	c.hook()
+	return c.Context.Done()
+}
+
+// TestSeal_DataSavedBeforeTheNewDirectoryIsLocked saves a file to the directory
+// that the command created, before the command has its lock.
+func TestSeal_DataSavedBeforeTheNewDirectoryIsLocked(t *testing.T) {
+	m := newFreeSeal(t, time.Minute)
+	late := filepath.Join(m.dataDir, "late")
+	saved := false
+	ctx := atEachWait{t.Context(), func() {
+		if _, err := os.Stat(m.dataDir); err == nil && !saved {
+			saved = true
+			writeTestFile(t, late, "late secret")
+		}
+	}}
+
+	out, err := m.run(ctx, nil)
+	require.NoError(t, err)
+
+	require.True(t, saved, "the command did not create the directory before the lock")
+	assert.Contains(t, out, "Data migration complete.")
+	assert.Equal(t, map[string]string{"late": "late secret"}, filesBelow(t, m.files))
+	assert.NoFileExists(t, late, "the volume would hide the file")
+	m.requireNoStaging(t)
+}
+
+// TestSeal_FailedCreationLeavesNoNewDirectory fails the creation of the volume:
+// only what the command created goes, and only when it is empty.
+func TestSeal_FailedCreationLeavesNoNewDirectory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		existing string // what is there before, below the parent of the home
+		saved    bool   // a file is saved without a lock during the creation
+		want     string // the deepest directory that stays
+	}{
+		"missing":            {"", false, ""},
+		"parent is there":    {"new", false, "new"},
+		"directory is there": {"new/data", false, "new/data"},
+		"file saved":         {"", true, "new/data"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			parent := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(parent, tc.existing), 0o700))
+			m.dataDir = filepath.Join(parent, "new", "data")
+			sealMountPoint = m.dataDir
+			m.host.fail["create xkey.luks"] = errC704cHost
+			wantFiles := map[string]string{}
+			m.host.before = func(string) {
+				if tc.saved {
+					writeTestFile(t, filepath.Join(m.dataDir, "late"), "late secret")
+					wantFiles["new/data/late"] = "late secret"
+				}
+			}
+
+			_, err := m.run(t.Context(), nil)
+
+			c704cRequireOp(t, err, "create_volume")
+			assert.Equal(t, wantFiles, filesBelow(t, parent))
+			deepest := ""
+			for _, dir := range []string{"new", "new/data"} {
+				if _, err := os.Stat(filepath.Join(parent, dir)); err == nil {
+					deepest = dir
+				}
+			}
+			assert.Equal(t, tc.want, deepest)
+			m.requireNoStaging(t)
+		})
+	}
+}
+
 // TestSeal_ContextEndedWithoutDirectory ends the command, or its wait, when there
 // is no data directory: that is not a home without data that gets a volume.
 func TestSeal_ContextEndedWithoutDirectory(t *testing.T) {
