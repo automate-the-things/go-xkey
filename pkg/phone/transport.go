@@ -66,3 +66,14 @@ type StaleEntryRemover interface {
 	// whether an entry was removed.
 	RemoveStaleBlueZEntry(address string) bool
 }
+
+// UnconfirmedConnector is implemented by a BLECapableTransport that can
+// connect to the saved address when no scan found the phone there. Nothing
+// says then that the BlueZ entry of the address is the cause of a failure, so
+// the entry has to survive one.
+type UnconfirmedConnector interface {
+	// ConnectUnconfirmed does what ConnectWithBondedAddress does for the saved
+	// address, but its recovery only disconnects the BlueZ entry and never
+	// removes it.
+	ConnectUnconfirmed(ctx context.Context, address string) error
+}

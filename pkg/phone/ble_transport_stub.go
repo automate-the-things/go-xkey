@@ -158,6 +158,12 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 	return ErrBLEUnavailable
 }
 
+// ConnectUnconfirmed connects to the saved address that no scan confirmed.
+// This is a stub - returns ErrBLEUnavailable on platforms without BLE support.
+func (t *BLETransport) ConnectUnconfirmed(ctx context.Context, address string) error {
+	return ErrBLEUnavailable
+}
+
 // ConnectedAddress returns the address of the currently connected device.
 // This is a stub - always returns empty string on platforms without BLE support.
 func (t *BLETransport) ConnectedAddress() string {

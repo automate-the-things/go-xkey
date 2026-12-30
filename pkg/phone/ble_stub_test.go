@@ -49,6 +49,7 @@ func TestBLETransportStub_FailsClosed(t *testing.T) {
 		{"ConnectWithBondedAddress", func() error {
 			return stub.ConnectWithBondedAddress(ctx, "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66")
 		}},
+		{"ConnectUnconfirmed", func() error { return stub.ConnectUnconfirmed(ctx, "11:22:33:44:55:66") }},
 		{"Send", func() error { return stub.Send(ctx, []byte("payload")) }},
 		{"Receive", func() error { _, err := stub.Receive(ctx); return err }},
 		{"SendAndReceive", func() error { _, err := stub.SendAndReceive(ctx, []byte("payload")); return err }},

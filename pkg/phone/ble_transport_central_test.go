@@ -1325,6 +1325,51 @@ func TestBLETransport_DisconnectAndRemove_RefusedFirstConnectKeepsTheBond(t *tes
 	}
 }
 
+// TestBLETransport_ConnectUnconfirmed_KeepsTheEntry proves an attempt at an
+// address no scan confirmed never removes its BlueZ entry, also one without a
+// bond, and that the next confirmed attempt clears it as before.
+func TestBLETransport_ConnectUnconfirmed_KeepsTheEntry(t *testing.T) {
+	refused := errors.New("le-connection-abort-by-local")
+	tests := []struct {
+		name        string
+		connectErrs []error
+		want        error
+	}{
+		{name: "refused", connectErrs: []error{refused, refused, refused}, want: ErrConnectionFailed},
+		{name: "stale object", connectErrs: []error{errDBusStale}, want: ErrDBusStaleObject},
+		{name: "connected and forced to disconnect"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
+			central := &fakeCentral{connectErrs: tc.connectErrs, device: newFakePhone().device}
+			tr := newCentralTransport(t, central, ctl)
+
+			if err := tr.ConnectUnconfirmed(context.Background(), phoneAddr); !errors.Is(err, tc.want) {
+				t.Fatalf("ConnectUnconfirmed() error = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil {
+				if err := tr.DisconnectAndRemove(); err != nil {
+					t.Fatalf("DisconnectAndRemove() error = %v", err)
+				}
+			}
+			if ctl.called("remove", phoneAddr) != 0 || ctl.called("disconnect", phoneAddr) == 0 {
+				t.Fatalf("bluetoothctl calls = %v, want the entry disconnected and kept", ctl.calls)
+			}
+
+			if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+				t.Fatalf("Connect() error = %v", err)
+			}
+			if err := tr.DisconnectAndRemove(); err != nil {
+				t.Fatalf("DisconnectAndRemove() error = %v", err)
+			}
+			if ctl.called("remove", phoneAddr) != 1 {
+				t.Fatalf("bluetoothctl calls = %v, want the entry of the found phone removed", ctl.calls)
+			}
+		})
+	}
+}
+
 // Closing a live link with DisconnectAndRemove keeps every entry that may
 // hold a bond: such a device is only disconnected.
 func TestBLETransport_DisconnectAndRemove_ConnectedPhoneKeepsItsBond(t *testing.T) {

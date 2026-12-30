@@ -15,6 +15,7 @@ package phone
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,4 +80,105 @@ func TestPhoneKeyBackend_ConnectBLE_PlainTransport(t *testing.T) {
 	assert.Equal(t, []connectAttempt{{address: saved, bonded: saved}}, attempts)
 	assert.Zero(t, removes)
 	assert.Equal(t, saved, backend.ConnectedAddress())
+}
+
+// unconfirmedBLETransport is a fakeBLETransport that also implements
+// UnconfirmedConnector and counts its calls.
+type unconfirmedBLETransport struct {
+	*fakeBLETransport
+	unconfirmed atomic.Int32
+}
+
+func (u *unconfirmedBLETransport) ConnectUnconfirmed(ctx context.Context, address string) error {
+	u.unconfirmed.Add(1)
+	return u.ConnectWithBondedAddress(ctx, address, address)
+}
+
+func (f *fakeBLETransport) disconnects() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.disconnectCalls
+}
+
+// TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan proves the entry of the
+// saved address is only disconnected when the scan of the attempt found no
+// phone, and that a phone the scan did find is recovered with a removal.
+func TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	const (
+		saved   = "11:22:33:44:55:66"
+		rotated = "66:55:44:33:22:11"
+	)
+	at := func(address string) []ScanResult { return []ScanResult{{Address: address}} }
+	tests := []struct {
+		name            string
+		scans           [][]ScanResult // the last one repeats
+		scanErr         error
+		staleEntry      bool
+		failConnect     bool
+		failHandshake   bool
+		wantUnconfirmed int
+		wantDisconnects int
+		wantRemoves     int
+	}{
+		{name: "nothing found, connect fails", scans: [][]ScanResult{nil}, failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1},
+		{name: "nothing found, handshake fails", scans: [][]ScanResult{nil}, failHandshake: true, wantUnconfirmed: 2, wantDisconnects: 1},
+		{name: "scan fails, connect fails", scanErr: errFakeConnect, failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1},
+		{name: "found, connect fails", scans: [][]ScanResult{at(saved)}, failConnect: true, wantRemoves: 1},
+		{name: "found, handshake fails", scans: [][]ScanResult{at(saved)}, failHandshake: true, wantRemoves: 1},
+		{name: "found at another address, connect fails", scans: [][]ScanResult{at(rotated)}, failConnect: true, wantRemoves: 1},
+		{
+			name: "gone after the cleanup, connect fails", scans: [][]ScanResult{at(saved), nil}, staleEntry: true,
+			failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1,
+		},
+		{
+			name: "found again after a failure", scans: [][]ScanResult{nil, at(saved)},
+			failConnect: true, wantUnconfirmed: 1, wantDisconnects: 1,
+		},
+	}
+	for _, tc := range tests {
+		for _, plain := range []bool{false, true} {
+			name := tc.name
+			if plain {
+				name += ", plain transport"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				fake := &fakeBLETransport{scanErr: tc.scanErr, staleEntry: tc.staleEntry}
+				if n := len(tc.scans); n > 0 {
+					fake.scanQueue, fake.scanResults = tc.scans[:n-1], tc.scans[n-1]
+				}
+				if tc.failConnect {
+					fake.connectErrs = []error{errFakeConnect}
+				}
+				failFirst := 0
+				if tc.failHandshake {
+					failFirst = 1
+				}
+				cfg := &PhoneKeyBackendConfig{TrustNewDevices: true, DeviceAddress: saved}
+				transport := &unconfirmedBLETransport{fakeBLETransport: fake}
+				var backend *PhoneKeyBackend
+				if plain {
+					backend = newPlainBLEFixture(t, cfg, fake, failFirst)
+				} else {
+					backend = newBLEConnectFixtureOver(t, cfg, transport, fake, failFirst)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+
+				require.NoError(t, backend.Connect(ctx))
+				_, attempts, _, removes := fake.snapshot()
+				assert.Len(t, attempts, 2, "connect attempts")
+				assert.Equal(t, tc.wantRemoves, removes, "removes")
+				assert.Equal(t, tc.wantDisconnects, fake.disconnects(), "disconnects")
+				if !plain {
+					assert.Equal(t, tc.wantUnconfirmed, int(transport.unconfirmed.Load()), "unconfirmed connects")
+				}
+			})
+		}
+	}
 }

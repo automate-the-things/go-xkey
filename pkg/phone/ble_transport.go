@@ -256,6 +256,10 @@ type BLETransport struct {
 	// then, whose bond must stay. Guarded by mu.
 	attemptAddress string
 
+	// attemptUnconfirmed is set while the newest attempt goes to an address no
+	// scan confirmed. Its BlueZ entry is kept whatever happens. Guarded by mu.
+	attemptUnconfirmed bool
+
 	// grantedTrust holds the addresses this transport marked trusted in
 	// BlueZ that were not trusted before. Close restores them to untrusted,
 	// except the one KeepTrust was called for: a connection is trusted before the app's
@@ -492,6 +496,18 @@ func (t *BLETransport) Connect(ctx context.Context, address string) error {
 // trust and recovery act on the scanned address alone.
 // Device identity is verified via the Noise protocol handshake.
 func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bondedAddress string) error {
+	return t.connect(ctx, address, bondedAddress, false)
+}
+
+// ConnectUnconfirmed connects to the saved address of a phone that no scan
+// found there. A failure disconnects the BlueZ entry of the address and never
+// removes it, and so does a DisconnectAndRemove that follows.
+func (t *BLETransport) ConnectUnconfirmed(ctx context.Context, address string) error {
+	return t.connect(ctx, address, address, true)
+}
+
+// connect is ConnectWithBondedAddress, or with unconfirmed ConnectUnconfirmed.
+func (t *BLETransport) connect(ctx context.Context, address, bondedAddress string, unconfirmed bool) error {
 	if t.adapter == nil {
 		return ErrBLEUnavailable
 	}
@@ -517,6 +533,7 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 	// No write of the previous connection may still be running: it could
 	// reach the phone in the middle of the next handshake.
 	t.attemptAddress = ""
+	t.attemptUnconfirmed = unconfirmed
 	if err := t.drainWrites(ctx); err != nil {
 		return err
 	}
@@ -622,6 +639,10 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 
 	if connectErr != nil {
 		t.log.Error("all connection attempts failed", "error", connectErr)
+		if unconfirmed {
+			// The caller's Disconnect finds no link and leaves BlueZ alone.
+			t.clearBlueZDevice(address)
+		}
 		return ErrConnectionFailed
 	}
 
@@ -1366,17 +1387,20 @@ func (t *BLETransport) removeBlueZDevice(address string) error {
 // clearBlueZDevice clears the BlueZ state of a device without losing a bond.
 // The entry is removed only when BlueZ reports it as neither paired nor
 // bonded. Any other entry, also one whose pairing state cannot be read, is
-// disconnected and kept. Caller holds t.mu.
+// disconnected and kept, and so is the entry of an unconfirmed attempt. Caller
+// holds t.mu.
 func (t *BLETransport) clearBlueZDevice(address string) {
-	output, err := t.bluetoothctl("info", address)
-	if err == nil && blueZEntryUnpaired(string(output)) {
-		t.log.Info("removing BlueZ device without a bond", "address", address)
-		if err := t.removeBlueZDevice(address); err != nil {
-			t.log.Warn("failed to remove BlueZ device", "address", address, "error", err)
+	if !t.attemptUnconfirmed {
+		output, err := t.bluetoothctl("info", address)
+		if err == nil && blueZEntryUnpaired(string(output)) {
+			t.log.Info("removing BlueZ device without a bond", "address", address)
+			if err := t.removeBlueZDevice(address); err != nil {
+				t.log.Warn("failed to remove BlueZ device", "address", address, "error", err)
+			}
+			return
 		}
-		return
 	}
-	t.log.Debug("keeping the BlueZ device, it is not reported as unpaired", "address", address)
+	t.log.Debug("keeping the BlueZ device", "address", address, "unconfirmed", t.attemptUnconfirmed)
 	if err := t.disconnectBlueZDevice(address); err != nil {
 		t.log.Warn("failed to disconnect BlueZ device", "address", address, "error", err)
 	}
