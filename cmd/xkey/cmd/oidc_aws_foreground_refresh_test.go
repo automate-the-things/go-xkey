@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,8 +24,8 @@ import (
 // given the refresh token "seed-refresh".
 type foregroundAWSLogin struct {
 	server *awsRefreshServer
-	stop   chan struct{}
-	done   <-chan error
+	run    *awsLoginRun
+	stop   func() // ends the refresh loop
 
 	// result is what the login gave runAWSLogin; read it only after finish.
 	result *aws.LoginResult
@@ -40,10 +41,11 @@ func startForegroundAWSLogin(t *testing.T, sessionStore string, change func(*aws
 	// Without a session store the status files go to the working directory.
 	t.Chdir(t.TempDir())
 
-	login := &foregroundAWSLogin{server: newAWSRefreshServer(t), stop: make(chan struct{})}
+	stop := make(chan struct{})
+	login := &foregroundAWSLogin{server: newAWSRefreshServer(t), stop: sync.OnceFunc(func() { close(stop) })}
 	withAWSTokenEndpoint(t, login.server.URL)
 	previous := refreshLoopStop
-	refreshLoopStop = login.stop
+	refreshLoopStop = stop
 	t.Cleanup(func() { refreshLoopStop = previous })
 
 	h := newAWSLoginHarness(t, awsTokenHandler("TESTACCESSKEYID01", "seed-refresh"))
@@ -58,9 +60,12 @@ func startForegroundAWSLogin(t *testing.T, sessionStore string, change func(*aws
 	}
 
 	var out bytes.Buffer
-	login.done = startAWSLogin(t, h, &out, filepath.Join(t.TempDir(), "credentials"),
-		awsLoginArgs{output: "aws-credentials", autoRefresh: 1, sessionStore: sessionStore})
-	h.redirect(t, url.Values{"code": {"auth-code"}})
+	login.run = beginAWSLogin(t, h, awsLoginFunc(t, h, &out, filepath.Join(t.TempDir(), "credentials"),
+		awsLoginArgs{output: "aws-credentials", autoRefresh: 1, sessionStore: sessionStore}))
+	t.Cleanup(login.stop) // before the cleanup of the run, which waits for the loop
+	limit, cancel := context.WithTimeout(context.Background(), awsLoginLimit)
+	defer cancel()
+	require.NoError(t, login.run.browse(limit, url.Values{"code": {"auth-code"}}))
 	return login
 }
 
@@ -71,10 +76,10 @@ func (l *foregroundAWSLogin) finish(t *testing.T, count int) []string {
 	refreshed := assert.Eventually(t, func() bool { return len(l.server.refreshTokens()) >= count },
 		20*time.Second, 10*time.Millisecond, "the login did not refresh %d times", count)
 	// The loop sees stop only between ticks, so the refresh is finished first.
-	close(l.stop)
+	l.stop()
 	select {
-	case err := <-l.done:
-		require.NoError(t, err)
+	case <-l.run.done:
+		require.NoError(t, l.run.err)
 	case <-time.After(20 * time.Second):
 		t.Fatal("the login did not stop")
 	}
@@ -141,9 +146,10 @@ func TestRunAWSLogin_SoftwareResultWithoutAKeyFails(t *testing.T) {
 					result.Key, result.DPoPKey, result.KeyKind = nil, nil, kind
 				})
 				// A login that starts to refresh ends here instead of hanging.
-				time.AfterFunc(5*time.Second, func() { close(login.stop) })
+				time.AfterFunc(5*time.Second, login.stop)
 
-				err := <-login.done
+				<-login.run.done
+				err := login.run.err
 				require.ErrorIs(t, err, ErrAWSDPoPKeySerializationFailed)
 				require.ErrorIs(t, err, aws.ErrMissingDPoPKey)
 				assert.Empty(t, login.server.refreshTokens())
