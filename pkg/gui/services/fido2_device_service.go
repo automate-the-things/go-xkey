@@ -301,12 +301,14 @@ type touchNameNotifier struct {
 // event carries the name together with what the dialog shows, so the dialog
 // never pairs the name of one request with the text of another.
 func (n *touchNameNotifier) NotifyTouchRequired(req *notify.TouchRequest) error {
-	n.emit("fido2:touch_request", map[string]string{
-		"request":   n.handler.RequestFor(req),
-		"operation": req.Operation,
-		"rp_id":     req.RPID,
-		"rp_name":   req.RPName,
-		"user_name": req.UserName,
+	name, order := n.handler.OrderedRequestFor(req)
+	n.emit("fido2:touch_request", events.TouchRequestPayload{
+		Request:   name,
+		Order:     order,
+		Operation: req.Operation,
+		RPID:      req.RPID,
+		RPName:    req.RPName,
+		UserName:  req.UserName,
 	})
 	if n.next == nil {
 		return nil
