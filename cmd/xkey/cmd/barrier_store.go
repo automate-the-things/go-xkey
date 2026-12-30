@@ -150,18 +150,6 @@ func barrierNeedsPassword(dataDir string) bool {
 	return err != nil || strategy != xkms.StrategyTPM2
 }
 
-// openBarrierBackend is openBarrier for a caller that already holds the
-// password: fido2 (createBarrierStorage in fido2.go) takes it from the
-// fido2.barrier_password / fido2.barrier_password_file viper config, which
-// predates and does not use resolveBarrierPassword's environment-variable and
-// interactive-prompt fallbacks. An empty password is no password.
-func openBarrierBackend(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
-	return openBarrier(barrierPassword{
-		resolve: func() (string, error) { return password, nil },
-		given:   func() bool { return password != "" },
-	}, dataDir, tpmDevice)
-}
-
 // openBarrier unseals the xkey barrier for a one-shot or long-running
 // headless CLI command and returns it as a storage.Backend. It shares the
 // exact unseal mechanics the GUI and `xkey extension serve` already use: the
