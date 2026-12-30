@@ -265,14 +265,11 @@ func (h *AWSCredentialsHandler) buildProfileSection(creds *AWSCredentials) map[s
 // of them must find the new credentials.
 func setCredentialsProfile(content []byte, profile string, values map[string]string) []byte {
 	e := &credentialsEditor{profile: profile, values: values, eol: "\n"}
-	lines := strings.SplitAfter(string(content), "\n")
-	if strings.HasSuffix(lines[0], "\r\n") {
-		e.eol = "\r\n"
-	}
-	for _, line := range lines {
-		if line != "" {
-			e.line(line)
+	for i, line := range splitLines(string(content)) {
+		if _, eol := cutLineEnding(line); i == 0 && eol != "" {
+			e.eol = eol
 		}
+		e.line(line)
 	}
 	e.endSection()
 	if !e.found {
@@ -281,6 +278,31 @@ func setCredentialsProfile(content []byte, profile string, values map[string]str
 		e.endSection()
 	}
 	return []byte(strings.Join(e.out, ""))
+}
+
+// splitLines splits content into lines that keep their endings. Python ends a
+// line of a text file at "\r\n", at "\n" and at a lone "\r".
+func splitLines(content string) []string {
+	var lines []string
+	for content != "" {
+		end := len(content)
+		if i := strings.IndexAny(content, "\r\n"); i >= 0 {
+			end = i + 1
+			if strings.HasPrefix(content[i:], "\r\n") {
+				end++
+			}
+		}
+		lines = append(lines, content[:end])
+		content = content[end:]
+	}
+	return lines
+}
+
+// cutLineEnding splits a line of splitLines into its text and its ending,
+// which is empty for a last line without one.
+func cutLineEnding(line string) (text, eol string) {
+	text = strings.TrimRight(line, "\r\n")
+	return text, line[len(text):]
 }
 
 // credentialsEditor copies the lines of a credentials file to out and edits
@@ -307,7 +329,7 @@ type credentialsEditor struct {
 
 // line handles one line, which includes its line ending.
 func (e *credentialsEditor) line(line string) {
-	text := strings.TrimRight(line, "\r\n")
+	text, eol := cutLineEnding(line)
 	trimmed := strings.TrimFunc(text, isPythonSpace)
 	if trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
 		e.out = append(e.out, line)
@@ -343,7 +365,7 @@ func (e *credentialsEditor) line(line string) {
 		// accepts one. endSection adds it without the indentation.
 		if value, ok := e.values[key]; ok && e.dropping && indent == 0 && !e.written[key] {
 			e.written[key] = true
-			e.keep(key + " = " + value + line[len(text):])
+			e.keep(key + " = " + value + eol)
 			return
 		}
 	}
@@ -389,21 +411,26 @@ func (e *credentialsEditor) endSection() bool {
 // insert adds a line at index i of out, and ends the line before it when that
 // is the last line of a file with no final line break.
 func (e *credentialsEditor) insert(i int, text string) {
-	if i > 0 && !strings.HasSuffix(e.out[i-1], "\n") {
-		e.out[i-1] += e.eol
+	if i > 0 {
+		if _, eol := cutLineEnding(e.out[i-1]); eol == "" {
+			e.out[i-1] += e.eol
+		}
 	}
-	e.out = slices.Insert(e.out, i, text+e.eol)
+	eol := e.eol
+	if eol == "\r" && i < len(e.out) && e.out[i] == "\n" {
+		// The two would become one line ending, and the blank line after
+		// the new one would be gone.
+		eol = "\n"
+	}
+	e.out = slices.Insert(e.out, i, text+eol)
 }
 
 // indentation returns the white space that text starts with. The AWS CLI reads
 // the file with Python's configparser, whose rule this follows: every character
 // that Python calls white space counts, and counts as one, whatever its width
-// or its length in bytes. A carriage return ends the indentation, because
-// Python reads it as a line break.
+// or its length in bytes.
 func indentation(text string) string {
-	rest := strings.TrimLeftFunc(text, func(r rune) bool {
-		return r != '\r' && isPythonSpace(r)
-	})
+	rest := strings.TrimLeftFunc(text, isPythonSpace)
 	return text[:len(text)-len(rest)]
 }
 

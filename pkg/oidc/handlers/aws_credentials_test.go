@@ -708,6 +708,78 @@ func TestAWSCredentialsHandler_UnicodeIndentation(t *testing.T) {
 	}
 }
 
+// The AWS CLI opens the file as a text file, in which "\r\n", "\n" and a lone
+// "\r" each end a line.
+func TestAWSCredentialsHandler_LineEndings(t *testing.T) {
+	const (
+		newID     = "aws_access_key_id = " + realAccessKeyID
+		newSecret = "aws_secret_access_key = NEW_SECRET"
+		prodKeys  = "aws_access_key_id = PROD_KEY\naws_secret_access_key = PROD_SECRET\n"
+	)
+
+	tests := []struct {
+		name, content, want string
+	}{
+		{
+			name:    "header after a lone carriage return",
+			content: "[work]\naws_access_key_id = OLD\n\u00a0\r[prod]\n" + prodKeys,
+			want:    "[work]\n" + newID + "\n" + newSecret + "\n\u00a0\r[prod]\n" + prodKeys,
+		},
+		{
+			name:    "every line ends in a lone carriage return",
+			content: "[prod]\routput = json\r\r[work]\raws_access_key_id = OLD\r# note\raws_secret_access_key = OLD\r[test]\routput = text\r",
+			want:    "[prod]\routput = json\r\r[work]\r" + newID + "\r# note\r" + newSecret + "\r[test]\routput = text\r",
+		},
+		{
+			name:    "profile added to a file of lone carriage returns",
+			content: "[prod]\routput = json\r",
+			want:    "[prod]\routput = json\r[work]\r" + newID + "\r" + newSecret + "\r",
+		},
+		{
+			name:    "mixed line endings",
+			content: "[prod]\r\noutput = json\r[work]\naws_access_key_id = OLD\raws_session_token = OLD\n  OLD\r\noutput = text\r\r\n[test]\routput = text\n",
+			want:    "[prod]\r\noutput = json\r[work]\n" + newID + "\routput = text\r" + newSecret + "\r\n\r\n[test]\routput = text\n",
+		},
+		{
+			name:    "added lines end as the first line does",
+			content: "[prod]\noutput = json\r",
+			want:    "[prod]\noutput = json\r[work]\n" + newID + "\n" + newSecret + "\n",
+		},
+		{
+			name:    "last line without an ending before an added profile",
+			content: "[prod]\routput = json",
+			want:    "[prod]\routput = json\r[work]\r" + newID + "\r" + newSecret + "\r",
+		},
+		{
+			name:    "last line without an ending is a managed key",
+			content: "[work]\raws_access_key_id = OLD\raws_secret_access_key = OLD",
+			want:    "[work]\r" + newID + "\r" + newSecret,
+		},
+		{
+			// "\r" before the blank line "\n" would make one ending of two.
+			name:    "blank line after added lines",
+			content: "[work]\raws_access_key_id = OLD\n\n[prod]\routput = json\r",
+			want:    "[work]\r" + newID + "\n" + newSecret + "\n\n[prod]\routput = json\r",
+		},
+		{
+			name:    "only line without an ending",
+			content: "[work]",
+			want:    "[work]\n" + newID + "\n" + newSecret + "\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := login(t, "work", "", tt.content)
+			if got != tt.want {
+				t.Errorf("credentials file =\n%q\nwant\n%q", got, tt.want)
+			}
+			if again := login(t, "work", "", got); again != got {
+				t.Errorf("second login changed the file to\n%q\nwant\n%q", again, got)
+			}
+		})
+	}
+}
+
 func TestAWSCredentialsHandler_UnreadableFile(t *testing.T) {
 	// A directory in place of the file fails to read on every platform and
 	// for every user, root included.
