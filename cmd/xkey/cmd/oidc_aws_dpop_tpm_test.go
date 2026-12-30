@@ -574,6 +574,36 @@ func TestRunAWSLogin_TPMKey_UnstoredSessionKeyNotDeletedIsTriedAgain(t *testing.
 
 // TestAWSLoginKey_Save_ReportsANoteThatCannotBeWrittenAgain has a data directory
 // in which no note can be made.
+// TestRunAWSLogin_TPMKey_KeyOfAFailedLoginIsDeletedWhileItsProcessRuns fails to
+// store the session and then to delete its key. The process of that login is
+// this one, so it still runs when the next login deletes the key.
+func TestRunAWSLogin_TPMKey_KeyOfAFailedLoginIsDeletedWhileItsProcessRuns(t *testing.T) {
+	for _, next := range []string{"tpm", "software"} {
+		t.Run("next "+next, func(t *testing.T) {
+			device := useAWSTPM(t)
+			h := useAWSProvider(t, awstest.NewProvider(t))
+			store := filepath.Join(t.TempDir(), "session")
+			_, err := openAWSSessionStore(&cobra.Command{}, store)
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(filepath.Join(store, "aws-session.lock"), 0o700))
+			restore := failAWSTPMDeletions(t, device)
+			cmd, out := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "tpm", "session-store": store})
+			require.ErrorIs(t, finishAWSLogin(t, h, cmd), ErrAWSHardwareSessionNotStored)
+			notes := awsTPMLoginNotes(t)
+			require.Len(t, notes, 1)
+			require.Contains(t, out.String(), "Warning: failed to delete the DPoP key "+notes[0])
+			require.True(t, awsTPMKeyExists(t, device, notes[0]))
+
+			restore()
+			cmd, out = awsKeyLoginCmd(t, h, map[string]string{"dpop-key": next, "session-store": filepath.Join(t.TempDir(), "next")})
+			require.NoError(t, finishAWSLogin(t, h, cmd))
+			assert.NotContains(t, out.String(), "Warning")
+			assert.False(t, awsTPMKeyExists(t, device, notes[0]))
+			requireNoAWSTPMLoginsDir(t)
+		})
+	}
+}
+
 func TestAWSLoginKey_Save_ReportsANoteThatCannotBeWrittenAgain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session")
 	store, err := openAWSSessionStore(&cobra.Command{}, path)

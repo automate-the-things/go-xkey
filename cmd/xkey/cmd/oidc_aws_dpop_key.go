@@ -178,7 +178,7 @@ func (l *awsLoginKey) deleteReplaced(replaced *AWSStoredSession) {
 			return
 		}
 	}
-	keys.deleteReplacedKey(context.Background(), replaced.DPoPKeyRef, l.warnings)
+	keys.deleteRetiredKey(context.Background(), replaced.DPoPKeyRef, l.warnings)
 }
 
 // awsNewProofKeyClient is awsNewClient for a key held by hardware. Only tests

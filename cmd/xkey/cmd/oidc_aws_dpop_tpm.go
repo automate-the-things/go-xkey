@@ -329,8 +329,9 @@ func (k *awsTPMKeys) writeNote(name, content string) error {
 	return err
 }
 
-// forgetLogin removes the note of the key under name, and the directory with the last
-// note: 'xkey barrier init' takes no data directory that has other files.
+// forgetLogin removes the note of the key under name, and the directory with
+// the last note: 'xkey barrier init' takes no data directory that has other
+// files.
 func (k *awsTPMKeys) forgetLogin(name string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -381,10 +382,11 @@ func (k *awsTPMKeys) deleteLoginKey(ctx context.Context, name string, warnings i
 	}
 }
 
-// deleteReplacedKey deletes the key under name, whose session is no longer
-// stored. It notes the key first, so that a later login tries again if this
-// deletion fails. A note that cannot be written does not stop the deletion.
-func (k *awsTPMKeys) deleteReplacedKey(ctx context.Context, name string, warnings io.Writer) {
+// deleteRetiredKey deletes the key under name, which no session holds and no
+// login needs any more. It notes that first, so that the next login tries again
+// if this deletion fails. A note that cannot be written does not stop the
+// deletion.
+func (k *awsTPMKeys) deleteRetiredKey(ctx context.Context, name string, warnings io.Writer) {
 	noteErr := k.writeNote(name, awsTPMRetiredNote)
 	if noteErr == nil {
 		k.deleteLoginKey(ctx, name, warnings)
@@ -403,6 +405,6 @@ func (k *awsTPMKeys) discardUnsaved(ctx context.Context, warnings io.Writer) {
 	if k.unsaved == "" {
 		return
 	}
-	k.deleteLoginKey(ctx, k.unsaved, warnings)
+	k.deleteRetiredKey(ctx, k.unsaved, warnings)
 	k.unsaved = ""
 }
