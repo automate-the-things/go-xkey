@@ -43,9 +43,10 @@ import (
 // all three are set to keep these tests away from the caller's stores.
 //
 // The home gets an empty config.yaml: without one the commands read the
-// system-wide configuration, which can name another data directory. The
-// backup credentials of the caller are cleared; the commands treat an empty
-// variable as not set.
+// system-wide configuration, which can name another data directory. Every
+// xKey setting of the caller is removed first (see clearXKeyEnv): the backup
+// credentials, and the variables that override a config key, such as
+// XKEY_TRUST_STORE_PATH.
 func setupIsolatedBackupHome(t *testing.T) string {
 	t.Helper()
 
@@ -58,12 +59,11 @@ func setupIsolatedBackupHome(t *testing.T) string {
 		t.Fatalf("Failed to write the empty configuration: %v", err)
 	}
 
+	clearXKeyEnv(t)
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
 	t.Setenv("XKEY_HOME", xkeyHome)
 	t.Setenv("XKEY_DATA_DIR", backupDataDir(dir))
-	t.Setenv("XKEY_BACKUP_PASSWORD", "")
-	t.Setenv("XKEY_BACKUP_KEY", "")
 	return dir
 }
 
