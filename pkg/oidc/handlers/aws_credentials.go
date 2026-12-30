@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 )
@@ -306,14 +308,15 @@ type credentialsEditor struct {
 // line handles one line, which includes its line ending.
 func (e *credentialsEditor) line(line string) {
 	text := strings.TrimRight(line, "\r\n")
-	trimmed := strings.TrimSpace(text)
+	trimmed := strings.TrimFunc(text, isPythonSpace)
 	if trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
 		e.out = append(e.out, line)
 		return
 	}
 
 	// A continuation line comes first: in a value, "[name]" is no header.
-	indent := len(text) - len(strings.TrimLeft(text, " \t"))
+	margin := indentation(text)
+	indent := utf8.RuneCountInString(margin)
 	if e.hasKey && indent > e.indent {
 		if !e.dropping {
 			e.keep(line)
@@ -325,7 +328,7 @@ func (e *credentialsEditor) line(line string) {
 		if e.endSection() {
 			// The keys just added are not indented. A header that is
 			// would continue the last of them.
-			line = line[indent:]
+			line = line[len(margin):]
 		}
 		e.out = append(e.out, line)
 		e.startSection(name == e.profile)
@@ -392,6 +395,24 @@ func (e *credentialsEditor) insert(i int, text string) {
 	e.out = slices.Insert(e.out, i, text+e.eol)
 }
 
+// indentation returns the white space that text starts with. The AWS CLI reads
+// the file with Python's configparser, whose rule this follows: every character
+// that Python calls white space counts, and counts as one, whatever its width
+// or its length in bytes. A carriage return ends the indentation, because
+// Python reads it as a line break.
+func indentation(text string) string {
+	rest := strings.TrimLeftFunc(text, func(r rune) bool {
+		return r != '\r' && isPythonSpace(r)
+	})
+	return text[:len(text)-len(rest)]
+}
+
+// isPythonSpace reports whether Python's str.isspace holds for r. Go's
+// unicode.IsSpace lacks the separators U+001C to U+001F.
+func isPythonSpace(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
+}
+
 // sectionName reports whether a trimmed line opens a section, and its name.
 // Text after the bracket, such as a comment, is not part of the name. A line
 // with no closing bracket opens a section with no name, so that the keys below
@@ -414,7 +435,7 @@ func keyName(trimmed string) string {
 	if i := strings.IndexAny(trimmed, "=:"); i >= 0 {
 		trimmed = trimmed[:i]
 	}
-	return strings.ToLower(strings.TrimSpace(trimmed))
+	return strings.ToLower(strings.TrimFunc(trimmed, isPythonSpace))
 }
 
 // writeCredentialsFile replaces the credentials file atomically with mode
