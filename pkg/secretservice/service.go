@@ -102,9 +102,16 @@ type Daemon struct {
 	config  *ServiceConfig
 	store   xkms.StaticPasswordStore
 	barrier *xkms.Barrier
-	conn    *dbus.Conn
 	mapper  *PathMapper
 	logger  *slog.Logger
+
+	// conn is the bus connection, nil when there is none. connMu guards it,
+	// and serializes the exports, which godbus does not do. It is held only
+	// for these steps, never while a message is sent or a call is waited
+	// for, so Stop may take it while calls are in progress. Code outside
+	// Start and Stop goes through bus, export and emit.
+	conn   *dbus.Conn
+	connMu sync.Mutex
 
 	// unlockFn collects credentials for a Prompt-driven Unlock. See
 	// UnlockFunc's doc comment.
@@ -134,6 +141,11 @@ type Daemon struct {
 	// when another process created it since the last export. aliasMu guards
 	// it.
 	servedFolders map[string]struct{}
+
+	// servedOn is the connection aliases and servedFolders belong to. The
+	// objects of a connection end with it, so lockAliases drops the record of
+	// another one. aliasMu guards it.
+	servedOn *dbus.Conn
 
 	// aliasDB is the store's alias capability, nil when it has none.
 	aliasDB aliasStore
@@ -252,8 +264,6 @@ func (d *Daemon) Start() error {
 		return ErrDBusUnavailable
 	}
 
-	d.conn = conn
-
 	if err := requestBusName(conn); err != nil {
 		if closeErr := conn.Close(); closeErr != nil {
 			d.logger.Warn("failed to close D-Bus connection after failed name request",
@@ -270,8 +280,15 @@ func (d *Daemon) Start() error {
 		return ErrDBusUnavailable
 	}
 
+	// A call left from an earlier connection may still hold aliasMu. It must
+	// not export on one connection and record that for another.
+	d.aliasMu.Lock()
+	d.setBus(conn)
+	d.aliasMu.Unlock()
+
 	// Export the service object
 	if err := d.exportObjects(); err != nil {
+		d.setBus(nil)
 		return errors.Join(err, conn.Close())
 	}
 
@@ -320,24 +337,20 @@ func (d *Daemon) Stop() error {
 	d.prompts = make(map[dbus.ObjectPath]*PromptInfo)
 	d.promptsMu.Unlock()
 
-	// The collection and alias objects go away with the connection; the next
-	// Start serves the stored ones again.
-	d.aliasMu.Lock()
-	d.aliases = make(map[string]string)
-	d.servedFolders = make(map[string]struct{})
-	d.aliasMu.Unlock()
-
-	// Close D-Bus connection
-	if d.conn != nil {
-		_, err := d.conn.ReleaseName(BusName)
+	// Close D-Bus connection. The collection and alias objects go away with
+	// it, and so does the record of them (see servedOn); the next Start serves
+	// the stored ones again. Calls may still be in progress, and one of them
+	// may hold aliasMu for long, so Stop does not take it.
+	if conn := d.bus(); conn != nil {
+		_, err := conn.ReleaseName(BusName)
 		if err != nil {
 			d.logger.Warn("failed to release D-Bus name",
 				slog.String("error", err.Error()))
 		}
-		if closeErr := d.conn.Close(); closeErr != nil {
+		if closeErr := conn.Close(); closeErr != nil {
 			d.logger.Warn("failed to close D-Bus connection", slog.String("error", closeErr.Error()))
 		}
-		d.conn = nil
+		d.setBus(nil)
 	}
 
 	d.logger.Info("Secret Service daemon stopped")
@@ -349,10 +362,57 @@ func (d *Daemon) IsRunning() bool {
 	return d.running.Load()
 }
 
+// bus returns the bus connection, nil when there is none.
+func (d *Daemon) bus() *dbus.Conn {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	return d.conn
+}
+
+// setBus makes conn the bus connection.
+func (d *Daemon) setBus(conn *dbus.Conn) {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	d.conn = conn
+}
+
+// export serves obj at path for iface, or nothing when obj is nil. Without a
+// bus connection it does nothing.
+func (d *Daemon) export(obj any, path dbus.ObjectPath, iface string) error {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	if d.conn == nil {
+		return nil
+	}
+	return d.conn.Export(obj, path, iface)
+}
+
+// emit sends a signal, if there is still a bus connection to send it on.
+func (d *Daemon) emit(path dbus.ObjectPath, name string, values ...any) error {
+	conn := d.bus()
+	if conn == nil {
+		return dbus.ErrClosed
+	}
+	return conn.Emit(path, name, values...)
+}
+
+// lockAliases locks aliasMu for a call that uses the record of what is
+// served, and starts a new record when the connection is another one than the
+// record was made for. Start changes the connection to a new one only with
+// aliasMu held, so the record stays the right one until the caller unlocks.
+func (d *Daemon) lockAliases() {
+	d.aliasMu.Lock()
+	if conn := d.bus(); conn != d.servedOn {
+		d.aliases = make(map[string]string)
+		d.servedFolders = make(map[string]struct{})
+		d.servedOn = conn
+	}
+}
+
 // exportObjects exports D-Bus objects and interfaces.
 func (d *Daemon) exportObjects() error {
 	// Export the main service object
-	if err := d.conn.Export(d, ServicePath, ServiceInterface); err != nil {
+	if err := d.export(d, ServicePath, ServiceInterface); err != nil {
 		return &WrappedError{Msg: "failed to export Service", Err: err}
 	}
 
@@ -456,7 +516,7 @@ func (d *Daemon) exportObjects() error {
 		},
 	}
 
-	if err := d.conn.Export(introspect.NewIntrospectable(introNode), ServicePath,
+	if err := d.export(introspect.NewIntrospectable(introNode), ServicePath,
 		"org.freedesktop.DBus.Introspectable"); err != nil {
 		return &WrappedError{Msg: "failed to export introspection", Err: err}
 	}
@@ -602,7 +662,7 @@ func (d *Daemon) CreateCollection(properties map[string]dbus.Variant, alias stri
 	}
 
 	// Emit CollectionCreated signal
-	if err := d.conn.Emit(ServicePath, ServiceInterface+".CollectionCreated", collectionPath); err != nil {
+	if err := d.emit(ServicePath, ServiceInterface+".CollectionCreated", collectionPath); err != nil {
 		d.logger.Warn("failed to emit CollectionCreated signal",
 			slog.String("error", err.Error()))
 	}
@@ -621,7 +681,7 @@ func (d *Daemon) CreateCollection(properties map[string]dbus.Variant, alias stri
 // exported it keeps its former target; the collection itself stays, and the
 // same call again completes the work.
 func (d *Daemon) createCollection(folder, alias string) (dbus.ObjectPath, error) {
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	if folder != "" {
 		if err := d.store.CreateFolder(folder); err != nil {
@@ -830,7 +890,7 @@ func (d *Daemon) ReadAlias(name string) (dbus.ObjectPath, *dbus.Error) {
 		return d.mapper.CollectionPathFromFolder(builtIn), nil
 	}
 
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	folders, err := d.collectionFolders()
 	if err != nil {
@@ -883,7 +943,7 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 		return dbus.MakeFailedError(errAliasNameEmpty)
 	}
 
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	if collection == "/" {
 		if err := d.removeAliasesLocked([]string{name}); err != nil {
@@ -910,7 +970,7 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 // objects, so there every folder counts. The caller holds aliasMu.
 func (d *Daemon) collectionServedLocked(folder string) bool {
 	_, served := d.servedFolders[folder]
-	return served || d.conn == nil
+	return served || d.servedOn == nil
 }
 
 // folderForTargetLocked returns the folder of the existing collection served

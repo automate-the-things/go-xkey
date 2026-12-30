@@ -31,14 +31,11 @@ type itemObject struct {
 // and returns its object path. Idempotent, like exportCollection.
 func (d *Daemon) exportItem(collectionPath dbus.ObjectPath, passwordID string) (dbus.ObjectPath, error) {
 	path := d.mapper.ItemPathFromPassword(collectionPath, passwordID)
-	if d.conn == nil {
-		return path, nil
-	}
 	obj := &itemObject{daemon: d, path: path, passwordID: passwordID}
-	if err := d.conn.Export(obj, path, ItemInterface); err != nil {
+	if err := d.export(obj, path, ItemInterface); err != nil {
 		return "", &WrappedError{Msg: "failed to export Item", Err: err}
 	}
-	if err := d.conn.Export(obj, path, DBusPropertiesInterface); err != nil {
+	if err := d.export(obj, path, DBusPropertiesInterface); err != nil {
 		return "", &WrappedError{Msg: "failed to export Item properties", Err: err}
 	}
 	return path, nil
@@ -46,13 +43,10 @@ func (d *Daemon) exportItem(collectionPath dbus.ObjectPath, passwordID string) (
 
 // unexportItem removes the item object from the bus.
 func (d *Daemon) unexportItem(path dbus.ObjectPath) {
-	if d.conn == nil {
-		return
-	}
-	if err := d.conn.Export(nil, path, ItemInterface); err != nil {
+	if err := d.export(nil, path, ItemInterface); err != nil {
 		d.logger.Warn("failed to unexport Item interface", "path", string(path), "error", err.Error())
 	}
-	if err := d.conn.Export(nil, path, DBusPropertiesInterface); err != nil {
+	if err := d.export(nil, path, DBusPropertiesInterface); err != nil {
 		d.logger.Warn("failed to unexport Item properties interface", "path", string(path), "error", err.Error())
 	}
 }

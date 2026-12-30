@@ -59,7 +59,7 @@ type collectionObject struct {
 // second registration. The default collection is also served on
 // aliases/default, unless that alias points at another collection.
 func (d *Daemon) exportCollection(folder string) (dbus.ObjectPath, error) {
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	return d.exportCollectionLocked(folder)
 }
@@ -84,17 +84,14 @@ func (d *Daemon) exportCollectionLocked(folder string) (dbus.ObjectPath, error) 
 // itself always carries the collection's own path, so the item paths and
 // signals it hands out are the same whichever path it was called on.
 func (d *Daemon) exportCollectionAt(folder string, busPath dbus.ObjectPath) error {
-	if d.conn == nil {
-		return nil
-	}
 	obj := &collectionObject{daemon: d, path: d.mapper.CollectionPathFromFolder(folder), folder: folder}
 	if alias, ok := strings.CutPrefix(string(busPath), AliasPathPrefix); ok {
 		obj.alias = alias
 	}
-	if err := d.conn.Export(obj, busPath, CollectionInterface); err != nil {
+	if err := d.export(obj, busPath, CollectionInterface); err != nil {
 		return &WrappedError{Msg: "failed to export Collection", Err: err}
 	}
-	if err := d.conn.Export(obj, busPath, DBusPropertiesInterface); err != nil {
+	if err := d.export(obj, busPath, DBusPropertiesInterface); err != nil {
 		return &WrappedError{Msg: "failed to export Collection properties", Err: err}
 	}
 	return nil
@@ -107,13 +104,10 @@ func (d *Daemon) unexportCollection(path dbus.ObjectPath, itemPaths []dbus.Objec
 	for _, itemPath := range itemPaths {
 		d.unexportItem(itemPath)
 	}
-	if d.conn == nil {
-		return
-	}
-	if err := d.conn.Export(nil, path, CollectionInterface); err != nil {
+	if err := d.export(nil, path, CollectionInterface); err != nil {
 		d.logger.Warn("failed to unexport Collection interface", "path", string(path), "error", err.Error())
 	}
-	if err := d.conn.Export(nil, path, DBusPropertiesInterface); err != nil {
+	if err := d.export(nil, path, DBusPropertiesInterface); err != nil {
 		d.logger.Warn("failed to unexport Collection properties interface", "path", string(path), "error", err.Error())
 	}
 }
@@ -152,7 +146,7 @@ func (d *Daemon) exportExistingCollections() error {
 // It holds aliasMu from reading the folders to the last export, so what it
 // serves is never older than a change made by a client at the same time.
 func (d *Daemon) exportStoredCollections() error {
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	folders, err := d.collectionFolders()
 	if err != nil {
@@ -186,7 +180,7 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		return "/", dbusIsLockedError(ErrCollectionLocked)
 	}
 
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 
 	// The alias this call came in on may have moved while the call waited for
@@ -224,7 +218,7 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		d.unexportCollection(c.path, nil)
 		delete(d.servedFolders, c.folder)
 	}
-	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+signal, c.path); emitErr != nil {
+	if emitErr := d.emit(ServicePath, ServiceInterface+signal, c.path); emitErr != nil {
 		d.logger.Warn("failed to emit collection signal",
 			slog.String("signal", signal), slog.String("error", emitErr.Error()))
 	}
@@ -341,7 +335,7 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		return "/", "/", dbus.MakeFailedError(exportErr)
 	}
 
-	if emitErr := d.conn.Emit(ServicePath, ServiceInterface+".CollectionChanged", c.path); emitErr != nil {
+	if emitErr := d.emit(ServicePath, ServiceInterface+".CollectionChanged", c.path); emitErr != nil {
 		d.logger.Warn("failed to emit CollectionChanged signal", slog.String("error", emitErr.Error()))
 	}
 

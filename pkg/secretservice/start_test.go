@@ -16,7 +16,9 @@ package secretservice
 import (
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
@@ -173,6 +175,150 @@ func TestDaemon_Start_RequestBusNameAlreadyRunning(t *testing.T) {
 
 	assert.ErrorIs(t, d.Start(), ErrServiceAlreadyRunning)
 	assert.False(t, d.IsRunning())
+}
+
+// createFolderStore runs onCreate at the start of each CreateFolder.
+type createFolderStore struct {
+	*xkms.StaticPasswordDAOStore
+	onCreate func()
+}
+
+func (s *createFolderStore) CreateFolder(path string) error {
+	if s.onCreate != nil {
+		s.onCreate()
+	}
+	return s.StaticPasswordDAOStore.CreateFolder(path)
+}
+
+// stopWithin stops the daemon and fails the test when that does not end. The
+// limit only bounds a failing test. release lets the calls in progress go on
+// in that case.
+func stopWithin(t *testing.T, d *Daemon, limit time.Duration, release func()) {
+	t.Helper()
+	stopped := make(chan error, 1)
+	go func() { stopped <- d.Stop() }()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-timer.C:
+		release()
+		t.Fatal("Stop waits for a call in progress")
+	}
+}
+
+// requireNotServedAfterRestart starts d again on a new bus, where the
+// collection of folder cannot be exported, and checks that the daemon does
+// not count it as served.
+func requireNotServedAfterRestart(t *testing.T, d *Daemon, folder string) {
+	t.Helper()
+	server, client := newPeerBus(t)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return server, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+	repair := failCollectionExport(t, folder)
+	require.NoError(t, d.Start())
+
+	c := &busClient{Daemon: d, client: client}
+	path := d.mapper.CollectionPathFromFolder(folder)
+	c.requireNoObject(t, path)
+	c.requireNoSuchObject(t, "second", path)
+
+	repair()
+	require.Equal(t, path, c.newCollection(t, folder, ""))
+	c.setAlias(t, "second", path)
+	assert.Equal(t, folder, c.label(t, AliasPathPrefix+"second"))
+}
+
+// TestStop_DuringACreateCollection stops the daemon while a CreateCollection
+// is in the store. Stop does not wait for it, and what the call exports
+// afterwards does not count for the next connection.
+func TestStop_DuringACreateCollection(t *testing.T) {
+	store := &createFolderStore{StaticPasswordDAOStore: newAliasStore(t)}
+	d := newBusClient(t, store).Daemon
+	d.running.Store(true)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	store.onCreate = func() {
+		close(entered)
+		<-release
+	}
+	created := make(chan *dbus.Error, 1)
+	go func() {
+		_, _, dbusErr := d.CreateCollection(map[string]dbus.Variant{
+			"org.freedesktop.Secret.Collection.Label": dbus.MakeVariant("Late"),
+		}, "")
+		created <- dbusErr
+	}()
+	<-entered
+	stopWithin(t, d, 30*time.Second, func() { close(release) })
+	close(release)
+	require.Nil(t, <-created)
+	store.onCreate = nil
+
+	requireNotServedAfterRestart(t, d, "Late")
+}
+
+// TestStop_WithCallsInProgress runs every kind of call that uses the bus
+// connection before, during and after Stop. The race detector sees each
+// access to the connection and to the record of what is served.
+func TestStop_WithCallsInProgress(t *testing.T) {
+	d := newBusClient(t, newAliasStore(t)).Daemon
+	d.running.Store(true)
+	late := d.mapper.CollectionPathFromFolder("Late")
+	calls := []func(){
+		func() {
+			_, _, _ = d.CreateCollection(map[string]dbus.Variant{
+				"org.freedesktop.Secret.Collection.Label": dbus.MakeVariant("Late"),
+			}, "")
+		},
+		func() { _ = d.SetAlias("mine", late) },
+		func() { _ = d.SetAlias(DefaultCollection, "/") },
+		func() { _, _ = d.ReadAlias("mine") },
+		func() {
+			_, _ = (&collectionObject{daemon: d, path: late, folder: "Late"}).Delete()
+		},
+		func() {
+			_, session, _ := d.OpenSession(testSender, AlgorithmPlain, dbus.MakeVariant(""))
+			_ = d.CloseSession(session)
+		},
+		func() {
+			if path, err := d.exportItem(late, "id"); err == nil {
+				d.unexportItem(path)
+			}
+		},
+		func() {
+			if path, err := d.createPrompt(PromptTypeUnlock, nil); err == nil {
+				_ = (&promptObject{daemon: d, path: path}).Dismiss()
+			}
+		},
+	}
+
+	stopped := make(chan struct{})
+	var started, done sync.WaitGroup
+	for _, call := range calls {
+		started.Add(1)
+		done.Go(func() {
+			call()
+			started.Done()
+			for {
+				select {
+				case <-stopped:
+					call()
+					return
+				default:
+					call()
+				}
+			}
+		})
+	}
+	started.Wait()
+	release := sync.OnceFunc(func() { close(stopped) })
+	stopWithin(t, d, 30*time.Second, release)
+	release()
+	done.Wait()
+
+	requireNotServedAfterRestart(t, d, "Late")
 }
 
 // TestDaemon_Start_SystemBus proves the "system" config value reaches
