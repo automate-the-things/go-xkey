@@ -36,9 +36,11 @@ import (
 const barrierPassword = "integration-test-barrier-pw!"
 
 // setupBarrier creates a file-backed storage backend, wraps it with a software
-// barrier, initializes and unseals the barrier, and returns the unsealed barrier.
+// barrier, initializes and unseals the barrier, and returns the unsealed barrier
+// as the storage backend xkey gives its stores (xkms.NewBarrierBackend), which
+// has the guarded writes the DAO layer creates records with.
 // The temporary directory and barrier are cleaned up when the test completes.
-func setupBarrier(t *testing.T) (*xkms.Barrier, string) {
+func setupBarrier(t *testing.T) (xkms.StorageBackend, string) {
 	t.Helper()
 
 	tmpDir := tempDir(t)
@@ -76,7 +78,7 @@ func setupBarrier(t *testing.T) (*xkms.Barrier, string) {
 
 	// Initialize leaves the barrier unsealed; no separate Unseal needed.
 
-	return barrier, tmpDir
+	return xkms.NewBarrierBackend(barrier), tmpDir
 }
 
 // ---------------------------------------------------------------------------
@@ -447,7 +449,7 @@ func TestDAOTeamStore_PersistenceAcrossSealUnseal(t *testing.T) {
 	// Initialize leaves the barrier unsealed; no separate Unseal needed.
 
 	// Write data via team store.
-	kvStore, err := xkms.NewKVStoreAdapter(barrier)
+	kvStore, err := xkms.NewKVStoreAdapter(xkms.NewBarrierBackend(barrier))
 	require.NoError(t, err, "failed to create kvstore adapter")
 
 	store, err := xkms.NewStaticPasswordDAOTeamStore(xkms.NewStoreDAOFactory(kvStore))
@@ -471,7 +473,7 @@ func TestDAOTeamStore_PersistenceAcrossSealUnseal(t *testing.T) {
 	require.NoError(t, err, "failed to re-unseal barrier")
 
 	// Read the data back through a new store handle.
-	kvStore2, err := xkms.NewKVStoreAdapter(barrier)
+	kvStore2, err := xkms.NewKVStoreAdapter(xkms.NewBarrierBackend(barrier))
 	require.NoError(t, err, "failed to create kvstore adapter after re-unseal")
 
 	store2, err := xkms.NewStaticPasswordDAOTeamStore(xkms.NewStoreDAOFactory(kvStore2))
