@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -220,4 +221,72 @@ func TestFIDO2DeviceClose_WaitsForTheCredentialBeingSaved(t *testing.T) {
 	err = d.persistCapturedCredential(capturedCredential(t, "late", pkcs8, 1))
 	require.ErrorIs(t, err, ErrFIDO2CDPCaptureClosed)
 	assert.Equal(t, atEnd, storage.recorded(), "a late capture does not touch the store")
+}
+
+// awaitLockWait returns once a goroutine whose stack has caller waits for a
+// mutex.
+func awaitLockWait(t *testing.T, caller string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		for _, stack := range strings.Split(string(stacks), "\n\n") {
+			state, frames, _ := strings.Cut(stack, "\n")
+			if strings.Contains(state, "[sync.Mutex.Lock") && strings.Contains(frames, caller) {
+				return true
+			}
+		}
+		return false
+	}, time.Minute, time.Millisecond, "%s waits for the lock", caller)
+}
+
+// TestFIDO2DeviceClose_RefusesTheQueuedCapture closes a device while one
+// capture is being saved and a second one waits behind it. Close waits for the
+// first only: the second does not reach the store.
+func TestFIDO2DeviceClose_RefusesTheQueuedCapture(t *testing.T) {
+	pkcs8 := newTestPKCS8EC(t)
+	storage := newHeldStorage()
+	release := sync.OnceFunc(func() { close(storage.release) })
+	defer release()
+	d := testCDPDevice(storage)
+
+	capture := func(id string) <-chan error {
+		cred := capturedCredential(t, id, pkcs8, 1)
+		done := make(chan error, 1)
+		go func() { done <- d.persistCapturedCredential(cred) }()
+		return done
+	}
+	result := func(done <-chan error, what string) error {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(time.Minute):
+			require.FailNow(t, what+" did not return after the save")
+			return nil
+		}
+	}
+
+	first := capture("first")
+	select {
+	case <-storage.saving:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "the first capture did not reach the store")
+	}
+	second := capture("second")
+	awaitLockWait(t, "persistCapturedCredential")
+	closed := make(chan error, 1)
+	go func() { closed <- d.Close() }()
+	awaitLockWait(t, "endCaptures")
+
+	release()
+	require.NoError(t, result(first, "the first capture"))
+	assert.ErrorIs(t, result(second, "the second capture"), ErrFIDO2CDPCaptureClosed)
+	require.NoError(t, result(closed, "Close"))
+	assert.Equal(t, []string{"load", "save begins", "save ends"}, storage.recorded(),
+		"only the first capture touches the store")
+
+	saved, err := storage.StatefulCredentialStorage.Load([]byte("first"))
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	assert.Equal(t, "example.com", saved.RPID)
 }
