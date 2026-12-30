@@ -112,7 +112,7 @@ func TestMigrateExistingData_Success(t *testing.T) {
 	fake := &fakeMigrateVolume{mountPoint: dataDir}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, fake.unlockCalls)
@@ -150,7 +150,7 @@ func TestMigrateExistingData_LocksTheSource(t *testing.T) {
 		saved <- errors.Join(os.WriteFile(filepath.Join(dataDir, "late"), nil, 0600), saving.Close())
 	}()
 
-	require.NoError(t, migrateExistingData(io.Discard, fake, outsideContainer(t), "correct-horse"))
+	require.NoError(t, migrateExistingData(t.Context(), io.Discard, fake, outsideContainer(t), "correct-horse"))
 	require.NoError(t, <-saved)
 	assert.NoDirExists(t, dataDir)
 }
@@ -169,7 +169,7 @@ func TestMigrateExistingData_UnlockFailure_PreservesSourceAndStaging(t *testing.
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, outsideContainer(t), "wrong-passphrase")
+	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "wrong-passphrase")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, unlockErr)
 
@@ -205,7 +205,7 @@ func TestMigrateExistingData_CopyFailure_PreservesSourceAndStaging(t *testing.T)
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, copyErr)
 
@@ -238,7 +238,7 @@ func TestMigrateExistingData_CopyToTempFailure(t *testing.T) {
 	fake := &fakeMigrateVolume{mountPoint: dataDir}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 
 	var sealErr *SealError
@@ -270,7 +270,7 @@ func TestMigrateExistingData_CopyToTempFailure_CleanupAlsoFails(t *testing.T) {
 	fake := &fakeMigrateVolume{mountPoint: dataDir}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, rmErr, "the cleanup failure must be reachable via errors.Is, not discarded")
 
@@ -297,7 +297,7 @@ func TestMigrateExistingData_LockFailure_PreservesSourceAndStaging(t *testing.T)
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, lockErr)
 
@@ -334,7 +334,7 @@ func TestMigrateExistingData_VerifyFailure_PreservesSourceAndStaging(t *testing.
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 
 	var sealErr *SealError

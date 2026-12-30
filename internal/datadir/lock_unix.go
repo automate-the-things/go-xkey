@@ -24,16 +24,22 @@ import (
 
 // lockShared takes a shared flock(2) on f without waiting. The lock belongs to
 // the open file, so it holds against other processes and other opens in this one.
-func lockShared(f *os.File) error {
-	err := flock(f, unix.LOCK_SH|unix.LOCK_NB)
+func lockShared(f *os.File) error { return tryFlock(f, unix.LOCK_SH) }
+
+// tryLockExclusive takes an exclusive flock(2) on f without waiting.
+func tryLockExclusive(f *os.File) error { return tryFlock(f, unix.LOCK_EX) }
+
+// lockExclusive waits for an exclusive flock(2) on f.
+func lockExclusive(f *os.File) error { return flock(f, unix.LOCK_EX) }
+
+// tryFlock is flock without the wait: it returns ErrLocked in its place.
+func tryFlock(f *os.File, how int) error {
+	err := flock(f, how|unix.LOCK_NB)
 	if errors.Is(err, unix.EWOULDBLOCK) {
 		return ErrLocked
 	}
 	return err
 }
-
-// lockExclusive waits for an exclusive flock(2) on f.
-func lockExclusive(f *os.File) error { return flock(f, unix.LOCK_EX) }
 
 func flock(f *os.File, how int) error {
 	for {
