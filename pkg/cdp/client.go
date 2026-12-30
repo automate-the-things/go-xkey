@@ -60,9 +60,10 @@ type Client struct {
 	// It is nil before the first one, and guarded by eventMu like the handler.
 	eventOver chan struct{}
 
-	// writeMu serializes the calls' writes: the connection supports only one
-	// writer of messages at a time.
-	writeMu sync.Mutex
+	// writeTurn holds one value while a call writes: the connection supports
+	// only one writer of messages at a time. It is a channel and not a mutex so
+	// that the wait for the turn can end with the context of the call.
+	writeTurn chan struct{}
 
 	// closeOnce makes only the first disconnect act on the connection.
 	closeOnce sync.Once
@@ -189,16 +190,22 @@ func newClient(ctx context.Context, host string, port int, logger *slog.Logger) 
 		return nil, &SentinelCauseError{Sentinel: ErrCDPConnectionFailed, Cause: err}
 	}
 
-	c := &Client{
-		conn:    conn,
-		logger:  logger,
-		pending: make(map[int64]chan rawResponse),
-		done:    make(chan struct{}),
-	}
+	c := clientOn(conn, logger)
 
 	go c.readLoop()
 
 	return c, nil
+}
+
+// clientOn returns a Client on conn. The caller starts its read loop.
+func clientOn(conn *websocket.Conn, logger *slog.Logger) *Client {
+	return &Client{
+		conn:      conn,
+		logger:    logger,
+		pending:   make(map[int64]chan rawResponse),
+		done:      make(chan struct{}),
+		writeTurn: make(chan struct{}, 1),
+	}
 }
 
 // discoverWebSocketURL discovers a page-level DevTools WebSocket URL from
@@ -418,15 +425,20 @@ func (c *Client) send(ctx context.Context, method string, params interface{}) (j
 	}
 }
 
-// write sends one message. It waits for the calls whose turn comes first, each
-// of which is limited in time, and then for the connection no longer than ctx
-// allows, also when ctx is cancelled during the write. A call whose time is up
-// before its turn comes writes nothing: a write that times out or is
-// interrupted leaves the connection unusable.
+// write sends one message. It waits for its turn behind the writes of other
+// calls, and then for the connection, no longer than ctx allows, also when ctx
+// is cancelled meanwhile. A call whose time is up before its turn comes writes
+// nothing and leaves the connection usable: only a write that times out or is
+// interrupted makes it unusable.
 func (c *Client) write(ctx context.Context, data []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	select {
+	case c.writeTurn <- struct{}{}:
+		defer func() { <-c.writeTurn }()
+	case <-ctx.Done():
+		return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: ctx.Err()}
+	}
 
+	// The turn can come at the moment ctx ends.
 	if err := ctx.Err(); err != nil {
 		return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: err}
 	}
@@ -452,7 +464,7 @@ func (c *Client) write(ctx context.Context, data []byte) error {
 // the deadline of the socket to now. It first gives the write a moment to
 // finish, because an interrupted write leaves the connection unusable, and it
 // repeats the move because the write may set its own deadline after it. The
-// caller holds writeMu and calls the returned function after the write.
+// caller has the write turn and calls the returned function after the write.
 func (c *Client) interruptWrite(ctx context.Context) func() {
 	written := make(chan struct{})
 	over := make(chan struct{})

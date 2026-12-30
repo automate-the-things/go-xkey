@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -475,11 +476,7 @@ func TestBridge_CloseEndsBlockedWrite(t *testing.T) {
 	second := make(chan error, 1)
 	go func() { second <- bridge.SyncCredentials(context.Background(), large) }()
 	require.Eventually(t, func() bool {
-		if client.writeMu.TryLock() {
-			client.writeMu.Unlock()
-			return false
-		}
-		return true
+		return len(client.writeTurn) == 1
 	}, 3*callTimeout, time.Millisecond, "the large credential is being written")
 
 	require.Error(t, closeWithin(t, bridge, callTimeout/2), "the connection is unusable")
@@ -545,6 +542,45 @@ func TestBridge_AuthenticatorID_AfterStart(t *testing.T) {
 
 	require.NoError(t, bridge.Start(context.Background()))
 	assert.Equal(t, "test-auth-001", bridge.AuthenticatorID())
+}
+
+// TestBridge_AuthenticatorID_DuringClose reads the ID while an operation keeps
+// Close waiting until its time is up, and until the bridge counts as closed.
+// The race detector watches the reads.
+func TestBridge_AuthenticatorID_DuringClose(t *testing.T) {
+	answer := successHandler()
+	bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+		if strings.Contains(string(msg), "WebAuthn.getCredentials") {
+			return oneCredentialAnswer(msg)
+		}
+		return answer(msg)
+	})
+	defer cleanup()
+	saving := make(chan struct{}, 1)
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
+	bridge.SetCredentialSink(func(StoredCredential) error {
+		saving <- struct{}{}
+		<-held
+		return nil
+	})
+	bridge.client.timeout = 500 * time.Millisecond
+	require.NoError(t, bridge.Start(context.Background()))
+
+	captured := make(chan error, 1)
+	go func() { captured <- bridge.CaptureAll(context.Background()) }()
+	receiveWithin(t, saving, "the sink")
+
+	require.ErrorIs(t, closeWithin(t, bridge, callTimeout/2), ErrCDPRequestTimeout)
+	read := make(chan string, 1)
+	go func() { read <- bridge.AuthenticatorID() }()
+	assert.Equal(t, "test-auth-001", receiveWithin(t, read, "the ID behind a running operation"))
+
+	release()
+	require.Eventually(t, func() bool { return bridge.AuthenticatorID() == "" },
+		callTimeout/2, time.Millisecond, "the bridge is closed once the operation is over")
+	require.NoError(t, receiveWithin(t, captured, "the capture"))
 }
 
 // --- StoredCredential tests ---

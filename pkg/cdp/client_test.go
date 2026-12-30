@@ -20,10 +20,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -77,14 +81,44 @@ func connectTestClient(t *testing.T, wsURL string) *Client {
 	conn, _, err := dialer.Dial(wsURL, nil)
 	require.NoError(t, err)
 
-	c := &Client{
-		conn:    conn,
-		logger:  testLogger(),
-		pending: make(map[int64]chan rawResponse),
-		done:    make(chan struct{}),
-	}
+	c := clientOn(conn, testLogger())
 	go c.readLoop()
 	return c
+}
+
+// heldConn is a connection whose next write stops, once armed, until release
+// is closed. It says on writing that the write has come.
+type heldConn struct {
+	net.Conn
+	armed   atomic.Bool
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (c *heldConn) Write(p []byte) (int, error) {
+	if c.armed.CompareAndSwap(true, false) {
+		c.writing <- struct{}{}
+		<-c.release
+	}
+	return c.Conn.Write(p)
+}
+
+// connectHeldClient connects a Client over a heldConn, not armed yet.
+func connectHeldClient(t *testing.T, wsURL string) (*Client, *heldConn) {
+	t.Helper()
+	held := &heldConn{writing: make(chan struct{}, 1), release: make(chan struct{})}
+	dialer := &websocket.Dialer{
+		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			held.Conn = conn
+			return held, err
+		},
+	}
+	conn, _, err := dialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	c := clientOn(conn, testLogger())
+	go c.readLoop()
+	return c, held
 }
 
 // --- MarshalRequest tests ---
@@ -498,6 +532,69 @@ func TestClient_Send_ContextCancelled(t *testing.T) {
 	err := client.Enable(ctx)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPEnableFailed))
+}
+
+// TestClient_WaitForAnotherWriteEndsWithTheContext holds the write of one call.
+// A second call gives up when its context ends, writes nothing, and leaves the
+// connection to the first call and to later ones.
+func TestClient_WaitForAnotherWriteEndsWithTheContext(t *testing.T) {
+	tests := []struct {
+		name    string
+		context func() (context.Context, context.CancelFunc)
+		cause   error
+	}{
+		{"deadline", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 50*time.Millisecond)
+		}, context.DeadlineExceeded},
+		{"cancel", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(50*time.Millisecond, cancel)
+			return ctx, cancel
+		}, context.Canceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			received := make(chan string, 8)
+			answer := successHandler()
+			srv := newTestWSServer(t, func(msg []byte) []byte {
+				var req cdpRequest
+				if err := json.Unmarshal(msg, &req); err != nil {
+					return nil
+				}
+				received <- req.Method
+				return answer(msg)
+			})
+			defer srv.Close()
+			client, held := connectHeldClient(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+			defer client.Close()
+			release := sync.OnceFunc(func() { close(held.release) })
+			defer release()
+			client.timeout = time.Minute // The first call must outlast the second.
+
+			held.armed.Store(true)
+			first := make(chan error, 1)
+			go func() { first <- client.Enable(context.Background()) }()
+			receiveWithin(t, held.writing, "the first write")
+
+			ctx, cancel := tt.context()
+			defer cancel()
+			second := make(chan error, 1)
+			go func() {
+				_, err := client.GetCredentials(ctx, "test-auth-001")
+				second <- err
+			}()
+			err := receiveWithin(t, second, "the call whose time is up")
+			require.ErrorIs(t, err, ErrCDPRequestTimeout)
+			require.ErrorIs(t, err, tt.cause)
+
+			release()
+			require.NoError(t, receiveWithin(t, first, "the first call"))
+			require.NoError(t, client.Disable(context.Background()), "the connection stays usable")
+			assert.Equal(t, "WebAuthn.enable", receiveWithin(t, received, "the first message"))
+			assert.Equal(t, "WebAuthn.disable", receiveWithin(t, received, "the later message"),
+				"the call that gave up wrote nothing")
+		})
+	}
 }
 
 func TestClient_Close(t *testing.T) {
