@@ -254,6 +254,57 @@ func TestStaticPasswordService_ChangeRefusedWithTheNumbersOfTheOldDir(t *testing
 	requireRefused(t, v.svc, one, ErrStaticPWDataDirLocked)
 }
 
+// TestStaticPasswordService_ChangeRefusedOnAnotherMount makes the store remember
+// its own directory on another mount, while a volume is mounted. Both mount IDs
+// are known and all else is equal, so only the mount can refuse the changes. With
+// the mount it has, a change goes on.
+func TestStaticPasswordService_ChangeRefusedOnAnotherMount(t *testing.T) {
+	v := newPlainImportDir(t)
+	v.storage.mounted = func() (bool, error) { return false, errors.ErrUnsupported }
+	require.ErrorIs(t, BindImportDir(v.storage, v.dir), errors.ErrUnsupported)
+	one := fillStore(t, v.svc)
+
+	mounted := func(*os.File) (homeState, error) { return homeState{usable: true, volume: "volume"}, nil }
+	lookFrom := func(opened dirIdentity) func(*os.File) (homeState, error) { return lookForChange(opened, mounted) }
+	opened := identityOf(t, v.dir)
+	if !opened.hasMount || !opened.hasGeneration {
+		t.Logf("mount ID %t, generation %t: the test adds what is missing, and does not go through lookForChange",
+			opened.hasMount, opened.hasGeneration)
+		complete := func(id dirIdentity) dirIdentity {
+			if !id.hasMount {
+				id.hasMount, id.mount = true, 40
+			}
+			if !id.hasGeneration {
+				id.hasGeneration, id.generation = true, 30
+			}
+			return id
+		}
+		opened = complete(opened)
+		lookFrom = func(opened dirIdentity) func(*os.File) (homeState, error) {
+			return func(dir *os.File) (homeState, error) {
+				now, err := identifyDir(dir)
+				if err != nil {
+					return homeState{}, err
+				}
+				again := func() (homeState, error) { return mounted(dir) }
+				return homeState{usable: usableForChange(opened, complete(now), again)}, nil
+			}
+		}
+	}
+
+	other := opened
+	other.mount++
+	v.svc.imports.unsure.look = lookFrom(other)
+	requireRefused(t, v.svc, one, ErrStaticPWDataDirLocked)
+
+	v.svc.imports.unsure.look = lookFrom(opened)
+	before := contentOf(t, v.svc)
+	require.NoError(t, v.svc.UpdatePassword(UpdatePasswordParams{
+		ID: one.ID, Name: one.Name, FolderPath: one.FolderPath, Password: "changed",
+	}, one.UpdatedAt))
+	require.NotEqual(t, before, contentOf(t, v.svc))
+}
+
 // TestLookForChange_MountedVolume looks at a directory on a mounted volume, with
 // the identity it has and with one that lacks a part of the proof. The directories
 // of /proc have no generation, so a change there is always refused.
