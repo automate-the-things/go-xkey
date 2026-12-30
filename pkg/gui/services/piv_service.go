@@ -663,7 +663,7 @@ func (s *PIVService) ExportCertificate(slot string) (string, error) {
 			Format:  "pem",
 		})
 		if err != nil {
-			return "", ErrPIVNoCertificate
+			return "", certificateReadError(slot, err, true)
 		}
 		return string(resp.Certificate), nil
 	}
@@ -678,7 +678,7 @@ func (s *PIVService) ExportCertificate(slot string) (string, error) {
 			Format:  "pem",
 		})
 		if err != nil {
-			return "", ErrPIVNoCertificate
+			return "", certificateReadError(slot, err, false)
 		}
 		return string(resp.Certificate), nil
 	}
@@ -824,6 +824,16 @@ func certificateAbsent(err error, remoteMessage bool) bool {
 	// deleting the key and calling the slot empty. That is the right default
 	// for a control whose contract is "the slot is now empty".
 	return strings.Contains(err.Error(), xkms.ErrPIVCertificateNotFound.Error())
+}
+
+// certificateReadError returns ErrPIVNoCertificate if err says that the slot
+// has no certificate. Any other failure keeps its cause: a slot that cannot be
+// read is not an empty slot. remoteMessage is as in certificateAbsent.
+func certificateReadError(slot string, err error, remoteMessage bool) error {
+	if certificateAbsent(err, remoteMessage) {
+		return ErrPIVNoCertificate
+	}
+	return &WrappedError{Msg: "piv_service: cannot read the certificate of slot " + slot, Err: err}
 }
 
 // keyListingFailure decides what DeleteCertificate returns when the key listing
@@ -1013,7 +1023,7 @@ func (s *PIVService) getRemoteCertificate(client transport.Client, slot string) 
 		Format:  "pem",
 	})
 	if err != nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, err, true)
 	}
 	return parseCertificateResponse(slot, resp.Certificate)
 }
@@ -1071,7 +1081,7 @@ func (s *PIVService) getLocalCertificate(slot string) (*PIVCertificate, error) {
 		Format:  "pem",
 	})
 	if err != nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, err, false)
 	}
 	return parseCertificateResponse(slot, resp.Certificate)
 }
