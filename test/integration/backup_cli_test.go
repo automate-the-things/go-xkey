@@ -35,26 +35,43 @@ import (
 	"testing"
 )
 
-// setupIsolatedBackupHome creates a temporary directory and points HOME at
-// it. "xkey backup" commands resolve paths via $HOME/.xkey (see
-// getBackupDir and backupDataDir in cmd/xkey/cmd/backup.go) rather than
-// XKEY_HOME, so isolating HOME is required to keep these tests hermetic.
+// setupIsolatedBackupHome creates a temporary directory and points HOME,
+// XKEY_HOME and XKEY_DATA_DIR into it. The commands resolve the xKey home
+// from XKEY_HOME before $HOME/.xkey, and the data directory from
+// XKEY_DATA_DIR before the xKey home (see getBackupDir in
+// cmd/xkey/cmd/backup.go and resolveDataDir in cmd/xkey/cmd/datadir.go), so
+// all three are set to keep these tests away from the caller's stores.
+//
+// The home gets an empty config.yaml: without one the commands read the
+// system-wide configuration, which can name another data directory. The
+// backup credentials of the caller are cleared; the commands treat an empty
+// variable as not set.
 func setupIsolatedBackupHome(t *testing.T) string {
 	t.Helper()
 
 	dir := SetupCleanEnvironment(t)
+	xkeyHome := filepath.Join(dir, ".xkey")
+	if err := os.MkdirAll(xkeyHome, 0700); err != nil {
+		t.Fatalf("Failed to create the xKey home: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(xkeyHome, "config.yaml"), nil, 0600); err != nil {
+		t.Fatalf("Failed to write the empty configuration: %v", err)
+	}
+
 	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	t.Setenv("XKEY_HOME", xkeyHome)
+	t.Setenv("XKEY_DATA_DIR", backupDataDir(dir))
+	t.Setenv("XKEY_BACKUP_PASSWORD", "")
+	t.Setenv("XKEY_BACKUP_KEY", "")
 	return dir
 }
 
-// switchBackupHome points HOME at a second temporary directory so a restore
-// can be verified against stores that started out empty.
+// switchBackupHome points the commands at a second isolated home so a
+// restore can be verified against stores that started out empty.
 func switchBackupHome(t *testing.T) string {
 	t.Helper()
-
-	dir := SetupCleanEnvironment(t)
-	t.Setenv("HOME", dir)
-	return dir
+	return setupIsolatedBackupHome(t)
 }
 
 // backupDataDir returns the xkey data directory beneath an isolated home.
