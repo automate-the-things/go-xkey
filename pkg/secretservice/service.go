@@ -154,7 +154,23 @@ type Daemon struct {
 	// aliasDB is the store's alias capability, nil when it has none.
 	aliasDB aliasStore
 
-	// itemMu makes the lookup and the write of CreateItem one step.
+	// openChange is the change of an alias that is not over yet: until the
+	// store has it, or the former target is back, the former target counts.
+	openChange *aliasChange
+
+	// removed holds every folder a Delete removed, from the moment that
+	// Delete begins, until it fails or the folder is served again. No new
+	// item goes into such a folder.
+	removed map[string]struct{}
+
+	// itemMu makes three steps of CreateItem one: the check that its
+	// collection is still there, the lookup and the write. So aliases,
+	// openChange and removed change only with aliasMu and itemMu held, and
+	// either is enough to read them.
+	//
+	// Lock order: aliasMu before itemMu before connMu. CreateItem takes only
+	// itemMu, so it does not wait for a change of an alias that is being
+	// stored; the change waits for it before it counts.
 	itemMu sync.Mutex
 
 	// changes counts the calls that change the store, so Stop can wait for
@@ -257,6 +273,7 @@ func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier, config *Se
 		prompts:       make(map[dbus.ObjectPath]*PromptInfo),
 		aliases:       make(map[string]string),
 		servedFolders: make(map[string]struct{}),
+		removed:       make(map[string]struct{}),
 		aliasDB:       aliasDB,
 		ctx:           ctx,
 		cancel:        cancel,
@@ -478,6 +495,8 @@ func (d *Daemon) emit(path dbus.ObjectPath, name string, values ...any) error {
 func (d *Daemon) lockAliases() {
 	d.aliasMu.Lock()
 	if conn := d.bus(); conn != d.servedOn {
+		d.itemMu.Lock()
+		defer d.itemMu.Unlock()
 		d.aliases = make(map[string]string)
 		d.servedFolders = make(map[string]struct{})
 		d.servedOn = conn
@@ -1206,11 +1225,14 @@ func (d *Daemon) bindAliasLocked(name, folder string) error {
 // fails, the former collection is served again, or else none. The caller
 // holds aliasMu.
 func (d *Daemon) serveAliasLocked(name, folder string) error {
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
 	if path, ok := d.mapper.aliasPath(name); ok {
 		if err := exportAliasObject(d, folder, path); err != nil {
 			former, served := d.aliases[name]
 			if !served || exportAliasObject(d, former, path) != nil {
-				d.withdrawAliasLocked(name)
+				delete(d.aliases, name)
+				d.unexportCollection(path, nil)
 			}
 			return err
 		}
@@ -1267,6 +1289,8 @@ func (d *Daemon) exportDefaultAliasLocked(first bool) error {
 // withdrawAliasLocked removes the alias object of name from the bus. The
 // caller holds aliasMu.
 func (d *Daemon) withdrawAliasLocked(name string) {
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
 	delete(d.aliases, name)
 	if path, ok := d.mapper.aliasPath(name); ok {
 		d.unexportCollection(path, nil)
@@ -1312,10 +1336,20 @@ func (d *Daemon) removeAliasesLocked(names []string) error {
 // again. The caller holds aliasMu.
 func (d *Daemon) switchAliasLocked(name, folder string, write func() error) error {
 	former, served := d.aliases[name]
-	change := &aliasChange{}
+	change := &aliasChange{name: name}
 	if served {
 		change.former = d.newCollectionObject(former, dbus.ObjectPath(AliasPathPrefix+name))
 	}
+	d.itemMu.Lock()
+	d.openChange = change
+	d.itemMu.Unlock()
+	stored := false
+	defer func() {
+		d.itemMu.Lock()
+		defer d.itemMu.Unlock()
+		change.stored.Store(stored)
+		d.openChange = nil
+	}()
 	d.aliasChange = change
 	err := d.serveAliasLocked(name, folder)
 	d.aliasChange = nil
@@ -1325,7 +1359,7 @@ func (d *Daemon) switchAliasLocked(name, folder string, write func() error) erro
 	if err := write(); err != nil {
 		return errors.Join(err, d.undoSwitchLocked(name, former, served))
 	}
-	change.stored.Store(true)
+	stored = true
 	return nil
 }
 
@@ -1334,7 +1368,9 @@ func (d *Daemon) switchAliasLocked(name, folder string, write func() error) erro
 // cannot be served now, the path has no object: a call made there must not
 // reach a collection the alias is not stored with. The caller holds aliasMu.
 func (d *Daemon) undoSwitchLocked(name, former string, served bool) error {
+	d.itemMu.Lock()
 	delete(d.aliases, name)
+	d.itemMu.Unlock()
 	if !served {
 		d.withdrawAliasLocked(name)
 		return nil

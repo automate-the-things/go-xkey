@@ -63,6 +63,7 @@ type collectionObject struct {
 // that failed this stays so, for a call that was dispatched to the object
 // before it was replaced.
 type aliasChange struct {
+	name   string
 	former *collectionObject
 	stored atomic.Bool
 }
@@ -77,6 +78,28 @@ func (c *collectionObject) target() (*collectionObject, *dbus.Error) {
 		return nil, dbusNoSuchObjectError(ErrCollectionNotFound)
 	}
 	return c.change.former, nil
+}
+
+// aliasMovedLocked reports whether c was called on an alias that no longer
+// names its collection. As long as a change of that alias is not over, the
+// former target counts. The caller holds aliasMu or itemMu.
+func (c *collectionObject) aliasMovedLocked() bool {
+	if c.alias == "" {
+		return false
+	}
+	if change := c.daemon.openChange; change != nil && change.name == c.alias {
+		return change.former == nil || change.former.folder != c.folder
+	}
+	folder, ok := c.daemon.aliases[c.alias]
+	return !ok || folder != c.folder
+}
+
+// takesItemsLocked reports whether a new item may go into c, which target
+// returned: the path of the call still names the collection, and no Delete
+// removed it. The caller holds itemMu.
+func (c *collectionObject) takesItemsLocked() bool {
+	_, removed := c.daemon.removed[c.folder]
+	return !removed && !c.aliasMovedLocked()
 }
 
 // exportCollection exports the collection object for folder on the bus and
@@ -94,17 +117,29 @@ func (d *Daemon) exportCollection(folder string) (dbus.ObjectPath, error) {
 // exportCollectionLocked is exportCollection for callers that hold aliasMu.
 func (d *Daemon) exportCollectionLocked(folder string) (dbus.ObjectPath, error) {
 	path := d.mapper.CollectionPathFromFolder(folder)
-	if err := d.exportCollectionAt(folder, path); err != nil {
+	_, again := d.servedFolders[folder]
+	if err := d.exportServedLocked(folder, path); err != nil {
 		return "", err
 	}
-	_, again := d.servedFolders[folder]
-	d.servedFolders[folder] = struct{}{}
 	if folder == d.config.DefaultCollectionFolder {
 		if err := d.exportDefaultAliasLocked(!again); err != nil {
 			return "", err
 		}
 	}
 	return path, nil
+}
+
+// exportServedLocked exports the collection of folder on its own path and
+// records that it is served and takes items. The caller holds aliasMu.
+func (d *Daemon) exportServedLocked(folder string, path dbus.ObjectPath) error {
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
+	if err := d.exportCollectionAt(folder, path); err != nil {
+		return err
+	}
+	d.servedFolders[folder] = struct{}{}
+	delete(d.removed, folder)
+	return nil
 }
 
 // exportCollectionAt exports the collection object for folder at busPath,
@@ -233,13 +268,24 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 
 	// The alias this call came in on may have moved while the call waited for
 	// the lock, or named this collection only during a removal that failed.
-	if target, ok := d.aliases[c.alias]; c.alias != "" && (!ok || target != c.folder) {
+	if c.aliasMovedLocked() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, ErrCollectionNotFound, map[string]any{"folder": c.folder}); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
 		}
 		return "/", dbusNoSuchObjectError(ErrCollectionNotFound)
 	}
 
+	deleted := false
+	if !d.permanentFolder(c.folder) {
+		// From here on no new item goes into the folder, where nobody would
+		// find it once the collection is gone.
+		d.setRemovedLocked(c.folder, true)
+		defer func() {
+			if !deleted {
+				d.setRemovedLocked(c.folder, false)
+			}
+		}()
+	}
 	itemCount, err := c.deleteContents()
 	if err == nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": itemCount}); auditErr != nil {
@@ -268,6 +314,7 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	signal := ".CollectionChanged"
 	if !d.permanentFolder(c.folder) {
 		signal = ".CollectionDeleted"
+		deleted = true
 		d.unexportCollection(c.path, nil)
 		delete(d.servedFolders, c.folder)
 	}
@@ -278,6 +325,18 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	return "/", nil
 }
 
+// setRemovedLocked records that a Delete removes folder, or that it did not.
+// The caller holds aliasMu.
+func (d *Daemon) setRemovedLocked(folder string, removed bool) {
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
+	if removed {
+		d.removed[folder] = struct{}{}
+	} else {
+		delete(d.removed, folder)
+	}
+}
+
 // deleteContents removes the stored folder (the root folder has no record to
 // remove) and every item directly in it, with the item objects, and returns
 // the number of items removed. The folder goes first: it does not hold the
@@ -285,6 +344,9 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 // deleted, such as a read-only one, is logged and kept.
 func (c *collectionObject) deleteContents() (int, error) {
 	d := c.daemon
+	// An item CreateItem is about to replace must not go away in between.
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
 	passwords, err := d.store.ListByFolderDirect(c.folder)
 	if err != nil {
 		return 0, err
@@ -389,15 +451,16 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 		return "/", "/", dbus.MakeFailedError(ErrSecretValueEmpty)
 	}
 
-	id, replaced, storeErr := c.storeItem(label, attrs, string(value), replace)
+	itemPath, replaced, storeErr, exportErr := c.addItem(label, attrs, string(value), replace)
 	if storeErr != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, false, storeErr, map[string]any{"folder": c.folder, "label": label}); auditErr != nil {
 			return "/", "/", dbus.MakeFailedError(auditErr)
 		}
+		if errors.Is(storeErr, ErrCollectionNotFound) {
+			return "/", "/", dbusNoSuchObjectError(ErrCollectionNotFound)
+		}
 		return "/", "/", dbus.MakeFailedError(storeErr)
 	}
-
-	itemPath, exportErr := d.exportItem(c.path, id)
 	if exportErr != nil {
 		return "/", "/", dbus.MakeFailedError(exportErr)
 	}
@@ -412,17 +475,34 @@ func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret
 	return itemPath, "/", nil
 }
 
-// storeItem writes the item CreateItem was asked for and returns its entry ID
+// addItem stores the item CreateItem was asked for and exports its object. The
+// collection may have been deleted, or the alias of the call moved, since
+// target resolved it; nothing is stored then. Both wait for itemMu, so they
+// come before the check or after the export.
+func (c *collectionObject) addItem(label string, attrs map[string]string, value string, replace bool) (path dbus.ObjectPath, replaced bool, storeErr, exportErr error) {
+	d := c.daemon
+	d.itemMu.Lock()
+	defer d.itemMu.Unlock()
+	if !c.takesItemsLocked() {
+		return "/", false, ErrCollectionNotFound, nil
+	}
+	id, replaced, err := c.storeItemLocked(label, attrs, value, replace)
+	if err != nil {
+		return "/", false, err, nil
+	}
+	path, err = d.exportItem(c.path, id)
+	return path, replaced, nil, err
+}
+
+// storeItemLocked writes the item CreateItem was asked for and returns its entry ID
 // and whether it replaced an existing item. A new item is stored under its
 // label; when the store already has an entry of that name, the name gets a
 // number (see storedItemName) and Title keeps the label.
-func (c *collectionObject) storeItem(label string, attrs map[string]string, value string, replace bool) (id string, replaced bool, err error) {
+//
+// The caller holds itemMu, because the lookup and the write belong together:
+// two clients storing the same item at once must not end up with two entries.
+func (c *collectionObject) storeItemLocked(label string, attrs map[string]string, value string, replace bool) (id string, replaced bool, err error) {
 	d := c.daemon
-	// The lookup and the write belong together: two clients storing the
-	// same item at once must not end up with two entries.
-	d.itemMu.Lock()
-	defer d.itemMu.Unlock()
-
 	existing, err := c.findItem(label, attrs, replace)
 	if err != nil {
 		return "", false, err
