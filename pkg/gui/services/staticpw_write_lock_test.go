@@ -318,6 +318,13 @@ func (s *heldWriteStore) MoveToFolder(id, folder string) error {
 	return s.Store.MoveToFolder(id, folder)
 }
 
+func (s *heldWriteStore) RemoveFolder(path string) error {
+	if err := s.next(); err != nil {
+		return err
+	}
+	return s.Store.RemoveFolder(path)
+}
+
 // waitsForFlock reports whether this process waits for an exclusive flock(2).
 func waitsForFlock(t *testing.T) bool {
 	t.Helper()
@@ -340,21 +347,26 @@ func TestStaticPasswordService_ExclusiveLockWaitsForTheWholeChange(t *testing.T)
 		run            func(svc *StaticPasswordService, backup string) error
 		wantErr        error
 		want           []string
+		wantFolders    []string
 	}{
 		{"add", 1, 0, func(svc *StaticPasswordService, _ string) error {
 			_, err := svc.AddPassword(AddPasswordParams{Name: "new", FolderPath: "Work", Password: "x"})
 			return err
-		}, nil, []string{"Work/new", "Work/one", "Work/two"}},
+		}, nil, []string{"Work/new", "Work/one", "Work/two"}, []string{"Work", "Work/Empty"}},
 		{"rename folder", 2, 0, func(svc *StaticPasswordService, _ string) error {
 			return svc.RenameFolder("Work", "Job")
-		}, nil, []string{"Job/one", "Job/two"}},
+		}, nil, []string{"Job/one", "Job/two"}, []string{"Job", "Job/Empty"}},
 		{"rename folder that is taken back", 2, 2, func(svc *StaticPasswordService, _ string) error {
 			return svc.RenameFolder("Work", "Job")
-		}, errHeldWriteFailed, []string{"Work/one", "Work/two"}},
+		}, errHeldWriteFailed, []string{"Work/one", "Work/two"}, []string{"Work", "Work/Empty"}},
 		{"restore", 2, 0, func(svc *StaticPasswordService, backup string) error {
 			_, err := svc.RestorePasswords(backup, false, "", "")
 			return err
-		}, nil, []string{"Old/four", "Old/three", "Work/one", "Work/two"}},
+		}, nil, []string{"Old/four", "Old/three", "Work/one", "Work/two"}, []string{"Old", "Work", "Work/Empty"}},
+		// Its entries are deleted when it stops at the record of the folder.
+		{"delete folder", 1, 0, func(svc *StaticPasswordService, _ string) error {
+			return svc.DeleteFolder("Work")
+		}, nil, nil, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			v := newPlainImportDir(t)
@@ -384,7 +396,9 @@ func TestStaticPasswordService_ExclusiveLockWaitsForTheWholeChange(t *testing.T)
 			got := <-granted
 			require.NoError(t, got.err)
 			// What a command that has the lock now would copy.
-			assert.Equal(t, tt.want, contentOf(t, v.svc).places())
+			content := contentOf(t, v.svc)
+			assert.Equal(t, tt.want, content.places())
+			assert.ElementsMatch(t, tt.wantFolders, content.Folders)
 			require.NoError(t, got.lock.Close())
 			require.ErrorIs(t, <-changed, tt.wantErr)
 		})
