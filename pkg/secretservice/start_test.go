@@ -332,6 +332,37 @@ func TestStop_DuringADelete(t *testing.T) {
 	}
 }
 
+// TestDelete_AuditFails deletes a collection while the deletion cannot be
+// audited. The call fails, so the collection and its aliases are still there,
+// also for a new daemon on the same store, and a repeated Delete finishes.
+func TestDelete_AuditFails(t *testing.T) {
+	store := newAliasStore(t)
+	barrier := newTestBarrier(t)
+	c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	work := c.newCollection(t, "Work", "")
+	c.setAlias(t, "mine", work)
+	c.setAlias(t, DefaultCollection, work)
+
+	c.SetAuditLogger(failingAuditLogger{})
+	require.Error(t, c.deleteCollection(work))
+	c.SetAuditLogger(&recordingAudit{})
+
+	again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	for _, client := range []*busClient{c, again} {
+		for _, path := range []dbus.ObjectPath{work, mineAlias, defaultAlias} {
+			assert.Equal(t, "Work", client.label(t, path))
+		}
+		for _, name := range []string{"mine", DefaultCollection} {
+			read, dbusErr := client.ReadAlias(name)
+			require.Nil(t, dbusErr)
+			assert.Equal(t, work, read)
+		}
+	}
+	require.NoError(t, again.deleteCollection(work))
+	again.requireNoObject(t, work)
+	again.requireUnset(t, "mine")
+}
+
 // TestStop_RefusesLaterChanges makes every kind of change after Stop. Each is
 // refused and leaves the store as it was; after the next Start they work.
 func TestStop_RefusesLaterChanges(t *testing.T) {

@@ -243,6 +243,11 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	itemCount, err := c.deleteContents()
 	if err == nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": itemCount}); auditErr != nil {
+			// The call fails, so the collection stays, with its aliases.
+			// Without its folder it would be gone after a restart.
+			if !d.permanentFolder(c.folder) {
+				auditErr = errors.Join(auditErr, d.store.CreateFolder(c.folder))
+			}
 			return "/", dbus.MakeFailedError(auditErr)
 		}
 		if !d.permanentFolder(c.folder) {
