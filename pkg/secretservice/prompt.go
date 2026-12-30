@@ -181,7 +181,12 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 		return nil
 	}
 
-	unsealErr := d.barrier.Unseal(d.ctx, creds)
+	// Only from here on: Stop does not wait for a person to answer.
+	done, unsealErr := d.beginChange()
+	if unsealErr == nil {
+		defer done()
+		unsealErr = d.barrier.Unseal(d.ctx, creds)
+	}
 	if creds.Secret != nil {
 		if destroyErr := creds.Secret.Destroy(); destroyErr != nil {
 			d.logger.Warn("failed to wipe unlock credentials", slog.String("error", destroyErr.Error()))

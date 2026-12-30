@@ -157,6 +157,10 @@ type Daemon struct {
 	// itemMu makes the lookup and the write of CreateItem one step.
 	itemMu sync.Mutex
 
+	// changes counts the calls that change the store, so Stop can wait for
+	// them. A call that changes the store passes it before it takes a lock.
+	changes changeGate
+
 	// running indicates whether the service is running.
 	running atomic.Bool
 
@@ -166,6 +170,42 @@ type Daemon struct {
 
 	// auditLog provides audit logging for security-relevant operations.
 	auditLog atomic.Pointer[audit.Logger]
+}
+
+// changeGate lets changes in until it refuses them, and waits for the ones it
+// let in. The zero value lets them in.
+type changeGate struct {
+	mu      sync.Mutex
+	refused bool
+	active  sync.WaitGroup
+}
+
+// begin reports whether a change may start. The caller of a change that may
+// calls active.Done when the change is over.
+func (g *changeGate) begin() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refused {
+		return false
+	}
+	g.active.Add(1)
+	return true
+}
+
+// refuse sets whether later calls of begin are refused.
+func (g *changeGate) refuse(refused bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refused = refused
+}
+
+// beginChange lets a change of the store start, unless Stop has begun. The
+// caller calls the returned function when the change is over.
+func (d *Daemon) beginChange() (func(), error) {
+	if !d.changes.begin() {
+		return nil, ErrServiceNotRunning
+	}
+	return d.changes.active.Done, nil
 }
 
 // NewDaemon creates a new Secret Service daemon. store and barrier must be
@@ -289,9 +329,12 @@ func (d *Daemon) Start() error {
 	d.aliasMu.Lock()
 	d.setBus(conn)
 	d.aliasMu.Unlock()
+	d.changes.refuse(false)
 
 	// Export the service object
 	if err := d.exportObjects(); err != nil {
+		d.changes.refuse(true)
+		d.changes.active.Wait()
 		d.setBus(nil)
 		return errors.Join(err, conn.Close())
 	}
@@ -326,8 +369,14 @@ func (d *Daemon) Stop() error {
 		return nil
 	}
 
+	// Refuse new changes first, then wait for the ones in progress. They may
+	// need any lock but mu, so Stop holds no other one here. Canceling the
+	// context keeps an unlock in progress short. The bus name is released
+	// only afterwards, so the next owner finds the store at rest.
+	d.changes.refuse(true)
 	d.cancel()
 	d.running.Store(false)
+	d.changes.active.Wait()
 
 	// Close all sessions
 	d.sessionsMu.Lock()
@@ -343,8 +392,8 @@ func (d *Daemon) Stop() error {
 
 	// Close D-Bus connection. The collection and alias objects go away with
 	// it, and so does the record of them (see servedOn); the next Start serves
-	// the stored ones again. Calls may still be in progress, and one of them
-	// may hold aliasMu for long, so Stop does not take it.
+	// the stored ones again. Calls that change nothing may still be in
+	// progress, and one of them may hold aliasMu, so Stop does not take it.
 	if conn := d.bus(); conn != nil {
 		_, err := conn.ReleaseName(BusName)
 		if err != nil {
@@ -632,6 +681,12 @@ func (d *Daemon) CreateCollection(properties map[string]dbus.Variant, alias stri
 	d.logger.Debug("CreateCollection called",
 		slog.String("alias", alias))
 
+	done, err := d.beginChange()
+	if err != nil {
+		return "/", "/", dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionCreated, false, ErrCollectionLocked,
 			map[string]any{"alias": alias}); auditErr != nil {
@@ -909,6 +964,11 @@ func (d *Daemon) ReadAlias(name string) (dbus.ObjectPath, *dbus.Error) {
 		// An alias an earlier version stored may be one restoreAliasesLocked
 		// could not find; it is known now, so serve it from here on.
 		if !isServed || served != folder {
+			done, err := d.beginChange()
+			if err != nil {
+				return "/", dbus.MakeFailedError(err)
+			}
+			defer done()
 			if err := d.bindAliasLocked(name, folder); err != nil {
 				return "/", dbus.MakeFailedError(err)
 			}
@@ -939,6 +999,12 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 	d.logger.Debug("SetAlias called",
 		slog.String("alias", name),
 		slog.String("collection", string(collection)))
+
+	done, err := d.beginChange()
+	if err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	defer done()
 
 	if d.barrier.IsSealed() {
 		return dbusIsLockedError(ErrCollectionLocked)

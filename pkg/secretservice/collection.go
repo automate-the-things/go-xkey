@@ -210,6 +210,12 @@ func (d *Daemon) exportStoredCollections() error {
 // root folder and the default folder are permanent (see permanentFolder):
 // they lose their items and stay served, with their aliases.
 func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
+	done, err := c.daemon.beginChange()
+	if err != nil {
+		return "/", dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	c, dbusErr := c.target()
 	if dbusErr != nil {
 		return "/", dbusErr
@@ -338,6 +344,12 @@ func (c *collectionObject) SearchItems(attributes map[string]string) ([]dbus.Obj
 // CreateItem(properties, secret, replace) -> (item, prompt). With replace, an
 // item with the same attributes is updated; see findItem and storeItem.
 func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret SecretStruct, replace bool) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+	done, err := c.daemon.beginChange()
+	if err != nil {
+		return "/", "/", dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	c, dbusErr := c.target()
 	if dbusErr != nil {
 		return "/", "/", dbusErr
