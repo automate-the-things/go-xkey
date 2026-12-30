@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/url"
@@ -391,6 +392,26 @@ func TestAWSTPMKeys_TheTemporaryFileOfANoteIsNoNote(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAWSTPMKeys_KeyWhoseNoteIsGoneIsLeftAlone lets a login store its session,
+// and so remove its note, after deleteAbandoned listed the notes.
+func TestAWSTPMKeys_KeyWhoseNoteIsGoneIsLeftAlone(t *testing.T) {
+	dataDir := t.TempDir()
+	keys := awsTPMKeysIn(dataDir)
+	putAWSTPMNote(t, dataDir, awsTPMRetiredNote)
+	const stored = "oidc-aws-dpop-ZZZZZZZZZZZZZZZZZZZZZZZZZZ" // listed after the retired key
+	require.True(t, aws.IsTPMKeyName(stored))
+	require.NoError(t, keys.recordLogin(stored))
+	countAWSTPMOpenings(t) // restores openAWSTPMDevice after the test
+	openAWSTPMDevice = func(*slog.Logger, string) (awsTPMDevice, error) {
+		return nil, errors.Join(errTestNoTPM, awsTPMKeysIn(dataDir).forgetLogin(stored))
+	}
+
+	var warnings bytes.Buffer
+	keys.deleteAbandoned(context.Background(), &warnings)
+	assert.Contains(t, warnings.String(), testAWSTPMKeyName)
+	assert.NotContains(t, warnings.String(), stored)
 }
 
 // TestNewAWSLoginKey_SoftwareMakesNoHome has no xkey home, which has no notes.

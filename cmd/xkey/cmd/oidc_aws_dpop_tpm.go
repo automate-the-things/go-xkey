@@ -370,7 +370,13 @@ func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 			k.removeOldNoteWrite(entry)
 			continue
 		}
-		if _, running := isAWSProcessRunning(filepath.Join(dir, name)); running {
+		note := filepath.Join(dir, name)
+		if _, running := isAWSProcessRunning(note); running {
+			continue
+		}
+		// A note that is gone since the directory was read is not due: its login
+		// may have stored the session that holds the key.
+		if _, err := os.Lstat(note); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		k.deleteLoginKey(ctx, name, warnings)
