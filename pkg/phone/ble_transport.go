@@ -1172,13 +1172,19 @@ func (t *BLETransport) ConnectedAddress() string {
 	return ""
 }
 
-// CleanStaleBlueZEntry removes a device from BlueZ if it has stale classic Bluetooth
+// CleanStaleBlueZEntry is RemoveStaleBlueZEntry for a caller that does not need
+// to know whether an entry was removed.
+func (t *BLETransport) CleanStaleBlueZEntry(address string) {
+	t.RemoveStaleBlueZEntry(address)
+}
+
+// RemoveStaleBlueZEntry removes a device from BlueZ if it has stale classic Bluetooth
 // state that would interfere with BLE connections. This checks if the device is known
 // to BlueZ and has characteristics of a stale classic BT cache (many SDP service UUIDs
 // but no active BLE GATT connection). Such entries cause D-Bus errors when trying to
 // connect via BLE and must be removed to allow fresh discovery. It reports
 // whether it removed the entry: the device has to be scanned again then.
-func (t *BLETransport) CleanStaleBlueZEntry(address string) bool {
+func (t *BLETransport) RemoveStaleBlueZEntry(address string) bool {
 	if address == "" {
 		return false
 	}

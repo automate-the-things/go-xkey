@@ -481,8 +481,9 @@ func TestBLETransport_CleanStaleBlueZEntry_EmptyAddressIsANoop(t *testing.T) {
 	tr := newTestTransport(true)
 
 	// Must return immediately without shelling out to bluetoothctl.
-	if tr.CleanStaleBlueZEntry("") {
-		t.Error("CleanStaleBlueZEntry() = true for an empty address, want false")
+	tr.CleanStaleBlueZEntry("")
+	if tr.RemoveStaleBlueZEntry("") {
+		t.Error("RemoveStaleBlueZEntry() = true for an empty address, want false")
 	}
 }
 

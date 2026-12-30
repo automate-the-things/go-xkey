@@ -725,7 +725,7 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// advertises another one. The removal takes the scan result with it.
 		if found && !savedEntryChecked && ctx.Err() == nil && strings.EqualFold(address, b.cfg.DeviceAddress) {
 			savedEntryChecked = true
-			if bleTransport.CleanStaleBlueZEntry(address) {
+			if removeStaleEntry(bleTransport, address) {
 				address, _, err = b.scanForDevice(ctx, bleTransport)
 			}
 		}
@@ -831,6 +831,17 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		return lastErr
 	}
 	return ErrConnectionFailed
+}
+
+// removeStaleEntry cleans the BlueZ entry of address and reports whether the
+// device has to be scanned again. A transport that does not tell whether it
+// removed the entry may have done so.
+func removeStaleEntry(bleTransport BLECapableTransport, address string) bool {
+	if remover, ok := bleTransport.(StaleEntryRemover); ok {
+		return remover.RemoveStaleBlueZEntry(address)
+	}
+	bleTransport.CleanStaleBlueZEntry(address)
+	return true
 }
 
 // abandonConnect ends a connect whose context is over, cancelled or past its

@@ -71,8 +71,9 @@ func TestBLETransportStub_FailsClosed(t *testing.T) {
 	assert.Equal(t, DefaultMTU, stub.MTU())
 	stub.SetMTU(23)
 	assert.Equal(t, DefaultMTU, stub.MTU(), "the stub has no MTU state to change")
-	if stub.CleanStaleBlueZEntry("AA:BB:CC:DD:EE:FF") {
-		t.Error("CleanStaleBlueZEntry() = true, want false")
+	stub.CleanStaleBlueZEntry("AA:BB:CC:DD:EE:FF")
+	if stub.RemoveStaleBlueZEntry("AA:BB:CC:DD:EE:FF") {
+		t.Error("RemoveStaleBlueZEntry() = true, want false")
 	}
 }
 

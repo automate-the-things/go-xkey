@@ -1401,8 +1401,8 @@ func TestBLETransport_CleanStaleBlueZEntry(t *testing.T) {
 			ctl.reply("remove", "", errors.New("exit status 1"))
 			tr := newCentralTransport(t, newFakeCentral(), ctl)
 
-			if tr.CleanStaleBlueZEntry(phoneAddr) {
-				t.Error("CleanStaleBlueZEntry() = true, want false: BlueZ removed nothing")
+			if tr.RemoveStaleBlueZEntry(phoneAddr) {
+				t.Error("RemoveStaleBlueZEntry() = true, want false: BlueZ removed nothing")
 			}
 
 			if removed := ctl.called("remove", phoneAddr) == 1; removed != tc.wantRemove {
@@ -1410,8 +1410,8 @@ func TestBLETransport_CleanStaleBlueZEntry(t *testing.T) {
 			}
 
 			ctl.reply("remove", "", nil)
-			if got := tr.CleanStaleBlueZEntry(phoneAddr); got != tc.wantRemove {
-				t.Errorf("CleanStaleBlueZEntry() = %v, want %v", got, tc.wantRemove)
+			if got := tr.RemoveStaleBlueZEntry(phoneAddr); got != tc.wantRemove {
+				t.Errorf("RemoveStaleBlueZEntry() = %v, want %v", got, tc.wantRemove)
 			}
 		})
 	}

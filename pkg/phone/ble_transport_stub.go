@@ -166,7 +166,11 @@ func (t *BLETransport) ConnectedAddress() string {
 
 // CleanStaleBlueZEntry removes stale BlueZ D-Bus cache entries for the given address.
 // This is a stub - no-op on platforms without BLE support.
-func (t *BLETransport) CleanStaleBlueZEntry(address string) bool { return false }
+func (t *BLETransport) CleanStaleBlueZEntry(address string) {}
+
+// RemoveStaleBlueZEntry reports whether it removed a stale BlueZ entry.
+// This is a stub - removes nothing on platforms without BLE support.
+func (t *BLETransport) RemoveStaleBlueZEntry(address string) bool { return false }
 
 // DisconnectAndRemove disconnects the device and removes it from BlueZ when it holds no bond.
 // This is a stub - returns nil on platforms without BLE support.
