@@ -441,7 +441,8 @@ func isPythonSpace(r rune) bool {
 }
 
 // sectionName reports whether a trimmed line opens a section, and its name.
-// Text after the bracket, such as a comment, is not part of the name. A line
+// The name ends at the last closing bracket of the line, as it does for the
+// AWS CLI: "[a]b]" opens "a]b". Text after that bracket is ignored. A line
 // with no closing bracket opens a section with no name, so that the keys below
 // it are never taken for keys of the profile above it.
 func sectionName(trimmed string) (string, bool) {
@@ -449,11 +450,11 @@ func sectionName(trimmed string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	name, _, closed := strings.Cut(rest, "]")
-	if !closed {
+	end := strings.LastIndexByte(rest, ']')
+	if end < 0 {
 		return "", true
 	}
-	return name, true
+	return rest[:end], true
 }
 
 // keyName returns the key of a trimmed line in lower case. Readers of the file

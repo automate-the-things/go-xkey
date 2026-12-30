@@ -780,6 +780,56 @@ func TestAWSCredentialsHandler_LineEndings(t *testing.T) {
 	}
 }
 
+// The AWS CLI ends the name of a section at the last closing bracket of the
+// line.
+func TestAWSCredentialsHandler_BracketInSectionName(t *testing.T) {
+	const (
+		oldKeys = "aws_access_key_id = OLD\naws_secret_access_key = OLD\n"
+		newKeys = "aws_access_key_id = " + realAccessKeyID + "\naws_secret_access_key = NEW_SECRET\n"
+	)
+
+	tests := []struct {
+		name, content, want string
+	}{
+		{
+			name:    "name that starts with the profile",
+			content: "[work]blue]\n" + oldKeys,
+			want:    "[work]blue]\n" + oldKeys + "[work]\n" + newKeys,
+		},
+		{
+			name:    "both sections in the file",
+			content: "[work]blue]\n" + oldKeys + "[work]\n" + oldKeys,
+			want:    "[work]blue]\n" + oldKeys + "[work]\n" + newKeys,
+		},
+		{
+			name:    "bracket in the text after the name",
+			content: "[work] # see [x]\n" + oldKeys,
+			want:    "[work] # see [x]\n" + oldKeys + "[work]\n" + newKeys,
+		},
+		{
+			name:    "two closing brackets",
+			content: "[work]]\n" + oldKeys,
+			want:    "[work]]\n" + oldKeys + "[work]\n" + newKeys,
+		},
+		{
+			name:    "text without a bracket after the name",
+			content: "[work] # main\n" + oldKeys,
+			want:    "[work] # main\n" + newKeys,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := login(t, "work", "", tt.content)
+			if got != tt.want {
+				t.Errorf("credentials file =\n%q\nwant\n%q", got, tt.want)
+			}
+			if again := login(t, "work", "", got); again != got {
+				t.Errorf("second login changed the file to\n%q\nwant\n%q", again, got)
+			}
+		})
+	}
+}
+
 func TestAWSCredentialsHandler_UnreadableFile(t *testing.T) {
 	// A directory in place of the file fails to read on every platform and
 	// for every user, root included.
