@@ -494,6 +494,76 @@ func TestBLETransport_Close_LeavesTheTrustOfANewEntry(t *testing.T) {
 	}
 }
 
+// TestBLETransport_GrantedTrust_IgnoresTheSpelling proves a grant recorded
+// under one spelling of an address is found under another, and that
+// bluetoothctl gets the address as it was granted.
+func TestBLETransport_GrantedTrust_IgnoresTheSpelling(t *testing.T) {
+	const (
+		upper = "AA:BB:CC:DD:EE:FF"
+		lower = "aa:bb:cc:dd:ee:ff"
+	)
+	grant := func(t *testing.T, tr *BLETransport, address string) {
+		t.Helper()
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		if err := tr.grantTrustLocked(address); err != nil {
+			t.Fatalf("grantTrustLocked(%s) error = %v", address, err)
+		}
+	}
+	tests := []struct {
+		name        string
+		act         func(t *testing.T, tr *BLETransport, other string)
+		wantUntrust int // for the spelling of the grant
+	}{
+		{name: "nobody keeps it", act: func(*testing.T, *BLETransport, string) {}, wantUntrust: 1},
+		{name: "removed", act: func(t *testing.T, tr *BLETransport, other string) {
+			tr.mu.Lock()
+			defer tr.mu.Unlock()
+			if err := tr.removeBlueZDevice(other); err != nil {
+				t.Fatalf("removeBlueZDevice() error = %v", err)
+			}
+		}},
+		{name: "kept", act: func(_ *testing.T, tr *BLETransport, other string) {
+			tr.connectedAddress.Store(other)
+			tr.KeepTrust()
+		}},
+	}
+	for _, tc := range tests {
+		for granted, other := range map[string]string{upper: lower, lower: upper} {
+			t.Run(tc.name+" "+granted, func(t *testing.T) {
+				ctl := newFakeBluetoothctl().reply("info", "Trusted: no", nil)
+				tr := newCentralTransport(t, newFakeCentral(), ctl)
+				grant(t, tr, granted)
+				tc.act(t, tr, other)
+
+				if err := tr.Close(); err != nil {
+					t.Fatalf("Close() error = %v", err)
+				}
+				if ctl.called("untrust", granted) != tc.wantUntrust || ctl.called("untrust", other) != 0 {
+					t.Fatalf("bluetoothctl calls = %v, want %d untrust of %s and none of %s",
+						ctl.calls, tc.wantUntrust, granted, other)
+				}
+			})
+		}
+	}
+
+	t.Run("granted again", func(t *testing.T) {
+		ctl := newFakeBluetoothctl().reply("info", "Trusted: no", nil)
+		tr := newCentralTransport(t, newFakeCentral(), ctl)
+		grant(t, tr, lower)
+		// The own grant must not read as trust the device had before.
+		ctl.reply("info", "Trusted: yes", nil)
+		grant(t, tr, upper)
+
+		if err := tr.Close(); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+		if ctl.called("trust", upper) != 1 || ctl.called("untrust", lower)+ctl.called("untrust", upper) != 1 {
+			t.Fatalf("bluetoothctl calls = %v, want the device trusted again and untrusted once", ctl.calls)
+		}
+	})
+}
+
 func TestBLETransport_Close_ReportsFailedUntrust(t *testing.T) {
 	tr, _, ctl := connectedTransport(t)
 	ctl.reply("untrust", "org.bluez.Error.Failed", errors.New("exit status 1"))
