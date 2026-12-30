@@ -415,6 +415,45 @@ func TestStop_RefusesLaterChanges(t *testing.T) {
 	require.Nil(t, changes["SetAlias"]())
 }
 
+// TestStart_GivesEachStartItsOwnContext starts the daemon again after Stop: a
+// new prompt gets a live context and unlocks. A prompt of the first start,
+// answered only now, does not.
+func TestStart_GivesEachStartItsOwnContext(t *testing.T) {
+	d := newBusClient(t, newAliasStore(t)).Daemon
+	d.running.Store(true)
+	require.NoError(t, d.barrier.Seal())
+	entered, release := make(chan struct{}), make(chan struct{})
+	prompt := func(fn UnlockFunc) *dbus.Error {
+		d.SetUnlockFunc(fn)
+		path, err := d.createPrompt(PromptTypeUnlock, nil)
+		require.NoError(t, err)
+		return (&promptObject{daemon: d, path: path}).Prompt("")
+	}
+	answered := make(chan *dbus.Error, 1)
+	go func() {
+		answered <- prompt(func(context.Context) (xkms.SealCredentials, error) {
+			close(entered)
+			<-release
+			return testCredentials(t), nil
+		})
+	}()
+	<-entered
+	require.NoError(t, d.Stop())
+
+	server, _ := newPeerBus(t)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return server, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+	require.NoError(t, d.Start())
+	close(release)
+	<-answered
+	assert.True(t, d.barrier.IsSealed(), "a prompt of an earlier start unlocked the barrier")
+
+	require.Nil(t, prompt(func(ctx context.Context) (xkms.SealCredentials, error) {
+		return testCredentials(t), ctx.Err()
+	}))
+	assert.False(t, d.barrier.IsSealed(), "a prompt after the second start did not unlock")
+}
+
 // TestStop_DuringAnUnlockPrompt stops the daemon while a prompt waits for the
 // password. Stop does not wait for a person to answer, and the answer given
 // after it does not unlock the barrier.

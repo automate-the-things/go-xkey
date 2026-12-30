@@ -164,7 +164,9 @@ type Daemon struct {
 	// running indicates whether the service is running.
 	running atomic.Bool
 
-	// ctx is the service context for shutdown coordination.
+	// ctx ends with the start it belongs to: Stop cancels it and the next
+	// Start makes a new one. connMu guards it; calls read it through
+	// startContext.
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -197,6 +199,23 @@ func (g *changeGate) refuse(refused bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refused = refused
+}
+
+// newStartContext ends the context of the last start and makes one for a new
+// start. The caller holds mu.
+func (d *Daemon) newStartContext() {
+	d.cancel()
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	d.ctx, d.cancel = context.WithCancel(context.Background())
+}
+
+// startContext returns the context of the current start. A call reads it once,
+// so it never goes on under a later start.
+func (d *Daemon) startContext() context.Context {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	return d.ctx
 }
 
 // beginChange lets a change of the store start, unless Stop has begun. The
@@ -324,6 +343,8 @@ func (d *Daemon) Start() error {
 		return ErrDBusUnavailable
 	}
 
+	d.newStartContext()
+
 	// A call left from an earlier connection may still hold aliasMu. It must
 	// not export on one connection and record that for another.
 	d.aliasMu.Lock()
@@ -334,6 +355,7 @@ func (d *Daemon) Start() error {
 	// Export the service object
 	if err := d.exportObjects(); err != nil {
 		d.changes.refuse(true)
+		d.cancel()
 		d.changes.active.Wait()
 		d.setBus(nil)
 		return errors.Join(err, conn.Close())
