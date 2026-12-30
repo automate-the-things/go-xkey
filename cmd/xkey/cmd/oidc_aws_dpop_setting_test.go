@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -309,27 +310,59 @@ func useLoginKey(t *testing.T, key loginKeyFunc) {
 }
 
 // TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack leaves a login behind
-// that reads its flags and never gives an authorization URL.
+// that reads its flags and never gives an authorization URL: once for the
+// runner to end at its deadline, and once for the cleanup of the test.
+//
+// The command ends one tick of the test's own clock after its cancel. That
+// clock moves only while every goroutine of the test waits, so a runner that
+// does not wait for the command is always seen to leave it running.
 func TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack(t *testing.T) {
-	withoutTPM(t)
-	h := useAWSProvider(t, awstest.NewProvider(t))
-	var ended atomic.Bool
-	cmd, _ := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software"})
-	useLoginKey(t, func(ctx context.Context) (*aws.HeldKey, string, error) {
-		defer ended.Store(true)
-		for ctx.Err() == nil {
-			_ = cmd.Flags().Lookup("region").Value.String()
-			time.Sleep(time.Millisecond)
-		}
-		return nil, "", ctx.Err()
-	})
-	// Runs after the cleanup of the login and before those of the flags.
-	t.Cleanup(func() { assert.True(t, ended.Load(), "the login still runs") })
+	tests := []struct {
+		name  string
+		login func(ctx context.Context, t *testing.T, h *awsLoginHarness, run func() error)
+		// endedOnReturn says that the command has ended when login returns.
+		endedOnReturn bool
+	}{
+		{name: "at the deadline", endedOnReturn: true, login: func(ctx context.Context, t *testing.T, h *awsLoginHarness, run func() error) {
+			require.ErrorIs(t, completeAWSLoginBy(ctx, t, h, run, url.Values{}), errTestNoAuthURL)
+		}},
+		{name: "at the end of the test", login: func(ctx context.Context, t *testing.T, h *awsLoginHarness, run func() error) {
+			require.ErrorIs(t, beginAWSLogin(t, h, run).browse(ctx, url.Values{}), errTestNoAuthURL)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withoutTPM(t)
+			h := useAWSProvider(t, awstest.NewProvider(t))
+			cancelled := h.ctx.Done() // made here: the harness outlives the clock of the test
+			cmd, _ := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software"})
+			ctx, expire := context.WithCancel(context.Background())
+			defer expire()
+			useLoginKey(t, func(context.Context) (*aws.HeldKey, string, error) {
+				_ = cmd.Flags().Lookup("region").Value.String()
+				expire() // the login has read a flag: only now can its limit pass
+				<-cancelled
+				return nil, "", errTestNoLoginKey
+			})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	run := func() error { return runOIDCAWS(cmd, nil) }
-	require.ErrorIs(t, completeAWSLoginBy(ctx, t, h, run, url.Values{}), errTestNoAuthURL)
+			synctest.Test(t, func(t *testing.T) {
+				var ended atomic.Bool
+				run := func() error {
+					defer ended.Store(true)
+					err := runOIDCAWS(cmd, nil)
+					time.Sleep(time.Millisecond)
+					_ = cmd.Flags().Lookup("region").Value.String()
+					return err
+				}
+				// Stands for the cleanups of the flags: it is registered before
+				// the login begins, so it runs after the cleanup of the login.
+				t.Cleanup(func() { assert.True(t, ended.Load(), "the login still runs") })
+
+				tt.login(ctx, t, h, run)
+				assert.Equal(t, tt.endedOnReturn, ended.Load(), "the command has ended")
+			})
+		})
+	}
 }
 
 // TestFinishAWSLogin_ReturnsTheErrorOfALoginWithoutURL covers a login that
