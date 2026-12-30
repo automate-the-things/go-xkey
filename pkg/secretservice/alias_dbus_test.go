@@ -409,10 +409,19 @@ func TestExportExistingCollections_SkipsWhatFails(t *testing.T) {
 	}
 
 	c := newBusClient(t, store)
-	c.requireNoObject(t, c.mapper.CollectionPathFromFolder("A-1"))
+	skipped := c.mapper.CollectionPathFromFolder("A-1")
+	c.requireNoObject(t, skipped)
+	c.requireNoSuchObject(t, "mine", skipped)
+	c.requireNoAlias(t, store, "mine")
 	for _, folder := range []string{"B 2", "C.3"} {
 		collection := c.mapper.CollectionPathFromFolder(folder)
 		assert.Equal(t, folder, c.label(t, collection))
 		assert.Equal(t, "secret of "+folder, c.secret(t, c.mapper.ItemPathFromPassword(collection, ids[folder])))
 	}
+
+	// The next unlock exports every collection again, now also this one.
+	exportStoredCollection = origCollection
+	require.NoError(t, c.exportExistingCollections())
+	c.setAlias(t, "mine", skipped)
+	c.requireAlias(t, store, "mine", "A-1")
 }

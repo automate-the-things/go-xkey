@@ -122,6 +122,8 @@ func TestDaemon_SetAlias_StoreFailure(t *testing.T) {
 	store.setAliasErr = errStoreUnavailable
 	d := newBusDaemon(t, store).Daemon
 	require.NoError(t, store.CreateFolder("Work"))
+	_, err := d.exportCollection("Work")
+	require.NoError(t, err)
 
 	dbusErr := d.SetAlias("custom", d.mapper.CollectionPathFromFolder("Work"))
 	require.NotNil(t, dbusErr)
