@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws/awstest"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
@@ -311,6 +314,11 @@ func TestNewAWSLoginKey_SoftwareWithoutADueNoteLeavesTheTPMAlone(t *testing.T) {
 			note := putAWSTPMNote(t, dataDir, strconv.Itoa(os.Getpid()))
 			t.Cleanup(func() { assert.FileExists(t, note) })
 		},
+		// Process 1 always runs, and takes no signal from another user.
+		"note of a process of another user": func(t *testing.T, dataDir string) {
+			note := putAWSTPMNote(t, dataDir, "1")
+			t.Cleanup(func() { assert.FileExists(t, note) })
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dataDir := filepath.Join(t.TempDir(), "data")
@@ -320,6 +328,126 @@ func TestNewAWSLoginKey_SoftwareWithoutADueNoteLeavesTheTPMAlone(t *testing.T) {
 
 			assert.Empty(t, requireSoftwareAWSLogin(t))
 			assert.Zero(t, openings.Load())
+		})
+	}
+}
+
+// TestNewAWSLoginKey_UnclearNoteKeepsTheKey has notes that do not show whether
+// the login that made the key has ended.
+func TestNewAWSLoginKey_UnclearNoteKeepsTheKey(t *testing.T) {
+	content := func(content string) func(t *testing.T, dataDir string) string {
+		return func(t *testing.T, dataDir string) string { return putAWSTPMNote(t, dataDir, content) }
+	}
+	for name, test := range map[string]struct {
+		prepare func(t *testing.T, dataDir string) string
+		reason  string
+	}{
+		// Also root cannot read a directory as a file.
+		"cannot be read": {func(t *testing.T, dataDir string) string {
+			note := filepath.Join(dataDir, awsTPMLoginsDir, testAWSTPMKeyName)
+			require.NoError(t, os.MkdirAll(note, 0o700))
+			return note
+		}, "directory"},
+		"link to nothing": {func(t *testing.T, dataDir string) string {
+			note := putAWSTPMNote(t, dataDir, "")
+			require.NoError(t, os.Remove(note))
+			require.NoError(t, os.Symlink(filepath.Join(dataDir, "missing"), note))
+			return note
+		}, "no such file"},
+		"empty":                {content(""), "process ID"},
+		"other text":           {content("another note"), "process ID"},
+		"process ID 0":         {content("0"), "process ID"},
+		"negative process ID":  {content("-1"), "process ID"},
+		"process ID too large": {content("4294967297"), "process ID"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			t.Setenv("XKEY_DATA_DIR", dataDir)
+			openings := countAWSTPMOpenings(t)
+			note := test.prepare(t, dataDir)
+
+			printed := requireSoftwareAWSLogin(t)
+			assert.Zero(t, openings.Load(), "the TPM was opened to delete the key")
+			assert.Contains(t, printed, "Warning: kept the DPoP key "+testAWSTPMKeyName)
+			assert.Contains(t, printed, note)
+			assert.Contains(t, printed, test.reason)
+			_, err := os.Lstat(note)
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// TestAWSTPMLoginEnded has the answers of the system that a test cannot cause.
+func TestAWSTPMLoginEnded(t *testing.T) {
+	for name, test := range map[string]struct {
+		probe, err error
+		ended      bool
+	}{
+		"runs":                    {probe: nil},
+		"runs, of another user":   {probe: syscall.EPERM},
+		"ended":                   {probe: os.ErrProcessDone, ended: true},
+		"ended, as errno":         {probe: syscall.ESRCH, ended: true},
+		"failed for other reason": {probe: syscall.EINVAL, err: syscall.EINVAL},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ended, err := awsTPMLoginEnded(test.probe)
+			assert.Equal(t, test.ended, ended)
+			assert.ErrorIs(t, err, test.err)
+		})
+	}
+}
+
+// TestNewAWSLoginKey_DueNote has a TPM that does not open, so the attempt to
+// delete the key is what shows that the note is due.
+func TestNewAWSLoginKey_DueNote(t *testing.T) {
+	ended := exec.Command("true")
+	require.NoError(t, ended.Run())
+	for name, content := range map[string]string{
+		"retired key":        awsTPMRetiredNote,
+		"process that ended": strconv.Itoa(ended.Process.Pid),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			t.Setenv("XKEY_DATA_DIR", dataDir)
+			openings := countAWSTPMOpenings(t)
+			note := putAWSTPMNote(t, dataDir, content)
+
+			assert.Contains(t, requireSoftwareAWSLogin(t), "Warning: failed to delete the DPoP key "+testAWSTPMKeyName)
+			assert.EqualValues(t, 1, openings.Load())
+			assert.FileExists(t, note)
+		})
+	}
+}
+
+// TestNewAWSLoginKey_SoftwareLeavesTheLoginStoreSetAside has the login store
+// where the setup of the storage puts it while it runs.
+func TestNewAWSLoginKey_SoftwareLeavesTheLoginStoreSetAside(t *testing.T) {
+	for name, source := range map[string]func(t *testing.T, home string){
+		"configured data directory":  func(t *testing.T, home string) { t.Setenv("XKEY_DATA_DIR", filepath.Join(home, "data")) },
+		"data directory of the home": func(t *testing.T, home string) { t.Setenv(xhome.EnvHome, home) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateDataDirSources(t)
+			home := t.TempDir()
+			source(t, home)
+			openings := countAWSTPMOpenings(t)
+			dataDir := filepath.Join(home, "data")
+			putAWSTPMNote(t, dataDir, awsTPMRetiredNote)
+			aside := dataDir + ".login-store"
+			require.NoError(t, os.Mkdir(aside, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(aside, "token"), []byte("test"), 0o600))
+			store := filepath.Join(dataDir, xhome.AuthDirName)
+
+			requireSoftwareAWSLogin(t)
+			assert.EqualValues(t, 1, openings.Load(), "the notes were not found")
+			assert.FileExists(t, filepath.Join(aside, "token"))
+			assert.NoDirExists(t, store)
+
+			got, err := resolveDataDirExisting("")
+			require.NoError(t, err)
+			assert.Equal(t, dataDir, got)
+			assert.FileExists(t, filepath.Join(store, "token"))
+			assert.NoDirExists(t, aside)
 		})
 	}
 }
