@@ -540,6 +540,16 @@ var (
 	// ErrBarrierSealed reports that start-up work was refused because the
 	// barrier is sealed.
 	ErrBarrierSealed = errors.New("barrier_service: barrier is sealed")
+
+	// ErrBarrierCredentialNotVerified reports that a credential change was
+	// stopped because the barrier is bound to the user PIN and the current
+	// credential does not open it.
+	ErrBarrierCredentialNotVerified = errors.New("barrier_service: current credential does not open the barrier")
+
+	// ErrBarrierBindingUnreadable reports that the barrier's record of its
+	// binding to the user PIN cannot be read or holds an unknown value. It
+	// is not the same as a barrier with no record.
+	ErrBarrierBindingUnreadable = errors.New("barrier_service: PIN binding record is unreadable")
 )
 
 // ErrBarrierStrategyUnavailable indicates the selected barrier strategy

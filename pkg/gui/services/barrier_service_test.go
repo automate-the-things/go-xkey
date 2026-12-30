@@ -1032,3 +1032,124 @@ func TestBarrierService_ChangePassword_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, svc2.IsUnsealed())
 }
+
+// A new barrier has no binding record, and "no record" cannot be written as
+// if it were one.
+func TestBarrierService_PINBinding_AbsentOnNewBarrier(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("binding-test-pw", "passphrase"))
+
+	binding, err := svc.pinBinding()
+	require.NoError(t, err)
+	assert.Equal(t, BarrierPINBindingAbsent, binding)
+
+	require.ErrorIs(t, svc.writePINBinding(BarrierPINBindingAbsent), xkms.ErrStorageInvalidData)
+	_, err = svc.GetBackend().Get(context.Background(), barrierPINBindingKey)
+	require.ErrorIs(t, err, xkms.ErrStorageNotFound, "a refused write must leave no record")
+}
+
+// A service that holds no barrier has no record and nowhere to write one.
+func TestBarrierService_PINBinding_NoBarrierIsAbsent(t *testing.T) {
+	svc := newTestBarrierService(t)
+
+	binding, err := svc.pinBinding()
+	require.NoError(t, err)
+	assert.Equal(t, BarrierPINBindingAbsent, binding)
+	require.ErrorIs(t, svc.writePINBinding(BarrierPINBindingUserPIN), ErrBarrierNotInitialized)
+}
+
+// Each flag survives a seal and an unseal, and a second service over the same
+// directory reads it too, through the method and the package function.
+func TestBarrierService_PINBinding_RoundTripsBothFlags(t *testing.T) {
+	const password = "binding-test-pw"
+	for name, want := range map[string]BarrierPINBinding{
+		"user PIN":     BarrierPINBindingUserPIN,
+		"own password": BarrierPINBindingOwnPassword,
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newTestBarrierService(t)
+			require.NoError(t, svc.Initialize(password, "passphrase"))
+			require.NoError(t, svc.writePINBinding(want))
+			require.NoError(t, svc.Seal())
+			require.NoError(t, svc.Unseal(password, "passphrase"))
+			got, err := svc.pinBinding()
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+
+			// One service at a time holds the barrier open.
+			require.NoError(t, svc.Seal())
+			second := NewBarrierService(svc.configDir, slog.Default())
+			require.NoError(t, second.Unseal(password, "passphrase"))
+			got, err = second.pinBinding()
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			got, err = ReadBarrierPINBinding(context.Background(), second.GetBackend())
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// A value that is not exactly one of the two records is unreadable, never
+// absent.
+func TestBarrierService_PINBinding_UnreadableValues(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("binding-test-pw", "passphrase"))
+
+	for name, value := range map[string]string{
+		"empty value":     "",
+		"another version": `{"version":2,"binding":"user-pin"}`,
+		"unknown binding": `{"version":1,"binding":"so-pin"}`,
+		"extra field":     `{"version":1,"binding":"user-pin","note":"x"}`,
+		"trailing bytes":  `{"version":1,"binding":"user-pin"}{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, svc.GetBackend().Put(context.Background(), barrierPINBindingKey, []byte(value)))
+			_, err := svc.pinBinding()
+			require.ErrorIs(t, err, ErrBarrierBindingUnreadable)
+		})
+	}
+}
+
+// The record of a sealed barrier is unreadable, whether or not there is one,
+// and it cannot be written.
+func TestBarrierService_PINBinding_SealedBarrierIsUnreadable(t *testing.T) {
+	const password = "binding-test-pw"
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize(password, "passphrase"))
+
+	require.NoError(t, svc.Seal())
+	_, err := svc.pinBinding()
+	require.ErrorIs(t, err, ErrBarrierBindingUnreadable, "sealed, with no record")
+
+	require.NoError(t, svc.Unseal(password, "passphrase"))
+	require.NoError(t, svc.writePINBinding(BarrierPINBindingUserPIN))
+	require.NoError(t, svc.Seal())
+	_, err = svc.pinBinding()
+	require.ErrorIs(t, err, ErrBarrierBindingUnreadable, "sealed, with a record")
+	require.Error(t, svc.writePINBinding(BarrierPINBindingOwnPassword))
+
+	require.NoError(t, svc.Unseal(password, "passphrase"))
+	got, err := svc.pinBinding()
+	require.NoError(t, err)
+	assert.Equal(t, BarrierPINBindingUserPIN, got, "the refused write must not change the record")
+}
+
+// The record is the fixed encoding of the flag, the same bytes on barriers
+// with different passwords: it holds no credential.
+func TestBarrierService_PINBinding_RecordHoldsOnlyTheFlag(t *testing.T) {
+	records := map[BarrierPINBinding]string{
+		BarrierPINBindingUserPIN:     `{"version":1,"binding":"user-pin"}`,
+		BarrierPINBindingOwnPassword: `{"version":1,"binding":"own-password"}`,
+	}
+	for _, password := range []string{"first-binding-pw", "second-binding-pw"} {
+		svc := newTestBarrierService(t)
+		require.NoError(t, svc.Initialize(password, "passphrase"))
+		for binding, want := range records {
+			require.NoError(t, svc.writePINBinding(binding))
+			value, err := svc.GetBackend().Get(context.Background(), "barrier/pin_binding")
+			require.NoError(t, err)
+			assert.Equal(t, want, string(value))
+		}
+	}
+}

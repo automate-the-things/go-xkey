@@ -1,5 +1,21 @@
+<script context="module" lang="ts">
+  // The Escape action of each open dialog, the last opened one at the end.
+  const openDialogs: (() => void)[] = [];
+
+  // Escape is for the dialog on top only. Each Modal listens on the window, so
+  // one event arrives here more than once: the first call marks it as handled.
+  // A control in the dialog that used Escape itself has marked it as well.
+  function handleKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    const escapeTop = openDialogs[openDialogs.length - 1];
+    if (!escapeTop) return;
+    e.preventDefault();
+    escapeTop();
+  }
+</script>
+
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import Icon from './Icon.svelte';
   import { mdiClose } from '$lib/utils/icons';
 
@@ -7,37 +23,45 @@
   export let title: string = '';
   export let maxWidth: string = '480px';
   export let persistent: boolean = false;
+  // Blocks every way to close the dialog here, the X button too. Set it only
+  // while an operation runs that the user must not leave.
+  export let busy: boolean = false;
 
   // Sent when the user closes the dialog here, not when the parent sets `open`.
   const dispatch = createEventDispatcher<{ close: void }>();
 
   function close(): void {
-    // The key handler is on the window, so it also runs while the dialog is closed.
-    if (!open) return;
+    if (!open || busy) return;
     open = false;
     dispatch('close');
   }
 
-  function handleBackdrop(): void {
+  // The backdrop and Escape do not close a persistent dialog.
+  function dismiss(): void {
     if (!persistent) close();
   }
 
-  function handleKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Escape' && !persistent) close();
+  function track(isOpen: boolean): void {
+    const index = openDialogs.indexOf(dismiss);
+    if (isOpen && index < 0) openDialogs.push(dismiss);
+    if (!isOpen && index >= 0) openDialogs.splice(index, 1);
   }
+
+  $: track(open);
+  onDestroy(() => track(false));
 </script>
 
 <svelte:window on:keydown={handleKeydown} />
 
 {#if open}
   <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-  <div class="modal-backdrop" on:click={handleBackdrop} on:keydown role="presentation">
+  <div class="modal-backdrop" on:click={dismiss} on:keydown role="presentation">
     <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
     <div
       class="modal-surface"
       style="max-width: {maxWidth}"
       on:click|stopPropagation
-      on:keydown|stopPropagation
+      on:keydown|stopPropagation={handleKeydown}
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
@@ -45,7 +69,7 @@
     >
       <div class="modal-header">
         <h2 id="modal-title" class="text-title-large modal-title">{title}</h2>
-        <button class="modal-close" on:click={close} aria-label="Close dialog">
+        <button class="modal-close" on:click={close} disabled={busy} aria-label="Close dialog">
           <Icon path={mdiClose} size={20} />
         </button>
       </div>
@@ -111,8 +135,13 @@
     flex-shrink: 0;
   }
 
-  .modal-close:hover {
+  .modal-close:hover:not(:disabled) {
     background-color: var(--color-surface-variant);
+  }
+
+  .modal-close:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .modal-body {

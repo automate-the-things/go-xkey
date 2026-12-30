@@ -43,6 +43,17 @@ describe('OIDCScriptDialog', () => {
     expect(svc.ListScripts).toHaveBeenCalledTimes(1);
   });
 
+  it('names the provider the result came from after another one is selected', async () => {
+    const { view } = await renderWithResult();
+    expect(view.getByText('Provider: first')).toBeInTheDocument();
+
+    await fireEvent.change(view.getByLabelText('Provider'), { target: { value: 'second' } });
+
+    await waitFor(() => expect(view.getByLabelText('Provider')).toHaveValue('second'));
+    expect(view.getByText('Provider: first')).toBeInTheDocument();
+    expect(view.queryByText('Provider: second')).not.toBeInTheDocument();
+  });
+
   it('clears the result and loads the scripts again when it is reopened', async () => {
     const { svc, view } = await renderWithResult();
 
@@ -52,6 +63,26 @@ describe('OIDCScriptDialog', () => {
     expect(view.getByRole('dialog')).toBeInTheDocument();
     expect(view.queryByText('script output')).not.toBeInTheDocument();
     await waitFor(() => expect(svc.ListScripts).toHaveBeenCalledTimes(2));
+  });
+
+  it('runs a saved script for the provider that was selected when it started', async () => {
+    let givePath: (path: string) => void = () => {};
+    const svc = {
+      ListScripts: vi.fn().mockResolvedValue([{ name: 'saved', file_name: 'saved.sh' }]),
+      GetSavedScriptPath: vi.fn(() => new Promise<string>((resolve) => { givePath = resolve; })),
+      ExecuteScriptFile: vi.fn().mockResolvedValue({ success: true, exit_code: 0, stdout: 'saved output', stderr: '' }),
+    };
+    (window as any).go = { services: { OIDCService: svc } };
+    const view = render(OIDCScriptDialog, { props: { open: true, providers } });
+    await fireEvent.click(await view.findByTitle('Run'));
+    await waitFor(() => expect(svc.GetSavedScriptPath).toHaveBeenCalledWith('saved.sh'));
+
+    await fireEvent.change(view.getByLabelText('Provider'), { target: { value: 'second' } });
+    givePath('/scripts/saved.sh');
+
+    await view.findByText('saved output');
+    expect(svc.ExecuteScriptFile).toHaveBeenCalledWith('first', '/scripts/saved.sh');
+    expect(view.getByText('Provider: first')).toBeInTheDocument();
   });
 
   it('selects the first provider when the providers arrive after it opened', async () => {

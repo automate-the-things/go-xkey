@@ -39,6 +39,30 @@ const barrierSubdir = "barrier"
 // barrierRootKeyPath is the storage key for the sealed root key blob.
 const barrierRootKeyPath = "barrier/root_key"
 
+// barrierPINBindingKey is the key of the BarrierPINBinding record. It is in
+// the barrier's own store, not in the base backend that holds
+// barrierRootKeyPath.
+const barrierPINBindingKey = "barrier/pin_binding"
+
+// The two values a BarrierPINBinding record can hold, byte for byte.
+const (
+	barrierPINBindingUserPINRecord     = `{"version":1,"binding":"user-pin"}`
+	barrierPINBindingOwnPasswordRecord = `{"version":1,"binding":"own-password"}`
+)
+
+// BarrierPINBinding says whether the barrier's password is the user PIN. The
+// barrier records it in its own store; the record holds no credential.
+type BarrierPINBinding int
+
+const (
+	// BarrierPINBindingAbsent: the barrier has no record.
+	BarrierPINBindingAbsent BarrierPINBinding = iota
+	// BarrierPINBindingUserPIN: the barrier's password is the user PIN.
+	BarrierPINBindingUserPIN
+	// BarrierPINBindingOwnPassword: the barrier has a password of its own.
+	BarrierPINBindingOwnPassword
+)
+
 // strategyLabels maps strategy IDs to human-readable labels for the frontend.
 var strategyLabels = map[xkms.StrategyID]string{
 	xkms.StrategyPassphrase: "Passphrase (AES-256-GCM)",
@@ -962,6 +986,66 @@ func (s *BarrierService) GetBackend() xkms.StorageBackend {
 		s.barrierBackend = xkms.NewBarrierBackend(s.barrier)
 	}
 	return s.barrierBackend
+}
+
+// ReadBarrierPINBinding reads the binding record from store, the store of an
+// unsealed barrier (GetBackend). A missing record is BarrierPINBindingAbsent.
+// Any other read error, and any value but the two WriteBarrierPINBinding
+// writes, is ErrBarrierBindingUnreadable; the returned binding then means
+// nothing.
+func ReadBarrierPINBinding(ctx context.Context, store xkms.StorageBackend) (BarrierPINBinding, error) {
+	value, err := store.Get(ctx, barrierPINBindingKey)
+	if errors.Is(err, xkms.ErrStorageNotFound) {
+		return BarrierPINBindingAbsent, nil
+	}
+	if err != nil {
+		return BarrierPINBindingAbsent, &SentinelCauseError{Sentinel: ErrBarrierBindingUnreadable, Cause: err}
+	}
+	switch string(value) {
+	case barrierPINBindingUserPINRecord:
+		return BarrierPINBindingUserPIN, nil
+	case barrierPINBindingOwnPasswordRecord:
+		return BarrierPINBindingOwnPassword, nil
+	default:
+		return BarrierPINBindingAbsent, &SentinelCauseError{Sentinel: ErrBarrierBindingUnreadable, Cause: xkms.ErrStorageInvalidData}
+	}
+}
+
+// WriteBarrierPINBinding writes the binding record to store, the store of an
+// unsealed barrier (GetBackend), in place of any record there. Only
+// BarrierPINBindingUserPIN and BarrierPINBindingOwnPassword can be written;
+// another binding is xkms.ErrStorageInvalidData.
+func WriteBarrierPINBinding(ctx context.Context, store xkms.StorageBackend, binding BarrierPINBinding) error {
+	switch binding {
+	case BarrierPINBindingUserPIN:
+		return store.Put(ctx, barrierPINBindingKey, []byte(barrierPINBindingUserPINRecord))
+	case BarrierPINBindingOwnPassword:
+		return store.Put(ctx, barrierPINBindingKey, []byte(barrierPINBindingOwnPasswordRecord))
+	default:
+		return xkms.ErrStorageInvalidData
+	}
+}
+
+// pinBinding reads the binding record of the barrier this service holds.
+// With no barrier it is BarrierPINBindingAbsent; a sealed barrier's record is
+// ErrBarrierBindingUnreadable. Like writePINBinding it is unexported because
+// Wails binds every exported service method to the frontend.
+func (s *BarrierService) pinBinding() (BarrierPINBinding, error) {
+	store := s.GetBackend()
+	if store == nil {
+		return BarrierPINBindingAbsent, nil
+	}
+	return ReadBarrierPINBinding(s.context(), store)
+}
+
+// writePINBinding writes the binding record of the barrier this service
+// holds. With no barrier it returns ErrBarrierNotInitialized.
+func (s *BarrierService) writePINBinding(binding BarrierPINBinding) error {
+	store := s.GetBackend()
+	if store == nil {
+		return ErrBarrierNotInitialized
+	}
+	return WriteBarrierPINBinding(s.context(), store, binding)
 }
 
 // storageDir returns the directory used for barrier encrypted data storage.

@@ -160,7 +160,7 @@ type SocketHandler struct {
 	notifier   atomic.Pointer[notify.Notifier]
 	logger     *slog.Logger
 	auditLog   atomic.Pointer[audit.Logger]
-	onResolved func(approved bool) // optional callback fired when a request resolves
+	onResolved func(request string, approved bool) // optional callback fired when a request resolves
 }
 
 // NewSocketHandler creates a SocketHandler that dispatches touch notifications
@@ -238,7 +238,11 @@ func logUserPresence(logger audit.Logger, op audit.OperationType, source string,
 // request resolves — by approval, denial, or timeout. The approved parameter
 // is true only when the user explicitly approved and the approval was recorded. This allows the GUI layer
 // to clear pending UI state on timeout without polling.
-func (h *SocketHandler) SetOnResolved(fn func(approved bool)) {
+//
+// request is the name of the request that resolved. By the time the callback
+// runs the handler may hold a newer request, so a caller that shows a prompt
+// must compare the name before it closes it.
+func (h *SocketHandler) SetOnResolved(fn func(request string, approved bool)) {
 	h.onResolved = fn
 }
 
@@ -296,7 +300,7 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 
 	result := pending.outcome()
 	if h.onResolved != nil {
-		h.onResolved(result == outcomeApproved)
+		h.onResolved(name, result == outcomeApproved)
 	}
 
 	switch result {

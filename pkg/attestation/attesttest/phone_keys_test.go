@@ -111,6 +111,43 @@ func TestPhone_ReportsAStateItCannotSave(t *testing.T) {
 	require.Nil(t, res, "the phone does not confirm a pairing it could not save")
 }
 
+func TestPhoneKeys_PersistFailureKeepsState(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	dak := NewDAK(t, nil, GenesisChallenge(), xkms.AndroidSecurityLevelStrongBox, AttestedBootState())
+	p := NewPhone(t, dak)
+	kept, other := []byte("kept"), []byte("other")
+	_, err := p.generateKey(pairingproto.NewRequest(pairingproto.MethodGenerateKey,
+		&pairingproto.GenerateKeyParams{CredentialID: kept, Algorithm: pairingproto.COSEAlgES256}), nil)
+	require.NoError(t, err)
+	before, refusal := p.credential(kept)
+	require.Nil(t, refusal)
+	require.NoError(t, p.recordPairing([]byte("desktop"), []byte("fingerprint")))
+
+	p.dir = unwritableDir(t)
+
+	_, err = p.generateKey(pairingproto.NewRequest(pairingproto.MethodGenerateKey,
+		&pairingproto.GenerateKeyParams{CredentialID: other, Algorithm: pairingproto.COSEAlgES256}), nil)
+	require.Error(t, err)
+	_, refusal = p.credential(other)
+	require.NotNil(t, refusal, "a credential that was not saved must not exist")
+
+	_, err = p.deleteKey(pairingproto.NewRequest(pairingproto.MethodDeleteKey,
+		&pairingproto.DeleteKeyParams{CredentialID: kept}), nil)
+	require.Error(t, err)
+	after, refusal := p.credential(kept)
+	require.Nil(t, refusal, "a credential whose deletion was not saved must still exist")
+	require.Same(t, before, after)
+	require.Equal(t, 1, p.CredentialCount())
+
+	require.Error(t, p.recordPairing([]byte("intruder"), []byte("changed")))
+	require.Equal(t, []byte("desktop"), p.PairedDesktop())
+	known, fingerprint := p.recogniseStored([]byte("desktop"))
+	require.True(t, known)
+	require.Equal(t, []byte("fingerprint"), fingerprint)
+}
+
 func TestRPCRefusal_NamesItsCodeAndMessage(t *testing.T) {
 	err := &rpcRefusal{code: pairingproto.ErrorCodeKeyNotFound, message: "key not found"}
 	require.Contains(t, err.Error(), "key not found")

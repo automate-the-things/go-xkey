@@ -676,8 +676,10 @@ func TestOIDCRefreshReplaced_ByHand(t *testing.T) {
 	}
 }
 
-// lockCheckHandler is an output that counts its calls, and those for which every
-// lock of the service was free.
+// lockCheckHandler is an output that counts its calls, and those during which
+// every lock of the service came free. Another goroutine, such as a refresh loop
+// that was stopped and now ends, may hold a lock for a moment. A lock that the
+// caller of Handle holds does not come free before Handle returns.
 type lockCheckHandler struct {
 	svc          *OIDCService
 	calls, freed int
@@ -687,17 +689,17 @@ func (h *lockCheckHandler) Name() string { return "lock check" }
 
 func (h *lockCheckHandler) Handle(context.Context, *handlers.TokenData) error {
 	h.calls++
-	free := true
+	deadline := time.Now().Add(5 * time.Second)
 	for _, mu := range []sync.Locker{&h.svc.tokenWriteMu, &h.svc.providersMu, &h.svc.refreshMu, &h.svc.tokenStoreMu} {
-		if !mu.(interface{ TryLock() bool }).TryLock() {
-			free = false
-			continue
+		for !mu.(interface{ TryLock() bool }).TryLock() {
+			if time.Now().After(deadline) {
+				return errProviderUndoSave
+			}
+			time.Sleep(time.Millisecond)
 		}
 		mu.Unlock()
 	}
-	if free {
-		h.freed++
-	}
+	h.freed++
 	return errProviderUndoSave
 }
 

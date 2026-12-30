@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
@@ -273,8 +274,11 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 	// Emit fido2:touch_resolved on every resolution (approve, deny, timeout)
 	// so the frontend clears the pending TouchButton state. Without this,
 	// a timeout leaves the button pulsing indefinitely.
-	candidate.SetOnResolved(func(approved bool) {
-		s.emit("fido2:touch_resolved", map[string]bool{"approved": approved})
+	candidate.SetOnResolved(func(request string, approved bool) {
+		s.emit(string(events.EventFIDO2TouchResolved), events.TouchResolvedPayload{
+			Request:  request,
+			Approved: approved,
+		})
 		// Do NOT hide the window after touch approval. The user may be on
 		// multiple monitors and wants xkey to remain visible. The browser
 		// will regain focus naturally once the FIDO2 ceremony completes.
@@ -293,9 +297,17 @@ type touchNameNotifier struct {
 	emit    func(eventType string, data any)
 }
 
-// NotifyTouchRequired emits fido2:touch_request and passes the prompt on.
+// NotifyTouchRequired emits fido2:touch_request and passes the prompt on. The
+// event carries the name together with what the dialog shows, so the dialog
+// never pairs the name of one request with the text of another.
 func (n *touchNameNotifier) NotifyTouchRequired(req *notify.TouchRequest) error {
-	n.emit("fido2:touch_request", map[string]string{"request": n.handler.RequestFor(req)})
+	n.emit("fido2:touch_request", map[string]string{
+		"request":   n.handler.RequestFor(req),
+		"operation": req.Operation,
+		"rp_id":     req.RPID,
+		"rp_name":   req.RPName,
+		"user_name": req.UserName,
+	})
 	if n.next == nil {
 		return nil
 	}
@@ -597,7 +609,7 @@ func (s *FIDO2DeviceService) FixUHIDPermissions() error {
 // onResolved callback on the SocketHandler emits fido2:touch_resolved and
 // hides the window --- no manual emit here.
 //
-// A caller that answers a prompt should use approveTouchRequestByName instead,
+// A caller that answers a prompt should use ApproveTouchRequestByName instead,
 // so that a prompt left open cannot approve a later request.
 func (s *FIDO2DeviceService) ApproveTouchRequest() bool {
 	approved, err := ApprovePendingTouch(s)
@@ -617,15 +629,14 @@ func ApprovePendingTouch(s *FIDO2DeviceService) (bool, error) {
 		return false, nil
 	}
 	// Approve the request seen here, not whichever one is pending later.
-	return s.approveTouchRequestByName(handler.PendingRequest())
+	return s.ApproveTouchRequestByName(handler.PendingRequest())
 }
 
-// approveTouchRequestByName approves the request with the name that
+// ApproveTouchRequestByName approves the request with the name that
 // fido2:touch_request carried, and no other. Returns false if that request was
 // answered, expired or replaced, and an error if the approval could not be
-// recorded, in which case the request fails. It stays unexported, and so out of
-// the GUI bindings, until the dialog calls it.
-func (s *FIDO2DeviceService) approveTouchRequestByName(request string) (bool, error) {
+// recorded, in which case the request fails.
+func (s *FIDO2DeviceService) ApproveTouchRequestByName(request string) (bool, error) {
 	handler := s.presenceHandler()
 	if handler == nil {
 		return false, nil
@@ -650,10 +661,9 @@ func (s *FIDO2DeviceService) DenyTouchRequest() bool {
 	return handler.Deny()
 }
 
-// denyTouchRequestByName denies the named request, with the same rules as
-// approveTouchRequestByName. It stays unexported, and so out of the GUI
-// bindings, until the dialog calls it.
-func (s *FIDO2DeviceService) denyTouchRequestByName(request string) (bool, error) {
+// DenyTouchRequestByName denies the named request, with the same rules as
+// ApproveTouchRequestByName.
+func (s *FIDO2DeviceService) DenyTouchRequestByName(request string) (bool, error) {
 	handler := s.presenceHandler()
 	if handler == nil {
 		return false, nil

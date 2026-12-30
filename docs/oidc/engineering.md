@@ -6,8 +6,10 @@
 This document covers the CLI's token-store surface
 (`cmd/xkey/cmd/oidc_token_store.go`, `cmd/xkey/cmd/oidc.go`), the GUI's token
 store security decision (`pkg/gui/services/oidc_service.go`,
-[below](#gui-token-store)), and the AWS credentials-file writer
-(`pkg/oidc/handlers/aws_credentials.go`). For the OIDC protocol client,
+[below](#gui-token-store)), the AWS credentials-file writer
+(`pkg/oidc/handlers/aws_credentials.go`), and the holder of the AWS login's
+DPoP key (`pkg/oidc/aws`, `cmd/xkey/cmd/oidc_aws_dpop_key.go`,
+`cmd/xkey/cmd/oidc_aws_dpop_tpm.go`). For the OIDC protocol client,
 discovery, and DPoP, see `pkg/oidc`'s own doc comments.
 
 ## Exported surface
@@ -55,6 +57,45 @@ func (s *oidcCLITokenStore) Save(token *OIDCStoredToken) error
 func (s *oidcCLITokenStore) Load() (*OIDCStoredToken, error)
 func (s *oidcCLITokenStore) Clear() (existed bool, err error)
 ```
+
+The DPoP key of the AWS login (`pkg/oidc/aws`):
+
+```go
+type KeyKind string // KeyKindSoftware, KeyKindTPM, KeyKindPhone
+
+func ParseKeyKind(s string) (KeyKind, error) // empty is KeyKindSoftware
+
+type ProofKey interface {
+	GenerateProof(opts *oidc.DPoPProofOptions) (string, error)
+}
+
+type HeldKey struct {
+	Key       ProofKey
+	PublicKey *ecdsa.PublicKey
+}
+
+type KeyHolder interface {
+	Kind() KeyKind
+	LoginKey(ctx context.Context) (key *HeldKey, ref string, err error)
+	RefreshKey(ctx context.Context, ref string) (*HeldKey, error)
+}
+
+type TPMKeys interface {
+	MakeKey(ctx context.Context, name string) (crypto.MessageSigner, error)
+	OpenKey(ctx context.Context, name string) (crypto.MessageSigner, error)
+	DeleteKey(ctx context.Context, name string) error
+}
+
+func NewTPMKeyHolder(keys TPMKeys) KeyHolder
+func IsTPMKeyName(name string) bool
+func Thumbprint(key *ecdsa.PublicKey) (string, error) // RFC 7638
+func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
+```
+
+`LoginOptions.KeyHolder` chooses the key of a login; nil is a software key.
+`LoginResult` names the key in `Key`, `KeyKind`, `KeyRef` and
+`KeyThumbprint`; its `DPoPKey` is set for a software key only. The CLI's
+`awsTPMKeys` (unexported) implements `TPMKeys` on the local TPM.
 
 ## Invariants
 
@@ -136,6 +177,19 @@ func (s *oidcCLITokenStore) Clear() (existed bool, err error)
 
   Values handed to an `--exec` script or written to a credentials file are
   data, not display, so they are not sanitised.
+- **The TPM key of an AWS login stays in the TPM's key hierarchy.**
+  `awsTPMKeys` makes it as a P-256 signing key under the Platform SRK. Each
+  login makes a key of its own, named `oidc-aws-dpop-` plus a random part. The
+  session holds the key's kind, reference and thumbprint, never a private key.
+- **A hardware key is never replaced by a software key.** A login or a refresh
+  whose key cannot be made, opened or used fails with
+  `*aws.KeyUnavailableError`. The key is made before the authorization URL is
+  shown. When `--session-store` is not empty, the session store is opened before
+  the key is made. The session is stored after the login, and only when
+  `--session-store` is not empty and AWS returned a refresh token. Otherwise
+  no session is stored, and the login does not fail for that reason.
+- **Deleting the key of a failed login is best effort.** See
+  [architecture.md](architecture.md#where-the-dpop-key-lives).
 
 ### AWS credentials file
 
@@ -173,12 +227,26 @@ such as `credential_process`, which AWS tooling executes. So:
   directory (`fsutil.WriteFileAtomic`). A failure before the rename removes the temporary file and
   leaves the target untouched. A pre-existing file with a looser mode ends
   up `0600`. The directory is created `0700` when missing.
-- **Merge semantics:** the handler's profile section is replaced
-  wholesale; every other profile and its keys are kept. Comments and blank
-  lines are not preserved. Output is deterministic: profiles in name order,
-  and within a profile the known keys (`aws_access_key_id`,
-  `aws_secret_access_key`, `aws_session_token`, `region`,
-  `aws_credential_expiration`) first, then any other keys in name order.
+- **A login edits the text of the file and changes only its own keys.**
+  `setCredentialsProfile` replaces the managed keys (`awsKeyOrder`:
+  `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token`,
+  `region`, `aws_credential_expiration`) in the handler's profile. A managed
+  key with no new value, such as an old session token, is removed. Every
+  other line stays byte for byte the same, in that profile too: comments,
+  blank lines, unknown keys, continuation lines, line endings and the order
+  of the profiles.
+  - A header may have white space or a comment (`#` or `;`) after the `]`.
+  - A managed key is replaced where it stands, as a whole line: a comment
+    after the value, and indented lines that continue it, go with the old
+    value. A repeated or indented managed key is removed. Keys that are then
+    missing are added after the last key of the profile, in the order above.
+  - A profile that is not in the file is added at the end, after a line
+    break when the last line has none.
+  - When the file has the same profile twice, every copy gets the new
+    credentials, so a reader that merges the copies and a reader that takes
+    one of them both find them. The copies are not joined: the AWS CLI
+    refuses a file with a repeated profile, before the login and after it,
+    until the user removes one.
 - The path is the handler's `CredentialsPath` (`--credentials-file`) with
   a leading `~/` expanded against `$HOME`; `AWS_SHARED_CREDENTIALS_FILE` is
   not consulted.
@@ -254,6 +322,28 @@ The AWS credentials writer (`pkg/oidc/handlers/errors.go`):
 | `ErrAWSProfileRequired`, `ErrAWSCredentialsPathRequired` | The handler has no profile or no path |
 | `ErrAWSCredentialsRead`, `ErrAWSCredentialsWrite` | Reading or atomically replacing the file failed (wraps the cause) |
 
+The DPoP key of the AWS login (`pkg/oidc/aws/errors.go`, `tpm_key.go`, and
+`cmd/xkey/cmd` for the `ErrAWS...` names):
+
+| Error | Meaning |
+|---|---|
+| `*aws.KeyUnavailableError` | The key of `Kind` cannot be made, opened or used; wraps `Cause` and matches `aws.ErrDPoPKeyUnavailable` |
+| `aws.ErrUnknownDPoPKeyKind` | The kind is not `software`, `tpm` or `phone` |
+| `aws.ErrMissingDPoPKey` | There is no key, or a hardware holder gave a software key or no reference |
+| `aws.ErrInvalidDPoPPublicKey`, `aws.ErrDPoPKeyMismatch` | The public key is not usable, or the proof was not signed by it |
+| `aws.ErrNotTPMKeyName` | The reference is not the name of a TPM login key, so no key is looked up |
+| `ErrAWSKeyHolderNotSupported` | No holder exists for this kind (`phone`) |
+| `ErrAWSSessionKeyMismatch` | The key that was found has another thumbprint than the session |
+| `ErrAWSHardwareSessionNotStored` | The session store of a login with a hardware key cannot be opened, or its session cannot be stored, so the login fails. It is not returned when `--session-store` is empty. When AWS returned no refresh token, no session is stored, so only the opening of the store can return it |
+| `ErrAWSTPMNoPlatformSRK` | The TPM has no Platform SRK |
+| `ErrAWSTPMBootStateChanged` | The boot state changed since the Platform SRK was enrolled |
+| `ErrAWSTPMKeyRefused` | The TPM works but did not use the session's key |
+| `ErrAWSTPMTimeout` | One use of the TPM took longer than a minute |
+| `ErrAWSTPMUnsupportedHash` | A signature with a hash other than SHA-256 was asked for |
+
+`ErrAWSKeyHolderNotSupported`, `ErrAWSSessionKeyMismatch` and the `ErrAWSTPM...`
+errors reach the caller as the cause of a `*aws.KeyUnavailableError`.
+
 The token-store sentinels are wrapped through `SentinelCauseError`
 (`errors.go`), so `errors.Is` matches both the feature-level sentinel and
 the underlying cause.
@@ -265,6 +355,7 @@ the underlying cause.
 | `--token-store <dir>` | `login`, `token`, `refresh`, `logout`, `status`, `stop`, `providers ...` | Default `~/.xkey/tokens`; its parent directory (`~/.xkey`) roots the derived `oidc-providers.json`, `pids/` and `logs/` paths regardless of the barrier decision; an explicit `--token-store` also selects an unencrypted go-qrdb file store in exactly that directory for the token content itself (bypasses barrier auto-detection) |
 | `--barrier-password-stdin` | `login`, `token`, `refresh`, `logout`, `aws` | Read the barrier password from standard input |
 | `--barrier-password-file <path>` | `login`, `token`, `refresh`, `logout`, `aws` | First line of the named file |
+| `--dpop-key <kind>` | `aws`, `providers add` | What holds the DPoP key of an AWS login: `software` (default) or `tpm`. `phone` is a known value with no holder yet, so it is refused, as is any other value. `providers add` saves it as `aws_dpop_key` |
 | `XKEY_BARRIER_PASSWORD` | (environment) | Read when neither flag is set; the source the detached background worker relies on via environment inheritance |
 | `XKEY_DATA_DIR` | (shared, `resolveDataDir`) | Overrides where the barrier-backed and no-barrier-fallback stores are rooted (default `~/.xkey/data`); the OIDC commands have no `--data-dir` flag |
 
@@ -310,7 +401,21 @@ The AWS credentials writer is covered in `pkg/oidc/handlers`:
 | File | Covers |
 |---|---|
 | `aws_credentials_validate_test.go` | Injection refusal (`\n`, `\r`, `[`, `=`, NUL in each field and the profile/region) with the existing file byte-for-byte unchanged and no temporary file left; no `~/.aws` created for a refused write; real-shaped STS credentials round-tripping with other profiles preserved, UTC expiration and mode `0600` over a pre-existing `0644` file; each rule's bounds; errors that report offsets, not values; deterministic formatting; rename-failure cleanup. Every file it writes is under `t.TempDir()`, and the `Handle` tests redirect `HOME` and `AWS_SHARED_CREDENTIALS_FILE` there and write through the default `~/.aws/credentials` path |
-| `aws_credentials_test.go` | Required-field errors, create/update/add-profile merge, region override, expiration toggle, parsing |
+| `aws_credentials_test.go` | Required-field errors, create/update/add-profile merge, region override, expiration toggle, edits inside the login's own profile, other profiles kept byte for byte, an unreadable file, path expansion |
+
+The TPM key of the AWS login is covered by:
+
+| File | Covers |
+|---|---|
+| `pkg/oidc/aws/tpm_key_test.go` | `NewTPMKeyHolder` on keys in memory: names, one key per login, typed failures, deletion of an unusable key, no lookup of any other reference |
+| `cmd/xkey/cmd/oidc_aws_dpop_key_test.go` | The kinds of a stored session, refused key material, the worker's refusals, the thumbprint check, a refresh with a held key |
+| `cmd/xkey/cmd/oidc_aws_dpop_setting_test.go` | `--dpop-key` on both commands, refused values that are not saved, the saved value driving a login, a TPM that does not open refused before the browser, no TPM opened for `software` |
+| `cmd/xkey/cmd/oidc_aws_dpop_tpm_test.go` | Login and refresh with a key in a TPM, the key's properties, a session without a private key, a missing Platform SRK, a changed boot state, a TPM that is gone at refresh, key deletion |
+
+Only `oidc_aws_dpop_tpm_test.go` needs the TPM simulator (build tag
+`tpm_simulator`). One of its tests,
+`TestRunAWSBackgroundWorker_TPMKey_ReopensTheKeyFromTheSession`, restarts the
+TPM and uses the programs `swtpm` and `swtpm_setup` instead.
 
 Run just this feature's tests. `make test-oidc` runs
 `pkg/oidc/...` (the `aws` and `handlers` packages) with the Makefile's
@@ -319,7 +424,7 @@ their own, so run them with the same base tags:
 
 ```
 make test-oidc
-GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run OIDC
+GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run 'OIDC|AWS|PlatformPCRChange'
 ```
 
 `oidc_barrier_test.go`'s tests drive a real passphrase barrier
@@ -369,6 +474,7 @@ Default: `~/.xkey/oidc-providers.json`
       "type": "aws",
       "aws_region": "us-east-1",
       "aws_profile": "production",
+      "aws_dpop_key": "tpm",
       "auto_refresh": 840,
       "background": true,
       "log_file": "/home/user/.xkey/logs/aws-prod.log"
@@ -382,6 +488,10 @@ Default: `~/.xkey/oidc-providers.json`
 provider; setting `authorization_endpoint`, `token_endpoint`, and `jwks_uri`
 together skips discovery for that provider from then on, on both `login` and
 `refresh --provider <name>`. `token_encoding` is `form` when omitted.
+
+`aws_dpop_key` is the value of `--dpop-key`. It is left out for `software`, the
+default. `oidc login --provider <name>` uses the saved value for an `aws`
+provider; `login` has no `--dpop-key` flag.
 
 ### AWS Session Store
 
@@ -398,7 +508,7 @@ Three fields of `AWSStoredSession` describe a DPoP key held by hardware:
 | Field | Content |
 |---|---|
 | `dpop_key_kind` | `software`, `tpm` or `phone` (`aws.ParseKeyKind`). A session without it is a software session, which carries its key in `dpop_key_pem` |
-| `dpop_key_ref` | The opaque reference that `aws.KeyHolder.RefreshKey` finds the key by |
+| `dpop_key_ref` | The opaque reference that `aws.KeyHolder.RefreshKey` finds the key by. For `tpm` it is the key's name |
 | `dpop_key_thumbprint` | The RFC 7638 thumbprint of the public key |
 
 A login with a software key writes none of the three. `awsCLISessionStore.Save`
@@ -408,7 +518,9 @@ and a software session that carries a reference or a thumbprint
 worker restores the key through `awsSessionProofKey`: an unknown kind is
 `aws.ErrUnknownDPoPKeyKind`, a hardware key that is missing or has another
 thumbprint is `*aws.KeyUnavailableError`, and neither falls back to a software
-key. No holder for `tpm` or `phone` exists yet, so the worker refuses both.
+key. For `tpm` the worker opens the key by its name through
+`aws.NewTPMKeyHolder`. No holder for `phone` exists yet, so the worker refuses
+it (`ErrAWSKeyHolderNotSupported`).
 
 ---
 
@@ -499,6 +611,8 @@ Field list from `go-xkms/pkg/oidc/templates.go`.
 
 ### DPoP Key Management
 
+A software key:
+
 ```go
 import "github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 
@@ -518,6 +632,11 @@ pemData, err := dpopKey.SerializePrivateKey()
 // Deserialize
 loadedKey, err := oidc.DeserializeDPoPKey(pemData)
 ```
+
+`oidc.NewDPoPKeyFromSigner` makes a DPoP key that signs through a
+`DPoPSigner`, such as a key in hardware. Its private key cannot be exported:
+`SerializePrivateKey` returns `oidc.ErrDPoPKeyNotExportable`. For the AWS login,
+`--dpop-key` chooses the holder ([Configuration](#configuration)).
 
 ### Output Handlers
 

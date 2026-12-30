@@ -86,9 +86,13 @@ type TCPTransport struct {
 	cfg *TCPTransportConfig
 	log *slog.Logger
 
-	// mu protects the net.Conn field.
+	// mu protects the net.Conn field, and connected where it changes with it.
 	mu   sync.Mutex
 	conn net.Conn
+
+	// dialSlot is held by the Connect call that dials, so that concurrent
+	// calls share its connection instead of replacing it.
+	dialSlot chan struct{}
 
 	connected atomic.Bool
 	closed    atomic.Bool
@@ -119,13 +123,28 @@ func NewTCPTransport(cfg *TCPTransportConfig) (*TCPTransport, error) {
 	}
 
 	return &TCPTransport{
-		cfg: cfg,
-		log: cfg.Logger.With("component", "tcp_transport"),
+		cfg:      cfg,
+		log:      cfg.Logger.With("component", "tcp_transport"),
+		dialSlot: make(chan struct{}, 1),
 	}, nil
 }
 
 // Connect establishes a TCP connection to the phone.
 func (t *TCPTransport) Connect(ctx context.Context) error {
+	if t.closed.Load() {
+		return pairingproto.ErrBackendClosed
+	}
+	if t.connected.Load() {
+		return nil
+	}
+
+	select {
+	case t.dialSlot <- struct{}{}:
+		defer func() { <-t.dialSlot }()
+	case <-ctx.Done():
+		return errors.Join(pairingproto.ErrConnectionFailed, ctx.Err())
+	}
+	// Another call may have connected, or Close may have run, during the wait.
 	if t.closed.Load() {
 		return pairingproto.ErrBackendClosed
 	}
@@ -143,24 +162,36 @@ func (t *TCPTransport) Connect(ctx context.Context) error {
 	}
 
 	t.mu.Lock()
-	t.conn = conn
+	previous := t.conn
+	closed := t.closed.Load()
+	if !closed {
+		t.conn = conn
+		t.connected.Store(true)
+	}
 	t.mu.Unlock()
 
-	t.connected.Store(true)
+	if closed {
+		// Close ran during the dial and will not run again.
+		return errors.Join(pairingproto.ErrBackendClosed, conn.Close())
+	}
+	if previous != nil {
+		// A read or write error left it behind without a Disconnect.
+		if err := previous.Close(); err != nil {
+			t.log.Debug("closing the previous TCP connection failed", "error", err)
+		}
+	}
 	t.log.Info("connected to phone via TCP", "address", t.cfg.Address)
 	return nil
 }
 
 // Disconnect closes the TCP connection without closing the transport.
-// The transport can be reconnected by calling Connect again.
+// The transport can be reconnected by calling Connect again. A connection that
+// already failed is closed as well.
 func (t *TCPTransport) Disconnect() error {
-	if !t.connected.Swap(false) {
-		return nil
-	}
-
 	t.mu.Lock()
 	conn := t.conn
 	t.conn = nil
+	t.connected.Store(false)
 	t.mu.Unlock()
 
 	if conn != nil {
@@ -201,8 +232,14 @@ func (t *TCPTransport) Send(ctx context.Context, message []byte) error {
 		return pairingproto.ErrConnectionFailed
 	}
 
-	if _, err := conn.Write(frame); err != nil {
-		t.handleWriteError(err)
+	if n, err := conn.Write(frame); err != nil {
+		if n > 0 {
+			// The peer waits for the rest of this frame and would take the
+			// next one for it.
+			t.log.Warn("TCP message was cut off", "written", n, "size", len(frame))
+			t.markDown(conn)
+		}
+		t.handleWriteError(conn, err)
 		if isTimeoutError(err) {
 			return pairingproto.ErrTimeout
 		}
@@ -213,7 +250,9 @@ func (t *TCPTransport) Send(ctx context.Context, message []byte) error {
 	return nil
 }
 
-// Receive reads a complete length-prefixed message from the phone.
+// Receive reads a complete length-prefixed message from the phone. The
+// operation timeout limits the wait for a message to start, and then again the
+// time the rest of it takes. A deadline of ctx limits both together.
 func (t *TCPTransport) Receive(ctx context.Context) ([]byte, error) {
 	if t.closed.Load() {
 		return nil, pairingproto.ErrBackendClosed
@@ -236,10 +275,20 @@ func (t *TCPTransport) Receive(ctx context.Context) ([]byte, error) {
 		return nil, pairingproto.ErrConnectionFailed
 	}
 
-	// Read the 2-byte length header.
+	// Wait for the first byte of the 2-byte length header.
 	header := make([]byte, tcpFrameHeaderSize)
-	if _, err := io.ReadFull(conn, header); err != nil {
-		return nil, t.classifyReadError(err)
+	if _, err := io.ReadFull(conn, header[:1]); err != nil {
+		return nil, t.classifyReadError(conn, err, false)
+	}
+
+	// The message has started. The wait for it may have used up most of the
+	// deadline, so the rest gets its own. It is set once for the message, not
+	// for each read: a peer that sends slowly cannot extend it.
+	if err := conn.SetReadDeadline(t.resolveDeadline(ctx)); err != nil {
+		return nil, t.classifyReadError(conn, err, true)
+	}
+	if _, err := io.ReadFull(conn, header[1:]); err != nil {
+		return nil, t.classifyReadError(conn, err, true)
 	}
 
 	length := binary.BigEndian.Uint16(header)
@@ -250,7 +299,7 @@ func (t *TCPTransport) Receive(ctx context.Context) ([]byte, error) {
 	// Read the payload.
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(conn, payload); err != nil {
-		return nil, t.classifyReadError(err)
+		return nil, t.classifyReadError(conn, err, true)
 	}
 
 	t.log.Debug("received TCP message", "size", length)
@@ -291,25 +340,45 @@ func (t *TCPTransport) resolveDeadline(ctx context.Context) time.Time {
 	return opDeadline
 }
 
-// classifyReadError maps a read error to the appropriate typed error.
-func (t *TCPTransport) classifyReadError(err error) error {
+// classifyReadError maps an error of reading conn to the appropriate typed
+// error. A timeout between messages leaves the connection usable. One after
+// part of a message (midFrame) does not: the next read would take the rest of
+// that message for a new one.
+func (t *TCPTransport) classifyReadError(conn net.Conn, err error, midFrame bool) error {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		t.log.Warn("peer disconnected during read")
-		t.connected.Store(false)
+		t.markDown(conn)
 		return pairingproto.ErrNotConnected
 	}
 	if isTimeoutError(err) {
+		if midFrame {
+			t.log.Warn("timeout in the middle of a TCP message")
+			t.markDown(conn)
+		}
 		return pairingproto.ErrTimeout
 	}
 	t.log.Error("TCP read error", "error", err)
-	t.connected.Store(false)
+	t.markDown(conn)
 	return pairingproto.ErrConnectionFailed
 }
 
-// handleWriteError updates connection state on write failures.
-func (t *TCPTransport) handleWriteError(err error) {
+// handleWriteError updates connection state on write failures. A timeout
+// before the first byte leaves the connection usable; Send itself marks it down
+// when part of the frame was written.
+func (t *TCPTransport) handleWriteError(conn net.Conn, err error) {
 	if !isTimeoutError(err) {
 		t.log.Error("TCP write error", "error", err)
+		t.markDown(conn)
+	}
+}
+
+// markDown records that conn failed. A connection that Disconnect or Connect
+// has already replaced does not count: its late error says nothing about the
+// current one.
+func (t *TCPTransport) markDown(conn net.Conn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conn == conn {
 		t.connected.Store(false)
 	}
 }

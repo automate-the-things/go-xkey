@@ -19,8 +19,11 @@
 package datadir
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
+	"time"
 )
 
 // ErrLocked reports that another process or another open file holds the
@@ -41,15 +44,58 @@ func Shared(dir string) (*os.File, error) {
 	return f, nil
 }
 
+// retryInterval is the time between two tries of ExclusiveContext.
+const retryInterval = 100 * time.Millisecond
+
 // Exclusive opens dir and waits until it holds its exclusive lock. The file it
 // returns is the directory at the path at that time. Closing it ends the lock.
 func Exclusive(dir string) (*os.File, error) {
+	return exclusive(dir, lockExclusive)
+}
+
+// ExclusiveContext is Exclusive with an end to the wait: when ctx ends before
+// the lock is taken, it returns an error that wraps the one of ctx. It calls
+// waiting once, before the first wait, and not at all when the lock is free.
+func ExclusiveContext(ctx context.Context, dir string, waiting func()) (*os.File, error) {
+	waits := false
+	ended := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("datadir: no exclusive lock on %s: %w", dir, err)
+		}
+		return nil
+	}
+	return exclusive(dir, func(f *os.File) error {
+		for {
+			if err := ended(); err != nil {
+				return err
+			}
+			if err := tryLockExclusive(f); err == nil {
+				// ctx can have ended since the look above.
+				return ended()
+			} else if !errors.Is(err, ErrLocked) {
+				return err
+			}
+			if !waits {
+				waits = true
+				waiting()
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(retryInterval):
+			}
+		}
+	})
+}
+
+// exclusive opens dir and locks it with lock, again when the directory at the
+// path is another one by then.
+func exclusive(dir string, lock func(*os.File) error) (*os.File, error) {
 	for {
 		f, err := os.Open(dir)
 		if err != nil {
 			return nil, err
 		}
-		if err := lockExclusive(f); err != nil {
+		if err := lock(f); err != nil {
 			return nil, errors.Join(err, f.Close())
 		}
 		// The holder before can have replaced the directory.

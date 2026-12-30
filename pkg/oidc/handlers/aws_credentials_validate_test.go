@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -261,31 +260,18 @@ func TestAWSCredentialsHandler_RoundTrip(t *testing.T) {
 		t.Fatalf("Handle() error = %v", err)
 	}
 
-	sections, err := NewAWSCredentialsHandler("session").readCredentialsFile(credPath)
+	got, err := os.ReadFile(credPath)
 	if err != nil {
-		t.Fatalf("readCredentialsFile() error = %v", err)
+		t.Fatalf("read credentials: %v", err)
 	}
-
-	want := map[string]map[string]string{
-		"default": {
-			"aws_access_key_id":     "AKIAIOSFODNN7EXAMPLE",
-			"aws_secret_access_key": "defaultsecret",
-		},
-		"work": {
-			"aws_access_key_id":     "AKIAWORKWORKWORK0001",
-			"aws_secret_access_key": "worksecret",
-			"region":                "eu-west-1",
-		},
-		"session": {
-			"aws_access_key_id":         realAccessKeyID,
-			"aws_secret_access_key":     realSecretAccessKey,
-			"aws_session_token":         realSessionToken,
-			"region":                    "us-east-1",
-			"aws_credential_expiration": "2026-09-25T12:30:00Z",
-		},
-	}
-	if !maps.EqualFunc(sections, want, maps.Equal) {
-		t.Errorf("round-tripped sections = %v, want %v", sections, want)
+	want := existingCredentials + "[session]\n" +
+		"aws_access_key_id = " + realAccessKeyID + "\n" +
+		"aws_secret_access_key = " + realSecretAccessKey + "\n" +
+		"aws_session_token = " + realSessionToken + "\n" +
+		"region = us-east-1\n" +
+		"aws_credential_expiration = 2026-09-25T12:30:00Z\n"
+	if string(got) != want {
+		t.Errorf("credentials file =\n%s\nwant\n%s", got, want)
 	}
 
 	info, err := os.Stat(credPath)
@@ -358,47 +344,13 @@ func TestAWSValueRule_CheckReportsPositionNotValue(t *testing.T) {
 	}
 }
 
-func TestFormatCredentialsFile(t *testing.T) {
-	sections := map[string]map[string]string{
-		"work": {
-			"zeta":                  "last",
-			"region":                "eu-west-1",
-			"aws_access_key_id":     "AKIAWORKWORKWORK0001",
-			"alpha":                 "first",
-			"aws_secret_access_key": "worksecret",
-		},
-		"default": {
-			"aws_secret_access_key": "defaultsecret",
-			"aws_access_key_id":     "AKIAIOSFODNN7EXAMPLE",
-		},
-	}
-
-	want := `[default]
-aws_access_key_id = AKIAIOSFODNN7EXAMPLE
-aws_secret_access_key = defaultsecret
-
-[work]
-aws_access_key_id = AKIAWORKWORKWORK0001
-aws_secret_access_key = worksecret
-region = eu-west-1
-alpha = first
-zeta = last
-`
-	if got := string(formatCredentialsFile(sections)); got != want {
-		t.Errorf("formatCredentialsFile() =\n%s\nwant\n%s", got, want)
-	}
-	if got := formatCredentialsFile(map[string]map[string]string{}); len(got) != 0 {
-		t.Errorf("formatCredentialsFile(empty) = %q, want empty", got)
-	}
-}
-
 func TestAWSCredentialsHandler_writeCredentialsFileErrors(t *testing.T) {
-	sections := map[string]map[string]string{"default": {"aws_access_key_id": realAccessKeyID}}
+	content := []byte(existingCredentials)
 	handler := NewAWSCredentialsHandler("default")
 
 	t.Run("missing directory", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "absent", "credentials")
-		if err := handler.writeCredentialsFile(path, sections); !errors.Is(err, os.ErrNotExist) {
+		if err := handler.writeCredentialsFile(path, content); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("writeCredentialsFile() error = %v, want os.ErrNotExist", err)
 		}
 	})
@@ -409,7 +361,7 @@ func TestAWSCredentialsHandler_writeCredentialsFileErrors(t *testing.T) {
 		if err := os.Mkdir(path, 0700); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		if err := handler.writeCredentialsFile(path, sections); err == nil {
+		if err := handler.writeCredentialsFile(path, content); err == nil {
 			t.Fatal("writeCredentialsFile() error = nil, want rename failure")
 		}
 		if entries := dirEntries(t, dir); !slices.Equal(entries, []string{"credentials"}) {
