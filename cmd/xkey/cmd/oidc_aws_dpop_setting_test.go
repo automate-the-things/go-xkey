@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,14 +56,7 @@ func withoutTPM(t *testing.T) *int {
 func useAWSProvider(t *testing.T, provider *awstest.Provider) *awsLoginHarness {
 	t.Helper()
 	h := newAWSLoginHarness(t, nil) // restores awsLogin after the test
-	awsLogin = func(ctx context.Context, opts aws.LoginOptions, onAuthURL func(string)) (*aws.LoginResult, error) {
-		opts.TokenEndpointOverride = provider.TokenEndpoint()
-		opts.Timeout = 10 * time.Second
-		return aws.Login(ctx, opts, func(authURL string) {
-			onAuthURL(authURL)
-			h.authURLs <- authURL
-		})
-	}
+	awsLogin = h.loginAt(provider.TokenEndpoint())
 	withAWSTokenEndpoint(t, provider.TokenEndpoint())
 	previous := awsNewProofKeyClient
 	awsNewProofKeyClient = func(config *aws.ClientConfig, key aws.ProofKey) (*aws.Client, error) {
@@ -280,13 +274,110 @@ func TestRunOIDCLogin_AWSProviderDPoPKeyDrivesTheLogin(t *testing.T) {
 	}
 }
 
+// errTestNoAuthURL says that a login gave the browser step nothing to open.
+var errTestNoAuthURL = errors.New("login never produced an authorization URL")
+
 // finishAWSLogin runs cmd as `xkey oidc aws` with the browser step.
 func finishAWSLogin(t *testing.T, h *awsLoginHarness, cmd *cobra.Command) error {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- runOIDCAWS(cmd, nil) }()
-	h.redirect(t, url.Values{"code": {"auth-code"}})
-	return <-done
+	return finishAWSLoginWithin(t, h, cmd, awsLoginLimit)
+}
+
+// finishAWSLoginWithin is finishAWSLogin with a limit on the wait for the
+// authorization URL. It returns errTestNoAuthURL at the limit, and the login's
+// own error at once when the login ends without a URL.
+//
+// A login that still runs when the test ends is cancelled and waited for before
+// the cleanups registered earlier, which set back the flags the login reads.
+func finishAWSLoginWithin(t *testing.T, h *awsLoginHarness, cmd *cobra.Command, limit time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1) // the login ends even when nobody reads its result
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- runOIDCAWS(cmd, nil)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-ended: // the harness may still serve a later login
+		default:
+			h.cancel()
+			<-ended
+		}
+	})
+
+	select {
+	case authURL := <-h.authURLs:
+		h.deliver(t, authURL, url.Values{"code": {"auth-code"}})
+		return <-done
+	case err := <-done:
+		if err == nil {
+			return errTestNoAuthURL
+		}
+		return err
+	case <-time.After(limit):
+		return errTestNoAuthURL
+	}
+}
+
+// loginKeyFunc is a holder of software keys that makes the login's key.
+type loginKeyFunc func(ctx context.Context) (*aws.HeldKey, string, error)
+
+func (f loginKeyFunc) Kind() aws.KeyKind { return aws.KeyKindSoftware }
+
+func (f loginKeyFunc) LoginKey(ctx context.Context) (*aws.HeldKey, string, error) { return f(ctx) }
+
+func (f loginKeyFunc) RefreshKey(context.Context, string) (*aws.HeldKey, error) {
+	return nil, errTestNoLoginKey
+}
+
+var errTestNoLoginKey = errors.New("no login key in this test")
+
+// useLoginKey has the logins of the test get their key from key, a step that
+// comes before the authorization URL.
+func useLoginKey(t *testing.T, key loginKeyFunc) {
+	t.Helper()
+	login := awsLogin
+	awsLogin = func(ctx context.Context, opts aws.LoginOptions, onAuthURL func(string)) (*aws.LoginResult, error) {
+		opts.KeyHolder = key
+		return login(ctx, opts, onAuthURL)
+	}
+	t.Cleanup(func() { awsLogin = login })
+}
+
+// TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack leaves a login behind
+// that reads its flags and never gives an authorization URL.
+func TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack(t *testing.T) {
+	withoutTPM(t)
+	h := useAWSProvider(t, awstest.NewProvider(t))
+	var ended atomic.Bool
+	cmd, _ := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software"})
+	useLoginKey(t, func(ctx context.Context) (*aws.HeldKey, string, error) {
+		defer ended.Store(true)
+		for ctx.Err() == nil {
+			_ = cmd.Flags().Lookup("region").Value.String()
+			time.Sleep(time.Millisecond)
+		}
+		return nil, "", ctx.Err()
+	})
+	// Runs after the cleanup of the login and before those of the flags.
+	t.Cleanup(func() { assert.True(t, ended.Load(), "the login still runs") })
+
+	require.ErrorIs(t, finishAWSLoginWithin(t, h, cmd, 50*time.Millisecond), errTestNoAuthURL)
+	assert.False(t, ended.Load(), "the login ended before the test did")
+}
+
+// TestFinishAWSLogin_ReturnsTheErrorOfALoginWithoutURL covers a login that
+// fails before its authorization URL: at the limit the error would be another.
+func TestFinishAWSLogin_ReturnsTheErrorOfALoginWithoutURL(t *testing.T) {
+	withoutTPM(t)
+	h := useAWSProvider(t, awstest.NewProvider(t))
+	cmd, _ := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software"})
+	useLoginKey(t, func(context.Context) (*aws.HeldKey, string, error) {
+		return nil, "", errTestNoLoginKey
+	})
+
+	require.ErrorIs(t, finishAWSLogin(t, h, cmd), errTestNoLoginKey)
 }
 
 func TestRunOIDCAWS_SoftwareDPoPKeyOpensNoTPM(t *testing.T) {
