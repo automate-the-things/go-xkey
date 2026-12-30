@@ -633,6 +633,8 @@ func TestRunAWSLogin_TPMKey_ReplacedKeyIsDeletedWhileItsLoginRuns(t *testing.T) 
 	for _, kinds := range []struct{ replacing, next string }{
 		{"tpm", "tpm"},
 		{"software", "tpm"},
+		{"tpm", "software"},
+		{"software", "software"},
 	} {
 		t.Run("replaced by "+kinds.replacing+", next "+kinds.next, func(t *testing.T) {
 			device := useAWSTPM(t)

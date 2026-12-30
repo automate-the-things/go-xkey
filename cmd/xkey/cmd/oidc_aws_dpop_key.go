@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
 
@@ -96,6 +97,7 @@ type awsLoginKey struct {
 func newAWSLoginKey(cmd *cobra.Command, kind aws.KeyKind) (*awsLoginKey, error) {
 	login := &awsLoginKey{warnings: cmd.ErrOrStderr()}
 	if kind != aws.KeyKindTPM {
+		deleteAbandonedAWSTPMKeys(commandContext(cmd), login.warnings)
 		var err error
 		login.holder, err = awsKeyHolder(cmd, kind)
 		return login, err
@@ -107,6 +109,21 @@ func newAWSLoginKey(cmd *cobra.Command, kind aws.KeyKind) (*awsLoginKey, error) 
 	keys.deleteAbandoned(commandContext(cmd), login.warnings)
 	login.keys, login.holder = keys, aws.NewTPMKeyHolder(keys)
 	return login, nil
+}
+
+// deleteAbandonedAWSTPMKeys deletes the TPM keys that earlier logins left, for
+// a login whose own key is not in the TPM. It makes no data directory, opens
+// the TPM only for a note that is due, and reports a failure as a warning.
+func deleteAbandonedAWSTPMKeys(ctx context.Context, warnings io.Writer) {
+	dataDir, err := resolveDataDirExisting("")
+	switch {
+	case errors.Is(err, xhome.ErrHomeNotResolved):
+		return // No login has left a note yet.
+	case err != nil:
+		_, _ = fmt.Fprintf(warnings, "Warning: failed to look for DPoP keys of unfinished logins: %v\n", err)
+		return
+	}
+	awsTPMKeysIn(dataDir).deleteAbandoned(ctx, warnings)
 }
 
 // isHardware reports whether the login's key is held by hardware.

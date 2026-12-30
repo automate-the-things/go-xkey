@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,6 +257,102 @@ func TestRunAWSLogin_SoftwareSessionKeepsItsForm(t *testing.T) {
 	for _, member := range []string{"dpop_key_kind", "dpop_key_ref", "dpop_key_thumbprint"} {
 		assert.NotContains(t, session, member)
 	}
+}
+
+// testAWSTPMKeyName has the form of the name of a login key in the TPM.
+const testAWSTPMKeyName = "oidc-aws-dpop-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// countAWSTPMOpenings puts a host without a TPM in the place of this one, and
+// returns the number of attempts to open its TPM.
+func countAWSTPMOpenings(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	require.True(t, aws.IsTPMKeyName(testAWSTPMKeyName))
+	openings := &atomic.Int32{}
+	previous := openAWSTPMDevice
+	openAWSTPMDevice = func(*slog.Logger, string) (awsTPMDevice, error) {
+		openings.Add(1)
+		return nil, errTestNoTPM
+	}
+	t.Cleanup(func() { openAWSTPMDevice = previous })
+	return openings
+}
+
+// putAWSTPMNote writes a note of testAWSTPMKeyName in dataDir and returns its
+// path.
+func putAWSTPMNote(t *testing.T, dataDir, content string) string {
+	t.Helper()
+	dir := filepath.Join(dataDir, awsTPMLoginsDir)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	note := filepath.Join(dir, testAWSTPMKeyName)
+	require.NoError(t, os.WriteFile(note, []byte(content), 0o600))
+	return note
+}
+
+// requireSoftwareAWSLogin prepares a software login, whose session has no key
+// in hardware, and returns what the login printed.
+func requireSoftwareAWSLogin(t *testing.T) string {
+	t.Helper()
+	cmd, out := awsTestCmd(t)
+	login, err := newAWSLoginKey(cmd, aws.KeyKindSoftware)
+	require.NoError(t, err)
+	assert.False(t, login.isHardware())
+	assert.Nil(t, login.keys)
+	login.close()
+	return out.String()
+}
+
+func TestNewAWSLoginKey_SoftwareWithoutADueNoteLeavesTheTPMAlone(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, dataDir string){
+		"no data directory": func(*testing.T, string) {},
+		"no notes":          func(t *testing.T, dataDir string) { require.NoError(t, os.Mkdir(dataDir, 0o700)) },
+		"note of a login that runs": func(t *testing.T, dataDir string) {
+			note := putAWSTPMNote(t, dataDir, strconv.Itoa(os.Getpid()))
+			t.Cleanup(func() { assert.FileExists(t, note) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "data")
+			t.Setenv("XKEY_DATA_DIR", dataDir)
+			openings := countAWSTPMOpenings(t)
+			prepare(t, dataDir)
+
+			assert.Empty(t, requireSoftwareAWSLogin(t))
+			assert.Zero(t, openings.Load())
+		})
+	}
+}
+
+// TestNewAWSLoginKey_SoftwareMakesNoHome has no xkey home, which has no notes.
+func TestNewAWSLoginKey_SoftwareMakesNoHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("XKEY_DATA_DIR", "")
+	t.Setenv("XKEY_HOME", home)
+	openings := countAWSTPMOpenings(t)
+
+	assert.Empty(t, requireSoftwareAWSLogin(t))
+	assert.Zero(t, openings.Load())
+	assert.NoDirExists(t, home)
+}
+
+// TestRunAWSLogin_SoftwareLoginSucceedsWithoutTheTPM has a note that is due on
+// a host whose TPM does not open.
+func TestRunAWSLogin_SoftwareLoginSucceedsWithoutTheTPM(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	t.Setenv("XKEY_DATA_DIR", dataDir)
+	openings := countAWSTPMOpenings(t)
+	note := putAWSTPMNote(t, dataDir, awsTPMRetiredNote)
+	h := useAWSProvider(t, awstest.NewProvider(t))
+	store := filepath.Join(t.TempDir(), "session")
+	cmd, out := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software", "session-store": store})
+
+	require.NoError(t, finishAWSLogin(t, h, cmd))
+	assert.Contains(t, out.String(), "Warning: failed to delete the DPoP key "+testAWSTPMKeyName)
+	assert.EqualValues(t, 1, openings.Load())
+	assert.FileExists(t, note)
+	stored, err := loadAWSSession(&cobra.Command{}, store)
+	require.NoError(t, err)
+	assert.Empty(t, stored.DPoPKeyKind)
+	assert.NotEmpty(t, stored.DPoPKeyPEM)
 }
 
 // TestAWSLoginProofKey_HardwareLoginWithoutAKey also gives the result a software

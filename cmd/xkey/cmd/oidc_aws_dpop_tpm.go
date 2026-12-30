@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
@@ -107,7 +108,12 @@ func newAWSTPMKeys() (*awsTPMKeys, error) {
 	if err != nil {
 		return nil, &aws.KeyUnavailableError{Kind: aws.KeyKindTPM, Cause: err}
 	}
-	return &awsTPMKeys{dataDir: dataDir, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, nil
+	return awsTPMKeysIn(dataDir), nil
+}
+
+// awsTPMKeysIn returns the DPoP keys whose key store is in dataDir.
+func awsTPMKeysIn(dataDir string) *awsTPMKeys {
+	return &awsTPMKeys{dataDir: dataDir, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 // awsTPMKeyAttrs describes the key under name: P-256, for signatures only.
@@ -343,7 +349,8 @@ func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+		// A file in the place of the directory holds no notes either.
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			_, _ = fmt.Fprintf(warnings, "Warning: failed to look for DPoP keys of unfinished logins: %v\n", err)
 		}
 		return
