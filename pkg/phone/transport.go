@@ -46,8 +46,9 @@ type BLECapableTransport interface {
 	ConnectedAddress() string
 
 	// CleanStaleBlueZEntry removes stale BlueZ D-Bus cache entries for the
-	// given address to prevent D-Bus errors during BLE connections.
-	CleanStaleBlueZEntry(address string)
+	// given address to prevent D-Bus errors during BLE connections. It reports
+	// whether an entry was removed; the device has to be scanned again then.
+	CleanStaleBlueZEntry(address string) bool
 
 	// DisconnectAndRemove disconnects the device, and removes it from BlueZ
 	// only when BlueZ reports it as neither paired nor bonded. The removal

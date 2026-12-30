@@ -29,6 +29,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -652,7 +653,7 @@ func (b *PhoneKeyBackend) connectLink(ctx context.Context) error {
 
 	// Nothing left over from a lost session may still use the transport, or
 	// it would take the handshake's messages.
-	releaseLink, err := b.claimLink()
+	releaseLink, err := b.claimLink(ctx)
 	if err != nil {
 		return err
 	}
@@ -704,27 +705,30 @@ func (b *PhoneKeyBackend) connectLink(ctx context.Context) error {
 // connectBLE performs the BLE-specific connection flow including scanning,
 // connecting, and Noise handshake with retry logic for BlueZ D-Bus issues.
 func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapableTransport) error {
-	// Pre-emptive cleanup: remove stale BlueZ cache entries for the saved address.
-	// The phone's public address (e.g., A4:75:B9:8D:78:DD) often has cached classic
-	// Bluetooth SDP records that create broken D-Bus objects for BLE connections.
-	// Removing it before scanning forces BlueZ to discover the phone at its clean
-	// BLE RPA address instead.
-	if b.cfg.DeviceAddress != "" {
-		bleTransport.CleanStaleBlueZEntry(b.cfg.DeviceAddress)
-	}
-
 	// Retry loop for handling BlueZ D-Bus issues.
 	// D-Bus stale object errors require removing the device and re-scanning,
 	// so we allow up to 3 attempts (initial + 2 retries after stale removal).
 	const maxRetries = 3
 	var lastErr error
+	savedEntryChecked := false
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		if attempt > 1 {
 			b.log.Info("retrying connection after BlueZ cleanup", "attempt", attempt)
 		}
 
-		address, err := b.scanForDevice(ctx, bleTransport)
+		address, found, err := b.scanForDevice(ctx, bleTransport)
+		// The phone's public address often has cached classic Bluetooth records
+		// that create broken D-Bus objects for BLE connections. Such an entry
+		// is removed once for each connect, and only when the scan found the
+		// phone at the saved address: nothing ties the entry to a phone that
+		// advertises another one. The removal takes the scan result with it.
+		if found && !savedEntryChecked && ctx.Err() == nil && strings.EqualFold(address, b.cfg.DeviceAddress) {
+			savedEntryChecked = true
+			if bleTransport.CleanStaleBlueZEntry(address) {
+				address, _, err = b.scanForDevice(ctx, bleTransport)
+			}
+		}
 		// The scan does not report an ended context, and nothing after it
 		// could still succeed.
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -852,16 +856,25 @@ func withContextError(ctx context.Context, cause error) error {
 // message router has finished and no direct exchange is running. The caller
 // then has the link to itself until it calls the returned function. A write
 // that outlived its request is the transport's to wait for, before it
-// connects again. Must be called without b.mu; both waits are bounded.
-func (b *PhoneKeyBackend) claimLink() (func(), error) {
-	if err := b.joinLostRouter(); err != nil {
+// connects again. Each of the two waits ends after routerShutdownTimeout, and
+// at once when ctx is done: claimLink then returns the error of ctx and the
+// link stays free. Must be called without b.mu.
+func (b *PhoneKeyBackend) claimLink(ctx context.Context) (func(), error) {
+	if err := b.joinLostRouter(ctx); err != nil {
 		return nil, err
 	}
 	timer := time.NewTimer(routerShutdownTimeout)
 	defer timer.Stop()
 	select {
 	case b.directSlot <- struct{}{}:
-		return func() { <-b.directSlot }, nil
+		release := func() { <-b.directSlot }
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-timer.C:
 		b.log.Error("cannot reconnect: a request of the lost session is still running")
 		return nil, ErrConnectionFailed
@@ -919,7 +932,9 @@ func (b *PhoneKeyBackend) disconnectLink(transport pairingproto.Transport) {
 }
 
 // scanForDevice scans for a xKey device and returns its current BLE address.
-func (b *PhoneKeyBackend) scanForDevice(ctx context.Context, bleTransport BLECapableTransport) (string, error) {
+// When the scan finds none it returns the saved address, if there is one, and
+// found is false.
+func (b *PhoneKeyBackend) scanForDevice(ctx context.Context, bleTransport BLECapableTransport) (address string, found bool, err error) {
 	// Android uses random resolvable private addresses that change periodically.
 	// Always scan to find the current address, even if we have a saved address.
 	// The Noise static key (ExpectedRemoteStatic) is used to verify identity.
@@ -931,9 +946,9 @@ func (b *PhoneKeyBackend) scanForDevice(ctx context.Context, bleTransport BLECap
 			b.log.Warn("scan failed, trying direct connection to saved address",
 				"address", b.cfg.DeviceAddress,
 				"scan_error", err)
-			return b.cfg.DeviceAddress, nil
+			return b.cfg.DeviceAddress, false, nil
 		}
-		return "", err
+		return "", false, err
 	}
 
 	if len(devices) == 0 {
@@ -941,17 +956,17 @@ func (b *PhoneKeyBackend) scanForDevice(ctx context.Context, bleTransport BLECap
 		if b.cfg.DeviceAddress != "" {
 			b.log.Warn("no devices found via scan, trying saved address",
 				"address", b.cfg.DeviceAddress)
-			return b.cfg.DeviceAddress, nil
+			return b.cfg.DeviceAddress, false, nil
 		}
-		return "", ErrDeviceNotFound
+		return "", false, ErrDeviceNotFound
 	}
 
 	// Use the first found device (scan found it advertising the xKey service)
-	address := devices[0].Address
+	address = devices[0].Address
 	b.log.Info("found xKey device via scan",
 		"address", address,
 		"name", devices[0].LocalName)
-	return address, nil
+	return address, true, nil
 }
 
 // performHandshake executes the Noise XX handshake using the centralized implementation.
@@ -1225,20 +1240,33 @@ func (b *PhoneKeyBackend) stopRouterLocked() {
 	b.live.end()
 }
 
-// joinLostRouter waits for the router of a lost session to finish. The
-// stopped router stays in b.router until a new one replaces it, so Close still
-// accounts for it. Must be called without b.mu.
-func (b *PhoneKeyBackend) joinLostRouter() error {
+// joinLostRouter waits for the router of a lost session to finish, or until
+// ctx is done. The stopped router stays in b.router until a new one replaces
+// it, so Close still accounts for it. Must be called without b.mu.
+func (b *PhoneKeyBackend) joinLostRouter(ctx context.Context) error {
 	b.mu.Lock()
 	router := b.router
 	b.stopRouterLocked()
 	b.mu.Unlock()
 
-	if router != nil && !router.Join(routerShutdownTimeout) {
-		b.log.Error("cannot reconnect: the lost session's message router is still running")
-		return ErrConnectionFailed
+	if router == nil {
+		return nil
 	}
-	return nil
+
+	// Join knows no context. When ctx ends first it goes on by itself, for
+	// the rest of its timeout at most.
+	joined := make(chan bool, 1)
+	go func() { joined <- router.Join(routerShutdownTimeout) }()
+	select {
+	case ok := <-joined:
+		if !ok {
+			b.log.Error("cannot reconnect: the lost session's message router is still running")
+			return ErrConnectionFailed
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // resumeRoutingLocked replaces a lost session's router with one for the new

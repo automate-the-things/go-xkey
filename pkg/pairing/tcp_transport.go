@@ -232,7 +232,13 @@ func (t *TCPTransport) Send(ctx context.Context, message []byte) error {
 		return pairingproto.ErrConnectionFailed
 	}
 
-	if _, err := conn.Write(frame); err != nil {
+	if n, err := conn.Write(frame); err != nil {
+		if n > 0 {
+			// The peer waits for the rest of this frame and would take the
+			// next one for it.
+			t.log.Warn("TCP message was cut off", "written", n, "size", len(frame))
+			t.markDown(conn)
+		}
 		t.handleWriteError(conn, err)
 		if isTimeoutError(err) {
 			return pairingproto.ErrTimeout
@@ -356,7 +362,9 @@ func (t *TCPTransport) classifyReadError(conn net.Conn, err error, midFrame bool
 	return pairingproto.ErrConnectionFailed
 }
 
-// handleWriteError updates connection state on write failures.
+// handleWriteError updates connection state on write failures. A timeout
+// before the first byte leaves the connection usable; Send itself marks it down
+// when part of the frame was written.
 func (t *TCPTransport) handleWriteError(conn net.Conn, err error) {
 	if !isTimeoutError(err) {
 		t.log.Error("TCP write error", "error", err)
