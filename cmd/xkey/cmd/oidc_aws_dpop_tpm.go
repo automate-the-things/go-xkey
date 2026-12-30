@@ -64,9 +64,14 @@ const awsTPMTimeout = time.Minute
 
 // awsTPMLoginsDir is the directory, in the data directory, that holds one file
 // for each TPM key of a login that no stored session holds: not yet, or no
-// longer. The file has the name of the key and contains the process ID of the
-// login that made the key or replaced its session.
+// longer. The file has the name of the key. It contains the process ID of the
+// login that made the key, or awsTPMRetiredNote.
 const awsTPMLoginsDir = "oidc-aws-dpop-logins"
+
+// awsTPMRetiredNote is the content of the note of a key that no session holds
+// and no login needs any more. It is not a process ID, so the next login
+// deletes the key even while the process that wrote the note still runs.
+const awsTPMRetiredNote = "retired"
 
 // awsTPMDevice is an open TPM with its key store.
 type awsTPMDevice interface {
@@ -294,15 +299,21 @@ func (s *awsTPMSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) 
 	})
 }
 
-// recordLogin notes that no stored session holds the key under name, which this
-// process made for a login or took from the session that a login replaced.
+// recordLogin notes that no stored session holds the key under name yet, which
+// this process made for a login. Other logins leave the key alone while this
+// process runs.
 func (k *awsTPMKeys) recordLogin(name string) error {
+	return k.writeNote(name, strconv.Itoa(os.Getpid()))
+}
+
+// writeNote writes the note of the key under name.
+func (k *awsTPMKeys) writeNote(name, content string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	write := func() error {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dir, name), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		return os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
 	}
 	// Another login can remove the empty directory before the file is in it.
 	err := write()
@@ -312,7 +323,7 @@ func (k *awsTPMKeys) recordLogin(name string) error {
 	return err
 }
 
-// forgetLogin removes the note of recordLogin, and the directory with the last
+// forgetLogin removes the note of the key under name, and the directory with the last
 // note: 'xkey barrier init' takes no data directory that has other files.
 func (k *awsTPMKeys) forgetLogin(name string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
@@ -324,9 +335,10 @@ func (k *awsTPMKeys) forgetLogin(name string) error {
 	return nil
 }
 
-// deleteAbandoned deletes the keys that have a note of a login whose process
-// ended: no session held the key yet, or its deletion failed. The key of a login that still runs is left alone, and
-// so is every key that was given to a session, wherever that is stored.
+// deleteAbandoned deletes the keys whose note is due: the process of the login
+// that made the key ended before a session held it, or the key is retired and
+// its deletion failed. The key of a login that still runs is left alone, and so
+// is every key that a stored session holds, wherever that is stored.
 func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	entries, err := os.ReadDir(dir)
@@ -366,7 +378,7 @@ func (k *awsTPMKeys) deleteLoginKey(ctx context.Context, name string, warnings i
 // stored. It notes the key first, so that a later login tries again if this
 // deletion fails. A note that cannot be written does not stop the deletion.
 func (k *awsTPMKeys) deleteReplacedKey(ctx context.Context, name string, warnings io.Writer) {
-	noteErr := k.recordLogin(name)
+	noteErr := k.writeNote(name, awsTPMRetiredNote)
 	if noteErr == nil {
 		k.deleteLoginKey(ctx, name, warnings)
 		return
