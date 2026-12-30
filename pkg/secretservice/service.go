@@ -158,6 +158,18 @@ type Daemon struct {
 	// store has it, or the former target is back, the former target counts.
 	openChange *aliasChange
 
+	// defaultAliasUnread is true while the target of aliases/default is not
+	// known, because the store was sealed or could not be read since the
+	// alias was first due on this connection. aliasMu guards it.
+	defaultAliasUnread bool
+
+	// retry is the last background retry of the exports (see startRetry), nil
+	// before the first one. retryMu guards it. retryPause is the time before
+	// the first attempt.
+	retry      *exportRetry
+	retryMu    sync.Mutex
+	retryPause time.Duration
+
 	// removed holds every folder a Delete removed, from the moment that
 	// Delete begins, until it fails or the folder is served again. No new
 	// item goes into such a folder.
@@ -275,6 +287,7 @@ func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier, config *Se
 		servedFolders: make(map[string]struct{}),
 		removed:       make(map[string]struct{}),
 		aliasDB:       aliasDB,
+		retryPause:    minRetryPause,
 		ctx:           ctx,
 		cancel:        cancel,
 	}, nil
@@ -386,7 +399,7 @@ func (d *Daemon) Start() error {
 		d.logger.Warn("failed to export default collection", slog.String("error", err.Error()))
 	}
 	if !d.barrier.IsSealed() {
-		if err := d.exportExistingCollections(); err != nil {
+		if err := d.exportOrRetry(d.startContext()); err != nil {
 			d.logger.Warn("failed to export existing collections", slog.String("error", err.Error()))
 		}
 	}
@@ -500,6 +513,7 @@ func (d *Daemon) lockAliases() {
 		d.aliases = make(map[string]string)
 		d.servedFolders = make(map[string]struct{})
 		d.servedOn = conn
+		d.defaultAliasUnread = false
 	}
 }
 
@@ -1238,6 +1252,9 @@ func (d *Daemon) serveAliasLocked(name, folder string) error {
 		}
 	}
 	d.aliases[name] = folder
+	if name == DefaultCollection {
+		d.defaultAliasUnread = false
+	}
 	return nil
 }
 
@@ -1251,18 +1268,24 @@ func (d *Daemon) serveAliasLocked(name, folder string) error {
 // export on a connection on. A path that lost its object later stays without
 // one: a client may still repeat a Delete it made there for the stored target.
 // While sealed the store cannot be read, and every call but a property read is
-// refused. The caller holds aliasMu.
+// refused. When the store cannot be read although it is unsealed, the alias is
+// not served with the default collection on a guess: a client would store its
+// passwords there. The caller holds aliasMu.
 func (d *Daemon) exportDefaultAliasLocked(first bool) error {
 	own := d.config.DefaultCollectionFolder
 	served, isServed := d.aliases[DefaultCollection]
 	if isServed && served != own {
 		return nil
 	}
+	unread := first || d.defaultAliasUnread
 	if d.barrier.IsSealed() {
-		return d.serveAliasLocked(DefaultCollection, own)
+		err := d.serveAliasLocked(DefaultCollection, own)
+		d.defaultAliasUnread = unread
+		return err
 	}
 	target, found, err := d.lookupAliasLocked(DefaultCollection)
 	if err != nil {
+		d.defaultAliasUnreadLocked(unread)
 		return err
 	}
 	if !found || target == own {
@@ -1270,10 +1293,12 @@ func (d *Daemon) exportDefaultAliasLocked(first bool) error {
 	}
 	folders, err := d.collectionFolders()
 	if err != nil {
+		d.defaultAliasUnreadLocked(unread)
 		return err
 	}
+	d.defaultAliasUnread = false
 	if !slices.Contains(folders, target) || !d.collectionServedLocked(target) {
-		if first || isServed {
+		if unread || isServed {
 			return d.serveAliasLocked(DefaultCollection, own)
 		}
 		return nil
@@ -1284,6 +1309,16 @@ func (d *Daemon) exportDefaultAliasLocked(first bool) error {
 			slog.String("alias", DefaultCollection), slog.String("error", err.Error()))
 	}
 	return nil
+}
+
+// defaultAliasUnreadLocked records that the store could not be read for
+// aliases/default. When its target was not known before either, the path loses
+// the object it got while the store was sealed. The caller holds aliasMu.
+func (d *Daemon) defaultAliasUnreadLocked(unread bool) {
+	d.defaultAliasUnread = unread
+	if _, served := d.aliases[DefaultCollection]; served && unread {
+		d.withdrawAliasLocked(DefaultCollection)
+	}
 }
 
 // withdrawAliasLocked removes the alias object of name from the bus. The
@@ -1456,18 +1491,19 @@ func (d *Daemon) dropAliasesOfLocked(folder string) error {
 // alone. An alias whose folder is gone, or whose collection has no object, is
 // not served but stays stored. The records an earlier version
 // stored cannot be listed, so those are looked up under the names the daemon
-// can guess and moved into the table; ReadAlias finds the others. The caller
-// holds aliasMu.
-func (d *Daemon) restoreAliasesLocked(folders []string) {
+// can guess and moved into the table; ReadAlias finds the others. It reports
+// whether the store could be read. The caller holds aliasMu.
+func (d *Daemon) restoreAliasesLocked(folders []string) bool {
 	if d.aliasDB == nil {
-		return
+		return true
 	}
 	table, err := d.loadAliasesLocked()
 	if err != nil {
 		d.logger.Warn("failed to restore collection aliases", slog.String("error", err.Error()))
-		return
+		return false
 	}
 
+	read := true
 	adopted := false
 	names := append([]string{DefaultCollection, LoginCollection}, folders...)
 	names = slices.AppendSeq(names, maps.Keys(d.config.CollectionFolderMap))
@@ -1479,6 +1515,7 @@ func (d *Daemon) restoreAliasesLocked(folders []string) {
 		if err != nil {
 			d.logger.Warn("failed to restore collection alias",
 				slog.String("alias", name), slog.String("error", err.Error()))
+			read = false
 			continue
 		}
 		if found && slices.Contains(folders, folder) {
@@ -1504,6 +1541,7 @@ func (d *Daemon) restoreAliasesLocked(folders []string) {
 				slog.String("alias", name), slog.String("error", err.Error()))
 		}
 	}
+	return read
 }
 
 // Collections returns the list of available collections.

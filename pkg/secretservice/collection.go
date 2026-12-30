@@ -14,11 +14,13 @@
 package secretservice
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"maps"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
@@ -195,13 +197,21 @@ func (d *Daemon) unexportCollection(path dbus.ObjectPath, itemPaths []dbus.Objec
 // unconditionally. A folder or item that cannot be exported is logged and
 // skipped, so it never hides the others.
 func (d *Daemon) exportExistingCollections() error {
-	if err := d.exportStoredCollections(); err != nil {
-		return err
+	_, err := d.exportStored(true)
+	return err
+}
+
+// exportStored exports the collections, the aliases and, with items, one item
+// object per stored password. It reports whether the aliases could be read.
+func (d *Daemon) exportStored(items bool) (aliasesRead bool, err error) {
+	aliasesRead, err = d.exportStoredCollections()
+	if err != nil || !items {
+		return aliasesRead, err
 	}
 
 	passwords, err := d.store.List()
 	if err != nil {
-		return &WrappedError{Msg: "failed to list passwords", Err: err}
+		return aliasesRead, &WrappedError{Msg: "failed to list passwords", Err: err}
 	}
 	for idx, pw := range passwords {
 		collectionPath := d.mapper.CollectionPathFromFolder(pw.FolderPath)
@@ -212,18 +222,19 @@ func (d *Daemon) exportExistingCollections() error {
 				slog.String("folder", pw.FolderPath), slog.Int("item", idx))
 		}
 	}
-	return nil
+	return aliasesRead, nil
 }
 
 // exportStoredCollections exports every collection and restores the aliases.
 // It holds aliasMu from reading the folders to the last export, so what it
-// serves is never older than a change made by a client at the same time.
-func (d *Daemon) exportStoredCollections() error {
+// serves is never older than a change made by a client at the same time. It
+// reports whether the aliases could be read.
+func (d *Daemon) exportStoredCollections() (aliasesRead bool, err error) {
 	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	folders, err := d.collectionFolders()
 	if err != nil {
-		return &WrappedError{Msg: "failed to list folders", Err: err}
+		return false, &WrappedError{Msg: "failed to list folders", Err: err}
 	}
 	for _, folder := range folders {
 		if _, err := exportStoredCollection(d, folder); err != nil {
@@ -231,8 +242,98 @@ func (d *Daemon) exportStoredCollections() error {
 				slog.String("folder", folder), slog.String("error", err.Error()))
 		}
 	}
-	d.restoreAliasesLocked(folders)
-	return nil
+	return d.restoreAliasesLocked(folders) && !d.defaultAliasUnread, nil
+}
+
+// The pause between two attempts of a background retry doubles from the first
+// value to the second.
+const (
+	minRetryPause = time.Second
+	maxRetryPause = 30 * time.Second
+)
+
+// exportRetry is one run of the background retry.
+type exportRetry struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// exportOrRetry is exportExistingCollections for a start or an unlock. When
+// the store cannot be read, it is tried again in the background until it
+// works, ctx ends or the store is sealed: the clients are not asked to repeat
+// anything, and an alias without an object would stay without one.
+func (d *Daemon) exportOrRetry(ctx context.Context) error {
+	aliasesRead, err := d.exportStored(true)
+	if err != nil || !aliasesRead {
+		d.startRetry(ctx, err != nil)
+	}
+	return err
+}
+
+// startRetry starts the background retry; with items, it also exports the
+// items. It replaces one that is still running, which may be about to end
+// because the store was sealed. The new one waits for that, so there is never
+// more than one at work.
+func (d *Daemon) startRetry(ctx context.Context, items bool) {
+	d.retryMu.Lock()
+	defer d.retryMu.Unlock()
+	former := d.retry
+	if former != nil {
+		former.cancel()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	run := &exportRetry{cancel: cancel, done: make(chan struct{})}
+	d.retry = run
+	go func() {
+		defer close(run.done)
+		defer cancel()
+		if former != nil {
+			<-former.done
+		}
+		d.retryExports(ctx, items)
+	}()
+}
+
+// retryExports repeats exportStored, with a growing pause before each attempt,
+// until everything could be read or the retry is over.
+func (d *Daemon) retryExports(ctx context.Context, items bool) {
+	for pause := d.retryPause; ; pause = nextRetryPause(pause) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pause):
+		}
+		var over bool
+		if items, over = d.retryExport(ctx, items); over {
+			return
+		}
+	}
+}
+
+// nextRetryPause returns the pause that follows pause.
+func nextRetryPause(pause time.Duration) time.Duration {
+	return min(2*pause, maxRetryPause)
+}
+
+// retryExport makes one attempt. It returns whether the items are still to be
+// exported and whether the retry is over. It counts as a change of the store,
+// so Stop waits for it, and none begins after Stop. The unlock that follows a
+// seal exports everything itself.
+func (d *Daemon) retryExport(ctx context.Context, items bool) (itemsLeft, over bool) {
+	done, err := d.beginChange()
+	if err != nil {
+		return items, true
+	}
+	defer done()
+	if ctx.Err() != nil || d.barrier.IsSealed() {
+		return items, true
+	}
+	aliasesRead, err := d.exportStored(items)
+	if err != nil {
+		d.logger.Warn("failed to export existing collections", slog.String("error", err.Error()))
+		return items, false
+	}
+	return false, aliasesRead
 }
 
 // Delete removes the collection. It never returns a prompt: deleting an

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -497,6 +498,186 @@ func TestPrompt_HeldOverARestart(t *testing.T) {
 	entries := auditLog.recorded()
 	require.NotEmpty(t, entries)
 	assert.False(t, entries[len(entries)-1].Success)
+}
+
+// outageStore is the production store with an outage: while it lasts, the
+// aliases cannot be read, and with folders the list of folders neither.
+type outageStore struct {
+	*xkms.StaticPasswordDAOStore
+	down    atomic.Bool
+	folders bool
+	reads   atomic.Int64
+}
+
+func (s *outageStore) GetAlias(name string) (string, bool, error) {
+	s.reads.Add(1)
+	if s.down.Load() {
+		return "", false, errStoreUnavailable
+	}
+	return s.StaticPasswordDAOStore.GetAlias(name)
+}
+
+func (s *outageStore) ListFolders() ([]string, error) {
+	s.reads.Add(1)
+	if s.folders && s.down.Load() {
+		return nil, errStoreUnavailable
+	}
+	return s.StaticPasswordDAOStore.ListFolders()
+}
+
+// newOutage returns a daemon that is not started yet, on a store in an outage.
+// The store has the collection Work with one item, which "mine" and "default"
+// point at.
+func newOutage(t *testing.T, folders bool) (*Daemon, *outageStore, dbus.ObjectPath) {
+	t.Helper()
+	store := &outageStore{StaticPasswordDAOStore: newAliasStore(t), folders: folders}
+	barrier := newTestBarrier(t)
+	first := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	work := first.newCollection(t, "Work", "")
+	item := first.mustCreateItem(t, work, "Token", nil, "s3cret", false)
+	first.setAlias(t, "mine", work)
+	first.setAlias(t, DefaultCollection, work)
+
+	d, err := NewDaemon(store, barrier, DefaultConfig(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	d.retryPause = time.Millisecond
+	t.Cleanup(func() { assert.NoError(t, d.Stop()) })
+	store.down.Store(true)
+	return d, store, item
+}
+
+// waitForReads returns once the store was read n more times.
+func (s *outageStore) waitForReads(t *testing.T, n int64) {
+	t.Helper()
+	before := s.reads.Load()
+	require.Eventually(t, func() bool { return s.reads.Load() >= before+n }, 30*time.Second, time.Millisecond)
+}
+
+// waitForRetry returns once the background retry of d is over.
+func waitForRetry(t *testing.T, d *Daemon) {
+	t.Helper()
+	d.retryMu.Lock()
+	retry := d.retry
+	d.retryMu.Unlock()
+	require.NotNil(t, retry, "no retry was started")
+	select {
+	case <-retry.done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the retry is not over")
+	}
+}
+
+// TestStart_RetriesTheExports starts the daemon on an unsealed store in an
+// outage. No collection stands in for the target of aliases/default. When the
+// store works again, the aliases are served without a call of a client, and so
+// are the collections and items if those could not be read either.
+func TestStart_RetriesTheExports(t *testing.T) {
+	for name, folders := range map[string]bool{"aliases": false, "aliases and folders": true} {
+		t.Run(name, func(t *testing.T) {
+			d, store, item := newOutage(t, folders)
+			c := startOnNewBus(t, d)
+			store.waitForReads(t, 10)
+			c.requireNoObject(t, defaultAlias)
+			c.requireNoObject(t, mineAlias)
+
+			store.down.Store(false)
+			waitForRetry(t, d)
+			assert.Equal(t, "Work", c.label(t, defaultAlias))
+			assert.Equal(t, "Work", c.label(t, mineAlias))
+			assert.Equal(t, "s3cret", c.secret(t, item))
+		})
+	}
+}
+
+// TestUnlock_RetriesTheExports unlocks the store during an outage. While
+// sealed, aliases/default was served with the default collection; from the
+// unlock on it is not, until its target could be read.
+func TestUnlock_RetriesTheExports(t *testing.T) {
+	d, store, _ := newOutage(t, false)
+	require.NoError(t, d.barrier.Seal())
+	c := startOnNewBus(t, d)
+	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
+	d.SetUnlockFunc(func(context.Context) (xkms.SealCredentials, error) { return testCredentials(t), nil })
+	path, err := d.createPrompt(PromptTypeUnlock, nil)
+	require.NoError(t, err)
+	require.Nil(t, (&promptObject{daemon: d, path: path}).Prompt(""))
+	require.False(t, d.barrier.IsSealed())
+
+	_, err = c.createItem(t, defaultAlias, "Lost", nil, "s3cret", false)
+	require.Error(t, err)
+	c.requireNoObject(t, defaultAlias)
+
+	store.down.Store(false)
+	waitForRetry(t, d)
+	assert.Equal(t, "Work", c.label(t, defaultAlias))
+	assert.Equal(t, "Work", c.label(t, mineAlias))
+}
+
+// TestStart_RetryServesTheDefaultCollection starts in an outage with a target
+// of aliases/default that is gone, or with none: once this is known, the alias
+// means the default collection, as after any other start.
+func TestStart_RetryServesTheDefaultCollection(t *testing.T) {
+	for name, prepare := range map[string]func(s *outageStore) error{
+		"target gone": func(s *outageStore) error {
+			// A folder with an item in it is still listed.
+			passwords, err := s.List()
+			for _, pw := range passwords {
+				err = errors.Join(err, s.Delete(pw.ID))
+			}
+			return errors.Join(err, s.RemoveFolder("Work"))
+		},
+		"no target": func(s *outageStore) error { return s.SetAlias(aliasTableName, "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, store, _ := newOutage(t, false)
+			require.NoError(t, prepare(store))
+			c := startOnNewBus(t, d)
+			c.requireNoObject(t, defaultAlias)
+			store.down.Store(false)
+			waitForRetry(t, d)
+			assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
+			c.requireNoObject(t, mineAlias)
+		})
+	}
+}
+
+// TestStart_RetryEnds ends the retry with Stop, and with a seal, although the
+// outage goes on: the store is not read any more. A second retry takes the
+// place of the first.
+func TestStart_RetryEnds(t *testing.T) {
+	for name, end := range map[string]func(d *Daemon) error{
+		"Stop": func(d *Daemon) error { return d.Stop() },
+		"seal": func(d *Daemon) error { return d.barrier.Seal() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, store, _ := newOutage(t, false)
+			startOnNewBus(t, d)
+			store.waitForReads(t, 5)
+			first := d.retry
+			d.startRetry(d.startContext(), false)
+			store.waitForReads(t, 5)
+			select {
+			case <-first.done:
+			default:
+				t.Error("two retries are at work")
+			}
+
+			require.NoError(t, end(d))
+			waitForRetry(t, d)
+			reads := store.reads.Load()
+			time.Sleep(50 * time.Millisecond)
+			assert.Equal(t, reads, store.reads.Load())
+		})
+	}
+}
+
+// TestNextRetryPause checks that the pause grows from one second to thirty.
+func TestNextRetryPause(t *testing.T) {
+	var pauses []time.Duration
+	for pause := minRetryPause; len(pauses) < 7; pause = nextRetryPause(pause) {
+		pauses = append(pauses, pause/time.Second)
+	}
+	assert.Equal(t, []time.Duration{1, 2, 4, 8, 16, 30, 30}, pauses)
 }
 
 // TestStop_DuringAnUnlockPrompt stops the daemon while a prompt waits for the

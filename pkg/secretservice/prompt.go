@@ -226,7 +226,7 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 		return dbus.MakeFailedError(errors.Join(auditErr, sealErr))
 	}
 
-	if expErr := d.exportExistingCollections(); expErr != nil {
+	if expErr := d.exportOrRetry(ctx); expErr != nil {
 		d.logger.Warn("failed to export collections after unlock", slog.String("error", expErr.Error()))
 	}
 	d.completePrompt(info, false, info.Objects)
