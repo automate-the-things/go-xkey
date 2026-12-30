@@ -151,6 +151,133 @@ describe('SetupWizard after SO provisioning', () => {
   });
 });
 
+describe('SetupWizard outcomes', () => {
+  const failed = { success: false, errors: ['first failure', 'second failure'], warnings: [], setup_complete: false };
+  const provisioned = { success: true, errors: [], warnings: [], setup_complete: false };
+  const done = { success: true, errors: [], warnings: [], setup_complete: true };
+
+  /** Apply Provisioning on the summary step, with this backend method. */
+  async function provision(ApplySOProvisioning: ReturnType<typeof vi.fn>) {
+    const wizard = Object.assign(installMock(), { ApplySOProvisioning });
+    const complete = vi.fn();
+    const view = render(SetupWizard, { props: { mode: 'so_provisioning' }, events: { complete } });
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+    setDeploymentMode('enterprise');
+    setChoice('so_pin', '11223344');
+    navigateStep(6);
+    await fireEvent.click(await view.findByRole('button', { name: 'Apply Provisioning' }));
+    await waitFor(() => expect(wizard.ApplySOProvisioning).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySOProvisioning.mock.calls[0][0]).toMatchObject({ so_pin: '11223344' });
+    return { view, complete };
+  }
+
+  /** Complete Onboarding on the last step, with this backend method. */
+  async function onboard(ApplyUserOnboarding: ReturnType<typeof vi.fn>) {
+    const wizard = Object.assign(installMock(), {
+      GetPolicy: vi.fn().mockResolvedValue({}),
+      ApplyUserOnboarding,
+    });
+    const complete = vi.fn();
+    const view = render(SetupWizard, { props: { mode: 'user_onboarding' }, events: { complete } });
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+    await fireEvent.click(await view.findByRole('button', { name: 'Begin Onboarding' }));
+    await fireEvent.input(await view.findByLabelText('Security Officer PIN'), { target: { value: '11223344' } });
+    await fireEvent.input(view.getByLabelText('New User PIN'), { target: { value: '55667788' } });
+    await fireEvent.input(view.getByLabelText('Confirm User PIN'), { target: { value: '55667788' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    await fireEvent.click(await view.findByRole('button', { name: 'Complete Onboarding' }));
+    await waitFor(() => expect(wizard.ApplyUserOnboarding).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplyUserOnboarding.mock.calls[0][0]).toMatchObject({ so_pin: '11223344', user_pin: '55667788' });
+    return { view, complete };
+  }
+
+  it('provisioning: shows completion on success', async () => {
+    const { view } = await provision(vi.fn().mockResolvedValue(provisioned));
+    expect(await view.findByRole('heading', { name: 'Provisioning Complete!' })).toBeInTheDocument();
+    expect(view.getByRole('button', { name: 'Continue to User Onboarding' })).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: 'Errors' })).not.toBeInTheDocument();
+  });
+
+  it('provisioning: lists the errors of an unsuccessful result', async () => {
+    const { view, complete } = await provision(vi.fn().mockResolvedValue(failed));
+    expect(await view.findByRole('heading', { name: 'Provisioning Not Complete' })).toBeInTheDocument();
+    expect(view.getByText('first failure')).toBeInTheDocument();
+    expect(view.getByText('second failure')).toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Continue to User Onboarding' })).not.toBeInTheDocument();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('provisioning: shows the error of a rejected call', async () => {
+    const { view, complete } = await provision(vi.fn().mockRejectedValue(new Error(provisionError)));
+    expect(await view.findByText(provisionError)).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: /^Provisioning (Not )?Complete/ })).not.toBeInTheDocument();
+    expect(await view.findByRole('button', { name: 'Apply Provisioning' })).toBeEnabled();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('onboarding: shows completion on success', async () => {
+    const { view, complete } = await onboard(vi.fn().mockResolvedValue(done));
+    expect(await view.findByRole('heading', { name: 'Onboarding Complete!' })).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: 'Errors' })).not.toBeInTheDocument();
+    await fireEvent.click(view.getByRole('button', { name: 'Get Started' }));
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('onboarding: lists the errors of an unsuccessful result', async () => {
+    const { view, complete } = await onboard(vi.fn().mockResolvedValue(failed));
+    expect(await view.findByRole('heading', { name: 'Onboarding Not Complete' })).toBeInTheDocument();
+    expect(view.getByText('first failure')).toBeInTheDocument();
+    expect(view.getByText('second failure')).toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Get Started' })).not.toBeInTheDocument();
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('onboarding: shows the error of a rejected call', async () => {
+    const { view, complete } = await onboard(vi.fn().mockRejectedValue(new Error('no connection')));
+    expect(await view.findByText('no connection')).toBeInTheDocument();
+    expect(view.queryByRole('heading', { name: /^Onboarding (Not )?Complete/ })).not.toBeInTheDocument();
+    expect(await view.findByRole('button', { name: 'Complete Onboarding' })).toBeEnabled();
+    expect(complete).not.toHaveBeenCalled();
+  });
+});
+
+describe('SetupWizard Welcome step', () => {
+  it('failed skip keeps the wizard open', async () => {
+    const wizard = Object.assign(installMock(), {
+      SkipSetup: vi.fn().mockRejectedValueOnce(new Error('save failed')).mockResolvedValue(null),
+    });
+    const complete = vi.fn();
+    const view = render(SetupWizard, { events: { complete } });
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+
+    await fireEvent.click(view.getByRole('button', { name: 'Skip Setup' }));
+    expect(await view.findByText('save failed')).toBeInTheDocument();
+    expect(complete).not.toHaveBeenCalled();
+    expect(get(wizardStep)).toBe(1);
+
+    await fireEvent.click(view.getByRole('button', { name: 'Skip Setup' }));
+    await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(wizard.SkipSetup).toHaveBeenCalledTimes(2);
+  });
+
+  it('failed PIN generation stays on the step', async () => {
+    const wizard = installMock();
+    wizard.GenerateSetupPINs.mockRejectedValueOnce(new Error('no random numbers'));
+    const view = render(SetupWizard);
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+
+    await fireEvent.click(view.getByRole('button', { name: 'Quick Setup' }));
+    expect(await view.findByText('no random numbers')).toBeInTheDocument();
+    expect(get(wizardStep)).toBe(1);
+    expect(get(wizardState).isQuickSetup).toBe(false);
+
+    await fireEvent.click(view.getByRole('button', { name: 'Quick Setup' }));
+    await waitFor(() => expect(get(wizardStep)).toBe(2));
+    expect(get(wizardChoices)).toMatchObject({ so_pin: '11223344', user_pin: '55667788' });
+    expect(get(wizardState).error).toBeNull();
+  });
+});
+
 describe('SetupWizard password confirmations', () => {
   const noHardware: Partial<EnvironmentProbe> = {
     tpm_available: false,
@@ -338,12 +465,277 @@ describe('SetupWizard password confirmations', () => {
     await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
   });
 
+  /** Type into the storage step, go back to Welcome and choose Quick Setup. */
+  async function quickSetupAfterManual() {
+    const opened = await openStep('personal', 5, {
+      ...pins, ...luks, use_user_pin_as_master: false, enable_master_password: true, master_password: 'old-master',
+    }, noHardware);
+    const { wizard, view, type } = opened;
+    await type('wizard-storage-passphrase', 'old-passphrase');
+    await type('wizard-storage-confirm', 'other-passphrase');
+    await type('wizard-barrier-password', 'old-barrier');
+    await type('wizard-barrier-confirm', 'other-barrier');
+    for (const step of [4, 3, 2, 1]) {
+      await fireEvent.click(view.getByRole('button', { name: 'Back' }));
+      await waitFor(() => expect(get(wizardStep)).toBe(step));
+    }
+    await fireEvent.click(await view.findByRole('button', { name: 'Quick Setup' }));
+    await waitFor(() => expect(get(wizardStep)).toBe(4));
+    expect(wizard.GenerateSetupPINs).toHaveBeenCalledTimes(1);
+    return opened;
+  }
+
+  it('Quick Setup sends no storage choice and no password of the manual setup', async () => {
+    const { wizard, view } = await quickSetupAfterManual();
+    await fireEvent.click(await view.findByTestId('wizard-so-pin-recorded'));
+    navigateStep(6);
+    await fireEvent.click(await view.findByRole('button', { name: 'Apply Setup' }));
+    await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySetup.mock.calls[0][0]).toMatchObject({
+      quick_setup: true, so_pin: '11223344', user_pin: '55667788',
+      storage_type: 'barrier', enable_storage: false, storage_passphrase: '',
+      barrier_password: '', enable_master_password: false, master_password: '',
+    });
+  });
+
+  it.each<{ name: string; manual: Partial<SetupChoices>; probe: Partial<EnvironmentProbe>; sent: Partial<SetupChoices> }>([
+    {
+      name: 'resets the server and the hierarchy authorization when its summary leaves them out',
+      manual: { mode: 'standalone', password_store_mode: 'none', tpm_seal_passwords: false },
+      probe: { ...noHardware, server_address: 'probed.example.test:9443' },
+      sent: {
+        mode: 'standalone', server_address: 'probed.example.test:9443', server_protocol: 'grpc',
+        set_hierarchy_auth: false, password_store_mode: 'none', tpm_seal_passwords: false,
+      },
+    },
+    {
+      name: 'keeps the server and the hierarchy authorization that its summary shows',
+      manual: { mode: 'both', password_store_mode: 'aes_software', tpm_seal_passwords: false },
+      probe: {},
+      sent: {
+        mode: 'both', server_address: 'typed.example.test:9443', server_protocol: 'rest',
+        set_hierarchy_auth: true, password_store_mode: 'aes_software', tpm_seal_passwords: false,
+      },
+    },
+  ])('Quick Setup $name', async ({ manual, probe, sent }) => {
+    const { wizard, view } = await openStep('personal', 5, {
+      ...pins, ...manual, server_address: 'typed.example.test:9443', server_protocol: 'rest',
+      set_hierarchy_auth: true, enable_auto_unseal: true, use_user_pin_as_master: false, save_pins_to_store: true,
+    }, probe);
+    for (const step of [4, 3, 2, 1]) {
+      await fireEvent.click(view.getByRole('button', { name: 'Back' }));
+      await waitFor(() => expect(get(wizardStep)).toBe(step));
+    }
+    await fireEvent.click(await view.findByRole('button', { name: 'Quick Setup' }));
+    await waitFor(() => expect(get(wizardStep)).toBe(4));
+    await fireEvent.click(await view.findByTestId('wizard-so-pin-recorded'));
+    navigateStep(6);
+    await fireEvent.click(await view.findByRole('button', { name: 'Apply Setup' }));
+    await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySetup.mock.calls[0][0]).toMatchObject({
+      quick_setup: true, enable_auto_unseal: false, use_user_pin_as_master: true, save_pins_to_store: false, ...sent,
+    });
+  });
+
+  it('Quick Setup empties the confirmation fields of the manual setup', async () => {
+    const { view } = await quickSetupAfterManual();
+    setQuickSetup(false);
+    // Quick Setup reset these too: without them the step shows neither field.
+    wizardState.update((s) => ({ ...s, choices: { ...s.choices, ...luks, use_user_pin_as_master: false } }));
+    navigateStep(5);
+    for (const id of ['wizard-storage-confirm', 'wizard-barrier-confirm']) {
+      await waitFor(() => expect(view.container.querySelector(`#${id}`), id).toHaveValue(''));
+    }
+  });
+
+  it('the manual setup does not send what no step and no summary line shows', async () => {
+    const { wizard, view } = await openStep('personal', 6, {
+      ...pins, mode: 'standalone', server_address: 'typed.example.test:9443', server_protocol: 'rest',
+      set_hierarchy_auth: true, so_pin_recorded: true,
+      storage_type: 'barrier', enable_storage: false, storage_size_gb: 7, storage_passphrase: 'typed',
+      password_store_mode: 'aes_software', use_user_pin_as_master: true,
+      enable_master_password: true, master_password: 'typed', barrier_password: 'typed',
+    }, noHardware);
+    await fireEvent.click(view.getByRole('button', { name: 'Apply Setup' }));
+    await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySetup.mock.calls[0][0]).toMatchObject({
+      ...pins, quick_setup: false, server_address: '', server_protocol: 'grpc',
+      set_hierarchy_auth: false, so_pin_recorded: false, storage_size_gb: 2, storage_passphrase: '',
+      enable_master_password: false, master_password: '', barrier_password: '',
+    });
+  });
+
+  it('the manual setup does not send an encryption password when the TPM protects the barrier', async () => {
+    const { wizard, view } = await openStep('personal', 6, {
+      ...pins, sealer_backend: 'passphrase', use_user_pin_as_master: false,
+      barrier_password: 'typed', set_hierarchy_auth: true,
+    });
+    await fireEvent.click(view.getByRole('button', { name: 'Apply Setup' }));
+    await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySetup.mock.calls[0][0]).toMatchObject({
+      sealer_backend: 'passphrase', barrier_password: '', set_hierarchy_auth: true,
+    });
+  });
+
+  it('the manual setup sends what its steps show', async () => {
+    const shown: Partial<SetupChoices> = {
+      ...ownMaster, ...luks, storage_size_gb: 7, mode: 'both',
+      server_address: 'typed.example.test:9443', server_protocol: 'rest', enable_auto_unseal: true,
+    };
+    const { wizard, view, type, next } = await openStep('personal', 4, shown, noHardware);
+    await type('wizard-master-password', 'own-master');
+    await type('wizard-master-confirm', 'own-master');
+    await next();
+    await waitFor(() => expect(view.container.querySelector('#wizard-storage-passphrase')).not.toBeNull());
+    await type('wizard-storage-passphrase', 'own-passphrase');
+    await type('wizard-storage-confirm', 'own-passphrase');
+    await type('wizard-barrier-password', 'own-barrier');
+    await type('wizard-barrier-confirm', 'own-barrier');
+    await next();
+    await fireEvent.click(await view.findByRole('button', { name: 'Apply Setup' }));
+    await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+    expect(wizard.ApplySetup.mock.calls[0][0]).toMatchObject({
+      ...shown, master_password: 'own-master', storage_passphrase: 'own-passphrase', barrier_password: 'own-barrier',
+    });
+  });
+
   it('checks the enterprise fields after Quick Setup too', async () => {
     const { view, next } = await openStep('enterprise', 4, { ...luks, storage_passphrase: 'typed' });
     setQuickSetup(true);
     await next();
     expect(get(wizardStep)).toBe(4);
     expect(view.getByText('Please confirm your LUKS passphrase')).toBeInTheDocument();
+  });
+});
+
+describe('SetupWizard personal setup after the enterprise steps', () => {
+  /** What only the enterprise steps can set. */
+  const enterpriseOnly = [
+    'organization_name', 'min_pin_length', 'pin_max_attempts', 'require_encrypted_storage', 'require_tpm',
+    'allow_auto_unseal', 'allow_theme', 'allow_trust_store', 'allow_audit_log', 'allow_sealed_data',
+    'allow_change_pin', 'allow_extension', 'force_extension_auth', 'force_extension_pairing',
+    'force_extension_audit', 'allow_configure_extension', 'fido2_require_user_presence', 'fido2_user_intent_check',
+  ] as const;
+
+  async function open() {
+    const wizard = installMock();
+    const view = render(SetupWizard);
+    await waitFor(() => expect(get(wizardState).probe).toBeTruthy());
+    const press = async (name: string, step: number) => {
+      await fireEvent.click(await view.findByRole('button', { name }));
+      await waitFor(() => expect(get(wizardStep)).toBe(step));
+    };
+    /** Click a card of the Deployment step. */
+    const deploy = async (mode: DeploymentMode, step: number) => {
+      await waitFor(() => expect(view.container.querySelectorAll('button.mode-card')).toHaveLength(2));
+      const cards = view.container.querySelectorAll('button.mode-card');
+      await fireEvent.click(cards[mode === 'personal' ? 0 : 1]);
+      await waitFor(() => expect(get(wizardStep)).toBe(step));
+    };
+    /** Apply from the summary and return what was sent. */
+    const apply = async (): Promise<SetupChoices> => {
+      await fireEvent.click(await view.findByRole('button', { name: 'Apply Setup' }));
+      await waitFor(() => expect(wizard.ApplySetup).toHaveBeenCalledTimes(1));
+      return wizard.ApplySetup.mock.calls[0][0];
+    };
+    return { view, press, deploy, apply };
+  }
+  type Opened = Awaited<ReturnType<typeof open>>;
+
+  /** Change every field of the enterprise policy step except the SO PIN,
+   *  which the personal steps show too. */
+  async function changePolicy({ view }: Opened) {
+    const before = get(wizardChoices);
+    await waitFor(() => expect(view.container.querySelector('#wizard-org-name')).not.toBeNull());
+    for (const [id, value] of [
+      ['wizard-org-name', 'Example Org'], ['wizard-enterprise-min-pin', '12'], ['wizard-enterprise-pin-max-attempts', '9'],
+    ]) {
+      await fireEvent.input(view.container.querySelector(`#${id}`) as HTMLInputElement, { target: { value } });
+    }
+    for (const box of view.getAllByRole('checkbox')) await fireEvent.click(box);
+    const after = get(wizardChoices);
+    expect(after.require_tpm).toBe(true);
+    // Each listed choice changed, and the step sets nothing that is not listed.
+    const changed = (Object.keys(after) as (keyof SetupChoices)[]).filter((key) => after[key] !== before[key]);
+    expect(changed.sort()).toEqual([...enterpriseOnly].sort());
+  }
+
+  async function finishQuickSetup({ view, press, apply }: Opened) {
+    await fireEvent.click(await view.findByTestId('wizard-so-pin-recorded'));
+    await press('Continue to Summary', 6);
+    return apply();
+  }
+
+  /** What Quick Setup, Personal sends when nobody opened the enterprise steps. */
+  async function freshQuickSetup() {
+    const opened = await open();
+    await opened.press('Quick Setup', 2);
+    await opened.deploy('personal', 4);
+    const sent = await finishQuickSetup(opened);
+    cleanup();
+    resetWizard();
+    return sent;
+  }
+
+  it('Quick Setup sends no enterprise choice made before it', async () => {
+    const fresh = await freshQuickSetup();
+    const opened = await open();
+    await opened.press('Next', 2);
+    await opened.deploy('enterprise', 3);
+    await changePolicy(opened);
+    await opened.press('Back', 2);
+    await opened.press('Back', 1);
+    await opened.press('Quick Setup', 2);
+    await opened.deploy('personal', 4);
+    const sent = await finishQuickSetup(opened);
+    expect(sent.require_tpm).toBe(false);
+    expect(sent).toEqual(fresh);
+  });
+
+  it('Quick Setup sends no enterprise choice made after it', async () => {
+    const fresh = await freshQuickSetup();
+    const opened = await open();
+    await opened.press('Quick Setup', 2);
+    await opened.deploy('enterprise', 3);
+    await changePolicy(opened);
+    // The enterprise storage step, which Quick Setup does not show either.
+    setChoice('storage_type', 'luks');
+    setChoice('enable_storage', true);
+    setChoice('storage_size_gb', 7);
+    setChoice('storage_passphrase', 'enterprise-passphrase');
+    setChoice('barrier_password', 'enterprise-barrier');
+    setChoice('enable_auto_unseal', true);
+    await opened.press('Back', 2);
+    await opened.deploy('personal', 4);
+    const sent = await finishQuickSetup(opened);
+    expect(sent.require_tpm).toBe(false);
+    expect(sent).toEqual(fresh);
+  });
+
+  it('Quick Setup keeps what its summary edits when Personal is chosen again', async () => {
+    const opened = await open();
+    await opened.press('Quick Setup', 2);
+    await opened.deploy('personal', 4);
+    setChoice('enable_auto_unseal', true);
+    await opened.press('Back', 2);
+    await opened.deploy('personal', 4);
+    expect(await finishQuickSetup(opened)).toMatchObject({ enable_auto_unseal: true });
+  });
+
+  it('the manual setup sends no enterprise choice', async () => {
+    const opened = await open();
+    await opened.press('Next', 2);
+    await opened.deploy('enterprise', 3);
+    const before = get(wizardChoices);
+    await changePolicy(opened);
+    await opened.press('Back', 2);
+    await opened.deploy('personal', 3);
+    navigateStep(6);
+    const sent = await opened.apply();
+    expect(sent.require_tpm).toBe(false);
+    for (const key of enterpriseOnly) {
+      if (key !== 'require_tpm') expect(sent[key], key).toBe(before[key]);
+    }
   });
 });
 

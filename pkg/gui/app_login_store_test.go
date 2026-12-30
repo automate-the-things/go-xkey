@@ -586,7 +586,7 @@ func TestApp_Startup_WarnsOfLoginsLeftInTheHome(t *testing.T) {
 			cfg.AppLockOnScreenLock = false
 			cfg.SetupComplete = false
 
-			app := NewApp(cfg)
+			app := offWails(t, NewApp(cfg))
 			withoutTPM(t, app)
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)

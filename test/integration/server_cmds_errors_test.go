@@ -98,7 +98,8 @@ func TestServerCmds_AuthLogin_UnregisteredServer(t *testing.T) {
 	isolateServerCmdEnv(t)
 
 	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"auth", "login", "--server", "https://xkms.example.invalid:8443")
+		"auth", "login", "--server", "https://xkms.example.invalid:8443",
+		"--email", "alice@example.com")
 
 	assert.Contains(t, errOutput, "auth: failed to look up server")
 	assert.NotContains(t, errOutput, "not yet implemented")

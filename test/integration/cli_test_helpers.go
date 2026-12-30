@@ -134,3 +134,35 @@ func SetupCleanEnvironment(t *testing.T) string {
 
 	return dir
 }
+
+// cliBuildTagsEnv steers the test harness, not the commands: the Makefile
+// exports it with the build tags of the xkey binary (see cliBuildTags).
+const cliBuildTagsEnv = "XKEY_CLI_BUILD_TAGS"
+
+// clearXKeyEnv removes every inherited variable whose name starts with XKEY_
+// or XKMSD_ for the time of the test and restores it afterwards. The
+// configuration loader reads a variable XKEY_<KEY> for every config key, so
+// the names are matched by prefix: a list would miss a new key.
+//
+// XKEY_CLI_BUILD_TAGS stays, because the harness reads it to build the
+// binary, which can happen after this call.
+//
+// Call it before the test sets its own values.
+func clearXKeyEnv(t *testing.T) {
+	t.Helper()
+
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		if name == cliBuildTagsEnv {
+			continue
+		}
+		if !strings.HasPrefix(name, "XKEY_") && !strings.HasPrefix(name, "XKMSD_") {
+			continue
+		}
+		// Setenv registers the restore; the variable itself must be gone.
+		t.Setenv(name, value)
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("Failed to remove %s from the environment: %v", name, err)
+		}
+	}
+}

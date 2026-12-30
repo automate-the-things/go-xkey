@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 )
 
@@ -189,30 +190,37 @@ func createFIDO2PhoneKeyBackend(cfg *FIDO2Config, logger *slog.Logger) (keybacke
 }
 
 // openPairingBarrier opens the barrier that device's pairing key is sealed
-// under, with the barrier password the daemon is configured with. It returns
-// nil when there is nothing to open: the key is not sealed, open already is
-// that barrier, or no password is configured, which unsealDeviceLocalKey then
-// refuses. The caller closes the result.
+// under, with the barrier password the daemon is configured with, which it
+// reads only when that barrier needs one. It returns nil when there is nothing
+// to open: the key is not sealed, open already is that barrier, or no password
+// is configured and the barrier needs one or does not exist, which
+// unsealDeviceLocalKey then refuses. The caller closes the result.
 func openPairingBarrier(cfg *FIDO2Config, device *PairedDevice, open *openedBarrier) (*openedBarrier, error) {
 	if !pairing.IsSealedNoiseKey(device.LocalNoisePrivateKey) || open.forPairingRecords() != nil {
 		return nil, nil
 	}
-	password, err := cfg.resolveBarrierPassword()
-	if err != nil {
-		return nil, err
-	}
-	if password == "" {
-		return nil, nil
-	}
+	password := cfg.lazyBarrierPassword()
 	home, err := resolveInvokingUserHome()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: err}
 	}
 	dataDir := home.DataDir()
+	if err := xhome.RestoreLoginStore(dataDir); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: err}
+	}
 	if !barrierRootKeyExists(dataDir) {
+		if !password.given() {
+			return nil, nil
+		}
 		return nil, ErrDeviceBarrierNotInitialized
 	}
 	backend, err := openFIDO2BarrierBackend(password, dataDir, cfg.TPMDevice)
+	if errors.Is(err, ErrFIDO2BarrierPasswordRequired) {
+		if !password.given() {
+			return nil, nil
+		}
+		return nil, err
+	}
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: err}
 	}

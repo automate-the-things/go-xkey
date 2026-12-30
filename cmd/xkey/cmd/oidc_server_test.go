@@ -267,6 +267,26 @@ func TestOIDCServerMode_DeviceLogin(t *testing.T) {
 	})
 }
 
+// TestOIDCServerDeviceLogin_NoExpiry covers a provider that does not say when
+// the device login expires: the login still polls, and succeeds.
+func TestOIDCServerDeviceLogin_NoExpiry(t *testing.T) {
+	startOIDCXKMSd(t)
+	t.Setenv("XKEY_DATA_DIR", t.TempDir())
+	idp := newDeviceTestIdP(t, 1, 0, func(w http.ResponseWriter) {
+		writeTestJSON(t, w, http.StatusOK, map[string]any{
+			"access_token": "device-access-token",
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	})
+	addServerDeviceCredential(t, "no-expiry", idp)
+
+	out, err := runOIDCCommand(t, oidcLoginCmd, nil, map[string]string{"provider": "no-expiry", "scope": "tenant"})
+	require.NoError(t, err)
+	assert.Contains(t, out, "Status:       active")
+	assert.Len(t, idp.tokenPolls(), 1)
+}
+
 func TestOIDCServerMode_ImportCodexAuth(t *testing.T) {
 	startOIDCXKMSd(t)
 	enc := base64.RawURLEncoding
@@ -327,6 +347,41 @@ func TestOIDCServerMode_Unreachable(t *testing.T) {
 	cleanup()
 	_, err := runOIDCCommand(t, oidcTokenCmd, nil, map[string]string{"provider": "x"})
 	assert.ErrorIs(t, err, ErrOIDCServerConnect)
+}
+
+// TestOIDCImportedTokens_TwoStdinFlags covers "-" for both token flags, which
+// is refused, and "-" for one of them, which reads that token.
+func TestOIDCImportedTokens_TwoStdinFlags(t *testing.T) {
+	tests := []struct {
+		name        string
+		access      string
+		refresh     string
+		wantAccess  string
+		wantRefresh string
+		wantErr     error
+	}{
+		{name: "both", access: "-", refresh: "-", wantErr: ErrOIDCImportStdinTwice},
+		{name: "access token", access: "-", refresh: "refresh", wantAccess: "piped", wantRefresh: "refresh"},
+		{name: "refresh token", access: "access", refresh: "-", wantAccess: "access", wantRefresh: "piped"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			cmd.Flags().String("codex-auth", "", "")
+			cmd.Flags().String("access-token", tt.access, "")
+			cmd.Flags().String("refresh-token", tt.refresh, "")
+			cmd.SetIn(strings.NewReader("piped\n"))
+
+			tokens, err := oidcImportedTokens(cmd)
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr != nil {
+				assert.Nil(t, tokens)
+				return
+			}
+			assert.Equal(t, tt.wantAccess, tokens.AccessToken)
+			assert.Equal(t, tt.wantRefresh, tokens.RefreshToken)
+		})
+	}
 }
 
 func TestTruncateServerToken(t *testing.T) {

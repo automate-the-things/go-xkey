@@ -18,7 +18,11 @@ is named by its socket path, which must end in `.sock`, for example
 
 ### `xkey barrier init [flags]`
 
-First-time setup: generates a root key and seals it.
+First-time setup: generates a root key and seals it. The data directory must
+be empty, hold xKey's own storage, or hold only the login store (`auth`).
+Otherwise the command names the other entries and changes nothing. A barrier
+that is already initialized is refused too, before any setting is saved or
+password asked for.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -37,10 +41,9 @@ First-time setup: generates a root key and seals it.
 | `--pkcs11-library string` | none | PKCS#11 module path for `--strategy pkcs11` |
 | `--pkcs11-token string` | none | PKCS#11 token label for `--strategy pkcs11` |
 
-`--strategy pkcs11` saves the module and token label to
-`~/.config/xkey/xkey.yaml` (`barrier.pkcs11`; see below for the file the
-CLI reads), then reads the token user PIN and seals it under
-this host's Platform SRK and the platform PCR policy. The PIN
+`--strategy pkcs11` reads the token user PIN and seals it under this host's
+Platform SRK and the platform PCR policy, then saves the module and token
+label to the config file the CLI reads (`barrier.pkcs11`; see below). The PIN
 is prompted for on a terminal, or read from the first line of piped
 standard input, before the barrier password. It is never a flag and never
 written to the config. Every later unseal releases the PIN from the TPM and
@@ -63,13 +66,15 @@ the AWS SDK default chain, GCP Application Default Credentials, Azure
 `DefaultAzureCredential`, or Vault's `VAULT_TOKEN` environment variable,
 depending on the strategy — or set an explicit `*SecretValue` reference by
 hand in the config file, under `barrier.cloud_kms.<provider>`.
-`xkey barrier init` saves the non-secret connection settings to
-`~/.config/xkey/xkey.yaml`, the desktop app's file. The CLI reads
-`$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), then
-`/etc/xkey/xkey.yaml`, so a later `xkey barrier unseal` or
-`xkey extension serve` finds them only when given
-`--config ~/.config/xkey/xkey.yaml` or after they are copied into the
-CLI's file (see [configuration](../configuration/app-configuration.md)). A
+`xkey barrier init` saves the non-secret connection settings to the `--config`
+file, else to `$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), so a later
+`xkey barrier unseal` or `xkey extension serve` finds them without a flag. The
+rest of the file keeps its values, and no `XKEY_*` value is written to it. A
+home without a `config.yaml` gets one that starts from `/etc/xkey/xkey.yaml` or
+the defaults. A file that cannot be loaded is an error and stays as it is. Only
+the settings whose flag is given change, so a credential reference set by hand
+stays; an empty flag value, or `=false`, clears a setting. See
+[configuration](../configuration/app-configuration.md). A
 binary built without the matching Go build tag (`awskms`, `gcpkms`,
 `azurekv`, `vault`) reports a typed error naming the tag rather than
 silently falling back to another strategy.
@@ -396,9 +401,7 @@ enrolled; on a `tpm2` barrier it does not use the value, so any non-empty value
 satisfies the check. For a cloud KMS strategy (`aws_kms`, `gcp_kms`,
 `azure_kv`, `vault`) `extension serve` rebuilds the backend from the
 connection settings in the config file the CLI loaded and unseals with it — no
-password. `xkey barrier init` saved those settings to
-`~/.config/xkey/xkey.yaml`, which the CLI does not read by default, so pass
-`--config ~/.config/xkey/xkey.yaml` or copy the settings into the CLI's file
+password. `xkey barrier init` saved those settings to that file
 (see `xkey barrier init`). For `pkcs11` `extension serve` releases the token
 PIN that `xkey barrier init` sealed to the TPM, logs in to the token named in
 the config file, and unseals, again with no password. `fido2` opens neither a

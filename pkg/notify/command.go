@@ -14,12 +14,19 @@
 package notify
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 )
+
+// commandWaitDelay is how long a command that was stopped may keep its output
+// open, through a process it started, before its notifier stops waiting.
+const commandWaitDelay = 2 * time.Second
 
 // CommandNotifier runs an operator-configured command to deliver touch
 // notifications. The command template is split into argv ONCE, at
@@ -49,7 +56,8 @@ import (
 // instead of a silent behavior change.
 //
 // The command runs asynchronously in a goroutine. Execution errors are
-// logged but do not block the caller.
+// logged but do not block the caller. A command that does not end by itself
+// runs until Close stops it.
 type CommandNotifier struct {
 	// argv is the operator's command, split once at construction. It never
 	// changes: NotifyTouchRequired runs it exactly as given.
@@ -57,6 +65,15 @@ type CommandNotifier struct {
 
 	logger *slog.Logger
 	closed atomic.Bool
+
+	// mu orders the start of a command against Close: once Close has set
+	// closed under mu, running grows no more.
+	mu      sync.Mutex
+	running sync.WaitGroup
+
+	// ctx is the context of every command. Close cancels it with stop.
+	ctx  context.Context
+	stop context.CancelFunc
 }
 
 // NewCommandNotifier creates a CommandNotifier with the given command
@@ -89,9 +106,12 @@ func NewCommandNotifier(command string, logger *slog.Logger) (*CommandNotifier, 
 		}
 	}
 
+	ctx, stop := context.WithCancel(context.Background())
 	return &CommandNotifier{
 		argv:   argv,
 		logger: logger,
+		ctx:    ctx,
+		stop:   stop,
 	}, nil
 }
 
@@ -193,31 +213,60 @@ func splitCommandTemplate(tmpl string) ([]string, error) {
 // XKEY_USER_NAME environment variables. Execution errors are logged but do
 // not block the caller.
 func (n *CommandNotifier) NotifyTouchRequired(req *TouchRequest) error {
+	sanitized := SanitizeTouchRequest(req)
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.closed.Load() {
 		return ErrNotifierClosed
 	}
-
-	sanitized := SanitizeTouchRequest(req)
-
-	go func() {
-		cmd := exec.Command(n.argv[0], n.argv[1:]...)
-		cmd.Env = append(os.Environ(), TouchRequestEnv(sanitized)...)
-		if err := cmd.Run(); err != nil {
-			n.logger.Error("Notification command failed",
-				slog.String("argv", strings.Join(n.argv, " ")),
-				slog.String("error", err.Error()),
-				slog.String("operation", sanitized.Operation),
-				slog.String("rp_id", sanitized.RPID),
-			)
-		}
-	}()
+	n.running.Go(func() { n.run(sanitized) })
 
 	return nil
 }
 
-// Close is a no-op for CommandNotifier. Subsequent calls to
-// NotifyTouchRequired will return ErrNotifierClosed. Close is idempotent.
+// run runs the command for one request and logs its failure. It starts
+// nothing when Close has already cancelled the notifier's context.
+func (n *CommandNotifier) run(sanitized *TouchRequest) {
+	cmd := exec.CommandContext(n.ctx, n.argv[0], n.argv[1:]...)
+	cmd.Env = append(os.Environ(), TouchRequestEnv(sanitized)...)
+	cmd.WaitDelay = commandWaitDelay
+
+	err := runCommand(cmd)
+	if err == nil {
+		return
+	}
+	if n.ctx.Err() != nil {
+		n.logger.Debug("Notification command stopped: notifier closed",
+			slog.String("error", err.Error()))
+		return
+	}
+	n.logger.Error("Notification command failed",
+		slog.String("argv", strings.Join(n.argv, " ")),
+		slog.String("error", err.Error()),
+		slog.String("operation", sanitized.Operation),
+		slog.String("rp_id", sanitized.RPID),
+	)
+}
+
+// Close stops the commands that are still running and waits for them to end.
+// Subsequent calls to NotifyTouchRequired return ErrNotifierClosed and start
+// no command. Close is idempotent.
+//
+// When Close returns, the process of every command has ended. On Linux the
+// programs that a stopped command had started were sent SIGKILL before that,
+// so they run no more of their own code, but a system call they were in can
+// still finish: they are not children of this process, and Close cannot wait
+// for them. Close does not reach a program that left the command's process
+// group (setsid, a shell with job control) or that this process may not
+// signal (sudo), nor what a command that ended by itself left running. On
+// other platforms Close stops only the command's own process.
 func (n *CommandNotifier) Close() error {
+	n.mu.Lock()
 	n.closed.Store(true)
+	n.mu.Unlock()
+
+	n.stop()
+	n.running.Wait()
 	return nil
 }

@@ -32,7 +32,7 @@ func TestNewApp_SealedEnterprisePolicyInstallsDefaultsBeforeSOLogin(t *testing.T
 	dir := useRelaxedGUIConfigDir(t)
 	sealRelaxedPolicy(t, dir, "so-pin-12345")
 
-	app := NewApp(nil)
+	app := offWails(t, NewApp(nil))
 
 	got := app.autofillService.GetEnterprisePolicy()
 	require.NotNil(t, got, "an enterprise directory must install an extension policy at construction")
@@ -47,7 +47,7 @@ func TestNewApp_SealedEnterprisePolicyInstallsDefaultsBeforeSOLogin(t *testing.T
 func TestNewApp_PersonalModeInstallsNoEnterprisePolicy(t *testing.T) {
 	useRelaxedGUIConfigDir(t)
 
-	app := NewApp(nil)
+	app := offWails(t, NewApp(nil))
 
 	assert.Nil(t, app.autofillService.GetEnterprisePolicy())
 }
@@ -62,7 +62,7 @@ func TestNewApp_UnusableConfigDirStillConstructs(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", notADir)
 	logs := captureDefaultLog(t)
 
-	app := NewApp(nil)
+	app := offWails(t, NewApp(nil))
 
 	require.NotNil(t, app)
 	assert.NotNil(t, app.autofillService)

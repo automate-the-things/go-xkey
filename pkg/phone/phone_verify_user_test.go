@@ -40,8 +40,10 @@ func connectedVerifyUserBackend(t *testing.T, verify pairingproto.VerifyUserFunc
 	t.Helper()
 	client, server := establishedNoiseSessionPair(t)
 	backend := &PhoneKeyBackend{
-		cfg:     &PhoneKeyBackendConfig{VerifyUser: verify},
-		session: client,
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		cfg:        &PhoneKeyBackendConfig{VerifyUser: verify},
+		session:    client,
 		transport: &scriptedTransport{respond: func(_ context.Context, sent []byte) ([]byte, error) {
 			plaintext, err := server.Decrypt(sent)
 			if err != nil {
@@ -222,6 +224,8 @@ func TestVerifyUser_HostCancelIsKeptOverTheTransportError(t *testing.T) {
 			hostCtx, cancelHost := context.WithCancel(context.Background())
 			defer cancelHost()
 			backend := &PhoneKeyBackend{
+				directSlot: make(chan struct{}, 1),
+				live:       newLiveSession(),
 				cfg: &PhoneKeyBackendConfig{VerifyUser: func(ctx context.Context, exchange pairingproto.RPCExchange, _ []byte, _ string) error {
 					_, err := exchange(ctx, pairingproto.NewRequest(pairingproto.MethodLocalVerifyUser, nil))
 					return err
@@ -248,8 +252,10 @@ func refusingPhone(t *testing.T, verify pairingproto.VerifyUserFunc, code int) *
 	t.Helper()
 	client, server := establishedNoiseSessionPair(t)
 	backend := &PhoneKeyBackend{
-		cfg:     &PhoneKeyBackendConfig{VerifyUser: verify},
-		session: client,
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		cfg:        &PhoneKeyBackendConfig{VerifyUser: verify},
+		session:    client,
 		transport: &scriptedTransport{respond: func(_ context.Context, sent []byte) ([]byte, error) {
 			plaintext, err := server.Decrypt(sent)
 			if err != nil {
@@ -281,6 +287,8 @@ func TestVerifyUser_UnansweredExchangeIsUnavailable(t *testing.T) {
 	}
 	client, _ := establishedNoiseSessionPair(t)
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{VerifyUser: func(ctx context.Context, exchange pairingproto.RPCExchange, _ []byte, _ string) error {
 			_, err := exchange(ctx, pairingproto.NewRequest(pairingproto.MethodLocalVerifyUser, nil))
 			return err
@@ -312,6 +320,8 @@ func TestVerifyUser_SilentPhoneIsBoundedByTheDeadline(t *testing.T) {
 
 	client, _ := establishedNoiseSessionPair(t)
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{VerifyUser: func(ctx context.Context, exchange pairingproto.RPCExchange, _ []byte, _ string) error {
 			_, err := exchange(ctx, pairingproto.NewRequest(pairingproto.MethodLocalVerifyUser, nil))
 			return err
@@ -377,8 +387,10 @@ func TestVerifyUser_MalformedStatusListFileIsUnavailable(t *testing.T) {
 // verifier fails closed instead of treating the user as verified.
 func TestVerifyUser_NoVerifierRefuses(t *testing.T) {
 	backend := &PhoneKeyBackend{
-		cfg: &PhoneKeyBackendConfig{},
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		cfg:        &PhoneKeyBackendConfig{},
+		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	backend.connected.Store(true)
 
@@ -392,6 +404,8 @@ func TestVerifyUser_NoVerifierRefuses(t *testing.T) {
 func TestVerifyUser_NotConnectedNeverCallsTheVerifier(t *testing.T) {
 	called := false
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{OperationTimeout: time.Second, VerifyUser: func(context.Context, pairingproto.RPCExchange, []byte, string) error {
 			called = true
 			return nil

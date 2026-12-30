@@ -71,7 +71,9 @@ func TestBLETransportStub_FailsClosed(t *testing.T) {
 	assert.Equal(t, DefaultMTU, stub.MTU())
 	stub.SetMTU(23)
 	assert.Equal(t, DefaultMTU, stub.MTU(), "the stub has no MTU state to change")
-	stub.CleanStaleBlueZEntry("AA:BB:CC:DD:EE:FF")
+	if stub.CleanStaleBlueZEntry("AA:BB:CC:DD:EE:FF") {
+		t.Error("CleanStaleBlueZEntry() = true, want false")
+	}
 }
 
 // TestBLEPeripheralStub_FailsClosed asserts the peripheral (GATT server) stub

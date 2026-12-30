@@ -289,6 +289,9 @@ func TestApp_PKCS11ConnectHook_RequestUsesTheChosenToken(t *testing.T) {
 // A chosen module without a registry entry is compared by the library that the
 // admin service knows, and an ID that is unknown there has none.
 func TestApp_PIVTokenLookup_ModuleWithoutRegistryEntry(t *testing.T) {
+	// The PIV manager of the process keeps the store of the first app, whose
+	// directory is gone when its test has ended.
+	resetPIVManager(t)
 	app := newHookApp(t, &hookManager{})
 	app.keyService.SetContext(context.Background())
 	app.pivService.SetContext(context.Background())

@@ -150,7 +150,14 @@ into it with `Volume.CopyDataToVolume`, and locks it again before any
 `--cleanup`/`--unseal` step runs — this ordering closes the window in which
 a still-running application could recreate plaintext data in `--source`
 between cleanup and the final mount. `--cleanup` recreates `--source` as
-an empty directory afterwards, so the volume can be mounted on it. Fails
+an empty directory afterwards, so the volume can be mounted on it.
+
+When `--source` is the data directory of a running xKey app, `import-data` waits
+until a password import in the app has ended the write in progress, and only then
+starts to copy. Until the command ends, a password import in the app saves
+nothing there: it stops and reports the entries it did not import as failed.
+After `--cleanup`, the app refuses password imports into the new, empty
+directory. Fails
 with `ImportDataError` if
 `--source` does not exist or is empty, or if the LUKS volume at `--path`
 does not exist yet (create it first with `luks2 seal`). Requires root.
@@ -186,6 +193,11 @@ neither removed nor wiped, with or without `--wipe`. The output names the old
 container's path and its `.old` name, and the temporary mount point of the
 new container. Lock the new container with the `luks2 lock` command that the
 output shows, check its contents, then remove the old container yourself.
+
+A temporary mount point (`xkey-migrate-old-*` or `xkey-migrate-new-*` in the
+temporary directory) that is still mounted is left in place with a warning,
+because removing it would remove the contents of the container. Lock it with
+`xkey luks2 lock`, then remove the empty directory.
 
 ## wipe — securely destroy a container
 

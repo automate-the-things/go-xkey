@@ -84,7 +84,8 @@ func (s *PasswordProtectionService) logPasswordStoreOp(op audit.OperationType, s
 }
 
 // GetStatus returns the current password protection status.
-// IsLocked is always false; the AppLockService handles access gating.
+// IsLocked is always false; the AppLockService handles access gating. An error
+// means that the passwords could not be counted.
 func (s *PasswordProtectionService) GetStatus() (*PasswordProtectionStatus, error) {
 	tpmAvailable := false
 	if s.sealSvc != nil {
@@ -97,9 +98,11 @@ func (s *PasswordProtectionService) GetStatus() (*PasswordProtectionStatus, erro
 
 	pwCount := 0
 	if s.staticPWSvc != nil && s.staticPWSvc.store != nil {
-		if pws, err := s.staticPWSvc.store.List(); err == nil {
-			pwCount = len(pws)
+		pws, err := s.staticPWSvc.store.List()
+		if err != nil {
+			return nil, err
 		}
+		pwCount = len(pws)
 	}
 
 	return &PasswordProtectionStatus{

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -141,6 +142,7 @@ type FIDO2Service struct {
 	bridgeRunning atomic.Bool
 	bridgeStart   time.Time
 	bridgeReqs    atomic.Int64
+	emitFunc      func(eventType string, data any) // guarded by bridgeMu
 
 	// TCG device enrollment. tpmEnrollment is off until the app wires it from
 	// configuration, because enrollment hands the phone this host's EK
@@ -196,6 +198,23 @@ func (s *FIDO2Service) SetTPMEnrollment(enabled bool, devicePath string) {
 	defer s.bridgeMu.Unlock()
 	s.tpmEnrollment = enabled
 	s.tpmDevice = devicePath
+}
+
+// SetEmitFunc sets the function that sends the bridge's started and stopped
+// events to the frontend. It runs under the bridge's lock, so that the events
+// arrive in the order of the changes: it must not call back into the service.
+func (s *FIDO2Service) SetEmitFunc(fn func(eventType string, data any)) {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+	s.emitFunc = fn
+}
+
+// emitBridge sends the bridge's state with the event. Callers must hold
+// bridgeMu.
+func (s *FIDO2Service) emitBridge(eventType events.EventType) {
+	if s.emitFunc != nil {
+		s.emitFunc(string(eventType), s.bridgeStatus())
+	}
 }
 
 // SetAuditLogger sets the audit logger for FIDO2 operations.
@@ -424,6 +443,7 @@ func (s *FIDO2Service) StartPhoneBridge() error {
 	s.bridgeStart = time.Now()
 	s.bridgeRunning.Store(true)
 	s.bridgeReqs.Store(0)
+	s.emitBridge(events.EventBridgeStarted)
 
 	if s.auditLogger != nil {
 		if auditErr := s.auditLogger.LogServiceEvent(audit.OpServiceStarted, map[string]any{
@@ -451,6 +471,7 @@ func (s *FIDO2Service) StopPhoneBridge() error {
 	}
 	s.closeTPMEnroller()
 	s.bridgeRunning.Store(false)
+	s.emitBridge(events.EventBridgeStopped)
 
 	if s.auditLogger != nil {
 		if auditErr := s.auditLogger.LogServiceEvent(audit.OpServiceStopped, map[string]any{
@@ -502,7 +523,11 @@ func (s *FIDO2Service) closeTPMEnroller() {
 func (s *FIDO2Service) GetBridgeStatus() *BridgeStatus {
 	s.bridgeMu.Lock()
 	defer s.bridgeMu.Unlock()
+	return s.bridgeStatus()
+}
 
+// bridgeStatus is GetBridgeStatus for callers that hold bridgeMu.
+func (s *FIDO2Service) bridgeStatus() *BridgeStatus {
 	running := s.bridgeRunning.Load()
 	status := &BridgeStatus{
 		Running:  running,
