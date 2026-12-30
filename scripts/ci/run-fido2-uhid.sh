@@ -148,15 +148,16 @@ run_tests() {
   # caches are left out: go then uses root's own, and puts no file of root in
   # those of the user. GOPROXY too is a fixed value, not the caller's: the
   # hosted runner has no module cache of ours, and without a value go would
-  # end in `direct`, which the workflow allows nowhere (ci.yml, v1.34.1). Every
-  # go command of root gets it: the download, the tests, and the build of xkey
-  # they start.
+  # end in `direct`, which the workflow allows nowhere (ci.yml, v1.34.1). Only
+  # the download gets the proxy. The tests, and the build of xkey they start,
+  # get GOPROXY=off, which stands last and so wins: a module that the download
+  # missed ends the job with the message of go that names it.
   goenv=(env "PATH=$PATH" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"}
     GOPROXY=https://proxy.golang.org
     GOFLAGS='-buildvcs=false -tags=codec_json')
   download_modules "${goenv[@]}" || return 1
   log=$(mktemp)
-  as_root "${goenv[@]}" go test -v -count=1 -tags=integration -timeout=10m \
+  as_root "${goenv[@]}" GOPROXY=off go test -v -count=1 -tags=integration -timeout=10m \
     -run "$pattern" ./test/integration/fido2/ 2>&1 | tee "$log" || rc=$?
   check "$log" || rc=1
   rm -f "${log:?}"
