@@ -517,6 +517,38 @@ func TestBackupCLI_Restore_Success(t *testing.T) {
 	}
 }
 
+// TestBackupCLI_Restore_IgnoresCallerTrustStorePath verifies that
+// setupIsolatedBackupHome removes a trust store path the caller has set.
+// "backup restore" writes the certificates of the backup into the trust
+// store, so an inherited XKEY_TRUST_STORE_PATH would change the caller's
+// store instead of the one in the isolated home.
+func TestBackupCLI_Restore_IgnoresCallerTrustStorePath(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	home := setupIsolatedBackupHome(t)
+	seedBackupData(t, binary, home)
+
+	output := filepath.Join(home, "caller-trust.xkb")
+	RunXKeyExpectSuccess(t, binary, "restore-pw", "backup", "create", "--password-stdin", "--output", output)
+
+	// Set only now, so that the restore is the one command that could use it.
+	callerStore := filepath.Join(t.TempDir(), "caller-trust")
+	t.Setenv("XKEY_TRUST_STORE_PATH", callerStore)
+	restoreHome := setupIsolatedBackupHome(t)
+
+	restoreOut := RunXKeyExpectSuccess(t, binary, "restore-pw", "backup", "restore", output, "--password-stdin")
+	if !restoreResultPattern("trust-store", 1).MatchString(restoreOut) {
+		t.Errorf("Expected the trust store restore result, got: %s", restoreOut)
+	}
+
+	if _, err := os.Stat(callerStore); !os.IsNotExist(err) {
+		t.Errorf("The restore must not touch the caller's trust store %s, stat error was: %v", callerStore, err)
+	}
+	isolatedStore := filepath.Join(backupDataDir(restoreHome), "trust")
+	if _, err := os.Stat(isolatedStore); err != nil {
+		t.Errorf("Expected the restored trust store in the isolated home: %v", err)
+	}
+}
+
 // TestBackupCLI_Restore_WrongPassword_Fails verifies that a mismatched
 // password fails the restore and leaves the target stores untouched. This
 // replaces an earlier test that documented the opposite (a placeholder
