@@ -159,28 +159,39 @@ if [ \"\$1\" = build ]; then env >'$WORK/build-env'; exit; fi
 env >'$WORK/env'
 go build -o xkey ./cmd/xkey
 cat '$LOG'"
-# start writes the environment the script starts with, before the script sets
-# anything, and then becomes the script.
-stub start "env >'$WORK/start-env'
-exec '$SCRIPT' test"
+# start SCRIPT records three variables as the script gets them, before the
+# script sets anything, and then becomes the script. Each has a file of its own,
+# with NAME=VALUE or, when it is not set, "no NAME". The lines of env would not
+# do: a line inside the value of another variable can look like one of these.
+stub start "record() {
+	if [ \"\$2\" = set ]; then printf '%s=%s\\n' \"\$1\" \"\$3\"; else echo \"no \$1\"; fi >'$WORK/start-'\"\$1\"
+}
+record TMPDIR \"\${TMPDIR+set}\" \"\${TMPDIR-}\"
+record GOTOOLCHAIN \"\${GOTOOLCHAIN+set}\" \"\${GOTOOLCHAIN-}\"
+record GOPROXY \"\${GOPROXY+set}\" \"\${GOPROXY-}\"
+exec \"\$1\" test"
 # runtests [NAME=VALUE...] runs the script's test on the stubs. The script gets
 # GOTOOLCHAIN and GOPROXY only when they are named here, never the caller's.
 runtests() {
-	: >"${WORK:?}/start-env"
+	: >"${WORK:?}/start-TMPDIR"
+	: >"${WORK:?}/start-GOTOOLCHAIN"
+	: >"${WORK:?}/start-GOPROXY"
 	: >"${WORK:?}/env"
 	: >"${WORK:?}/build-env"
 	: >"${WORK:?}/mod-env"
 	: >"${WORK:?}/lists"
 	: >"${WORK:?}/calls"
-	OUT=$(env -u GOTOOLCHAIN -u GOPROXY "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$STUBS/start" 2>&1)
+	OUT=$(env -u GOTOOLCHAIN -u GOPROXY "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$STUBS/start" "$SCRIPT" 2>&1)
 	RC=$?
 }
 # var NAME [FILE] prints the line of NAME in the environment go got, or in FILE.
 var() { grep "^$1=" "$WORK/${2:-env}" || echo "no $1"; }
+# started NAME prints what start recorded of NAME: nothing when it did not run.
+started() { cat "$WORK/start-$1"; }
 runtests GOTOOLCHAIN=local GOPROXY=https://proxy.example,direct GOCACHE=/user/cache GOMODCACHE=/user/mod GOPATH=/user/go EXAMPLE_TOKEN=x
 eq "three passed tests pass" 0 "$RC"
-eq "a named GOTOOLCHAIN reaches the script" "GOTOOLCHAIN=local" "$(var GOTOOLCHAIN start-env)"
-eq "a named GOPROXY reaches the script" "GOPROXY=https://proxy.example,direct" "$(var GOPROXY start-env)"
+eq "a named GOTOOLCHAIN reaches the script" "GOTOOLCHAIN=local" "$(started GOTOOLCHAIN)"
+eq "a named GOPROXY reaches the script" "GOPROXY=https://proxy.example,direct" "$(started GOPROXY)"
 eq "it downloads for the tests and for xkey only" "go list -deps -test -tags=integration ./test/integration/fido2/,go list -deps ./cmd/xkey" "$(paste -s -d, "$WORK/lists")"
 eq "the download has the tag of the xkey build" "GOFLAGS=-buildvcs=false -tags=codec_json" "$(var GOFLAGS mod-env)"
 eq "PATH reaches go" "PATH=$STUBS:$PATH" "$(var PATH)"
@@ -194,11 +205,12 @@ eq "HOME is root's" "HOME=/root" "$(var HOME)"
 eq "the download fills root's module cache" "HOME=/root" "$(var HOME mod-env)"
 for t in GOCACHE GOMODCACHE GOPATH EXAMPLE_TOKEN; do eq "$t of the user does not reach go" "no $t" "$(var "$t")"; done
 # The caller of this self-test has both set; the script must start with neither.
-GOTOOLCHAIN=go1.2.3 GOPROXY=https://caller.example runtests
+# A value of several lines that name them is not one of them.
+GOTOOLCHAIN=go1.2.3 GOPROXY=https://caller.example EXAMPLE_NOTE=$'a\nGOPROXY=x\nGOTOOLCHAIN=x' runtests
 eq "without GOTOOLCHAIN the tests pass too" 0 "$RC"
-eq "the environment at the start is recorded" "TMPDIR=$WORK" "$(var TMPDIR start-env)"
-eq "the caller's GOTOOLCHAIN does not reach the script" "no GOTOOLCHAIN" "$(var GOTOOLCHAIN start-env)"
-eq "the caller's GOPROXY does not reach the script" "no GOPROXY" "$(var GOPROXY start-env)"
+eq "the environment at the start is recorded" "TMPDIR=$WORK" "$(started TMPDIR)"
+eq "the caller's GOTOOLCHAIN does not reach the script" "no GOTOOLCHAIN" "$(started GOTOOLCHAIN)"
+eq "the caller's GOPROXY does not reach the script" "no GOPROXY" "$(started GOPROXY)"
 eq "an unset GOTOOLCHAIN stays unset" "no GOTOOLCHAIN" "$(var GOTOOLCHAIN)"
 eq "without GOPROXY the download fetches from the proxy only" "GOPROXY=https://proxy.golang.org" "$(var GOPROXY mod-env)"
 eq "without GOPROXY go test fetches nothing" "GOPROXY=off" "$(var GOPROXY)"
