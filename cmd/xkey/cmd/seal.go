@@ -324,8 +324,9 @@ func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, contai
 	}
 	hasData := false
 	if gone {
-		// A link without a target does not exist for the open either.
-		if _, err := os.Lstat(dataDir); err == nil {
+		// A link without a target does not exist for the open either. With a
+		// separator at the end, Lstat would follow it.
+		if _, err := os.Lstat(trimSeparators(dataDir)); err == nil {
 			return notADirectory(dataDir)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return &SealError{Operation: "read_source", Err: err}
@@ -353,6 +354,16 @@ func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, contai
 // something else, for example a file or a link without a target.
 func notADirectory(path string) error {
 	return &SealError{Operation: "read_source", Err: &fs.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}}
+}
+
+// trimSeparators returns path without the separators at its end. The root stays
+// as it is.
+func trimSeparators(path string) string {
+	end, first := len(path), len(filepath.VolumeName(path))+1
+	for end > first && os.IsPathSeparator(path[end-1]) {
+		end--
+	}
+	return path[:end]
 }
 
 // migrateExistingData migrates data from the existing plaintext directory

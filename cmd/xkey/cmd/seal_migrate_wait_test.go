@@ -388,17 +388,27 @@ func TestSeal_DataSavedDuringThePassphrase(t *testing.T) {
 // that no user can read as a directory.
 func TestSeal_SourceIsNoReadableDirectory(t *testing.T) {
 	for name, tc := range map[string]struct {
-		put  func(path string) error
-		want error
+		put    func(path string) error
+		want   error
+		suffix string // of the path that the command gets
 	}{
-		"file":                {func(path string) error { return os.WriteFile(path, []byte("a file"), 0o600) }, unix.ENOTDIR},
-		"named pipe":          {func(path string) error { return unix.Mkfifo(path, 0o600) }, unix.ENOTDIR},
-		"link without target": {func(path string) error { return os.Symlink(path+".missing", path) }, unix.ENOTDIR},
-		"link to itself":      {func(path string) error { return os.Symlink(path, path) }, unix.ELOOP},
+		"file":       {func(path string) error { return os.WriteFile(path, []byte("a file"), 0o600) }, unix.ENOTDIR, ""},
+		"named pipe": {func(path string) error { return unix.Mkfifo(path, 0o600) }, unix.ENOTDIR, ""},
+		"link without target": {
+			func(path string) error { return os.Symlink(path+".missing", path) }, unix.ENOTDIR, "",
+		},
+		"link without target, slash at the end": {
+			func(path string) error { return os.Symlink(path+".missing", path) }, unix.ENOTDIR, "/",
+		},
+		"link without target, slashes at the end": {
+			func(path string) error { return os.Symlink(path+".missing", path) }, unix.ENOTDIR, "//",
+		},
+		"link to itself": {func(path string) error { return os.Symlink(path, path) }, unix.ELOOP, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newFreeSeal(t, time.Minute)
 			require.NoError(t, tc.put(m.dataDir))
+			sealMountPoint += tc.suffix
 
 			_, err := m.run(t.Context(), func() { t.Error("the command waits") })
 
