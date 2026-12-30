@@ -116,8 +116,9 @@ func runSeal(cmd *cobra.Command, args []string) error {
 		return luks.ErrVolumeAlreadyExists
 	}
 
-	// Check for existing data to migrate
-	existingData := hasExistingData(vol.MountPoint)
+	// Only for the output: createAndMigrate decides about the data under the
+	// lock, after the passphrase was read.
+	hadData := hasExistingData(vol.MountPoint)
 
 	// Parse size
 	sizeBytes, err := parseSize(sealSize)
@@ -131,8 +132,8 @@ func runSeal(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Create the volume. If there's existing data, migrate it (unless
-	// --skip-migrate is set).
+	// Create the volume. Unless --skip-migrate is set, migrate the data that
+	// the directory has now.
 	create := func() error {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Creating encrypted volume at %s...\n", vol.LUKSPath)
 		if err := ops.Create(sizeBytes, passphrase); err != nil {
@@ -140,12 +141,12 @@ func runSeal(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
-	if existingData && !sealSkipMigrate {
+	if !sealSkipMigrate {
 		ctx := cmd.Context()
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		err = createAndMigrate(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase, create)
+		err = createAndMigrate(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase, hadData, create)
 	} else {
 		err = create()
 	}
@@ -295,14 +296,21 @@ type migrateVolume interface {
 // Compile-time check that *luks.Volume satisfies migrateVolume.
 var _ migrateVolume = (*luks.Volume)(nil)
 
-// createAndMigrate creates the volume with create and moves the existing data
-// into it. It holds the exclusive lock of the data directory from before the
-// creation until the migration has ended, so nothing is created while a write
-// to the directory runs. The wait for that write can be long, so it looks again
-// afterwards for a container and for the data. When the data is gone, it creates
-// the volume and moves nothing, as for a home that never had data.
-func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, create func() error) error {
+// createAndMigrate creates the volume with create and moves the data of the data
+// directory, if it has any, into it. It holds the exclusive lock of the directory
+// from before the creation until the migration has ended, so nothing is created
+// while a write to the directory runs. The passphrase and the wait for that write
+// can take long, so it looks for a container and for data under the lock. A
+// directory that does not exist has no lock and no data. Every other error ends
+// the command before the creation: the mounted volume would hide data that was
+// not moved. hadData says that there was data when the command started, so that
+// the output reports when none is left.
+func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, hadData bool, create func() error) error {
 	dataDir := vol.GetMountPoint()
+	// This comes before the lock, because the open of a named pipe can block.
+	if info, err := os.Stat(dataDir); err == nil && !info.IsDir() {
+		return notADirectory(dataDir)
+	}
 	source, err := lockMigrationSource(ctx, out, dataDir)
 	gone := errors.Is(err, fs.ErrNotExist)
 	if err != nil && !gone {
@@ -315,9 +323,14 @@ func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, contai
 		return luks.ErrVolumeAlreadyExists
 	}
 	hasData := false
-	if !gone {
-		// An error does not mean that there is no data: the mounted volume
-		// would hide data that was not moved.
+	if gone {
+		// A link without a target does not exist for the open either.
+		if _, err := os.Lstat(dataDir); err == nil {
+			return notADirectory(dataDir)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return &SealError{Operation: "read_source", Err: err}
+		}
+	} else {
 		entries, err := os.ReadDir(dataDir)
 		if err != nil {
 			return &SealError{Operation: "read_source", Err: err}
@@ -325,13 +338,21 @@ func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, contai
 		hasData = len(entries) > 0
 	}
 	if !hasData {
-		_, _ = fmt.Fprintf(out, "No data is left in %s, so none is migrated.\n", dataDir)
+		if hadData {
+			_, _ = fmt.Fprintf(out, "No data is left in %s, so none is migrated.\n", dataDir)
+		}
 		return create()
 	}
 	if err := create(); err != nil {
 		return err
 	}
 	return migrateExistingData(out, vol, container, passphrase)
+}
+
+// notADirectory is the error for a path of the data directory that has
+// something else, for example a file or a link without a target.
+func notADirectory(path string) error {
+	return &SealError{Operation: "read_source", Err: &fs.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}}
 }
 
 // migrateExistingData migrates data from the existing plaintext directory
@@ -435,7 +456,9 @@ func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase
 // lockMigrationSource takes the exclusive lock of dataDir. It says on out that
 // it waits, and gives up after sealWaitLimit, when ctx ends, or on SIGINT and
 // SIGTERM. When it returns, the signals do again what they did before. It is
-// called before the volume is created, and its errors say so.
+// called before the volume is created, and its errors say so. An error that wraps
+// fs.ErrNotExist means that dataDir does not exist and that nothing ended the
+// wait.
 func lockMigrationSource(ctx context.Context, out io.Writer, dataDir string) (*os.File, error) {
 	signalCtx, interrupt := context.WithCancel(ctx)
 	defer interrupt()
@@ -467,6 +490,11 @@ func lockMigrationSource(ctx context.Context, out io.Writer, dataDir string) (*o
 		}
 		return nil, fmt.Errorf("%s: the wait for a write to %s was stopped, "+
 			"no volume was created and no data was moved: %w", sig, dataDir, context.Canceled)
+	}
+	// The end of the command or of its wait comes before what the file system
+	// says: the caller takes a missing directory for one without data.
+	if ended := waitCtx.Err(); err != nil && ended != nil && !errors.Is(err, ended) {
+		err = ended
 	}
 	switch {
 	case err == nil:
