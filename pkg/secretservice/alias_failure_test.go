@@ -585,6 +585,65 @@ func TestCreateCollection_RestoresTheAliases(t *testing.T) {
 	}
 }
 
+// TestCreateCollection_RestoresAnAliasAgain starts with a collection that is
+// served and an alias of it that is not. As long as the alias cannot be
+// exported the collection is created without it; the first CreateCollection
+// after that serves it, and leaves the alias that was served all the time.
+func TestCreateCollection_RestoresAnAliasAgain(t *testing.T) {
+	const second = dbus.ObjectPath(AliasPathPrefix + "second")
+	for _, name := range []string{DefaultCollection, "mine"} {
+		t.Run(name, func(t *testing.T) {
+			alias := dbus.ObjectPath(AliasPathPrefix + name)
+			store := newAliasStore(t)
+			barrier := newTestBarrier(t)
+			first := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			work := first.newCollection(t, "Work", "")
+			first.setAlias(t, name, work)
+			first.setAlias(t, "second", work)
+
+			failing, tries, secondExports := true, 0, 0
+			hookAliasExport(t, func(_ *Daemon, folder string, path dbus.ObjectPath) error {
+				if path == second {
+					secondExports++
+				}
+				if folder == "Work" && path == alias {
+					tries++
+					if failing {
+						return errStoreUnavailable
+					}
+				}
+				return nil
+			})
+			c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			// ReadAlias would try to serve the alias, so only look at the bus.
+			requireNotServed := func() {
+				t.Helper()
+				if name == DefaultCollection {
+					assert.Equal(t, DefaultCollection, c.label(t, alias))
+					return
+				}
+				c.requireNoObject(t, alias)
+			}
+			requireNotServed()
+			require.Equal(t, 1, tries)
+			require.Equal(t, 1, secondExports)
+
+			require.Equal(t, work, c.newCollection(t, "Work", ""))
+			requireNotServed()
+			assert.Equal(t, 2, tries, "the alias was not tried again")
+
+			failing = false
+			for range 2 {
+				require.Equal(t, work, c.newCollection(t, "Work", ""))
+				assert.Equal(t, "Work", c.label(t, alias))
+				assert.Equal(t, 3, tries)
+			}
+			assert.Equal(t, "Work", c.label(t, second))
+			assert.Equal(t, 1, secondExports, "a served alias was exported again")
+		})
+	}
+}
+
 // TestDelete_PermanentCollectionStaysServed deletes the root collection, and
 // a default collection in a folder of its own: the items go, and every path
 // in Collections still answers.
