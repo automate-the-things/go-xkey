@@ -352,6 +352,73 @@ func TestRemoveDefaultAlias_UndoFails(t *testing.T) {
 	c.requireAlias(t, store, DefaultCollection, "Work")
 }
 
+// TestRemoveDefaultAlias_ServesTheFallbackOnlyAfterTheSave calls the object on
+// aliases/default while the removal of that alias is in the store. The write
+// then fails or succeeds; until it has succeeded, no item reaches the default
+// collection.
+func TestRemoveDefaultAlias_ServesTheFallbackOnlyAfterTheSave(t *testing.T) {
+	for name, writeErr := range map[string]error{"write fails": errStoreUnavailable, "write works": nil} {
+		t.Run(name, func(t *testing.T) {
+			store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+			c := newBusClient(t, store)
+			work := c.newCollection(t, "Work", "")
+			c.setAlias(t, DefaultCollection, work)
+
+			saving, release := make(chan struct{}), make(chan struct{})
+			store.onSet = func(string) error {
+				close(saving)
+				<-release
+				return writeErr
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- c.call(ServicePath, ServiceInterface+".SetAlias", []any{DefaultCollection, dbus.ObjectPath("/")})
+			}()
+			<-saving
+			during, err := c.createItem(t, defaultAlias, "During", nil, "1", false)
+			label := c.label(t, defaultAlias)
+			close(release)
+			require.NoError(t, err)
+			assert.Equal(t, "Work", label)
+			assert.True(t, strings.HasPrefix(string(during), string(work)+"/"), during)
+
+			removed := <-done
+			store.onSet = nil
+			after := c.mustCreateItem(t, defaultAlias, "After", nil, "2", false)
+			if writeErr == nil {
+				require.NoError(t, removed)
+				assert.True(t, strings.HasPrefix(string(after), string(defaultPath)+"/"), after)
+				return
+			}
+			require.ErrorContains(t, removed, writeErr.Error())
+			assert.True(t, strings.HasPrefix(string(after), string(work)+"/"), after)
+			assert.Empty(t, c.search(t, defaultPath, nil))
+			c.requireAlias(t, store, DefaultCollection, "Work")
+		})
+	}
+}
+
+// TestRemoveDefaultAlias_WithoutAnObject removes "default" while its path has
+// no object: until the write is done, a call there is refused.
+func TestRemoveDefaultAlias_WithoutAnObject(t *testing.T) {
+	store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+	c := newBusClient(t, store)
+	c.setAlias(t, DefaultCollection, c.newCollection(t, "Work", ""))
+	c.aliasMu.Lock()
+	c.withdrawAliasLocked(DefaultCollection)
+	c.aliasMu.Unlock()
+
+	var during error
+	store.onSet = func(string) error {
+		_, during = c.createItem(t, defaultAlias, "During", nil, "1", false)
+		return errStoreUnavailable
+	}
+	require.Error(t, c.call(ServicePath, ServiceInterface+".SetAlias", []any{DefaultCollection, dbus.ObjectPath("/")}))
+	require.Error(t, during)
+	assert.Empty(t, c.search(t, defaultPath, nil))
+	c.requireNoObject(t, defaultAlias)
+}
+
 // TestDelete_RefusesAnAliasThatMoved calls Delete on objects that were served
 // on an alias path before the alias got its present target, as a call does
 // that waited for the change: neither collection loses anything.

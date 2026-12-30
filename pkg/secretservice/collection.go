@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"sync/atomic"
 
 	"github.com/godbus/dbus/v5"
 
@@ -50,6 +51,32 @@ type collectionObject struct {
 	// alias is the alias on whose path this object is served, empty for the
 	// object on the collection's own path.
 	alias string
+
+	// change is the store write this object was exported for, nil when there
+	// was none. See target.
+	change *aliasChange
+}
+
+// aliasChange is a change of an alias whose object is on the bus before the
+// store has it. Until the store does, that object stands in for former, the
+// object served there before, or for none when former is nil. After a write
+// that failed this stays so, for a call that was dispatched to the object
+// before it was replaced.
+type aliasChange struct {
+	former *collectionObject
+	stored atomic.Bool
+}
+
+// target returns the object that answers a call made on c: c itself, or the
+// former one as long as the change c was exported for is not stored.
+func (c *collectionObject) target() (*collectionObject, *dbus.Error) {
+	if c.change == nil || c.change.stored.Load() {
+		return c, nil
+	}
+	if c.change.former == nil {
+		return nil, dbusNoSuchObjectError(ErrCollectionNotFound)
+	}
+	return c.change.former, nil
 }
 
 // exportCollection exports the collection object for folder on the bus and
@@ -84,9 +111,9 @@ func (d *Daemon) exportCollectionLocked(folder string) (dbus.ObjectPath, error) 
 // itself always carries the collection's own path, so the item paths and
 // signals it hands out are the same whichever path it was called on.
 func (d *Daemon) exportCollectionAt(folder string, busPath dbus.ObjectPath) error {
-	obj := &collectionObject{daemon: d, path: d.mapper.CollectionPathFromFolder(folder), folder: folder}
-	if alias, ok := strings.CutPrefix(string(busPath), AliasPathPrefix); ok {
-		obj.alias = alias
+	obj := d.newCollectionObject(folder, busPath)
+	if obj.alias != "" {
+		obj.change = d.aliasChange
 	}
 	if err := d.export(obj, busPath, CollectionInterface); err != nil {
 		return &WrappedError{Msg: "failed to export Collection", Err: err}
@@ -95,6 +122,16 @@ func (d *Daemon) exportCollectionAt(folder string, busPath dbus.ObjectPath) erro
 		return &WrappedError{Msg: "failed to export Collection properties", Err: err}
 	}
 	return nil
+}
+
+// newCollectionObject returns the object that serves the collection of folder
+// at busPath.
+func (d *Daemon) newCollectionObject(folder string, busPath dbus.ObjectPath) *collectionObject {
+	obj := &collectionObject{daemon: d, path: d.mapper.CollectionPathFromFolder(folder), folder: folder}
+	if alias, ok := strings.CutPrefix(string(busPath), AliasPathPrefix); ok {
+		obj.alias = alias
+	}
+	return obj
 }
 
 // unexportCollection removes the collection object (and its item children)
@@ -172,6 +209,10 @@ func (d *Daemon) exportStoredCollections() error {
 // root folder and the default folder are permanent (see permanentFolder):
 // they lose their items and stay served, with their aliases.
 func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
+	c, dbusErr := c.target()
+	if dbusErr != nil {
+		return "/", dbusErr
+	}
 	d := c.daemon
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, ErrCollectionLocked, map[string]any{"folder": c.folder}); auditErr != nil {
@@ -256,6 +297,10 @@ func (c *collectionObject) deleteContents() (int, error) {
 
 // SearchItems searches only within this collection's folder.
 func (c *collectionObject) SearchItems(attributes map[string]string) ([]dbus.ObjectPath, *dbus.Error) {
+	c, dbusErr := c.target()
+	if dbusErr != nil {
+		return nil, dbusErr
+	}
 	d := c.daemon
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSearch, false, ErrCollectionLocked, map[string]any{"folder": c.folder}); auditErr != nil {
@@ -292,6 +337,10 @@ func (c *collectionObject) SearchItems(attributes map[string]string) ([]dbus.Obj
 // CreateItem(properties, secret, replace) -> (item, prompt). With replace, an
 // item with the same attributes is updated; see findItem and storeItem.
 func (c *collectionObject) CreateItem(properties map[string]dbus.Variant, secret SecretStruct, replace bool) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+	c, dbusErr := c.target()
+	if dbusErr != nil {
+		return "/", "/", dbusErr
+	}
 	d := c.daemon
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemCreated, false, ErrCollectionLocked, map[string]any{"folder": c.folder}); auditErr != nil {
@@ -473,6 +522,10 @@ func (c *collectionObject) Get(iface, property string) (dbus.Variant, *dbus.Erro
 func (c *collectionObject) GetAll(iface string) (map[string]dbus.Variant, *dbus.Error) {
 	if iface != CollectionInterface {
 		return nil, dbus.MakeFailedError(ErrInterfaceNotFound)
+	}
+	c, dbusErr := c.target()
+	if dbusErr != nil {
+		return nil, dbusErr
 	}
 	d := c.daemon
 	locked := d.barrier.IsSealed()
