@@ -620,6 +620,94 @@ func TestAWSCredentialsHandler_IndentedHeader(t *testing.T) {
 	}
 }
 
+// The AWS CLI counts every character that Python calls white space as
+// indentation, and counts characters, not bytes.
+func TestAWSCredentialsHandler_UnicodeIndentation(t *testing.T) {
+	const (
+		oldKeys = "aws_access_key_id = OLD\naws_secret_access_key = OLD\n"
+		newKeys = "aws_access_key_id = " + realAccessKeyID + "\naws_secret_access_key = NEW_SECRET\n"
+	)
+
+	tests := []struct {
+		name, content, want string
+	}{
+		{
+			name:    "key by U+00A0 and header by a space",
+			content: "[prod]\n\u00a0output = json\n [work]\n" + oldKeys,
+			want:    "[prod]\n\u00a0output = json\n [work]\n" + newKeys,
+		},
+		{
+			name:    "key by a tab and header by U+2003",
+			content: "[prod]\n\toutput = json\n\u2003[work]\n" + oldKeys,
+			want:    "[prod]\n\toutput = json\n\u2003[work]\n" + newKeys,
+		},
+		{
+			name:    "key by U+0085 and U+001C, header by U+001D and U+001E",
+			content: "[prod]\n\u0085\x1coutput = json\n\x1d\x1e[work]\n" + oldKeys,
+			want:    "[prod]\n\u0085\x1coutput = json\n\x1d\x1e[work]\n" + newKeys,
+		},
+		{
+			name:    "value continued by U+00A0",
+			content: "[prod]\nnote =\n\u00a0[work]\n\u00a0aws_access_key_id = X\n",
+			want:    "[prod]\nnote =\n\u00a0[work]\n\u00a0aws_access_key_id = X\n[work]\n" + newKeys,
+		},
+		{
+			name:    "value continued by U+2003",
+			content: "[prod]\nnote =\n\u2003[work]\n\u2003aws_access_key_id = X\n",
+			want:    "[prod]\nnote =\n\u2003[work]\n\u2003aws_access_key_id = X\n[work]\n" + newKeys,
+		},
+		{
+			name:    "old value of a managed key continued by U+00A0",
+			content: "[work]\naws_access_key_id =\n\u00a0OLD\naws_secret_access_key = OLD\n",
+			want:    "[work]\n" + newKeys,
+		},
+		{
+			name:    "line of only U+001F is blank",
+			content: "[prod]\n  output = json\n\x1f\n  [work]\n" + oldKeys,
+			want:    "[prod]\n  output = json\n\x1f\n  [work]\n" + newKeys,
+		},
+		{
+			name:    "comment after U+001F",
+			content: "[prod]\n  output = json\n\x1f# note\n  [work]\n" + oldKeys,
+			want:    "[prod]\n  output = json\n\x1f# note\n  [work]\n" + newKeys,
+		},
+		{
+			name:    "header after U+001F",
+			content: "[prod]\n\x1f[work]\n" + oldKeys,
+			want:    "[prod]\n\x1f[work]\n" + newKeys,
+		},
+		{
+			name:    "U+001F between a managed key and its delimiter",
+			content: "[work]\naws_access_key_id\x1f= OLD\naws_secret_access_key = OLD\n",
+			want:    "[work]\n" + newKeys,
+		},
+		{
+			// The whole character goes, not its first byte.
+			name:    "header by U+2003 after keys added to the written profile",
+			content: "[work]\n\u2003[prod]\n\u2003aws_access_key_id = PROD_KEY\n",
+			want:    "[work]\n" + newKeys + "[prod]\n\u2003aws_access_key_id = PROD_KEY\n",
+		},
+		{
+			// Python ends a line at the carriage return, so it is no
+			// indentation of the header.
+			name:    "carriage return before a header",
+			content: "[prod]\noutput = json\n\r[work]\n" + oldKeys,
+			want:    "[prod]\noutput = json\n\r[work]\n" + newKeys,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := login(t, "work", "", tt.content)
+			if got != tt.want {
+				t.Errorf("credentials file =\n%q\nwant\n%q", got, tt.want)
+			}
+			if again := login(t, "work", "", got); again != got {
+				t.Errorf("second login changed the file to\n%q\nwant\n%q", again, got)
+			}
+		})
+	}
+}
+
 func TestAWSCredentialsHandler_UnreadableFile(t *testing.T) {
 	// A directory in place of the file fails to read on every platform and
 	// for every user, root included.
