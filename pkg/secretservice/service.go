@@ -1357,6 +1357,8 @@ func (d *Daemon) removeAliasesLocked(names []string, then func() error) error {
 	}
 	maps.Copy(former, table)
 	remove := func() error {
+		// This changes table in place: below, table is what the store holds
+		// now, and it is shorter than former when an alias was removed.
 		if err := d.deleteStoredAliasesLocked(table, records, names); err != nil || then == nil {
 			return err
 		}
@@ -1457,6 +1459,10 @@ func (d *Daemon) findAliasesLocked(names []string) (table, records map[string]st
 // that only has such a record moves into the table before that. The table
 // without names is the last write: until it succeeds, every alias keeps its
 // target. The caller holds aliasMu.
+//
+// It changes table in place, and removeAliasesLocked relies on that: after a
+// success, table is the table in the store, without names. A caller that needs
+// the former targets copies them first.
 func (d *Daemon) deleteStoredAliasesLocked(table, records map[string]string, names []string) error {
 	moved := false
 	for name, folder := range records {
