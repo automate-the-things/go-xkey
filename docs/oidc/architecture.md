@@ -305,9 +305,15 @@ A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
   and a new login is needed. A running refresh loop does not stop: it reports the
   error at each interval. The TPM makes no new key until the Platform SRK is
   enrolled again.
-- **Deletion.** A login that replaces the session deletes the TPM key of the old
-  session. A login that fails deletes its own key. The next login with
-  `--dpop-key tpm` deletes keys that an interrupted login left.
+- **Deletion.** The cleanup of keys is best effort. A login that replaces the
+  session tries to delete the TPM key of the old session, and a login that fails
+  tries to delete its own key. When a deletion fails, xkey prints a warning with
+  the name of the key. A note in the data directory names the key of a login that
+  has not stored its session. The next login with `--dpop-key tpm` tries to delete
+  the keys that such notes name. The note is removed just before the session is
+  stored. A login that stops between these two steps leaves its key in the key
+  store, and no later login deletes it. xkey prints no message about that key. The
+  old session stays stored, and its key is not deleted.
 
 The commands are in [cli.md](cli.md#the-dpop-key-in-the-tpm).
 
