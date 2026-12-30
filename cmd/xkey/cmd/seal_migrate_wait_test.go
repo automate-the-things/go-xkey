@@ -168,6 +168,19 @@ func TestSeal_LocksTheSourceFromBeforeTheCreation(t *testing.T) {
 	require.NoError(t, after.Close())
 }
 
+func TestSeal_WaitStopsWithTheCommandContext(t *testing.T) {
+	m := newWaitingSeal(t, time.Minute)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	_, err := m.run(ctx, cancel)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.ErrorContains(t, err, "no volume was created and no data was moved")
+	assert.NotContains(t, err.Error(), "run the command again")
+	m.requireNothingDone(t)
+}
+
 // TestSeal_ContainerCreatedDuringTheWait has another command create the
 // container while this one waits.
 func TestSeal_ContainerCreatedDuringTheWait(t *testing.T) {
