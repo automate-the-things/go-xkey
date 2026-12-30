@@ -529,13 +529,12 @@ func TestRunAWSLogin_StoreFailureStopsBackground(t *testing.T) {
 			require.NoError(t, os.Mkdir(lockFile, 0o700))
 
 			var out bytes.Buffer
-			done := startAWSLogin(t, h, &out, filepath.Join(dir, "credentials"), awsLoginArgs{
+			login := awsLoginFunc(t, h, &out, filepath.Join(dir, "credentials"), awsLoginArgs{
 				output: "none", autoRefresh: tt.autoRefresh, sessionStore: sessionStore, background: tt.background,
 				logFile: filepath.Join(dir, "logs", "aws.log"),
 			})
-			h.redirect(t, url.Values{"code": {"auth-code"}})
 
-			err := <-done
+			err := completeAWSLogin(t, h, login, url.Values{"code": {"auth-code"}})
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantErr != nil {
 				assert.ErrorIs(t, err, ErrAWSSessionStoreFailed)
