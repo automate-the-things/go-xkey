@@ -113,7 +113,14 @@ func newBusClient(t *testing.T, store xkms.StaticPasswordStore) *busClient {
 // newBusClientWithConfig is newBusClient for a configuration of its own.
 func newBusClientWithConfig(t *testing.T, store xkms.StaticPasswordStore, config *ServiceConfig) *busClient {
 	t.Helper()
-	d, err := NewDaemon(store, newTestBarrier(t), config, slog.New(slog.DiscardHandler))
+	return newBusClientOnBarrier(t, store, config, newTestBarrier(t))
+}
+
+// newBusClientOnBarrier is newBusClientWithConfig on a barrier that is there
+// already. To initialize one is slow, so a test with many daemons shares it.
+func newBusClientOnBarrier(t *testing.T, store xkms.StaticPasswordStore, config *ServiceConfig, barrier *xkms.Barrier) *busClient {
+	t.Helper()
+	d, err := NewDaemon(store, barrier, config, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	server, client := newPeerBus(t)
 	d.conn = server

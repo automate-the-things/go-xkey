@@ -1094,37 +1094,32 @@ func (d *Daemon) withdrawAliasLocked(name string) {
 	}
 }
 
-// removeAliasesLocked removes the aliases called names from the store and
-// then, once all of them are gone there, from the bus. A removed "default"
-// alias falls back to the default collection. After an error every alias is
-// still served with its former target, and the same call again completes the
-// removal. The caller holds aliasMu.
+// removeAliasesLocked removes the aliases called names from the bus and from
+// the store. A removed "default" alias falls back to the default collection.
+// After an error every alias still has its former target in the store, and is
+// served with it unless the bus refuses that too, and the same call again
+// completes the removal. The caller holds aliasMu.
+//
+// The fallback is the only step on the bus that can fail, so it comes first:
+// when it fails, nothing was written. Each write after it leaves the answer
+// for every alias as it was, except the last one, which is atomic.
 func (d *Daemon) removeAliasesLocked(names []string) error {
-	former, records, err := d.takeOldRecordsLocked(names)
+	table, records, err := d.findAliasesLocked(names)
 	if err != nil {
 		return err
 	}
-	table := maps.Clone(former)
-	for _, name := range names {
-		delete(table, name)
-	}
-	if len(table) != len(former) {
-		if err := d.saveAliasesLocked(table); err != nil {
-			return err
-		}
-	}
-	// The fallback is the last step that can fail, so it comes before any
-	// other alias leaves the bus.
-	if slices.Contains(names, DefaultCollection) {
+	fallback := slices.Contains(names, DefaultCollection)
+	former, served := d.aliases[DefaultCollection]
+	if fallback {
 		if err := d.serveAliasLocked(DefaultCollection, d.config.DefaultCollectionFolder); err != nil {
-			if len(table) != len(former) {
-				err = errors.Join(err, d.saveAliasesLocked(former))
-			}
-			for name, folder := range records {
-				err = errors.Join(err, d.aliasDB.SetAlias(name, folder))
-			}
 			return err
 		}
+	}
+	if err := d.deleteStoredAliasesLocked(table, records, names); err != nil {
+		if fallback {
+			err = errors.Join(err, d.undoFallbackLocked(former, served))
+		}
+		return err
 	}
 	for _, name := range names {
 		if name != DefaultCollection {
@@ -1134,27 +1129,49 @@ func (d *Daemon) removeAliasesLocked(names []string) error {
 	return nil
 }
 
-// takeOldRecordsLocked removes the records an earlier version stored for
-// names: once a name is out of the table, its old record would answer for it
-// again. An alias that only has such a record moves into the table first, so
-// the store never loses it here. It returns the stored table and the removed
-// records. The caller holds aliasMu.
-func (d *Daemon) takeOldRecordsLocked(names []string) (table, records map[string]string, err error) {
+// undoFallbackLocked serves former on aliases/default again after the removal
+// of that alias failed. When it was not served before, or cannot be served
+// now, the path has no object: a call made there must not reach the default
+// collection while the alias is stored with another target. The caller holds
+// aliasMu.
+func (d *Daemon) undoFallbackLocked(former string, served bool) error {
+	delete(d.aliases, DefaultCollection)
+	if !served {
+		d.withdrawAliasLocked(DefaultCollection)
+		return nil
+	}
+	return d.serveAliasLocked(DefaultCollection, former)
+}
+
+// findAliasesLocked reads the stored table and the records an earlier version
+// stored for names. It changes nothing. The caller holds aliasMu.
+func (d *Daemon) findAliasesLocked(names []string) (table, records map[string]string, err error) {
 	table, err = d.loadAliasesLocked()
 	if err != nil || d.aliasDB == nil {
 		return table, nil, err
 	}
 	records = make(map[string]string)
-	moved := false
 	for _, name := range names {
 		folder, found, err := d.aliasDB.GetAlias(name)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !found {
-			continue
+		if found {
+			records[name] = folder
 		}
-		records[name] = folder
+	}
+	return table, records, nil
+}
+
+// deleteStoredAliasesLocked removes names from the store, given what
+// findAliasesLocked returned for them. Once a name is out of the table, its
+// old record would answer for it again, so the records go first; and an alias
+// that only has such a record moves into the table before that. The table
+// without names is the last write: until it succeeds, every alias keeps its
+// target. The caller holds aliasMu.
+func (d *Daemon) deleteStoredAliasesLocked(table, records map[string]string, names []string) error {
+	moved := false
+	for name, folder := range records {
 		if _, ok := table[name]; !ok {
 			table[name] = folder
 			moved = true
@@ -1162,15 +1179,22 @@ func (d *Daemon) takeOldRecordsLocked(names []string) (table, records map[string
 	}
 	if moved {
 		if err := d.saveAliasesLocked(table); err != nil {
-			return nil, nil, err
+			return err
 		}
 	}
 	for name := range records {
 		if err := d.aliasDB.SetAlias(name, ""); err != nil {
-			return nil, nil, err
+			return err
 		}
 	}
-	return table, records, nil
+	stored := len(table)
+	for _, name := range names {
+		delete(table, name)
+	}
+	if len(table) == stored {
+		return nil
+	}
+	return d.saveAliasesLocked(table)
 }
 
 // dropAliasesOfLocked removes every alias of a collection that was deleted.

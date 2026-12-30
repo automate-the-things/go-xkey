@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"strings"
 
 	"github.com/godbus/dbus/v5"
 
@@ -45,6 +46,10 @@ type collectionObject struct {
 	daemon *Daemon
 	path   dbus.ObjectPath
 	folder string
+
+	// alias is the alias on whose path this object is served, empty for the
+	// object on the collection's own path.
+	alias string
 }
 
 // exportCollection exports the collection object for folder on the bus and
@@ -83,6 +88,9 @@ func (d *Daemon) exportCollectionAt(folder string, busPath dbus.ObjectPath) erro
 		return nil
 	}
 	obj := &collectionObject{daemon: d, path: d.mapper.CollectionPathFromFolder(folder), folder: folder}
+	if alias, ok := strings.CutPrefix(string(busPath), AliasPathPrefix); ok {
+		obj.alias = alias
+	}
 	if err := d.conn.Export(obj, busPath, CollectionInterface); err != nil {
 		return &WrappedError{Msg: "failed to export Collection", Err: err}
 	}
@@ -181,13 +189,26 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	d.aliasMu.Lock()
 	defer d.aliasMu.Unlock()
 
+	// The alias this call came in on may have moved while the call waited for
+	// the lock, or named this collection only during a removal that failed.
+	if target, ok := d.aliases[c.alias]; c.alias != "" && (!ok || target != c.folder) {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, ErrCollectionNotFound, map[string]any{"folder": c.folder}); auditErr != nil {
+			return "/", dbus.MakeFailedError(auditErr)
+		}
+		return "/", dbusNoSuchObjectError(ErrCollectionNotFound)
+	}
+
 	itemCount, err := c.deleteContents()
 	if err == nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": itemCount}); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
 		}
 		if !d.permanentFolder(c.folder) {
-			err = d.dropAliasesOfLocked(c.folder)
+			if err = d.dropAliasesOfLocked(c.folder); err != nil {
+				// The aliases still name this collection. Without its folder
+				// they would name another one, or none, after a restart.
+				err = errors.Join(err, d.store.CreateFolder(c.folder))
+			}
 		}
 	}
 	if err != nil {
