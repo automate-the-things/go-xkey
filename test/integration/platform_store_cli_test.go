@@ -94,6 +94,21 @@ func TestPlatformStoreCLI_Status_NoXkmsdURL(t *testing.T) {
 	assert.NotContains(t, errOutput, stubConnectMessage)
 }
 
+// TestPlatformStoreCLI_Status_IgnoresCallerXkmsdAddress verifies that
+// isolatePlatformStoreEnv removes a server address the caller has set for
+// the xkmsd.address config key: the command must report the missing endpoint
+// and not try to reach the caller's server.
+func TestPlatformStoreCLI_Status_IgnoresCallerXkmsdAddress(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	t.Setenv("XKEY_XKMSD_ADDRESS", unreachableSocketURL(t))
+	isolatePlatformStoreEnv(t)
+
+	errOutput := RunXKeyExpectFailure(t, binary, "", "platform-store", "status")
+
+	assert.Contains(t, errOutput, "xkmsd: server URL is required")
+	assert.NotContains(t, errOutput, "connection failed")
+}
+
 // TestPlatformStoreCLI_Status_UnreachableServer verifies that supplying
 // --xkmsd-url really constructs the transport: the failure comes from the
 // connection attempt itself, not from a client that was never built.
