@@ -159,14 +159,15 @@ if [ \"\$1\" = build ]; then env >'$WORK/build-env'; exit; fi
 env >'$WORK/env'
 go build -o xkey ./cmd/xkey
 cat '$LOG'"
-# runtests [NAME=VALUE...] runs the script's test on the stubs.
+# runtests [NAME=VALUE...] runs the script's test on the stubs. The script gets
+# GOTOOLCHAIN and GOPROXY only when they are named here, never the caller's.
 runtests() {
 	: >"${WORK:?}/env"
 	: >"${WORK:?}/build-env"
 	: >"${WORK:?}/mod-env"
 	: >"${WORK:?}/lists"
 	: >"${WORK:?}/calls"
-	OUT=$(env -u GOTOOLCHAIN "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" test 2>&1)
+	OUT=$(env -u GOTOOLCHAIN -u GOPROXY "$@" TMPDIR="$WORK" PATH="$STUBS:$PATH" "$SCRIPT" test 2>&1)
 	RC=$?
 }
 # var NAME [FILE] prints the line of NAME in the environment go got.
