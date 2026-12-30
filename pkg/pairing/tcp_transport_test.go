@@ -1198,6 +1198,21 @@ func TestTCPTransport_ClassifyReadError_GenericError(t *testing.T) {
 	assert.False(t, transport.IsConnected())
 }
 
+// deadlineAfterRead is a connection whose write deadline takes effect once
+// stopped is closed, so a write cannot time out before the peer read its part.
+type deadlineAfterRead struct {
+	net.Conn
+	stopped <-chan struct{}
+}
+
+func (c *deadlineAfterRead) SetWriteDeadline(deadline time.Time) error {
+	go func() {
+		<-c.stopped
+		_ = c.Conn.SetWriteDeadline(deadline)
+	}()
+	return nil
+}
+
 // TestTCPTransport_SendTimeout proves a timed-out write costs the connection
 // only when the peer got part of the frame: it would take the next frame for
 // the rest of that one.
@@ -1228,11 +1243,13 @@ func TestTCPTransport_SendTimeout(t *testing.T) {
 			// A pipe has no buffer, so the peer decides how much is written.
 			conn, peer := net.Pipe()
 			t.Cleanup(func() { peer.Close() })
-			transport.conn = conn
+			peerStopped := make(chan struct{})
+			transport.conn = &deadlineAfterRead{Conn: conn, stopped: peerStopped}
 			transport.connected.Store(true)
 
 			peerDone := make(chan error, 1)
 			go func() {
+				defer close(peerStopped)
 				_, err := io.ReadFull(peer, make([]byte, tc.peerRead))
 				peerDone <- err
 			}()

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/stretchr/testify/require"
 	"tinygo.org/x/bluetooth"
 )
 
@@ -1127,9 +1128,19 @@ func TestBLETransport_Connect_WaitForAnOldWriteEndsWithACancel(t *testing.T) {
 	defer close(release)
 	tr.writeDrainTimeout = time.Minute
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	// The send is given up only once its write runs: without a running write
+	// the next connect has nothing to wait for.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
+	sent := make(chan error, 1)
+	go func() { sent <- tr.Send(ctx, []byte("x")) }()
+	require.Eventually(t, func() bool {
+		tr.writesMu.Lock()
+		defer tr.writesMu.Unlock()
+		return tr.writes.InFlight() == 1
+	}, 5*time.Second, time.Millisecond, "the write did not start")
+	cancel()
+	if err := waitFor(t, sent, "the cancelled Send"); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
 	}
 	if err := tr.Disconnect(); err != nil {
