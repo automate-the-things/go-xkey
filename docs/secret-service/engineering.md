@@ -86,10 +86,22 @@ was told, because a `Delete` through it would remove the wrong passwords.
 - **`SetAlias` accepts only a path that is served**: the path of a folder in
   `Collections`, or the path of an existing alias. It does not read an alias
   path as a folder name.
-- **`Collection.Delete` moves the aliases last**: folder marker and items,
-  audit record, aliases, objects. If a step fails, every path still serves the
-  same folder and a second `Delete` completes the work. Items that were
-  deleted before the failure stay deleted.
+- **`Collection.Delete` removes the items last.** The order of its steps is:
+  1. the audit record of the start (`"phase": "started"`, never a success);
+  2. the aliases;
+  3. the stored folder;
+  4. the audit record of the outcome (`"phase": "finished"`);
+  5. the items and their objects;
+  6. the collection object, and the signal.
+
+  If step 1 fails, nothing is changed. If step 2 or 3 fails, the aliases are
+  written back, the outcome is recorded with the error, and the call fails:
+  every path still serves the same folder with its items, and a second `Delete`
+  completes the work. Only when the store also refuses to take the aliases back
+  are they gone after a restart. Nothing after step 3 fails the call. An item
+  that cannot be deleted is logged and kept.
+- **A log that ends with the start record** is of a delete whose outcome is not
+  known: the daemon ended before step 4, or that record could not be written.
 - **The root folder and the default folder are permanent.** `Delete` removes
   their items; the objects and the aliases stay.
 
@@ -136,9 +148,17 @@ happened must not be reported as one. See
 Every audit write failure for a `SeveritySecurity` operation (create,
 delete, unlock, lock, secret read — see `pkg/audit/severity.go`) fails
 the D-Bus call: `logSecretServiceEvent`'s return value
-is always propagated as the call's own error. A real `audit.Logger`
+is propagated as the call's own error. A real `audit.Logger`
 implementation applies the informational/security distinction internally
 (`audit.handleWriteFailure`); this package trusts whatever it returns.
+
+**The exception is the record that a `Collection.Delete` succeeded.** When it
+cannot be written, the failed write goes to the daemon's log, the delete is
+completed and the call succeeds. A client may repeat a call that failed, on the
+same path. After the removal the alias `default` can name another collection,
+and the repeated call would delete the items of that one. The audit log holds
+the start record by then. The start record, and the record of a removal that
+failed, follow the rule.
 
 ## FIPS 140
 
