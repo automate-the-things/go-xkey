@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -318,6 +319,76 @@ func TestNewAWSLoginKey_SoftwareWithoutADueNoteLeavesTheTPMAlone(t *testing.T) {
 
 			assert.Empty(t, requireSoftwareAWSLogin(t))
 			assert.Zero(t, openings.Load())
+		})
+	}
+}
+
+// TestAWSTPMKeys_ANoteIsReplacedInOneStep opens a note before it is written
+// again. A write in place would change, and first empty, what the reader sees.
+func TestAWSTPMKeys_ANoteIsReplacedInOneStep(t *testing.T) {
+	const earlier = "earlier note"
+	for name, test := range map[string]struct {
+		want  string
+		write func(t *testing.T, keys *awsTPMKeys)
+	}{
+		"login that runs": {strconv.Itoa(os.Getpid()), func(t *testing.T, keys *awsTPMKeys) {
+			require.NoError(t, keys.recordLogin(testAWSTPMKeyName))
+		}},
+		"retired key": {awsTPMRetiredNote, func(_ *testing.T, keys *awsTPMKeys) {
+			keys.deleteRetiredKey(context.Background(), testAWSTPMKeyName, io.Discard)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			countAWSTPMOpenings(t) // no key is deleted, so the note stays
+			dataDir := t.TempDir()
+			note := putAWSTPMNote(t, dataDir, earlier)
+			reader, err := os.Open(note)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, reader.Close()) }()
+
+			test.write(t, awsTPMKeysIn(dataDir))
+
+			seen, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			assert.Equal(t, earlier, string(seen))
+			written, err := os.ReadFile(note)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, string(written))
+			entries, err := os.ReadDir(filepath.Dir(note))
+			require.NoError(t, err)
+			assert.Len(t, entries, 1)
+		})
+	}
+}
+
+// TestAWSTPMKeys_TheTemporaryFileOfANoteIsNoNote has the file that
+// fsutil.WriteFileAtomic makes beside a note. It is empty at first.
+func TestAWSTPMKeys_TheTemporaryFileOfANoteIsNoNote(t *testing.T) {
+	for name, test := range map[string]struct {
+		age  time.Duration
+		kept bool
+	}{
+		"of a write that runs":     {age: 0, kept: true},
+		"left by a killed process": {age: 2 * awsTPMNoteWriteLimit, kept: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			openings := countAWSTPMOpenings(t)
+			dataDir := t.TempDir()
+			t.Setenv("XKEY_DATA_DIR", dataDir)
+			dir := filepath.Join(dataDir, awsTPMLoginsDir)
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			temporary := filepath.Join(dir, "."+testAWSTPMKeyName+".123456789.tmp")
+			require.NoError(t, os.WriteFile(temporary, nil, 0o600))
+			written := time.Now().Add(-test.age)
+			require.NoError(t, os.Chtimes(temporary, written, written))
+
+			assert.Empty(t, requireSoftwareAWSLogin(t))
+			assert.Zero(t, openings.Load())
+			if test.kept {
+				assert.FileExists(t, temporary)
+			} else {
+				assert.NoDirExists(t, dir)
+			}
 		})
 	}
 }

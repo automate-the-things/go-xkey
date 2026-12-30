@@ -28,12 +28,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 )
 
 var (
@@ -73,6 +75,10 @@ const awsTPMLoginsDir = "oidc-aws-dpop-logins"
 // and no login needs any more. It is not a process ID, so the next login
 // deletes the key even while the process that wrote the note still runs.
 const awsTPMRetiredNote = "retired"
+
+// awsTPMNoteWriteLimit is the age from which the temporary file of a note was
+// left by a process that was stopped. Writing a note takes far less time.
+const awsTPMNoteWriteLimit = time.Hour
 
 // awsTPMDevice is an open TPM with its key store.
 type awsTPMDevice interface {
@@ -312,16 +318,18 @@ func (k *awsTPMKeys) recordLogin(name string) error {
 	return k.writeNote(name, strconv.Itoa(os.Getpid()))
 }
 
-// writeNote writes the note of the key under name.
+// writeNote writes the note of the key under name in one step: a login that
+// read an empty note would delete the key.
 func (k *awsTPMKeys) writeNote(name, content string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	write := func() error {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
+		return fsutil.WriteFileAtomic(filepath.Join(dir, name), []byte(content), 0o600)
 	}
-	// Another login can remove the empty directory before the file is in it.
+	// Another login can remove the empty directory before the file is in it, or
+	// the temporary file of a write that was suspended for long.
 	err := write()
 	for tries := 1; tries < 3 && errors.Is(err, os.ErrNotExist); tries++ {
 		err = write()
@@ -359,6 +367,7 @@ func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 	for _, entry := range entries {
 		name := entry.Name()
 		if !aws.IsTPMKeyName(name) {
+			k.removeOldNoteWrite(entry)
 			continue
 		}
 		if _, running := isAWSProcessRunning(filepath.Join(dir, name)); running {
@@ -366,6 +375,22 @@ func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 		}
 		k.deleteLoginKey(ctx, name, warnings)
 	}
+}
+
+// removeOldNoteWrite removes entry if it is the temporary file of a note that a
+// stopped process left, and the directory of the notes if it is then empty. The
+// name of the file is the one that fsutil.WriteFileAtomic gives it. A failure
+// does no harm: the next login tries again.
+func (k *awsTPMKeys) removeOldNoteWrite(entry os.DirEntry) {
+	name, hidden := strings.CutPrefix(entry.Name(), ".")
+	key, random, _ := strings.Cut(name, ".")
+	if !hidden || !aws.IsTPMKeyName(key) || !strings.HasSuffix(random, ".tmp") {
+		return
+	}
+	if info, err := entry.Info(); err != nil || time.Since(info.ModTime()) < awsTPMNoteWriteLimit {
+		return
+	}
+	_ = k.forgetLogin(entry.Name())
 }
 
 // deleteLoginKey deletes the key under name and the note of its login. A key
@@ -396,7 +421,7 @@ func (k *awsTPMKeys) deleteRetiredKey(ctx context.Context, name string, warnings
 		_, _ = fmt.Fprintf(warnings, "Warning: failed to delete the DPoP key %s from the TPM: %v\n", name, errors.Join(err, noteErr))
 		return
 	}
-	// The failed write can have left an empty note.
+	// The write can have failed after the note was in its place.
 	_ = k.forgetLogin(name)
 }
 
