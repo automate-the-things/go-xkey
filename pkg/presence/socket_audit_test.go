@@ -215,3 +215,89 @@ func TestSocketHandler_Audit_ResolutionLogFailureFailsTheRequest(t *testing.T) {
 		})
 	}
 }
+
+// answeringHandler gives the same answer to each user presence request.
+type answeringHandler struct {
+	authenticator.UserPresenceHandler
+	result *authenticator.UserPresenceResult
+	err    error
+	asked  bool
+}
+
+func (h *answeringHandler) RequestUserPresence(context.Context, *authenticator.UserPresenceRequest) (*authenticator.UserPresenceResult, error) {
+	h.asked = true
+	return h.result, h.err
+}
+
+// TestAuditedHandler_RecordsTheAnswer: each answer of the wrapped handler is
+// recorded before it is returned, and an answer that the log could not take is
+// refused.
+func TestAuditedHandler_RecordsTheAnswer(t *testing.T) {
+	t.Parallel()
+
+	const (
+		requested = audit.OpUserPresenceRequested
+		confirmed = audit.OpUserPresenceConfirmed
+		cancelled = audit.OpUserPresenceCancelled
+		timedOut  = audit.OpUserPresenceTimedOut
+	)
+	yes := &authenticator.UserPresenceResult{Approved: true}
+	errPrompt := errors.New("the terminal is gone")
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	for _, tt := range []struct {
+		name   string
+		ctx    context.Context
+		result *authenticator.UserPresenceResult
+		err    error
+		failOn audit.OperationType
+		want   error
+		ops    []audit.OperationType
+	}{
+		{name: "approved", result: yes, ops: []audit.OperationType{requested, confirmed}},
+		{name: "denied", err: authenticator.ErrUserPresenceDenied, want: authenticator.ErrUserPresenceDenied,
+			ops: []audit.OperationType{requested, cancelled}},
+		{name: "not approved", result: &authenticator.UserPresenceResult{}, want: authenticator.ErrUserPresenceDenied,
+			ops: []audit.OperationType{requested, cancelled}},
+		{name: "no answer", want: authenticator.ErrUserPresenceDenied, ops: []audit.OperationType{requested, cancelled}},
+		{name: "failed", err: errPrompt, want: errPrompt, ops: []audit.OperationType{requested, cancelled}},
+		{name: "timed out", err: authenticator.ErrUserPresenceTimeout, want: authenticator.ErrUserPresenceTimeout,
+			ops: []audit.OperationType{requested, timedOut}},
+		{name: "approved after the cancellation", ctx: stopped, result: yes, want: context.Canceled,
+			ops: []audit.OperationType{requested, timedOut}},
+		{name: "the request is not recorded", result: yes, failOn: requested, want: errAuditWrite,
+			ops: []audit.OperationType{requested}},
+		{name: "the approval is not recorded", result: yes, failOn: confirmed, want: errAuditWrite,
+			ops: []audit.OperationType{requested, confirmed, cancelled}},
+		{name: "the denial is not recorded", err: authenticator.ErrUserPresenceDenied, failOn: cancelled, want: errAuditWrite,
+			ops: []audit.OperationType{requested, cancelled}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := tt.ctx
+			if ctx == nil {
+				ctx = t.Context()
+			}
+			log := &recordingAuditLogger{failOn: tt.failOn}
+			prompt := &answeringHandler{result: tt.result, err: tt.err}
+			result, err := NewAuditedHandler(prompt, log).RequestUserPresence(ctx, auditTestRequest(time.Minute))
+			if !errors.Is(err, tt.want) {
+				t.Errorf("error = %v, want %v", err, tt.want)
+			}
+			if approved := result != nil && result.Approved; approved != (tt.want == nil) {
+				t.Errorf("result = %+v with error %v", result, err)
+			}
+			if prompt.asked == (tt.failOn == requested) {
+				t.Errorf("the user was asked: %v", prompt.asked)
+			}
+			got := log.recorded()
+			assertOps(t, got, tt.ops...)
+			for _, event := range got {
+				if id := event.details[audit.DetailRequestID]; id == "" || id != got[0].details[audit.DetailRequestID] {
+					t.Errorf("the record %q has the request id %v", event.op, id)
+				}
+			}
+		})
+	}
+}

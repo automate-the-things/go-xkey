@@ -14,13 +14,16 @@
 package cdp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,8 +144,10 @@ func TestBridge_CredentialAddedEventPersists(t *testing.T) {
 	defer client.Close()
 
 	captured := make(chan StoredCredential, 1)
+	var capturedKey string
 	bridge := NewBridge(client, testLogger())
 	bridge.SetCredentialSink(func(c StoredCredential) error {
+		capturedKey = privateKeyText(&c)
 		captured <- c
 		return nil
 	})
@@ -169,10 +174,85 @@ func TestBridge_CredentialAddedEventPersists(t *testing.T) {
 	case got := <-captured:
 		assert.Equal(t, stdCredID, got.CredentialID)
 		assert.Equal(t, "example.com", got.RpID)
-		assert.Equal(t, "cGtjczgta2V5", privateKeyText(&got))
+		assert.Equal(t, "cGtjczgta2V5", capturedKey)
 		assert.True(t, got.IsResidentCredential)
 	case <-bridgeTestTimeout():
 		t.Fatal("sink was not invoked for credentialAdded event")
+	}
+}
+
+// TestBridge_CredentialAssertedEventPersists asserts that the event Chrome
+// sends after a sign-in reaches the sink with the advanced signature counter.
+func TestBridge_CredentialAssertedEventPersists(t *testing.T) {
+	ps := newPushableServer(t, nil)
+	defer ps.close()
+
+	client := ps.client(t)
+	defer client.Close()
+
+	captured := make(chan StoredCredential, 1)
+	bridge := NewBridge(client, testLogger())
+	bridge.SetCredentialSink(func(c StoredCredential) error {
+		captured <- c
+		return nil
+	})
+	require.NoError(t, bridge.Start(context.Background()))
+
+	ps.pushEvent(t, "WebAuthn.credentialAsserted", credentialAddedEvent{
+		AuthenticatorID: "test-auth-001",
+		Credential: Credential{
+			CredentialID: "c2lnbmVkLWlu",
+			RpID:         "example.com",
+			PrivateKey:   xkms.SecretBytes("cGtjczgta2V5"),
+			SignCount:    4,
+		},
+	})
+
+	select {
+	case got := <-captured:
+		assert.Equal(t, "c2lnbmVkLWlu", got.CredentialID)
+		assert.Equal(t, int64(4), got.SignCount)
+	case <-bridgeTestTimeout():
+		t.Fatal("sink was not invoked for credentialAsserted event")
+	}
+}
+
+// TestBridge_PersistFailureIsAnError asserts that a sign-in that cannot be
+// saved is logged as an error that names the credential.
+func TestBridge_PersistFailureIsAnError(t *testing.T) {
+	var logs bytes.Buffer
+	bridge := &Bridge{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	bridge.SetCredentialSink(func(StoredCredential) error { return fmt.Errorf("disk full") })
+
+	bridge.handleEvent("WebAuthn.credentialAsserted", json.RawMessage(
+		`{"authenticatorId":"a","credential":{"credentialId":"c2lnbmVkLWlu","rpId":"example.com","privateKey":"a2V5","signCount":4}}`))
+
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &entry))
+	assert.Equal(t, "ERROR", entry["level"])
+	assert.Equal(t, "c2lnbmVkLWlu", entry["credentialId"])
+	assert.Equal(t, "disk full", entry["error"])
+}
+
+// TestBridge_PersistCaptured_ReleasesTheKey asserts that the protected copy of
+// the private key does not outlive the capture, saved or not.
+func TestBridge_PersistCaptured_ReleasesTheKey(t *testing.T) {
+	for name, sinkErr := range map[string]error{"saved": nil, "not saved": fmt.Errorf("disk full")} {
+		t.Run(name, func(t *testing.T) {
+			var kept StoredCredential
+			bridge := &Bridge{logger: testLogger()}
+			bridge.SetCredentialSink(func(c StoredCredential) error {
+				assert.Equal(t, "key-1", privateKeyText(&c), "the sink must be able to read the key")
+				kept = c
+				return sinkErr
+			})
+
+			bridge.persistCaptured(Credential{CredentialID: "id-1", PrivateKey: xkms.SecretBytes("key-1")})
+
+			require.True(t, kept.HasPrivateKey())
+			_, err := kept.PrivateKey()
+			assert.ErrorIs(t, err, ErrProtectedMemory, "the key must be released")
+		})
 	}
 }
 
@@ -232,8 +312,8 @@ func TestBridge_CredentialAdded_MissingKeySkipped(t *testing.T) {
 }
 
 // TestBridge_HandleEvent_IgnoresOtherMethods asserts that an event other
-// than WebAuthn.credentialAdded is dropped without touching the sink: the
-// bridge captures exactly one CDP event type, not every unsolicited message.
+// than the two credential events is dropped without touching the sink: the
+// bridge does not capture every unsolicited message.
 func TestBridge_HandleEvent_IgnoresOtherMethods(t *testing.T) {
 	bridge := &Bridge{logger: testLogger()}
 	bridge.SetCredentialSink(func(StoredCredential) error {
@@ -378,6 +458,168 @@ func TestBridge_Close_RunsSweep(t *testing.T) {
 	case <-getCalled:
 	case <-bridgeTestTimeout():
 		t.Fatal("Close did not invoke the getCredentials shutdown sweep")
+	}
+}
+
+// TestBridge_Close_SilentSweepLeavesTimeForTheTeardown has a server that
+// ignores only GetCredentials. It must still get both teardown calls.
+func TestBridge_Close_SilentSweepLeavesTimeForTheTeardown(t *testing.T) {
+	methods := make(chan string, 100)
+	answer := successHandler()
+	bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+		var req cdpRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return nil
+		}
+		methods <- req.Method
+		if req.Method == "WebAuthn.getCredentials" {
+			return nil
+		}
+		return answer(msg)
+	})
+	defer cleanup()
+	bridge.client.timeout = time.Second
+	bridge.SetCredentialSink(func(StoredCredential) error { return nil })
+	require.NoError(t, bridge.Start(context.Background()))
+
+	require.NoError(t, closeWithin(t, bridge, callTimeout/2))
+
+	for _, want := range []string{
+		"WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.getCredentials",
+		"WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable",
+	} {
+		assert.Equal(t, want, receiveWithin(t, methods, want))
+	}
+}
+
+// TestBridge_Close_FailedTeardownEndsTheConnection covers a Chrome that
+// refuses or ignores a teardown call: it drops the virtual authenticator with
+// its session, so Close ends the session.
+func TestBridge_Close_FailedTeardownEndsTheConnection(t *testing.T) {
+	for _, method := range []string{"WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"} {
+		for _, silent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/silent=%t", method, silent), func(t *testing.T) {
+				answer := successHandler()
+				disabled := make(chan struct{}, 1)
+				bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+					var req cdpRequest
+					if err := json.Unmarshal(msg, &req); err != nil {
+						return nil
+					}
+					if req.Method == "WebAuthn.disable" {
+						disabled <- struct{}{}
+					}
+					switch {
+					case req.Method != method:
+						return answer(msg)
+					case silent:
+						return nil
+					default:
+						return fmt.Appendf(nil, `{"id":%d,"error":{"code":-32000,"message":"refused"}}`, req.ID)
+					}
+				})
+				defer cleanup()
+				bridge.client.timeout = 500 * time.Millisecond
+				require.NoError(t, bridge.Start(context.Background()))
+
+				require.Error(t, closeWithin(t, bridge, callTimeout/2))
+
+				receiveWithin(t, disabled, "WebAuthn.disable")
+				receiveWithin(t, bridge.client.done, "the end of the connection")
+			})
+		}
+	}
+}
+
+// pushTestCredential reports one new credential to the client.
+func pushTestCredential(t *testing.T, ps *pushableServer) {
+	t.Helper()
+	ps.pushEvent(t, eventCredentialAdded, credentialAddedEvent{
+		AuthenticatorID: "test-auth-001",
+		Credential: Credential{
+			CredentialID: "Y3JlZA==",
+			RpID:         "example.com",
+			PrivateKey:   xkms.SecretBytes("cGtjczgta2V5"),
+		},
+	})
+}
+
+// TestBridge_Close_WaitsForTheCredentialBeingSaved closes the bridge while the
+// sink works on a reported credential. The connection accepts no more calls,
+// so nothing but the wait for the sink can hold Close.
+func TestBridge_Close_WaitsForTheCredentialBeingSaved(t *testing.T) {
+	ps := newPushableServer(t, nil)
+	defer ps.close()
+	client := ps.client(t)
+	defer client.Close()
+
+	saving := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var saved atomic.Bool
+	bridge := NewBridge(client, testLogger())
+	bridge.SetCredentialSink(func(StoredCredential) error {
+		saving <- struct{}{}
+		<-release
+		saved.Store(true)
+		return nil
+	})
+	require.NoError(t, bridge.Start(context.Background()))
+	pushTestCredential(t, ps)
+	receiveWithin(t, saving, "the sink")
+
+	require.NoError(t, client.conn.WriteControl(websocket.CloseMessage, nil, time.Now().Add(callTimeout/2)))
+	time.AfterFunc(100*time.Millisecond, func() { close(release) })
+
+	require.Error(t, closeWithin(t, bridge, callTimeout/2), "the connection accepts no more calls")
+	assert.True(t, saved.Load(), "Close returned while the credential was being saved")
+}
+
+// TestBridge_Close_LimitsTheWaitForTheSink has a sink that does not return,
+// with a credential from an event and with one from the sweep.
+func TestBridge_Close_LimitsTheWaitForTheSink(t *testing.T) {
+	for _, source := range []string{"event", "sweep"} {
+		t.Run(source, func(t *testing.T) {
+			answer := successHandler()
+			ps := newPushableServer(t, func(msg []byte) []byte {
+				if source == "sweep" && strings.Contains(string(msg), "WebAuthn.getCredentials") {
+					return oneCredentialAnswer(msg)
+				}
+				return answer(msg)
+			})
+			defer ps.close()
+			client := ps.client(t)
+			defer client.Close()
+			client.timeout = 500 * time.Millisecond
+
+			var logs bytes.Buffer
+			saving := make(chan struct{}, 1)
+			release := make(chan struct{})
+			returned := make(chan struct{})
+			bridge := NewBridge(client, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			bridge.SetCredentialSink(func(StoredCredential) error {
+				defer close(returned)
+				saving <- struct{}{}
+				<-release
+				return nil
+			})
+			require.NoError(t, bridge.Start(context.Background()))
+			if source == "event" {
+				pushTestCredential(t, ps)
+				receiveWithin(t, saving, "the sink")
+			}
+
+			err := closeWithin(t, bridge, callTimeout/2)
+			logged := logs.String()
+			close(release)
+			receiveWithin(t, returned, "the end of the sink")
+
+			assert.Contains(t, logged, "still being saved")
+			if source == "event" {
+				require.ErrorIs(t, err, ErrCDPRequestTimeout, "the read loop could not read the answers")
+			} else {
+				require.NoError(t, err, "the teardown does not depend on the sweep")
+			}
+		})
 	}
 }
 

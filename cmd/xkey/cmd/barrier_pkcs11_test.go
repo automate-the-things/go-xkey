@@ -23,17 +23,16 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 )
 
-// usePKCS11Barrier loads a default xkey config saved under a temporary
-// directory and sets the --pkcs11-* flags to library and token.
+// usePKCS11Barrier loads a default xkey config with a temporary xKey home and
+// sets the --pkcs11-* flags to library and token.
 func usePKCS11Barrier(t *testing.T, library, token string) {
 	t.Helper()
-	config.SetConfigDir(t.TempDir())
+	useBarrierHome(t)
 	savedCfg := loadedConfig
 	loadedConfig = config.DefaultConfig()
 	barrierPKCS11Library = library
 	barrierPKCS11Token = token
 	t.Cleanup(func() {
-		config.ResetConfigDir()
 		loadedConfig = savedCfg
 		barrierPKCS11Library = ""
 		barrierPKCS11Token = ""

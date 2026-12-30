@@ -50,19 +50,15 @@ fi
 
 VERSION=${2:-}
 if [ -z "${VERSION}" ]; then
-	if [ ! -f "${REPO_ROOT}/.trivy-version" ]; then
-		echo "error: no version given and ${REPO_ROOT}/.trivy-version is missing" >&2
-		exit 1
-	fi
-	# Read as ONE bare token, not scrubbed. `tr -d ' \t\n\r'` DELETED all
-	# whitespace, so a malformed `0.74 .0` (or a stray second line) was silently
-	# normalised to a plausible-looking version and then passed the semver check
-	# below — verify-not-normalise, at the source. awk emits the value only when
-	# the file holds exactly one whitespace-delimited token; anything else yields
-	# empty, caught by the "resolved to empty" guard immediately after. This keeps
+	# Read by scripts/trivy-version.sh, the ONE reader of the pin, shared
+	# with scripts/licence-inventory.sh: the whole file must hold exactly one
+	# whitespace-delimited token, a bare semver, and no NUL byte. Nothing is
+	# scrubbed: `tr -d ' \t\n\r'` used to DELETE all whitespace, so a malformed
+	# `0.74 .0` (or a stray second line) was silently normalised to a
+	# plausible-looking version — verify-not-normalise, at the source. This keeps
 	# EVERY call site strict (Makefile, nightly.yml, a bare direct invocation),
 	# not just the one that passes $2.
-	VERSION=$(awk '{for(i=1;i<=NF;i++){n++;v=$i}} END{if(n==1)print v}' "${REPO_ROOT}/.trivy-version")
+	VERSION=$("${SCRIPT_DIR}/trivy-version.sh" "${REPO_ROOT}/.trivy-version") || exit 1
 fi
 if [ -z "${VERSION}" ]; then
 	echo "error: trivy version resolved to empty (missing, whitespace-only, or malformed .trivy-version)" >&2

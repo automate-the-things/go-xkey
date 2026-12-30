@@ -168,7 +168,7 @@ func (t *BLETransport) ConnectedAddress() string {
 // This is a stub - no-op on platforms without BLE support.
 func (t *BLETransport) CleanStaleBlueZEntry(address string) {}
 
-// DisconnectAndRemove disconnects and removes the device from BlueZ to clear stale D-Bus state.
+// DisconnectAndRemove disconnects the device and removes it from BlueZ when it holds no bond.
 // This is a stub - returns nil on platforms without BLE support.
 func (t *BLETransport) DisconnectAndRemove() error {
 	return nil

@@ -41,6 +41,7 @@ const defaultChoices: SetupChoices = {
   save_pins_to_store: false,
   so_pin_recorded: false,
   set_hierarchy_auth: false,
+  enable_auto_unseal: false,
   storage_type: 'barrier',
   barrier_password: '',
   sealer_backend: '',
@@ -51,6 +52,30 @@ const defaultChoices: SetupChoices = {
   allow_configure_extension: true,
   fido2_require_user_presence: true,
   fido2_user_intent_check: true,
+  require_tpm: false,
+};
+
+/** The choices that only the enterprise steps show, at their defaults. One
+ *  without a default is undefined, so it is not sent. */
+const enterpriseOnlyDefaults: Partial<SetupChoices> = {
+  organization_name: undefined,
+  min_pin_length: undefined,
+  pin_max_attempts: undefined,
+  require_encrypted_storage: undefined,
+  require_tpm: defaultChoices.require_tpm,
+  allow_auto_unseal: undefined,
+  allow_theme: undefined,
+  allow_trust_store: undefined,
+  allow_audit_log: undefined,
+  allow_sealed_data: undefined,
+  allow_change_pin: undefined,
+  allow_extension: defaultChoices.allow_extension,
+  force_extension_auth: defaultChoices.force_extension_auth,
+  force_extension_pairing: defaultChoices.force_extension_pairing,
+  force_extension_audit: defaultChoices.force_extension_audit,
+  allow_configure_extension: defaultChoices.allow_configure_extension,
+  fido2_require_user_presence: defaultChoices.fido2_require_user_presence,
+  fido2_user_intent_check: defaultChoices.fido2_user_intent_check,
 };
 
 const defaultOnboardingChoices: UserOnboardingChoices = {
@@ -114,6 +139,65 @@ export function setChoice<K extends keyof SetupChoices>(key: K, value: SetupChoi
   }));
 }
 
+/** Reset the server without a server mode, and the hierarchy authorization
+ *  without a TPM: no personal step and no summary line shows them then. */
+function resetUnshownHost(choices: SetupChoices, probe: EnvironmentProbe | null): void {
+  if (choices.mode === 'standalone') {
+    choices.server_address = probe?.server_address || defaultChoices.server_address;
+    choices.server_protocol = defaultChoices.server_protocol;
+  }
+  if (!probe?.tpm_available && !probe?.tpm_device_exists) {
+    choices.set_hierarchy_auth = defaultChoices.set_hierarchy_auth;
+  }
+}
+
+/** Drop the choices of the manual setup that Quick Setup does not show: the
+ *  storage choice, the passwords, auto-unseal, "use User PIN", saving the PIN,
+ *  and what its summary leaves out. What the summary shows stays. The choice
+ *  of Personal drops the enterprise policy (setDeploymentMode). */
+export function resetHiddenChoices(): void {
+  const { enable_storage, storage_type, storage_size_gb, storage_passphrase,
+    enable_master_password, master_password, barrier_password,
+    enable_auto_unseal, use_user_pin_as_master, save_pins_to_store } = defaultChoices;
+  wizardState.update((s) => {
+    const choices: SetupChoices = {
+      ...s.choices, enable_storage, storage_type, storage_size_gb, storage_passphrase,
+      enable_master_password, master_password, barrier_password,
+      enable_auto_unseal, use_user_pin_as_master, save_pins_to_store,
+    };
+    resetUnshownHost(choices, s.probe);
+    return { ...s, choices };
+  });
+}
+
+/** The choices that a personal setup sends: one that no personal step and no
+ *  summary line shows goes out at its default. The wizard keeps what the user
+ *  typed, so the field still holds it when an option shows it again. */
+export function personalSetupChoices(s: WizardState): SetupChoices {
+  const choices: SetupChoices = { ...s.choices, ...enterpriseOnlyDefaults };
+  resetUnshownHost(choices, s.probe);
+  if (!s.isQuickSetup) choices.so_pin_recorded = defaultChoices.so_pin_recorded;
+
+  if (choices.storage_type !== 'luks' || !choices.enable_storage) {
+    choices.storage_passphrase = defaultChoices.storage_passphrase;
+  }
+  // The summary shows the size of every LUKS volume.
+  if (choices.storage_type !== 'luks') choices.storage_size_gb = defaultChoices.storage_size_gb;
+
+  if (choices.password_store_mode === 'tpm_sealed' || choices.use_user_pin_as_master) {
+    choices.enable_master_password = defaultChoices.enable_master_password;
+  }
+  if (choices.password_store_mode !== 'aes_software' || !choices.enable_master_password) {
+    choices.master_password = defaultChoices.master_password;
+  }
+
+  const hardwareBarrier = !!s.probe?.barrier_strategies?.some((b) => b.available && b.hardware_backed);
+  if (hardwareBarrier || choices.use_user_pin_as_master) {
+    choices.barrier_password = defaultChoices.barrier_password;
+  }
+  return choices;
+}
+
 export function setOnboardingChoice<K extends keyof UserOnboardingChoices>(key: K, value: UserOnboardingChoices[K]): void {
   wizardState.update((s) => ({
     ...s,
@@ -125,10 +209,14 @@ export function setQuickSetup(isQuick: boolean): void {
   wizardState.update((s) => ({ ...s, isQuickSetup: isQuick }));
 }
 
+/** Choose the deployment. Personal drops the choices that only the enterprise
+ *  steps show: no personal step could show or change them. */
 export function setDeploymentMode(mode: DeploymentMode): void {
   wizardState.update((s) => ({
     ...s,
-    choices: { ...s.choices, deployment_mode: mode },
+    choices: {
+      ...s.choices, ...(mode === 'personal' ? enterpriseOnlyDefaults : {}), deployment_mode: mode,
+    },
   }));
 }
 

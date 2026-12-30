@@ -29,7 +29,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/sshstore"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -148,9 +150,12 @@ Both transports expose the same operations, so scripts written
 against one work unchanged against the other.
 
 When the xkey barrier is initialized the local store is encrypted. Every
-command that needs it opens it with the barrier password, taken from
+command that needs it opens it with the TPM alone, when a tpm2 barrier has no
+password, or with the barrier password, taken from
 --barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD or a
-prompt on the terminal, in that order.
+prompt on the terminal, in that order. A command that takes standard input for
+itself (connect, console, and import of an encrypted key off a terminal)
+refuses --barrier-password-stdin.
 
 Examples:
   # Generate an ed25519 key (embedded transport)
@@ -397,7 +402,7 @@ func openLocalSSHClient(cmd *cobra.Command) (sshsdk.Client, *sshsdk.Stores, func
 	if err != nil {
 		return nil, nil, nil, errors.Join(&SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}, backend.Close())
 	}
-	keyBackends := &sshKeyBackends{cmd: cmd, barrier: backend.barrier}
+	keyBackends := &sshKeyBackends{cmd: cmd, barrier: backend.barrier, dataDir: backend.dataDir}
 	provider, err := sshsdk.NewBackendProvider(keyBackends.keyProvider)
 	if err != nil {
 		return nil, nil, nil, errors.Join(&SentinelCauseError{Sentinel: ErrSSHClientConstruct, Cause: err}, backend.Close())
@@ -421,9 +426,11 @@ func openLocalSSHClient(cmd *cobra.Command) (sshsdk.Client, *sshsdk.Stores, func
 type sshKeyBackends struct {
 	cmd     *cobra.Command
 	barrier xkmssdk.StorageBackend
+	dataDir string // of barrier
 
 	mu     sync.Mutex
 	opened bool
+	keyUse xkmssdk.QRDBNodeAuditLogger // set while opened
 }
 
 // keyProvider returns the key provider of the backend named id.
@@ -440,7 +447,7 @@ func (b *sshKeyBackends) keyProvider(_ context.Context, id string) (xkmssdk.KeyP
 	if err != nil {
 		return nil, &SSHKeyBackendError{Backend: id, Err: err}
 	}
-	return backend.KeyProvider(), nil
+	return keyUseRecorder{sink: b.keyUse, backend: id}.provider(backend.KeyProvider()), nil
 }
 
 // open starts the key backends. Without a barrier there is no place to keep
@@ -466,8 +473,10 @@ func (b *sshKeyBackends) open() error {
 	if token != nil {
 		configs[xkmssdk.BackendPKCS11] = token
 	}
+	// The barrier the SSH store opened holds the audit store too.
+	b.keyUse = audit.NewSharedKeyUseSink(b.barrier, b.dataDir, nil)
 	xkmssdk.Reset()
-	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs}); err != nil {
+	if err := xkmssdk.AutoInitialize(&xkmssdk.AutoConfig{Datastore: datastore, DefaultBackend: "software", BackendConfigs: configs, KeyUseAudit: b.keyUse}); err != nil {
 		return &SentinelCauseError{Sentinel: ErrSSHKeyStoreOpenFailed, Cause: err}
 	}
 	if token != nil {
@@ -555,7 +564,8 @@ func firstNonEmpty(vals ...string) string {
 // stable $HOME still function.
 func resolveXKeySSHDataDir() (string, error) {
 	if resolvedHome != nil {
-		return resolvedHome.DataDir(), nil
+		dataDir := resolvedHome.DataDir()
+		return dataDir, xhome.RestoreLoginStore(dataDir)
 	}
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
@@ -585,8 +595,8 @@ func xkeySSHStorageEngineKind() xkmssdk.StorageEngineKind {
 // When the barrier has been initialized the store is opened inside it with
 // the operator's barrier password (see sshBarrierPassword), so the CLI reads
 // the entries the xkey app wrote; a missing or wrong password is
-// ErrBarrierStoreOpenFailed, never a plain store. A tpm2 barrier is unsealed by
-// the TPM and asks for no password. When the barrier has never been
+// ErrBarrierStoreOpenFailed, never a plain store. A tpm2 barrier that
+// the TPM unseals alone asks for no password. When the barrier has never been
 // initialized, this opens the plain (unencrypted) engine store and asks for no
 // password either.
 func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
@@ -602,13 +612,7 @@ func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
 		return &sshBackend{StorageBackend: backend}, nil
 	}
 
-	var password string
-	if barrierNeedsPassword(dataDir) {
-		if password, err = sshBarrierPassword(cmd); err != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
-		}
-	}
-	barrier, err := openBarrierBackend(password, dataDir, "")
+	barrier, err := openBarrier(barrierPasswordOf(cmd, sshBarrierPassword), dataDir, "")
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrBarrierStoreOpenFailed, Cause: err}
 	}
@@ -616,14 +620,15 @@ func xkeySSHBackend(cmd *cobra.Command) (*sshBackend, error) {
 	if err != nil {
 		return nil, errors.Join(err, barrier.Close())
 	}
-	return &sshBackend{StorageBackend: backend, barrier: barrier}, nil
+	return &sshBackend{StorageBackend: backend, barrier: barrier, dataDir: dataDir}, nil
 }
 
 // sshBackend is the CLI's open SSH storage backend. barrier is the unsealed
-// barrier it is a view of, nil for a plain store.
+// barrier it is a view of, nil for a plain store, and dataDir its directory.
 type sshBackend struct {
 	xkmssdk.StorageBackend
 	barrier xkmssdk.StorageBackend
+	dataDir string
 }
 
 // Close closes the backend and the barrier under it: closing the view alone
@@ -670,20 +675,13 @@ func sshBarrierPassword(cmd *cobra.Command) (string, error) {
 }
 
 // refuseSSHStdinConflict refuses --barrier-password-stdin in a command where
-// reader also takes standard input: the password would swallow its input.
-// Without a barrier, or with one the TPM unseals, no password is read, so there
-// is nothing to refuse.
+// reader also takes standard input. This holds for every barrier and without
+// one: a password that is read swallows the input of reader, and one that is
+// not read (no barrier, or one the TPM unseals) would go to reader as input.
 func refuseSSHStdinConflict(cmd *cobra.Command, reader string) error {
 	fromStdin, err := commandFlagBool(cmd, barrierPasswordSource.stdinFlag)
 	if err != nil || !fromStdin {
 		return err
-	}
-	dataDir, err := resolveXKeySSHDataDir()
-	if err != nil {
-		return err
-	}
-	if !barrierRootKeyExists(dataDir) || !barrierNeedsPassword(dataDir) {
-		return nil
 	}
 	return &SSHStdinConflictError{Reader: reader}
 }
@@ -812,8 +810,8 @@ func runSSHKeysImport(cmd *cobra.Command, args []string) error {
 		return &SSHConfigError{Op: "read_pem", Err: err}
 	}
 	// Off a terminal the passphrase of an encrypted key is read from
-	// standard input. A server import opens no local store.
-	if sshKeyNeedsPassphrase(pemBytes) && !isStdinTTY() && !sshTargetsServer(cmd) {
+	// standard input, for a server import too.
+	if sshKeyNeedsPassphrase(pemBytes) && !isStdinTTY() {
 		if err := refuseSSHStdinConflict(cmd, "a key passphrase from standard input"); err != nil {
 			return err
 		}

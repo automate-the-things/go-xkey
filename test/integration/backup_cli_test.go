@@ -100,10 +100,10 @@ func seedBackupData(t *testing.T, binary, home string) {
 		"--secret", seedOATHSecret,
 		"--store", backupOATHStorePath(home))
 
-	RunXKeyExpectSuccess(t, binary, "",
+	RunXKeyExpectSuccess(t, binary, seedPasswordValue,
 		"password", "add",
 		"--name", seedPasswordName,
-		"--password", seedPasswordValue,
+		"--password-stdin",
 		"--store", backupPasswordStorePath(home))
 }
 
@@ -290,8 +290,8 @@ func TestBackupCLI_Create_CustomStorePaths(t *testing.T) {
 
 	RunXKeyExpectSuccess(t, binary, "",
 		"oath", "add", "--name", "CustomStore", "--secret", seedOATHSecret, "--store", oathStore)
-	RunXKeyExpectSuccess(t, binary, "",
-		"password", "add", "--name", "CustomEntry", "--password", "custom-value", "--store", passwordStore)
+	RunXKeyExpectSuccess(t, binary, "custom-value",
+		"password", "add", "--name", "CustomEntry", "--password-stdin", "--store", passwordStore)
 
 	output := filepath.Join(home, "custom-stores.xkb")
 	createOut := RunXKeyExpectSuccess(t, binary, "",

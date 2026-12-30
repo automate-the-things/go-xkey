@@ -527,10 +527,10 @@ func TestCLI_BarrierInit_Software_PasswordEncryptsData(t *testing.T) {
 	// This uses the plain file-based password store. The key thing we are
 	// verifying is whether the root key file itself is encrypted (not cleartext).
 	storePath := filepath.Join(dataDir, "passwords")
-	RunXKeyExpectSuccess(t, binary, "",
+	RunXKeyExpectSuccess(t, binary, secretValue+"\n",
 		"password", "add",
 		"--name", "BarrierTest",
-		"--password", secretValue,
+		"--password-stdin",
 		"--store", storePath)
 
 	// Step 3: Verify the root key blob is NOT stored as cleartext.

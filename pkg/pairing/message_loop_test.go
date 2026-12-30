@@ -899,6 +899,78 @@ func TestMessageRouter_TransportError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// failingPipe is a mockPipeTransport whose blocked read fails on demand.
+type failingPipe struct {
+	*mockPipeTransport
+	fail chan error
+}
+
+func (f *failingPipe) Receive(context.Context) ([]byte, error) {
+	select {
+	case msg := <-f.recvCh:
+		return msg, nil
+	case err := <-f.fail:
+		return nil, err
+	}
+}
+
+// TestMessageRouter_ReceiveFailureFailsEveryRequest proves a transport that
+// can no longer be read fails the pending request and every later one with
+// its cause, without waiting for their contexts.
+func TestMessageRouter_ReceiveFailureFailsEveryRequest(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	desktop, remote := newPipeTransports()
+	session, _ := setupHandshakedNoiseSessions(t)
+	transport := &failingPipe{mockPipeTransport: desktop, fail: make(chan error, 1)}
+	router := NewMessageRouter(transport, session, nil, testLogger())
+	router.Start()
+
+	pending := make(chan error, 1)
+	go func() {
+		_, err := router.SendRequest(context.Background(), pairingproto.NewRequest(pairingproto.MethodPing, nil))
+		pending <- err
+	}()
+	<-remote.recvCh
+	transport.fail <- errMockRecv
+
+	select {
+	case err := <-pending:
+		require.ErrorIs(t, err, errMockRecv)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pending request still waits on a dead transport")
+	}
+	_, err := router.SendRequest(context.Background(), pairingproto.NewRequest(pairingproto.MethodPing, nil))
+	require.ErrorIs(t, err, errMockRecv)
+	assert.Empty(t, remote.recvCh, "nothing may be sent on a dead transport")
+	require.True(t, router.StopAndJoin(time.Second))
+}
+
+// TestMessageRouter_StopIsNotAFailure proves the read error a plain Stop
+// causes is not the cause a later request gets.
+func TestMessageRouter_StopIsNotAFailure(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	desktop, _ := newPipeTransports()
+	session, _ := setupHandshakedNoiseSessions(t)
+	transport := &failingPipe{mockPipeTransport: desktop, fail: make(chan error, 1)}
+	router := NewMessageRouter(transport, session, nil, testLogger())
+	router.Start()
+
+	router.Stop()
+	transport.fail <- errMockRecv
+	require.True(t, router.StopAndJoin(5*time.Second))
+
+	_, err := router.SendRequest(context.Background(), pairingproto.NewRequest(pairingproto.MethodPing, nil))
+	require.ErrorIs(t, err, pairingproto.ErrBackendClosed)
+}
+
 // TestMessageRouter_ConcurrentSendRequests verifies that multiple concurrent
 // SendRequest calls are correctly multiplexed and each gets the right response.
 func TestMessageRouter_ConcurrentSendRequests(t *testing.T) {

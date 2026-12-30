@@ -15,8 +15,10 @@ package secretservice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,15 +36,27 @@ import (
 // aliasStore is implemented by store backends that can persist a Secret
 // Service alias name -> folder-path mapping (xkms.StaticPasswordDAOStore
 // does; see pkg/staticpw/store.go SetAlias/GetAlias). It is not part of the
-// narrower xkms.StaticPasswordStore interface, so Daemon probes for it with
-// a type assertion: a store that lacks it still answers ReadAlias/SetAlias
-// via the built-in default/login/CollectionFolderMap heuristics in
-// PathMapper, it just cannot remember a caller-defined alias across a
-// restart.
+// narrower xkms.StaticPasswordStore interface, so NewDaemon probes for it
+// with a type assertion: with a store that lacks it, a caller-defined alias
+// lasts until the daemon stops.
+//
+// The store can neither list its aliases nor hold one of the root folder (an
+// empty folder path removes the alias), so the daemon keeps all of them in
+// one record; see aliasTableName.
 type aliasStore interface {
 	SetAlias(name string, folderPath string) error
 	GetAlias(name string) (string, bool, error)
 }
+
+// aliasTableName is the alias name under which the daemon stores the table of
+// all aliases: a JSON object from alias name to folder path. One record makes
+// every change of the table atomic. D-Bus strings hold no NUL, so no client
+// can name an alias like it. An earlier version stored one record per alias;
+// those are still read, and the table wins over them.
+const aliasTableName = "\x00aliases"
+
+// errAliasNameEmpty is returned by SetAlias for an alias without a name.
+var errAliasNameEmpty = errors.New("alias name must not be empty")
 
 // Daemon is the D-Bus Secret Service daemon that exposes go-xkms password
 // storage via the org.freedesktop.secrets interface. Every collection is a
@@ -51,6 +65,38 @@ type aliasStore interface {
 // storage model, the barrier: Collection/Item Locked properties, and every
 // method that would otherwise touch a secret, read it directly from
 // barrier.IsSealed().
+// serviceNameStore keeps the name an item is found by as its "service" (see
+// itemServiceName) through every update: that name depends on Title for some
+// entries, and a client that changes a label must not lose the item. Where
+// an update would change the name, it is stored under serviceNameKey.
+type serviceNameStore struct {
+	xkms.StaticPasswordStore
+
+	// mu makes reading the stored entry and updating it one step.
+	mu sync.Mutex
+}
+
+// Update stores entry under the service name its stored version has.
+func (s *serviceNameStore) Update(entry *xkms.StaticPassword) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, err := s.Get(entry.ID)
+	if err != nil {
+		return err
+	}
+	service := itemServiceName(stored)
+
+	updated := *entry
+	updated.Attributes = explicitAttributes(entry)
+	if itemServiceName(&updated) != service {
+		if updated.Attributes == nil {
+			updated.Attributes = make(map[string]string, 1)
+		}
+		updated.Attributes[serviceNameKey] = service
+	}
+	return s.StaticPasswordStore.Update(&updated)
+}
+
 type Daemon struct {
 	mu      sync.RWMutex
 	config  *ServiceConfig
@@ -78,8 +124,19 @@ type Daemon struct {
 	// the folder it points at. aliasMu also serializes the exports and the
 	// store writes that go with a change, so the alias objects on the bus
 	// and the stored aliases cannot drift apart.
+	// Creating and deleting a collection hold it as well, so an alias is
+	// never bound to a collection that is being deleted.
 	aliases map[string]string
 	aliasMu sync.Mutex
+
+	// servedFolders holds the folder of every collection that has an object
+	// on its own path. A stored folder has none when its export failed or
+	// when another process created it since the last export. aliasMu guards
+	// it.
+	servedFolders map[string]struct{}
+
+	// aliasDB is the store's alias capability, nil when it has none.
+	aliasDB aliasStore
 
 	// itemMu makes the lookup and the write of CreateItem one step.
 	itemMu sync.Mutex
@@ -112,19 +169,22 @@ func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier, config *Se
 		logger = slog.Default()
 	}
 
+	aliasDB, _ := store.(aliasStore)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Daemon{
-		config:   config,
-		store:    store,
-		barrier:  barrier,
-		mapper:   NewPathMapper(config),
-		logger:   logger,
-		sessions: make(map[dbus.ObjectPath]*SessionInfo),
-		prompts:  make(map[dbus.ObjectPath]*PromptInfo),
-		aliases:  make(map[string]string),
-		ctx:      ctx,
-		cancel:   cancel,
+		config:        config,
+		store:         &serviceNameStore{StaticPasswordStore: store},
+		barrier:       barrier,
+		mapper:        NewPathMapper(config),
+		logger:        logger,
+		sessions:      make(map[dbus.ObjectPath]*SessionInfo),
+		prompts:       make(map[dbus.ObjectPath]*PromptInfo),
+		aliases:       make(map[string]string),
+		servedFolders: make(map[string]struct{}),
+		aliasDB:       aliasDB,
+		ctx:           ctx,
+		cancel:        cancel,
 	}, nil
 }
 
@@ -260,10 +320,11 @@ func (d *Daemon) Stop() error {
 	d.prompts = make(map[dbus.ObjectPath]*PromptInfo)
 	d.promptsMu.Unlock()
 
-	// The alias objects go away with the connection; the next Start serves
-	// the stored ones again.
+	// The collection and alias objects go away with the connection; the next
+	// Start serves the stored ones again.
 	d.aliasMu.Lock()
 	d.aliases = make(map[string]string)
+	d.servedFolders = make(map[string]struct{})
 	d.aliasMu.Unlock()
 
 	// Close D-Bus connection
@@ -531,32 +592,13 @@ func (d *Daemon) CreateCollection(properties map[string]dbus.Variant, alias stri
 		folderPath = label
 	}
 
-	if folderPath != "" {
-		if err := d.store.CreateFolder(folderPath); err != nil {
-			if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionCreated, false, err,
-				map[string]any{"folder": folderPath}); auditErr != nil {
-				return "/", "/", dbus.MakeFailedError(auditErr)
-			}
-			return "/", "/", dbus.MakeFailedError(err)
+	collectionPath, err := d.createCollection(folderPath, alias)
+	if err != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionCreated, false, err,
+			map[string]any{"folder": folderPath}); auditErr != nil {
+			return "/", "/", dbus.MakeFailedError(auditErr)
 		}
-	}
-
-	collectionPath, exportErr := d.exportCollection(folderPath)
-	if exportErr != nil {
-		return "/", "/", dbus.MakeFailedError(exportErr)
-	}
-
-	if alias != "" {
-		d.aliasMu.Lock()
-		if err := d.persistAlias(alias, folderPath); err != nil {
-			d.logger.Warn("failed to persist collection alias",
-				slog.String("alias", alias), slog.String("error", err.Error()))
-		}
-		if err := d.serveAliasLocked(alias, folderPath); err != nil {
-			d.logger.Warn("failed to export collection alias",
-				slog.String("alias", alias), slog.String("error", err.Error()))
-		}
-		d.aliasMu.Unlock()
+		return "/", "/", dbus.MakeFailedError(err)
 	}
 
 	// Emit CollectionCreated signal
@@ -572,6 +614,35 @@ func (d *Daemon) CreateCollection(properties map[string]dbus.Variant, alias stri
 
 	// No prompt needed
 	return collectionPath, "/", nil
+}
+
+// createCollection stores the folder of a new collection, exports it and
+// points alias at it, if there is one. When the alias cannot be stored or
+// exported it keeps its former target; the collection itself stays, and the
+// same call again completes the work.
+func (d *Daemon) createCollection(folder, alias string) (dbus.ObjectPath, error) {
+	d.aliasMu.Lock()
+	defer d.aliasMu.Unlock()
+	if folder != "" {
+		if err := d.store.CreateFolder(folder); err != nil {
+			return "", err
+		}
+	}
+	served := d.collectionServedLocked(folder)
+	path, err := d.exportCollectionLocked(folder)
+	if err != nil {
+		return "", err
+	}
+	if !served {
+		// The folder may be an old one whose export failed before.
+		d.restoreAliasesLocked([]string{folder})
+	}
+	if alias != "" {
+		if err := d.bindAliasLocked(alias, folder); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
 }
 
 // SearchItems searches for items matching the given attributes across every
@@ -744,29 +815,64 @@ func (d *Daemon) GetSecrets(items []dbus.ObjectPath, session dbus.ObjectPath) (m
 	return result, nil
 }
 
-// ReadAlias returns the collection for the given alias, preferring a
-// persisted mapping (see aliasStore), then one set in this run that the
-// store cannot hold, over the built-in default/login/CollectionFolderMap
-// heuristics in PathMapper.
+// ReadAlias returns the collection the given alias points at, or "/" when
+// there is none. An alias that was never set, or whose collection is gone or
+// has no object on the bus, has a built-in answer if it is "default", "login"
+// or a name in CollectionFolderMap: the default collection or the configured
+// folder, as long as that is served. While sealed neither the aliases nor the
+// folders can be read, so every name is answered with the path its folder
+// would have: "/" would claim that the alias does not exist, and a client
+// needs a path to unlock.
 func (d *Daemon) ReadAlias(name string) (dbus.ObjectPath, *dbus.Error) {
 	d.logger.Debug("ReadAlias called",
 		slog.String("alias", name))
 
-	if !d.barrier.IsSealed() {
-		if folder, ok := d.lookupAlias(name); ok {
-			return d.mapper.CollectionPathFromFolder(folder), nil
-		}
+	builtIn := d.mapper.FolderFromAlias(name)
+	if d.barrier.IsSealed() {
+		return d.mapper.CollectionPathFromFolder(builtIn), nil
 	}
 
-	folderPath := d.mapper.FolderFromAlias(name)
-	return d.mapper.CollectionPathFromFolder(folderPath), nil
+	d.aliasMu.Lock()
+	defer d.aliasMu.Unlock()
+	folders, err := d.collectionFolders()
+	if err != nil {
+		return "/", dbus.MakeFailedError(err)
+	}
+	folder, found, err := d.lookupAliasLocked(name)
+	if err != nil {
+		return "/", dbus.MakeFailedError(err)
+	}
+	served, isServed := d.aliases[name]
+	if found && slices.Contains(folders, folder) && d.collectionServedLocked(folder) {
+		// An alias an earlier version stored may be one restoreAliasesLocked
+		// could not find; it is known now, so serve it from here on.
+		if !isServed || served != folder {
+			if err := d.bindAliasLocked(name, folder); err != nil {
+				return "/", dbus.MakeFailedError(err)
+			}
+		}
+		return d.mapper.CollectionPathFromFolder(folder), nil
+	}
+	if isServed {
+		// The deletion of its collection did not finish. The alias object
+		// still serves that collection, so this answer must not differ.
+		return d.mapper.CollectionPathFromFolder(served), nil
+	}
+
+	_, configured := d.config.CollectionFolderMap[name]
+	if (configured || name == DefaultCollection || name == LoginCollection) &&
+		slices.Contains(folders, builtIn) && d.collectionServedLocked(builtIn) {
+		return d.mapper.CollectionPathFromFolder(builtIn), nil
+	}
+	return "/", nil
 }
 
-// SetAlias points an alias at a collection, or removes it when collection
-// is "/". The alias is persisted when the store supports it (see
+// SetAlias points an alias at an existing collection, or removes it when
+// collection is "/". The alias is stored when the store supports it (see
 // aliasStore), and the collection is served on the alias path from then on.
 // A removed "default" alias falls back to the default collection, the
-// answer ReadAlias gives for it.
+// answer ReadAlias gives for it. When the call fails the alias keeps its
+// former target.
 func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 	d.logger.Debug("SetAlias called",
 		slog.String("alias", name),
@@ -775,85 +881,193 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 	if d.barrier.IsSealed() {
 		return dbusIsLockedError(ErrCollectionLocked)
 	}
-
-	remove := collection == "/"
-	folder := ""
-	if !remove {
-		var ok bool
-		if folder, ok = d.folderForTarget(collection); !ok {
-			return dbusNoSuchObjectError(ErrCollectionNotFound)
-		}
+	if name == "" {
+		return dbus.MakeFailedError(errAliasNameEmpty)
 	}
 
 	d.aliasMu.Lock()
 	defer d.aliasMu.Unlock()
-	if err := d.persistAlias(name, folder); err != nil {
-		return dbus.MakeFailedError(err)
-	}
-	if remove {
-		d.withdrawAliasLocked(name)
-		if name == DefaultCollection {
-			d.fallBackDefaultAliasLocked()
+	if collection == "/" {
+		if err := d.removeAliasesLocked([]string{name}); err != nil {
+			return dbus.MakeFailedError(err)
 		}
 		return nil
 	}
-	if err := d.serveAliasLocked(name, folder); err != nil {
+
+	folder, ok, err := d.folderForTargetLocked(collection)
+	if err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	if !ok {
+		return dbusNoSuchObjectError(ErrCollectionNotFound)
+	}
+	if err := d.bindAliasLocked(name, folder); err != nil {
 		return dbus.MakeFailedError(err)
 	}
 	return nil
 }
 
-// folderForTarget returns the folder of the collection that path addresses,
-// following an alias path to the collection the alias points at now.
-func (d *Daemon) folderForTarget(path dbus.ObjectPath) (string, bool) {
-	if alias, ok := strings.CutPrefix(string(path), AliasPathPrefix); ok {
-		if folder, found := d.lookupAlias(alias); found {
-			return folder, true
-		}
-	}
-	return d.mapper.folderForCollectionPath(path)
+// collectionServedLocked reports whether the collection of folder has an
+// object on its own path. A daemon without a bus connection serves no
+// objects, so there every folder counts. The caller holds aliasMu.
+func (d *Daemon) collectionServedLocked(folder string) bool {
+	_, served := d.servedFolders[folder]
+	return served || d.conn == nil
 }
 
-// persistAlias stores name -> folder, or removes the stored alias when
-// folder is empty. It does nothing on a store without alias support. The
-// caller holds aliasMu.
-func (d *Daemon) persistAlias(name, folder string) error {
-	as, ok := d.store.(aliasStore)
-	if !ok {
+// folderForTargetLocked returns the folder of the existing collection served
+// at path, which is the collection's own path or the path of an alias that
+// exists. No other path is accepted, even if a folder name could be read from
+// it, and neither is a stored folder whose collection has no object of its
+// own. The caller holds aliasMu.
+func (d *Daemon) folderForTargetLocked(path dbus.ObjectPath) (string, bool, error) {
+	var folder string
+	var ok bool
+	if alias, isAlias := strings.CutPrefix(string(path), AliasPathPrefix); isAlias {
+		if folder, ok = d.aliases[alias]; !ok {
+			var err error
+			if folder, ok, err = d.lookupAliasLocked(alias); err != nil {
+				return "", false, err
+			}
+		}
+	} else {
+		folder, ok = d.mapper.folderForCollectionPath(path)
+		ok = ok && d.mapper.CollectionPathFromFolder(folder) == path
+	}
+	if !ok || !d.collectionServedLocked(folder) {
+		return "", false, nil
+	}
+	folders, err := d.collectionFolders()
+	if err != nil {
+		return "", false, err
+	}
+	return folder, slices.Contains(folders, folder), nil
+}
+
+// permanentFolder reports whether folder has a collection at all times: the
+// default folder and the root folder, which collectionFolders always lists.
+func (d *Daemon) permanentFolder(folder string) bool {
+	return folder == "" || folder == d.config.DefaultCollectionFolder
+}
+
+// collectionFolders returns the folder of every collection once: the default
+// folder first, then the root folder, which always exists and which the store
+// does not list, then the stored folders. The barrier must be unsealed.
+func (d *Daemon) collectionFolders() ([]string, error) {
+	stored, err := d.store.ListFolders()
+	if err != nil {
+		return nil, err
+	}
+	folders := make([]string, 0, len(stored)+2)
+	seen := make(map[string]struct{}, len(stored)+2)
+	for _, folder := range append([]string{d.config.DefaultCollectionFolder, ""}, stored...) {
+		if _, ok := seen[folder]; ok {
+			continue
+		}
+		seen[folder] = struct{}{}
+		folders = append(folders, folder)
+	}
+	return folders, nil
+}
+
+// loadAliasesLocked reads the table of aliases (see aliasTableName). With a
+// store that has no alias support, the aliases served in this run are all
+// there is. The caller holds aliasMu, and may change the returned map.
+func (d *Daemon) loadAliasesLocked() (map[string]string, error) {
+	if d.aliasDB == nil {
+		return maps.Clone(d.aliases), nil
+	}
+	table := make(map[string]string)
+	data, found, err := d.aliasDB.GetAlias(aliasTableName)
+	if err != nil || !found {
+		return table, err
+	}
+	// The folders are byte slices because a folder made outside this daemon
+	// may have a name that is not valid UTF-8, which a JSON string changes.
+	var stored map[string][]byte
+	if err := json.Unmarshal([]byte(data), &stored); err != nil {
+		return nil, &WrappedError{Msg: "failed to read the stored aliases", Err: err}
+	}
+	for name, folder := range stored {
+		table[name] = string(folder)
+	}
+	return table, nil
+}
+
+// saveAliasesLocked replaces the stored table of aliases. It does nothing on
+// a store without alias support. The caller holds aliasMu.
+func (d *Daemon) saveAliasesLocked(table map[string]string) error {
+	if d.aliasDB == nil {
 		return nil
 	}
-	return as.SetAlias(name, folder)
-}
-
-// lookupAlias returns the folder name was explicitly pointed at: the stored
-// alias, else one served in this run that the store does not hold (a store
-// without alias support, or an alias of the root folder, which the store
-// cannot represent). Callers must have checked that the barrier is unsealed.
-func (d *Daemon) lookupAlias(name string) (string, bool) {
-	if as, ok := d.store.(aliasStore); ok {
-		if folder, found, err := as.GetAlias(name); err == nil && found {
-			return folder, true
-		}
+	if len(table) == 0 {
+		return d.aliasDB.SetAlias(aliasTableName, "")
 	}
-	d.aliasMu.Lock()
-	defer d.aliasMu.Unlock()
-	folder, ok := d.aliases[name]
-	return folder, ok
+	stored := make(map[string][]byte, len(table))
+	for name, folder := range table {
+		stored[name] = []byte(folder)
+	}
+	data, err := json.Marshal(stored)
+	if err != nil {
+		return &WrappedError{Msg: "failed to encode the aliases", Err: err}
+	}
+	return d.aliasDB.SetAlias(aliasTableName, string(data))
 }
 
-// serveAlias serves the collection of folder on the path of alias name,
+// lookupAliasLocked returns the folder name was explicitly pointed at: from
+// the table, else from the record of its own an earlier version stored. The
+// barrier must be unsealed, and the caller holds aliasMu.
+func (d *Daemon) lookupAliasLocked(name string) (string, bool, error) {
+	table, err := d.loadAliasesLocked()
+	if err != nil {
+		return "", false, err
+	}
+	if folder, ok := table[name]; ok {
+		return folder, true, nil
+	}
+	if d.aliasDB == nil || name == "" {
+		return "", false, nil
+	}
+	return d.aliasDB.GetAlias(name)
+}
+
+// bindAliasLocked stores alias name for the collection of folder and then
+// serves that collection on the path of the alias. The object changes only
+// after the store did, so no call reaches a target that is not stored. When
+// either fails, the alias keeps its former target on the bus and in the store.
+// The caller holds aliasMu.
+func (d *Daemon) bindAliasLocked(name, folder string) error {
+	table, err := d.loadAliasesLocked()
+	if err != nil {
+		return err
+	}
+	stored, ok := table[name]
+	if ok && stored == folder {
+		return d.serveAliasLocked(name, folder)
+	}
+	former := maps.Clone(table)
+	table[name] = folder
+	if err := d.saveAliasesLocked(table); err != nil {
+		return err
+	}
+	if err := d.serveAliasLocked(name, folder); err != nil {
+		return errors.Join(err, d.saveAliasesLocked(former))
+	}
+	return nil
+}
+
+// serveAliasLocked serves the collection of folder on the path of alias name,
 // replacing the collection served there before. An alias that is not a valid
-// path element has no path; ReadAlias still answers for it.
-func (d *Daemon) serveAlias(name, folder string) error {
-	d.aliasMu.Lock()
-	defer d.aliasMu.Unlock()
-	return d.serveAliasLocked(name, folder)
-}
-
-// serveAliasLocked is serveAlias for callers that hold aliasMu.
+// path element has no path; ReadAlias still answers for it. When the export
+// fails, the former collection is served again, or else none. The caller
+// holds aliasMu.
 func (d *Daemon) serveAliasLocked(name, folder string) error {
-	if path, ok := d.mapper.AliasPath(name); ok {
-		if err := d.exportCollectionAt(folder, path); err != nil {
+	if path, ok := d.mapper.aliasPath(name); ok {
+		if err := exportAliasObject(d, folder, path); err != nil {
+			former, served := d.aliases[name]
+			if !served || exportAliasObject(d, former, path) != nil {
+				d.withdrawAliasLocked(name)
+			}
 			return err
 		}
 	}
@@ -861,11 +1075,10 @@ func (d *Daemon) serveAliasLocked(name, folder string) error {
 	return nil
 }
 
-// exportDefaultAlias serves the default collection on aliases/default unless
-// a client has pointed that alias at another collection.
-func (d *Daemon) exportDefaultAlias() error {
-	d.aliasMu.Lock()
-	defer d.aliasMu.Unlock()
+// exportDefaultAliasLocked serves the default collection on aliases/default
+// unless a client has pointed that alias at another collection. The caller
+// holds aliasMu.
+func (d *Daemon) exportDefaultAliasLocked() error {
 	if folder, ok := d.aliases[DefaultCollection]; ok && folder != d.config.DefaultCollectionFolder {
 		return nil
 	}
@@ -876,60 +1089,154 @@ func (d *Daemon) exportDefaultAlias() error {
 // caller holds aliasMu.
 func (d *Daemon) withdrawAliasLocked(name string) {
 	delete(d.aliases, name)
-	if path, ok := d.mapper.AliasPath(name); ok {
+	if path, ok := d.mapper.aliasPath(name); ok {
 		d.unexportCollection(path, nil)
 	}
 }
 
-// fallBackDefaultAliasLocked points aliases/default back at the default
-// collection. The caller holds aliasMu.
-func (d *Daemon) fallBackDefaultAliasLocked() {
-	if err := d.serveAliasLocked(DefaultCollection, d.config.DefaultCollectionFolder); err != nil {
-		d.logger.Warn("failed to export default alias", slog.String("error", err.Error()))
+// removeAliasesLocked removes the aliases called names from the store and
+// then, once all of them are gone there, from the bus. A removed "default"
+// alias falls back to the default collection. After an error every alias is
+// still served with its former target, and the same call again completes the
+// removal. The caller holds aliasMu.
+func (d *Daemon) removeAliasesLocked(names []string) error {
+	former, records, err := d.takeOldRecordsLocked(names)
+	if err != nil {
+		return err
 	}
+	table := maps.Clone(former)
+	for _, name := range names {
+		delete(table, name)
+	}
+	if len(table) != len(former) {
+		if err := d.saveAliasesLocked(table); err != nil {
+			return err
+		}
+	}
+	// The fallback is the last step that can fail, so it comes before any
+	// other alias leaves the bus.
+	if slices.Contains(names, DefaultCollection) {
+		if err := d.serveAliasLocked(DefaultCollection, d.config.DefaultCollectionFolder); err != nil {
+			if len(table) != len(former) {
+				err = errors.Join(err, d.saveAliasesLocked(former))
+			}
+			for name, folder := range records {
+				err = errors.Join(err, d.aliasDB.SetAlias(name, folder))
+			}
+			return err
+		}
+	}
+	for _, name := range names {
+		if name != DefaultCollection {
+			d.withdrawAliasLocked(name)
+		}
+	}
+	return nil
 }
 
-// dropAliasesOf removes every alias of a deleted collection from the bus and
-// from the store. aliases/default falls back to the default collection,
-// unless that is the collection being deleted.
-func (d *Daemon) dropAliasesOf(folder string) {
-	d.aliasMu.Lock()
-	defer d.aliasMu.Unlock()
-	for name, target := range d.aliases {
-		if target != folder {
+// takeOldRecordsLocked removes the records an earlier version stored for
+// names: once a name is out of the table, its old record would answer for it
+// again. An alias that only has such a record moves into the table first, so
+// the store never loses it here. It returns the stored table and the removed
+// records. The caller holds aliasMu.
+func (d *Daemon) takeOldRecordsLocked(names []string) (table, records map[string]string, err error) {
+	table, err = d.loadAliasesLocked()
+	if err != nil || d.aliasDB == nil {
+		return table, nil, err
+	}
+	records = make(map[string]string)
+	moved := false
+	for _, name := range names {
+		folder, found, err := d.aliasDB.GetAlias(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !found {
 			continue
 		}
-		if err := d.persistAlias(name, ""); err != nil {
-			d.logger.Warn("failed to remove the alias of a deleted collection",
-				slog.String("alias", name), slog.String("error", err.Error()))
-		}
-		d.withdrawAliasLocked(name)
-		if name == DefaultCollection && folder != d.config.DefaultCollectionFolder {
-			d.fallBackDefaultAliasLocked()
+		records[name] = folder
+		if _, ok := table[name]; !ok {
+			table[name] = folder
+			moved = true
 		}
 	}
+	if moved {
+		if err := d.saveAliasesLocked(table); err != nil {
+			return nil, nil, err
+		}
+	}
+	for name := range records {
+		if err := d.aliasDB.SetAlias(name, ""); err != nil {
+			return nil, nil, err
+		}
+	}
+	return table, records, nil
 }
 
-// restoreAliases serves the stored aliases again after a start or an unlock.
-// The store cannot list its aliases, so only names the daemon can guess are
-// looked up: the built-in ones and the folder names, which cover every alias
-// given to CreateCollection. An alias whose folder is gone is not served.
-func (d *Daemon) restoreAliases(folders []string) {
-	as, ok := d.store.(aliasStore)
-	if !ok {
+// dropAliasesOfLocked removes every alias of a collection that was deleted.
+// An alias that is served counts with the target it serves, whatever a failed
+// change left in the store. The caller holds aliasMu.
+func (d *Daemon) dropAliasesOfLocked(folder string) error {
+	aliases, err := d.loadAliasesLocked()
+	if err != nil {
+		return err
+	}
+	maps.Copy(aliases, d.aliases)
+	var names []string
+	for name, target := range aliases {
+		if target == folder {
+			names = append(names, name)
+		}
+	}
+	return d.removeAliasesLocked(names)
+}
+
+// restoreAliasesLocked serves the stored aliases of the collections of folders
+// again: of all collections after a start or an unlock, of one that is served
+// again otherwise. An alias whose folder is gone, or whose collection has no
+// object, is not served but stays stored. The records an earlier version
+// stored cannot be listed, so those are looked up under the names the daemon
+// can guess and moved into the table; ReadAlias finds the others. The caller
+// holds aliasMu.
+func (d *Daemon) restoreAliasesLocked(folders []string) {
+	if d.aliasDB == nil {
+		return
+	}
+	table, err := d.loadAliasesLocked()
+	if err != nil {
+		d.logger.Warn("failed to restore collection aliases", slog.String("error", err.Error()))
 		return
 	}
 
+	adopted := false
 	names := append([]string{DefaultCollection, LoginCollection}, folders...)
-	for name := range d.config.CollectionFolderMap {
-		names = append(names, name)
-	}
+	names = slices.AppendSeq(names, maps.Keys(d.config.CollectionFolderMap))
 	for _, name := range names {
-		folder, found, err := as.GetAlias(name)
-		if err == nil && found && slices.Contains(folders, folder) {
-			err = d.serveAlias(name, folder)
+		if _, ok := table[name]; ok || name == "" {
+			continue
 		}
+		folder, found, err := d.aliasDB.GetAlias(name)
 		if err != nil {
+			d.logger.Warn("failed to restore collection alias",
+				slog.String("alias", name), slog.String("error", err.Error()))
+			continue
+		}
+		if found && slices.Contains(folders, folder) {
+			table[name] = folder
+			adopted = true
+		}
+	}
+	if adopted {
+		if err := d.saveAliasesLocked(table); err != nil {
+			d.logger.Warn("failed to store collection aliases", slog.String("error", err.Error()))
+		}
+	}
+
+	for name, folder := range table {
+		if !slices.Contains(folders, folder) || !d.collectionServedLocked(folder) {
+			continue
+		}
+		if err := d.serveAliasLocked(name, folder); err != nil {
 			d.logger.Warn("failed to restore collection alias",
 				slog.String("alias", name), slog.String("error", err.Error()))
 		}
@@ -943,19 +1250,15 @@ func (d *Daemon) restoreAliases(folders []string) {
 func (d *Daemon) Collections() ([]dbus.ObjectPath, *dbus.Error) {
 	d.logger.Debug("Collections property accessed")
 
-	collections := []dbus.ObjectPath{d.mapper.CollectionPathFromFolder(d.config.DefaultCollectionFolder)}
-
 	if d.barrier.IsSealed() {
-		return collections, nil
+		return []dbus.ObjectPath{d.mapper.CollectionPathFromFolder(d.config.DefaultCollectionFolder)}, nil
 	}
 
-	// Get all folders
-	folders, err := d.store.ListFolders()
+	folders, err := d.collectionFolders()
 	if err != nil {
 		return nil, dbus.MakeFailedError(err)
 	}
-
-	// Add a collection for each folder
+	collections := make([]dbus.ObjectPath, 0, len(folders))
 	for _, folder := range folders {
 		collections = append(collections, d.mapper.CollectionPathFromFolder(folder))
 	}

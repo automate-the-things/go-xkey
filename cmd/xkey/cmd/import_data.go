@@ -19,11 +19,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -141,9 +143,19 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
+	// From before the copy until after the clean-up nothing may save to the
+	// source: it would be removed with it. The password imports of the running
+	// app hold the shared lock for each write. After the clean-up they refuse
+	// the directory: it is another one, or it holds a volume that is locked.
+	source, err := datadir.Exclusive(sourceDir)
+	if err != nil {
+		return &ImportDataError{Operation: "lock_source", Err: err}
+	}
+	defer func() { _ = source.Close() }()
+
 	// Create a temporary mount point so we don't conflict with the
 	// source directory (which may be the same as the default mount point).
-	tmpMount, err := os.MkdirTemp("", "xkey-import-")
+	tmpMount, err := makeTempMount("xkey-import-")
 	if err != nil {
 		return &ImportDataError{Operation: "create_temp_mount", Err: err}
 	}
@@ -162,7 +174,7 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 	// BEFORE the final unlock to prevent the running app from recreating
 	// data in the brief window between cleanup and mount.
 	if importDataCleanup {
-		if err := cleanupSourceDir(cmd.OutOrStdout(), sourceDir, importDataBackup); err != nil {
+		if err := cleanupSourceDir(cmd.OutOrStdout(), sourceDir, luksPath, importDataBackup); err != nil {
 			return err
 		}
 	}
@@ -230,11 +242,34 @@ func importDataToVolume(out io.Writer, vol importDataVolume, sourceDir, tmpMount
 	return nil
 }
 
-// removeTempMount removes the temporary mount-point directory used during
-// import, but only after confirming the volume is no longer mounted there.
+// removeTempMount removes a temporary mount-point directory used during
+// import or migration, but only after confirming the volume is no longer mounted there.
 // A directory that is still mounted (because Unlock succeeded but Lock
 // never ran or failed) holds the volume's contents; it is left in place
 // and reported instead of being deleted.
+// evalTempMount resolves the symbolic links in the path of a temporary
+// mount point. Tests replace it to make the resolution fail.
+var evalTempMount = filepath.EvalSymlinks
+
+// makeTempMount creates a temporary mount-point directory and returns its
+// absolute path without symbolic links. The kernel lists a mount under that
+// path, so a check with any other spelling reports it as not mounted.
+func makeTempMount(pattern string) (string, error) {
+	dir, err := os.MkdirTemp("", pattern)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.Abs(dir)
+	if err == nil {
+		resolved, err = evalTempMount(resolved)
+	}
+	if err != nil {
+		// Nothing is mounted yet, so the directory is still empty.
+		return "", errors.Join(err, os.Remove(dir))
+	}
+	return resolved, nil
+}
+
 func removeTempMount(out io.Writer, vol importDataVolume, tmpMount string) {
 	mounted, err := vol.IsMounted()
 	if err != nil {
@@ -245,36 +280,32 @@ func removeTempMount(out io.Writer, vol importDataVolume, tmpMount string) {
 		_, _ = fmt.Fprintf(out, "Warning: %s is still mounted; leaving it in place. Run 'xkey luks2 lock' against it, then remove it manually once its contents are no longer at risk.\n", tmpMount)
 		return
 	}
-	if err := os.RemoveAll(tmpMount); err != nil {
+	// Not RemoveAll: the directory is empty unless the check above is wrong.
+	if err := os.Remove(tmpMount); err != nil {
 		_, _ = fmt.Fprintf(out, "Warning: failed to remove temporary mount point %s: %v\n", tmpMount, err)
 	}
 }
 
 // cleanupSourceDir removes plaintext data from the source directory after
-// a successful import. If backup is true, the source is first renamed to
-// <source>-backup. The source directory is then recreated empty so the
-// LUKS volume can be mounted to it.
-func cleanupSourceDir(out io.Writer, sourceDir string, backup bool) error {
+// a successful import. If backup is true, the data is moved to
+// <source>-backup instead. The LUKS container at the path container stays where
+// it is, also in the source directory. A source directory that is gone after
+// that is recreated empty so the LUKS volume can be mounted to it.
+func cleanupSourceDir(out io.Writer, sourceDir, container string, backup bool) error {
 	if backup {
 		backupDir := sourceDir + "-backup"
 		_, _ = fmt.Fprintf(out, "Creating backup at %s...\n", backupDir)
-		// Remove any stale backup from a previous migration.
-		if _, err := os.Stat(backupDir); err == nil {
-			if err := os.RemoveAll(backupDir); err != nil {
-				return &ImportDataError{Operation: "remove_old_backup", Err: err}
-			}
-		}
-		if err := os.Rename(sourceDir, backupDir); err != nil {
+		if err := luks.BackupDirExcept(sourceDir, backupDir, container); err != nil {
 			return &ImportDataError{Operation: "backup_source", Err: err}
 		}
 	} else {
 		_, _ = fmt.Fprintf(out, "Removing original plaintext data from %s...\n", sourceDir)
-		if err := os.RemoveAll(sourceDir); err != nil {
+		if err := luks.RemoveDirExcept(sourceDir, container); err != nil {
 			return &ImportDataError{Operation: "cleanup_source", Err: err}
 		}
 	}
 
-	// Recreate the empty source directory so the LUKS volume can mount to it.
+	// Recreate the source directory if it is gone so the LUKS volume can mount to it.
 	if err := os.MkdirAll(sourceDir, 0700); err != nil {
 		return &ImportDataError{Operation: "recreate_source", Err: err}
 	}

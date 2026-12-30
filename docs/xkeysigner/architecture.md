@@ -1,6 +1,6 @@
 # xkeysigner — Architecture
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -23,8 +23,66 @@ xKey GUI app's IPC server (pkg/gui/services.PKCS11IPCHandler)
       |
 PIV slot (9a / 9c / 9d / 9e) via the embedded PKCS#11 transport
       |
-Software backend (the request names no backend, and the app's default is `software`)
+Backend of this computer that is chosen for PIV (the request names no backend)
 ```
+
+## Which backend and key answer
+
+xkeysigner sends the slot and no backend. `PKCS11IPCHandler` then resolves the
+request with the app's `PIVService`:
+
+- **Backend.** The one chosen on the app's PIV page, or `software` until a
+  choice is made. No other backend is tried. The request is refused if no
+  backend is chosen, if the app is connected to a server, or if the chosen
+  backend is on a server. `PIVService` records with the choice that it was made
+  on a server, and refuses it after the disconnect until the user chooses again.
+  The page calls `SetBackend` only when the user chooses. When it opens, it reads
+  the choice with `GetBackend`.
+- **Token.** `PIVService` keeps the module, slot, label and serial number of the
+  token when it is chosen. At each request, the app must be connected to that
+  slot, and the token in it must have the same label and serial number. The
+  request is refused if one of them differs or cannot be read, until the user
+  chooses again. `PIVService` also keeps the kind of the backend with the choice,
+  because the registry entry of a token goes away with the token. A token is known
+  by the type of its backend, not by its name.
+  The backend that is checked is the one that signs, and a connect, disconnect
+  or close of a token waits until the request is done. The certificate store is
+  bound to the connection (`tokenCertificates`, `pkg/gui/app.go`); without a
+  store for the checked connection the certificate is not read.
+- **TPM.** The library has one name for every TPM. `PIVService` keeps the device
+  of the chosen entry, and the open TPM must use the same device path. The TPM
+  that the app finds itself has no entry and is always the open one. In
+  both cases the address of the open TPM must be local: a device file, a local
+  socket or a loopback IP address. A host name is not resolved and is refused.
+- **Key.** `pkg/pivslot` finds the key of the slot, and the handler signs with
+  that key itself, so a key that replaces it during the request does not sign.
+  A key that no listed key states for the slot is used only when the token
+  confirms it, and no key is used when the token states another algorithm for
+  the slot.
+  The handler applies the rules of the xkms service for hash and padding
+  (`slotSignInput`). It then applies the key versions and the key policy of that
+  service to the key (`admitSlotKey`) and counts the use, so a request with a
+  wrong hash, padding or length is not a use. If only FIPS 140 is allowed
+  (`GODEBUG=fips140=only`), the handler also refuses a PSS salt longer than the
+  hash, a BLAKE2 hash with RSA, and Ed25519 with a context but no prehash, before
+  the use is counted. A key without a record is treated
+  as the service treats it. A key that is not the current version is refused. The
+  key must also be in the backend's list. A key with a name of its own is used
+  only if the list leaves no doubt: it is the only key with that public key, it
+  belongs to the system tenant, it states no slot, and no other key has its name.
+- **Certificate format.** A certificate request without a format gets PEM, and the
+  answer names the format.
+- **Same key as the certificate.** The handler keeps the public key of the last
+  certificate that each slot gave out, for either spelling of the slot (`9a` or
+  `9A`). It refuses to sign with another key until
+  the certificate is requested again. A sign request without an earlier
+  certificate request is allowed. All clients share this record, because the
+  IPC server does not tell the handler which client sent a request. The record
+  is empty again when the IPC server restarts, for example after a lock.
+
+A request that names a backend goes to that backend unchanged. The refusals
+reach the client as fixed messages (`publicErrors`, `pkg/ipc/server.go`),
+without detail of the backend. The [user guide](user.md) lists them.
 
 ## The daemon on the other end is the GUI app, not `xkey fido2`
 

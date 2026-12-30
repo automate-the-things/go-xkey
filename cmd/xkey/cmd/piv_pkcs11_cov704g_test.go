@@ -16,7 +16,10 @@
 package cmd
 
 import (
+	"bytes"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -70,6 +73,37 @@ func TestEnsurePKCS11Backend_InitializesOnceAndRewires(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, ensurePKCS11Backend(cfg, discardLogger()))
+}
+
+// The service ensurePKCS11Backend starts lets the token's keys be used:
+// go-xkms refuses every key use of a service without a key-use audit sink.
+func TestEnsurePKCS11Backend_TheTokenKeySigns(t *testing.T) {
+	cfg := pkcs11PIVConfig(t, "xkey-piv-sign")
+	storage := openPKCS11PIVStorage(t, cfg)
+	require.NoError(t, xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{string(PIVBackendPKCS11): storage},
+	}))
+	require.NoError(t, ensurePKCS11Backend(cfg, discardLogger()))
+
+	requireServiceSigns(t, string(PIVBackendPKCS11))
+}
+
+// The uses of a token's key are in the log of the command, which has no audit
+// store. The PIN is not.
+func TestEnsurePKCS11Backend_LogsTheKeyUses(t *testing.T) {
+	cfg := pkcs11PIVConfig(t, "xkey-piv-log")
+	storage := openPKCS11PIVStorage(t, cfg)
+	require.NoError(t, xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{string(PIVBackendPKCS11): storage},
+	}))
+	var log bytes.Buffer
+	require.NoError(t, ensurePKCS11Backend(cfg, slog.New(slog.NewTextHandler(&log, nil))))
+
+	require.NoError(t, recordPIVGenerate(t.Context(), PIVBackendPKCS11, xkms.PIVSlotAuthentication, "csr"))
+	requireServiceSigns(t, string(PIVBackendPKCS11))
+
+	require.Equal(t, 2, strings.Count(log.String(), "level=INFO msg=audit component=audit operation=key_use success=true"))
+	require.NotContains(t, log.String(), cfg.PKCS11PIN)
 }
 
 // TestEnsurePKCS11Backend_RefusesAWrongPIN proves a token login failure is

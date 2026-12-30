@@ -141,6 +141,7 @@ func TestSurgB_OIDCService_ExecuteScript_ExitCodeNonZero(t *testing.T) {
 		Issuer:   "https://example.com",
 		ClientID: "client123",
 	}
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteScript("test", "exit 42")
 	assert.NoError(t, err) // Non-zero exit is not an error, just an exit code.

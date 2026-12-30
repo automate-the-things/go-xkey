@@ -158,7 +158,8 @@ redeclared in xkey — `PKCS11Service.SetManager` /
   `HandlePKCS11BarrierStatus`; a sealed barrier fails the request with
   `ipc.ErrBarrierSealed` before the embedded transport is touched. Embedded
   failures return wrapped in `ipc.ErrPKCS11Operation` and are logged; the
-  socket peer sees only the sanitized `ipc: handler returned error`.
+  socket peer sees only the sanitized `ipc: handler returned error`, or the
+  fixed message of a PIV refusal (`publicErrors` in `pkg/ipc/server.go`).
 - `PKCS11Service.Connect` refuses a YubiKey library
   (`isYubiKeyLibraryPath`) with an empty `soPin`
   (`ErrPKCS11SOPINRequired`) — YubiKey PIV rejects certificate writes

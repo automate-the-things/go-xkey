@@ -19,12 +19,14 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
 	sdkluks "github.com/jeremyhahn/go-xkms/sdk/go/luks"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -489,6 +491,174 @@ func TestVolume_CopyDataToVolume_Success(t *testing.T) {
 	assert.Equal(t, "payload", string(got))
 }
 
+// TestVolume_CopyDataToVolume_LeavesTheContainerOut copies a directory that
+// holds the container of the volume, under each way to name it.
+func TestVolume_CopyDataToVolume_LeavesTheContainerOut(t *testing.T) {
+	for name, path := range map[string]string{
+		"default name":            "src/xkey.luks",
+		"in a subdirectory":       "src/sub/xkey.luks",
+		"symlink from outside":    "outside",
+		"symlink in the source":   "src/inside",
+		"container is not there":  "hidden/xkey.luks",
+		"container is a neighbor": "elsewhere.luks",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, mnt := filepath.Join(dir, "src"), filepath.Join(dir, "mnt")
+			require.NoError(t, os.MkdirAll(filepath.Join(src, "sub"), 0700))
+			require.NoError(t, os.Mkdir(mnt, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "sub", "secret.txt"), []byte("payload"), 0600))
+			container := filepath.Join(dir, path)
+			switch name {
+			case "container is not there":
+			case "symlink from outside":
+				require.NoError(t, os.WriteFile(filepath.Join(src, "box"), []byte("container"), 0600))
+				require.NoError(t, os.Symlink(filepath.Join(src, "box"), container))
+			case "symlink in the source":
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "box"), []byte("container"), 0600))
+				require.NoError(t, os.Symlink(filepath.Join(dir, "box"), container))
+			default:
+				require.NoError(t, os.WriteFile(container, []byte("container"), 0600))
+			}
+			withMountChecks(t, func(string) (bool, error) { return true, nil }, func(string) bool { return false })
+
+			require.NoError(t, NewVolumeWithPaths(container, mnt).CopyDataToVolume(src))
+
+			copied, err := filepath.Glob(filepath.Join(mnt, "*"))
+			require.NoError(t, err)
+			assert.Equal(t, []string{filepath.Join(mnt, "sub")}, copied)
+			copied, err = filepath.Glob(filepath.Join(mnt, "sub", "*"))
+			require.NoError(t, err)
+			assert.Equal(t, []string{filepath.Join(mnt, "sub", "secret.txt")}, copied)
+		})
+	}
+}
+
+// exceptDir returns a directory with a plaintext file, and a container beside it.
+func exceptDir(t *testing.T) (dir, container string) {
+	t.Helper()
+	parent := t.TempDir()
+	dir, container = filepath.Join(parent, "home"), filepath.Join(parent, "box")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("payload"), 0600))
+	require.NoError(t, os.WriteFile(container, []byte("container"), 0600))
+	return dir, container
+}
+
+func TestExcept_ContainerOutsideMovesTheWholeDirectory(t *testing.T) {
+	dir, container := exceptDir(t)
+	require.NoError(t, BackupDirExcept(dir, dir+"-backup", container))
+	assert.NoDirExists(t, dir)
+	assert.FileExists(t, filepath.Join(dir+"-backup", "secret.txt"))
+
+	require.NoError(t, RemoveDirExcept(dir+"-backup", container))
+	assert.NoDirExists(t, dir+"-backup")
+	assert.FileExists(t, container)
+	require.NoError(t, RemoveDirExcept(dir, container), "a directory that is gone needs no removal")
+}
+
+func TestExcept_SymlinkToTheContainerStays(t *testing.T) {
+	for name, clean := range map[string]func(dir, container string) error{
+		"remove": RemoveDirExcept,
+		"backup": func(dir, container string) error { return BackupDirExcept(dir, dir+"-backup", container) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, container := exceptDir(t)
+			link := filepath.Join(dir, "xkey.luks")
+			require.NoError(t, os.Symlink(container, link))
+			require.NoError(t, os.Symlink("missing", filepath.Join(dir, "dangling")))
+
+			require.NoError(t, clean(dir, link))
+			content, err := os.ReadFile(link)
+			require.NoError(t, err)
+			assert.Equal(t, "container", string(content))
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			assert.Len(t, entries, 1)
+		})
+	}
+}
+
+func TestExcept_UnknownContainerChangesNothing(t *testing.T) {
+	dir, container := exceptDir(t)
+	require.NoError(t, os.Remove(container))
+	require.NoError(t, os.Symlink(container, container)) // a loop
+
+	require.Error(t, RemoveDirExcept(dir, container))
+	require.Error(t, BackupDirExcept(dir, dir+"-backup", container))
+	require.Error(t, CopyDirExcept(dir, t.TempDir(), container))
+	assert.FileExists(t, filepath.Join(dir, "secret.txt"))
+}
+
+func TestBackupDirExcept_ContainerInTheOldBackup(t *testing.T) {
+	dir, container := exceptDir(t)
+	backup := dir + "-backup"
+	require.NoError(t, os.Mkdir(backup, 0700))
+	inside := filepath.Join(backup, "xkey.luks")
+	require.NoError(t, os.Rename(container, inside))
+
+	require.ErrorIs(t, BackupDirExcept(dir, backup, inside), ErrContainerInBackup)
+	assert.FileExists(t, inside)
+	assert.FileExists(t, filepath.Join(dir, "secret.txt"))
+}
+
+func TestBackupDirExcept_DirectoryLinkedElsewhereKeepsTheOldBackup(t *testing.T) {
+	dir, container := exceptDir(t)
+	inside := filepath.Join(dir, "xkey.luks")
+	require.NoError(t, os.Rename(container, inside))
+	link := filepath.Join(t.TempDir(), "home")
+	require.NoError(t, os.Symlink(dir, link))
+	old := filepath.Join(link+"-backup", "old.txt")
+	require.NoError(t, os.Mkdir(link+"-backup", 0700))
+	require.NoError(t, os.WriteFile(old, nil, 0600))
+
+	err := BackupDirExcept(link, link+"-backup", inside)
+	var left *DataLeftError
+	require.ErrorAs(t, err, &left)
+	assert.Equal(t, []string{link}, left.Paths)
+	assert.FileExists(t, old)
+	assert.FileExists(t, inside)
+	assert.FileExists(t, filepath.Join(dir, "secret.txt"))
+}
+
+// obeyFileModes makes the kernel apply file modes to the rest of the test, as
+// root too: it gives up the capability that overrides them. That holds for one
+// thread, which the test keeps, and which ends with it.
+func obeyFileModes(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var sets [2]unix.CapUserData // the header version has two parts
+	require.NoError(t, unix.Capget(&header, &sets[0]))
+	sets[0].Effective &^= 1 << unix.CAP_DAC_OVERRIDE
+	require.NoError(t, unix.Capset(&header, &sets[0]))
+}
+
+func TestRemoveDirExcept_NamesEachPathLeft(t *testing.T) {
+	obeyFileModes(t)
+	dir, container := exceptDir(t)
+	var want []string
+	for _, name := range []string{"a", "b"} {
+		sub := filepath.Join(dir, name)
+		require.NoError(t, os.Mkdir(sub, 0700))
+		want = append(want, filepath.Join(sub, "key"))
+		require.NoError(t, os.WriteFile(want[len(want)-1], nil, 0600))
+		require.NoError(t, os.Chmod(sub, 0500))
+		t.Cleanup(func() { assert.NoError(t, os.Chmod(sub, 0700)) })
+	}
+
+	err := RemoveDirExcept(dir, container)
+	var left *DataLeftError
+	require.ErrorAs(t, err, &left)
+	assert.Equal(t, want, left.Paths)
+	require.ErrorIs(t, err, os.ErrPermission)
+	for _, path := range want {
+		require.ErrorContains(t, err, path)
+	}
+	assert.NoFileExists(t, filepath.Join(dir, "secret.txt"))
+	assert.FileExists(t, container)
+}
+
 // ---------------------------------------------------------------------------
 // copyFile / copyDir
 // ---------------------------------------------------------------------------
@@ -534,7 +704,7 @@ func TestCopyDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "file1.txt"), []byte("content1"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(subDir, "file2.txt"), []byte("content2"), 0644))
 
-	require.NoError(t, copyDir(srcDir, dstDir))
+	require.NoError(t, copyDir(srcDir, dstDir, nil))
 
 	data1, err := os.ReadFile(filepath.Join(dstDir, "file1.txt"))
 	require.NoError(t, err)
@@ -546,7 +716,7 @@ func TestCopyDir(t *testing.T) {
 }
 
 func TestCopyDir_NonExistentSource(t *testing.T) {
-	err := copyDir("/nonexistent/source", "/tmp/dest")
+	err := copyDir("/nonexistent/source", "/tmp/dest", nil)
 	assert.Error(t, err)
 }
 

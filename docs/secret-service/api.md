@@ -1,6 +1,6 @@
 # Secret Service — API
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Transport: D-Bus only
@@ -17,32 +17,56 @@ protocol existing Secret Service clients (`secret-tool`,
 | Method | Signature | Notes |
 |---|---|---|
 | `OpenSession` | `(s algorithm, v input) -> (v output, o result)` | `algorithm` is `plain` or `dh-ietf1024-sha256-aes128-cbc-pkcs7`; the latter is refused under FIPS enforcement (engineering.md) |
-| `CreateCollection` | `(a{sv} properties, s alias) -> (o collection, o prompt)` | Persists a `pkg/staticpw` folder named from `alias` (via the alias map) or else `properties["org.freedesktop.Secret.Collection.Label"]`; neither given returns the default collection; `prompt` is always `/`; refuses `IsLocked` while sealed |
+| `CreateCollection` | `(a{sv} properties, s alias) -> (o collection, o prompt)` | Persists a `pkg/staticpw` folder named from `alias` (via the alias map) or else `properties["org.freedesktop.Secret.Collection.Label"]`; neither given returns the default collection; a given `alias` is also set as `SetAlias` does, and if that fails the call returns the error, although the folder exists by then; `prompt` is always `/`; refuses `IsLocked` while sealed |
 | `SearchItems` | `(a{ss} attributes) -> (ao unlocked, ao locked)` | Searches every collection; `locked` is always empty — a sealed barrier fails the whole call with `IsLocked` instead of a partial answer (architecture.md) |
 | `Unlock` | `(ao objects) -> (ao unlocked, o prompt)` | Immediate when already unsealed; otherwise returns a `Prompt` (engineering.md) |
 | `Lock` | `(ao objects) -> (ao locked, o prompt)` | Always seals the whole barrier; `prompt` is always `/` |
 | `GetSecrets` | `(ao items, o session) -> (a{o(oayays)} secrets)` | Refuses `IsLocked` while sealed |
-| `ReadAlias` | `(s name) -> (o collection)` | Persisted alias (consulted only while unsealed), else the built-in default/login/`CollectionFolderMap` heuristics; an unknown alias returns the path of a folder of that name, which may not exist, not `/` |
-| `SetAlias` | `(s name, o collection)` | Persisted when the store supports it (engineering.md "Capability interfaces"), a silent no-op otherwise; refuses `IsLocked` while sealed |
+| `ReadAlias` | `(s name) -> (o collection)` | The collection a client gave the alias to, else the one `default`, `login` or a `CollectionFolderMap` name stands for if its folder exists, else `/`. A folder of that name is not an alias. If a stored alias cannot be served again, the call returns that error. While sealed: see "Aliases" below |
+| `SetAlias` | `(s name, o collection)` | `collection` is a path from `Collections`, the path of an alias that exists (`/org/freedesktop/secrets/aliases/<name>`), or `/` to remove the alias (a removed `default` names the default collection again); any other path fails with `NoSuchObject`. The alias object reaches the new collection only once the change is stored; until then, and if storing it fails, calls reach the old one. Kept after a restart when the store supports it (engineering.md "Capability interfaces"), otherwise until the daemon stops; refuses `IsLocked` while sealed |
 
-Property: `Collections` (`ao`, read-only) — the default collection plus
-every folder as a collection path; only the default collection while
-sealed. Introspection declares it as a property, but the service object
-exports no `org.freedesktop.DBus.Properties`: the value is served by the
-`Collections` method exported on `org.freedesktop.Secret.Service`.
+Property: `Collections` (`ao`, read-only) — the default collection first,
+then the root folder and every other folder, each once; only the default
+collection while sealed. Introspection declares it as a property, but the
+service object exports no `org.freedesktop.DBus.Properties`: the value is
+served by the `Collections` method exported on
+`org.freedesktop.Secret.Service`.
 
 Signals: `CollectionCreated(o)`, `CollectionDeleted(o)`, `CollectionChanged(o)`.
 
+### Aliases
+
+A sealed daemon cannot read the stored aliases or the list of folders. It
+answers `ReadAlias` for every name with the path the folder of that name
+would have (`default`, `login` and `CollectionFolderMap` names: the folder
+they stand for), and does not check that the folder exists. It does not
+answer `/`, because `/` tells a client that the alias does not exist, and a
+client may then create a collection or give up instead of asking for an
+unlock. After the unlock, call `ReadAlias` again: a stored alias can name
+another collection, and an unknown name is `/`.
+
 ## `org.freedesktop.Secret.Collection` — one object per folder
 
-A folder whose name has a character other than `A`-`Z`, `a`-`z`, `0`-`9` or
-`_` cannot be exported (engineering.md, object table).
+Every folder has an object, whatever its name. The default collection is
+`collection/default`. A folder whose name has only `A`-`Z`, `a`-`z`, `0`-`9`
+and `_` is normally `collection/<name>`; any other folder is
+`collection/_/_<encoded name>`, for example `collection/_/_Work_20Passwords`
+for `Work Passwords`. The rules are in engineering.md, "Collection paths".
+
+Clients must not build these paths or keep them across an upgrade: a path
+from before the upgrade can name another folder now. Read `Collections` or
+`ReadAlias` again.
+
+A collection is also served on the path of each of its aliases, if the alias
+has only `A`-`Z`, `a`-`z`, `0`-`9` and `_`.
+`/org/freedesktop/secrets/aliases/default` is the default collection unless a
+client points that alias at another one.
 
 | Method | Signature | Notes |
 |---|---|---|
-| `Delete` | `() -> (o prompt)` | Deletes every item directly in the folder plus the folder marker; `prompt` is always `/` (immediate); refuses `IsLocked` while sealed |
+| `Delete` | `() -> (o prompt)` | Deletes the folder marker, every item directly in the folder, and then the aliases of the collection; `prompt` is always `/` (immediate). If the call fails, the collection and its aliases still answer, so the client can call `Delete` again. The root folder and the default collection only lose their items: they stay served, keep their aliases, and send `CollectionChanged`, not `CollectionDeleted`. An item that cannot be deleted (read-only) is logged and kept. Refuses `IsLocked` while sealed |
 | `SearchItems` | `(a{ss} attributes) -> (ao results)` | Scoped to this folder only |
-| `CreateItem` | `(a{sv} properties, (oayays) secret, b replace) -> (o item, o prompt)` | `properties["org.freedesktop.Secret.Item.Label"]` (required) and `["...Attributes"]` (optional `a{ss}`); an existing entry of the same label is overwritten only with `replace` true, else the call fails (`ErrNameConflict`); refuses an empty secret (`ErrSecretValueEmpty`) or while sealed |
+| `CreateItem` | `(a{sv} properties, (oayays) secret, b replace) -> (o item, o prompt)` | `properties["org.freedesktop.Secret.Item.Label"]` (required) and `["...Attributes"]` (optional `a{ss}`); an item matches when its stored attributes equal the given ones (without attributes, the label must be the same too), and with `replace` true also when the attributes it reports do; with `replace` true a matching item is updated (secret, label, and attributes unless it already reports the given ones) and keeps its path; with `replace` false a matching item of the same label makes the call fail (`ErrNameConflict`); in every other case a new item is added, and when the folder already has an entry of that name the new entry's name gets a number (`<label> (2)`) while its label stays as given; refuses an empty secret (`ErrSecretValueEmpty`) or while sealed |
 
 Properties: `Items` (`ao`, read-only), `Label` (`s`, **read-only** — see
 engineering.md "Known limitations"), `Locked` (`b`, read-only, live
