@@ -206,6 +206,178 @@ func TestRemoveDefaultAlias_RetryAfterTheRestoreFailed(t *testing.T) {
 	c.requireAlias(t, store, DefaultCollection, "")
 }
 
+// TestRemoveDefaultAlias_KeepsTheStoredTargets removes "default" while the
+// export of the default collection, one store write, or both fail. A daemon
+// started anew on the store then gives the answers from before the call, also
+// when old records name other targets, and a repeated call does its work on the
+// collection it was made for.
+func TestRemoveDefaultAlias_KeepsTheStoredTargets(t *testing.T) {
+	names := []string{DefaultCollection, LoginCollection, "mine"}
+	removals := map[string]func(c *busClient) error{
+		"SetAlias": func(c *busClient) error {
+			return c.call(ServicePath, ServiceInterface+".SetAlias", []any{DefaultCollection, dbus.ObjectPath("/")})
+		},
+		"Delete": func(c *busClient) error { return c.deleteCollection(defaultAlias) },
+	}
+	barrier := newTestBarrier(t)
+	start := func(t *testing.T, store xkms.StaticPasswordStore) *busClient {
+		return newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	}
+	// requireTarget checks the answer and the object of every alias in want,
+	// here and in a daemon started anew on store.
+	requireTarget := func(t *testing.T, c *busClient, store xkms.StaticPasswordStore, want map[string]string) {
+		t.Helper()
+		for _, client := range []*busClient{c, start(t, store)} {
+			for name, folder := range want {
+				read, dbusErr := client.ReadAlias(name)
+				require.Nil(t, dbusErr)
+				assert.Equal(t, client.mapper.CollectionPathFromFolder(folder), read, "target of %s", name)
+				assert.Equal(t, (&collectionObject{folder: folder}).label(), client.label(t, dbus.ObjectPath(AliasPathPrefix+name)))
+			}
+		}
+	}
+	// run fails the write with that number, and reports whether there was one.
+	run := func(t *testing.T, removal, stored string, exportFails bool, failedWrite int) bool {
+		store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+		require.NoError(t, store.CreateFolder("Work"))
+		require.NoError(t, store.CreateFolder("Other"))
+		oldTarget := map[string]string{"old records": "Work", "both": "Other"}[stored]
+		if oldTarget != "" {
+			for _, name := range names {
+				require.NoError(t, store.SetAlias(name, oldTarget))
+			}
+			// The start cannot move them into the table.
+			store.onSet = failWrites
+		}
+		c := start(t, store)
+		store.onSet = nil
+		work := c.mapper.CollectionPathFromFolder("Work")
+		if stored != "old records" {
+			for _, name := range names {
+				c.setAlias(t, name, work)
+			}
+		}
+		kept := map[dbus.ObjectPath]string{}
+		for path, label := range map[dbus.ObjectPath]string{
+			defaultPath: "One",
+			c.mapper.CollectionPathFromFolder("Other"): "Two",
+		} {
+			kept[c.mustCreateItem(t, path, label, nil, "secret of "+label, false)] = "secret of " + label
+		}
+
+		failing, writes := exportFails, 0
+		hookAliasExport(t, func(d *Daemon, folder string, _ dbus.ObjectPath) error {
+			if failing && folder == d.config.DefaultCollectionFolder {
+				return errStoreUnavailable
+			}
+			return nil
+		})
+		store.onSet = func(string) error {
+			if writes++; writes == failedWrite {
+				return errStoreUnavailable
+			}
+			return nil
+		}
+		err := removals[removal](c)
+		failing, store.onSet = false, nil
+		if exportFails || writes >= failedWrite {
+			require.ErrorContains(t, err, errStoreUnavailable.Error())
+			requireTarget(t, c, store, map[string]string{DefaultCollection: "Work", LoginCollection: "Work", "mine": "Work"})
+			err = removals[removal](c)
+		}
+		require.NoError(t, err)
+
+		want := map[string]string{DefaultCollection: ""}
+		if removal == "SetAlias" {
+			want[LoginCollection], want["mine"] = "Work", "Work"
+		}
+		requireTarget(t, c, store, want)
+		if removal == "Delete" {
+			c.requireNoObject(t, work)
+			for _, client := range []*busClient{c, start(t, store)} {
+				client.requireNoObject(t, mineAlias)
+				read, dbusErr := client.ReadAlias("mine")
+				require.Nil(t, dbusErr)
+				assert.Equal(t, dbus.ObjectPath("/"), read)
+			}
+		}
+		for path, secret := range kept {
+			assert.Equal(t, secret, c.secret(t, path))
+		}
+		return writes >= failedWrite
+	}
+
+	for removal := range removals {
+		for _, stored := range []string{"table", "old records", "both"} {
+			for _, exportFails := range []bool{false, true} {
+				export := map[bool]string{false: "export works", true: "export fails"}[exportFails]
+				t.Run(strings.Join([]string{removal, stored, export}, " "), func(t *testing.T) {
+					failedWrite := 1
+					for run(t, removal, stored, exportFails, failedWrite) {
+						failedWrite++
+					}
+					// Without a failing export there are writes to fail.
+					assert.True(t, exportFails || failedWrite > 1, "the removal wrote nothing")
+				})
+			}
+		}
+	}
+}
+
+// TestRemoveDefaultAlias_UndoFails cannot serve the former target again after
+// the store refused the removal: aliases/default then has no object, so no
+// call made there reaches the default collection, and the alias stays stored.
+func TestRemoveDefaultAlias_UndoFails(t *testing.T) {
+	store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+	c := newBusClient(t, store)
+	item := c.mustCreateItem(t, defaultPath, "One", nil, "s3cret", false)
+	c.setAlias(t, DefaultCollection, c.newCollection(t, "Work", ""))
+
+	failing := true
+	hookAliasExport(t, func(_ *Daemon, folder string, _ dbus.ObjectPath) error {
+		if failing && folder == "Work" {
+			return errStoreUnavailable
+		}
+		return nil
+	})
+	store.onSet = failWrites
+	require.Error(t, c.call(ServicePath, ServiceInterface+".SetAlias", []any{DefaultCollection, dbus.ObjectPath("/")}))
+	require.Error(t, c.deleteCollection(defaultAlias))
+	assert.Equal(t, "s3cret", c.secret(t, item))
+
+	failing, store.onSet = false, nil
+	read, dbusErr := c.ReadAlias(DefaultCollection)
+	require.Nil(t, dbusErr)
+	assert.Equal(t, c.mapper.CollectionPathFromFolder("Work"), read)
+	c.requireAlias(t, store, DefaultCollection, "Work")
+}
+
+// TestDelete_RefusesAnAliasThatMoved calls Delete on objects that were served
+// on an alias path before the alias got its present target, as a call does
+// that waited for the change: neither collection loses anything.
+func TestDelete_RefusesAnAliasThatMoved(t *testing.T) {
+	c := newBusClient(t, newAliasStore(t))
+	work := c.newCollection(t, "Work", "")
+	kept := []dbus.ObjectPath{
+		c.mustCreateItem(t, defaultPath, "One", nil, "s3cret", false),
+		c.mustCreateItem(t, work, "Two", nil, "s3cret", false),
+	}
+	c.setAlias(t, DefaultCollection, work)
+
+	for _, stale := range []*collectionObject{
+		{daemon: c.Daemon, path: defaultPath, folder: "", alias: DefaultCollection},
+		{daemon: c.Daemon, path: work, folder: "Work", alias: "removed"},
+	} {
+		_, dbusErr := stale.Delete()
+		require.NotNil(t, dbusErr)
+		assert.Equal(t, dbusErrNoSuchObject, dbusErr.Name)
+	}
+	for _, item := range kept {
+		assert.Equal(t, "s3cret", c.secret(t, item))
+	}
+	assert.Equal(t, "Work", c.label(t, defaultAlias))
+}
+
 // TestSetAlias_ServesTheTargetOnlyAfterTheSave creates items through an alias
 // while the save of its new target is held back, and after that save failed:
 // they are in the folder of the old target.
@@ -435,6 +607,65 @@ func TestCreateCollection_RestoresTheAliases(t *testing.T) {
 			_, found, err := c.lookupAliasLocked(name)
 			require.NoError(t, err)
 			assert.False(t, found, "the alias of the deleted collection is still stored")
+		})
+	}
+}
+
+// TestCreateCollection_RestoresAnAliasAgain starts with a collection that is
+// served and an alias of it that is not. As long as the alias cannot be
+// exported the collection is created without it; the first CreateCollection
+// after that serves it, and leaves the alias that was served all the time.
+func TestCreateCollection_RestoresAnAliasAgain(t *testing.T) {
+	const second = dbus.ObjectPath(AliasPathPrefix + "second")
+	for _, name := range []string{DefaultCollection, "mine"} {
+		t.Run(name, func(t *testing.T) {
+			alias := dbus.ObjectPath(AliasPathPrefix + name)
+			store := newAliasStore(t)
+			barrier := newTestBarrier(t)
+			first := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			work := first.newCollection(t, "Work", "")
+			first.setAlias(t, name, work)
+			first.setAlias(t, "second", work)
+
+			failing, tries, secondExports := true, 0, 0
+			hookAliasExport(t, func(_ *Daemon, folder string, path dbus.ObjectPath) error {
+				if path == second {
+					secondExports++
+				}
+				if folder == "Work" && path == alias {
+					tries++
+					if failing {
+						return errStoreUnavailable
+					}
+				}
+				return nil
+			})
+			c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			// ReadAlias would try to serve the alias, so only look at the bus.
+			requireNotServed := func() {
+				t.Helper()
+				if name == DefaultCollection {
+					assert.Equal(t, DefaultCollection, c.label(t, alias))
+					return
+				}
+				c.requireNoObject(t, alias)
+			}
+			requireNotServed()
+			require.Equal(t, 1, tries)
+			require.Equal(t, 1, secondExports)
+
+			require.Equal(t, work, c.newCollection(t, "Work", ""))
+			requireNotServed()
+			assert.Equal(t, 2, tries, "the alias was not tried again")
+
+			failing = false
+			for range 2 {
+				require.Equal(t, work, c.newCollection(t, "Work", ""))
+				assert.Equal(t, "Work", c.label(t, alias))
+				assert.Equal(t, 3, tries)
+			}
+			assert.Equal(t, "Work", c.label(t, second))
+			assert.Equal(t, 1, secondExports, "a served alias was exported again")
 		})
 	}
 }

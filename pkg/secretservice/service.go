@@ -102,9 +102,16 @@ type Daemon struct {
 	config  *ServiceConfig
 	store   xkms.StaticPasswordStore
 	barrier *xkms.Barrier
-	conn    *dbus.Conn
 	mapper  *PathMapper
 	logger  *slog.Logger
+
+	// conn is the bus connection, nil when there is none. connMu guards it,
+	// and serializes the exports, which godbus does not do. It is held only
+	// for these steps, never while a message is sent or a call is waited
+	// for, so Stop may take it while calls are in progress. Code outside
+	// Start and Stop goes through bus, export and emit.
+	conn   *dbus.Conn
+	connMu sync.Mutex
 
 	// unlockFn collects credentials for a Prompt-driven Unlock. See
 	// UnlockFunc's doc comment.
@@ -134,6 +141,11 @@ type Daemon struct {
 	// when another process created it since the last export. aliasMu guards
 	// it.
 	servedFolders map[string]struct{}
+
+	// servedOn is the connection aliases and servedFolders belong to. The
+	// objects of a connection end with it, so lockAliases drops the record of
+	// another one. aliasMu guards it.
+	servedOn *dbus.Conn
 
 	// aliasDB is the store's alias capability, nil when it has none.
 	aliasDB aliasStore
@@ -252,8 +264,6 @@ func (d *Daemon) Start() error {
 		return ErrDBusUnavailable
 	}
 
-	d.conn = conn
-
 	if err := requestBusName(conn); err != nil {
 		if closeErr := conn.Close(); closeErr != nil {
 			d.logger.Warn("failed to close D-Bus connection after failed name request",
@@ -270,8 +280,15 @@ func (d *Daemon) Start() error {
 		return ErrDBusUnavailable
 	}
 
+	// A call left from an earlier connection may still hold aliasMu. It must
+	// not export on one connection and record that for another.
+	d.aliasMu.Lock()
+	d.setBus(conn)
+	d.aliasMu.Unlock()
+
 	// Export the service object
 	if err := d.exportObjects(); err != nil {
+		d.setBus(nil)
 		return errors.Join(err, conn.Close())
 	}
 
@@ -320,24 +337,20 @@ func (d *Daemon) Stop() error {
 	d.prompts = make(map[dbus.ObjectPath]*PromptInfo)
 	d.promptsMu.Unlock()
 
-	// The collection and alias objects go away with the connection; the next
-	// Start serves the stored ones again.
-	d.aliasMu.Lock()
-	d.aliases = make(map[string]string)
-	d.servedFolders = make(map[string]struct{})
-	d.aliasMu.Unlock()
-
-	// Close D-Bus connection
-	if d.conn != nil {
-		_, err := d.conn.ReleaseName(BusName)
+	// Close D-Bus connection. The collection and alias objects go away with
+	// it, and so does the record of them (see servedOn); the next Start serves
+	// the stored ones again. Calls may still be in progress, and one of them
+	// may hold aliasMu for long, so Stop does not take it.
+	if conn := d.bus(); conn != nil {
+		_, err := conn.ReleaseName(BusName)
 		if err != nil {
 			d.logger.Warn("failed to release D-Bus name",
 				slog.String("error", err.Error()))
 		}
-		if closeErr := d.conn.Close(); closeErr != nil {
+		if closeErr := conn.Close(); closeErr != nil {
 			d.logger.Warn("failed to close D-Bus connection", slog.String("error", closeErr.Error()))
 		}
-		d.conn = nil
+		d.setBus(nil)
 	}
 
 	d.logger.Info("Secret Service daemon stopped")
@@ -349,10 +362,57 @@ func (d *Daemon) IsRunning() bool {
 	return d.running.Load()
 }
 
+// bus returns the bus connection, nil when there is none.
+func (d *Daemon) bus() *dbus.Conn {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	return d.conn
+}
+
+// setBus makes conn the bus connection.
+func (d *Daemon) setBus(conn *dbus.Conn) {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	d.conn = conn
+}
+
+// export serves obj at path for iface, or nothing when obj is nil. Without a
+// bus connection it does nothing.
+func (d *Daemon) export(obj any, path dbus.ObjectPath, iface string) error {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	if d.conn == nil {
+		return nil
+	}
+	return d.conn.Export(obj, path, iface)
+}
+
+// emit sends a signal, if there is still a bus connection to send it on.
+func (d *Daemon) emit(path dbus.ObjectPath, name string, values ...any) error {
+	conn := d.bus()
+	if conn == nil {
+		return dbus.ErrClosed
+	}
+	return conn.Emit(path, name, values...)
+}
+
+// lockAliases locks aliasMu for a call that uses the record of what is
+// served, and starts a new record when the connection is another one than the
+// record was made for. Start changes the connection to a new one only with
+// aliasMu held, so the record stays the right one until the caller unlocks.
+func (d *Daemon) lockAliases() {
+	d.aliasMu.Lock()
+	if conn := d.bus(); conn != d.servedOn {
+		d.aliases = make(map[string]string)
+		d.servedFolders = make(map[string]struct{})
+		d.servedOn = conn
+	}
+}
+
 // exportObjects exports D-Bus objects and interfaces.
 func (d *Daemon) exportObjects() error {
 	// Export the main service object
-	if err := d.conn.Export(d, ServicePath, ServiceInterface); err != nil {
+	if err := d.export(d, ServicePath, ServiceInterface); err != nil {
 		return &WrappedError{Msg: "failed to export Service", Err: err}
 	}
 
@@ -456,7 +516,7 @@ func (d *Daemon) exportObjects() error {
 		},
 	}
 
-	if err := d.conn.Export(introspect.NewIntrospectable(introNode), ServicePath,
+	if err := d.export(introspect.NewIntrospectable(introNode), ServicePath,
 		"org.freedesktop.DBus.Introspectable"); err != nil {
 		return &WrappedError{Msg: "failed to export introspection", Err: err}
 	}
@@ -602,7 +662,7 @@ func (d *Daemon) CreateCollection(properties map[string]dbus.Variant, alias stri
 	}
 
 	// Emit CollectionCreated signal
-	if err := d.conn.Emit(ServicePath, ServiceInterface+".CollectionCreated", collectionPath); err != nil {
+	if err := d.emit(ServicePath, ServiceInterface+".CollectionCreated", collectionPath); err != nil {
 		d.logger.Warn("failed to emit CollectionCreated signal",
 			slog.String("error", err.Error()))
 	}
@@ -621,22 +681,20 @@ func (d *Daemon) CreateCollection(properties map[string]dbus.Variant, alias stri
 // exported it keeps its former target; the collection itself stays, and the
 // same call again completes the work.
 func (d *Daemon) createCollection(folder, alias string) (dbus.ObjectPath, error) {
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	if folder != "" {
 		if err := d.store.CreateFolder(folder); err != nil {
 			return "", err
 		}
 	}
-	served := d.collectionServedLocked(folder)
 	path, err := d.exportCollectionLocked(folder)
 	if err != nil {
 		return "", err
 	}
-	if !served {
-		// The folder may be an old one whose export failed before.
-		d.restoreAliasesLocked([]string{folder})
-	}
+	// The folder may be an old one that was not served until now, or one of
+	// its aliases could not be restored before.
+	d.restoreAliasesLocked([]string{folder})
 	if alias != "" {
 		if err := d.bindAliasLocked(alias, folder); err != nil {
 			return "", err
@@ -832,7 +890,7 @@ func (d *Daemon) ReadAlias(name string) (dbus.ObjectPath, *dbus.Error) {
 		return d.mapper.CollectionPathFromFolder(builtIn), nil
 	}
 
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	folders, err := d.collectionFolders()
 	if err != nil {
@@ -885,7 +943,7 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 		return dbus.MakeFailedError(errAliasNameEmpty)
 	}
 
-	d.aliasMu.Lock()
+	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	if collection == "/" {
 		if err := d.removeAliasesLocked([]string{name}); err != nil {
@@ -912,7 +970,7 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 // objects, so there every folder counts. The caller holds aliasMu.
 func (d *Daemon) collectionServedLocked(folder string) bool {
 	_, served := d.servedFolders[folder]
-	return served || d.conn == nil
+	return served || d.servedOn == nil
 }
 
 // folderForTargetLocked returns the folder of the existing collection served
@@ -1094,37 +1152,32 @@ func (d *Daemon) withdrawAliasLocked(name string) {
 	}
 }
 
-// removeAliasesLocked removes the aliases called names from the store and
-// then, once all of them are gone there, from the bus. A removed "default"
-// alias falls back to the default collection. After an error every alias is
-// still served with its former target, and the same call again completes the
-// removal. The caller holds aliasMu.
+// removeAliasesLocked removes the aliases called names from the bus and from
+// the store. A removed "default" alias falls back to the default collection.
+// After an error every alias still has its former target in the store, and is
+// served with it unless the bus refuses that too, and the same call again
+// completes the removal. The caller holds aliasMu.
+//
+// The fallback is the only step on the bus that can fail, so it comes first:
+// when it fails, nothing was written. Each write after it leaves the answer
+// for every alias as it was, except the last one, which is atomic.
 func (d *Daemon) removeAliasesLocked(names []string) error {
-	former, records, err := d.takeOldRecordsLocked(names)
+	table, records, err := d.findAliasesLocked(names)
 	if err != nil {
 		return err
 	}
-	table := maps.Clone(former)
-	for _, name := range names {
-		delete(table, name)
-	}
-	if len(table) != len(former) {
-		if err := d.saveAliasesLocked(table); err != nil {
-			return err
-		}
-	}
-	// The fallback is the last step that can fail, so it comes before any
-	// other alias leaves the bus.
-	if slices.Contains(names, DefaultCollection) {
+	fallback := slices.Contains(names, DefaultCollection)
+	former, served := d.aliases[DefaultCollection]
+	if fallback {
 		if err := d.serveAliasLocked(DefaultCollection, d.config.DefaultCollectionFolder); err != nil {
-			if len(table) != len(former) {
-				err = errors.Join(err, d.saveAliasesLocked(former))
-			}
-			for name, folder := range records {
-				err = errors.Join(err, d.aliasDB.SetAlias(name, folder))
-			}
 			return err
 		}
+	}
+	if err := d.deleteStoredAliasesLocked(table, records, names); err != nil {
+		if fallback {
+			err = errors.Join(err, d.undoFallbackLocked(former, served))
+		}
+		return err
 	}
 	for _, name := range names {
 		if name != DefaultCollection {
@@ -1134,27 +1187,49 @@ func (d *Daemon) removeAliasesLocked(names []string) error {
 	return nil
 }
 
-// takeOldRecordsLocked removes the records an earlier version stored for
-// names: once a name is out of the table, its old record would answer for it
-// again. An alias that only has such a record moves into the table first, so
-// the store never loses it here. It returns the stored table and the removed
-// records. The caller holds aliasMu.
-func (d *Daemon) takeOldRecordsLocked(names []string) (table, records map[string]string, err error) {
+// undoFallbackLocked serves former on aliases/default again after the removal
+// of that alias failed. When it was not served before, or cannot be served
+// now, the path has no object: a call made there must not reach the default
+// collection while the alias is stored with another target. The caller holds
+// aliasMu.
+func (d *Daemon) undoFallbackLocked(former string, served bool) error {
+	delete(d.aliases, DefaultCollection)
+	if !served {
+		d.withdrawAliasLocked(DefaultCollection)
+		return nil
+	}
+	return d.serveAliasLocked(DefaultCollection, former)
+}
+
+// findAliasesLocked reads the stored table and the records an earlier version
+// stored for names. It changes nothing. The caller holds aliasMu.
+func (d *Daemon) findAliasesLocked(names []string) (table, records map[string]string, err error) {
 	table, err = d.loadAliasesLocked()
 	if err != nil || d.aliasDB == nil {
 		return table, nil, err
 	}
 	records = make(map[string]string)
-	moved := false
 	for _, name := range names {
 		folder, found, err := d.aliasDB.GetAlias(name)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !found {
-			continue
+		if found {
+			records[name] = folder
 		}
-		records[name] = folder
+	}
+	return table, records, nil
+}
+
+// deleteStoredAliasesLocked removes names from the store, given what
+// findAliasesLocked returned for them. Once a name is out of the table, its
+// old record would answer for it again, so the records go first; and an alias
+// that only has such a record moves into the table before that. The table
+// without names is the last write: until it succeeds, every alias keeps its
+// target. The caller holds aliasMu.
+func (d *Daemon) deleteStoredAliasesLocked(table, records map[string]string, names []string) error {
+	moved := false
+	for name, folder := range records {
 		if _, ok := table[name]; !ok {
 			table[name] = folder
 			moved = true
@@ -1162,15 +1237,22 @@ func (d *Daemon) takeOldRecordsLocked(names []string) (table, records map[string
 	}
 	if moved {
 		if err := d.saveAliasesLocked(table); err != nil {
-			return nil, nil, err
+			return err
 		}
 	}
 	for name := range records {
 		if err := d.aliasDB.SetAlias(name, ""); err != nil {
-			return nil, nil, err
+			return err
 		}
 	}
-	return table, records, nil
+	stored := len(table)
+	for _, name := range names {
+		delete(table, name)
+	}
+	if len(table) == stored {
+		return nil
+	}
+	return d.saveAliasesLocked(table)
 }
 
 // dropAliasesOfLocked removes every alias of a collection that was deleted.
@@ -1192,9 +1274,10 @@ func (d *Daemon) dropAliasesOfLocked(folder string) error {
 }
 
 // restoreAliasesLocked serves the stored aliases of the collections of folders
-// again: of all collections after a start or an unlock, of one that is served
-// again otherwise. An alias whose folder is gone, or whose collection has no
-// object, is not served but stays stored. The records an earlier version
+// again: of all collections after a start or an unlock, of one on each
+// CreateCollection. An alias that is served with its stored target is left
+// alone. An alias whose folder is gone, or whose collection has no object, is
+// not served but stays stored. The records an earlier version
 // stored cannot be listed, so those are looked up under the names the daemon
 // can guess and moved into the table; ReadAlias finds the others. The caller
 // holds aliasMu.
@@ -1234,6 +1317,9 @@ func (d *Daemon) restoreAliasesLocked(folders []string) {
 
 	for name, folder := range table {
 		if !slices.Contains(folders, folder) || !d.collectionServedLocked(folder) {
+			continue
+		}
+		if target, ok := d.aliases[name]; ok && target == folder {
 			continue
 		}
 		if err := d.serveAliasLocked(name, folder); err != nil {
