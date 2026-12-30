@@ -14,7 +14,6 @@
 package cmd
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,23 +42,6 @@ func awsFlagCmd(t *testing.T, h *awsLoginHarness, credentialsFile string, flags 
 	return cmd
 }
 
-// finishAWSLogin runs login and returns its error. It plays the browser when
-// the login asks for one, so a login that should have been refused runs on to
-// its end instead of waiting for the redirect.
-func finishAWSLogin(t *testing.T, h *awsLoginHarness, login func() error) error {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- login() }()
-	select {
-	case err := <-done:
-		return err
-	case authURL := <-h.authURLs:
-		h.authURLs <- authURL
-		h.redirect(t, url.Values{"code": {"auth-code"}})
-		return <-done
-	}
-}
-
 // TestRunOIDCAWS_BackgroundRefusesEmptySessionStore covers a background
 // refresh asked for together with an empty --session-store while the default
 // store holds an older session: nothing may start or be written.
@@ -80,7 +62,7 @@ func TestRunOIDCAWS_BackgroundRefusesEmptySessionStore(t *testing.T) {
 	})
 	require.NoError(t, storeAWSSession(cmd, "", AWSStoredSession{Region: "us-east-1", RefreshToken: "refresh-old"}))
 
-	err := finishAWSLogin(t, h, func() error { return runOIDCAWS(cmd, nil) })
+	err := finishAWSLogin(t, h, cmd)
 
 	assert.ErrorIs(t, err, ErrAWSBackgroundNeedsSessionStore)
 	assert.Empty(t, launched, "no browser opens")
@@ -110,7 +92,7 @@ func TestRunOIDCAWS_EmptySessionStoreStoresNothing(t *testing.T) {
 
 			cmd := awsFlagCmd(t, h, credentialsFile, tt.flags)
 			require.NoError(t, cmd.Flags().Set("session-store", ""))
-			require.NoError(t, finishAWSLogin(t, h, func() error { return runOIDCAWS(cmd, nil) }))
+			require.NoError(t, finishAWSLogin(t, h, cmd))
 
 			assert.FileExists(t, credentialsFile)
 			assert.Empty(t, *workerArgs)
@@ -160,7 +142,7 @@ func TestAWSLogin_UnopenedBarrierFails(t *testing.T) {
 						_, err = awsProviderLogin(t, h, provider, mode.flags)
 					} else {
 						cmd := awsFlagCmd(t, h, filepath.Join(t.TempDir(), "credentials"), mode.flags)
-						err = finishAWSLogin(t, h, func() error { return runOIDCAWS(cmd, nil) })
+						err = finishAWSLogin(t, h, cmd)
 					}
 
 					assert.ErrorIs(t, err, ErrBarrierStoreOpenFailed)
@@ -193,7 +175,7 @@ func TestRunOIDCAWS_OtherStoreFaultOnlyWarns(t *testing.T) {
 	require.NoError(t, err)
 	previous := os.Stderr
 	os.Stderr = stderr
-	err = finishAWSLogin(t, h, func() error { return runOIDCAWS(cmd, nil) })
+	err = finishAWSLogin(t, h, cmd)
 	os.Stderr = previous
 	require.NoError(t, stderr.Close())
 	require.NoError(t, err)
