@@ -37,17 +37,6 @@ func awsLoginFunc(t *testing.T, h *awsLoginHarness, out *bytes.Buffer, credentia
 	}
 }
 
-// startAWSLogin runs runAWSLogin in a goroutine; the returned channel
-// yields its result.
-func startAWSLogin(t *testing.T, h *awsLoginHarness, out *bytes.Buffer, credentialsFile string, a awsLoginArgs) <-chan error {
-	t.Helper()
-
-	run := awsLoginFunc(t, h, out, credentialsFile, a)
-	done := make(chan error, 1)
-	go func() { done <- run() }()
-	return done
-}
-
 func TestRunAWSLogin_WritesCredentialsAndStoresSession(t *testing.T) {
 	h := newAWSLoginHarness(t, awsTokenHandler("AKIALOGINSUCCESS0001", "refresh-1"))
 	dir := t.TempDir()

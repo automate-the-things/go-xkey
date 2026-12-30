@@ -178,21 +178,6 @@ func completeAWSLoginBy(ctx context.Context, t *testing.T, h *awsLoginHarness, r
 	return err
 }
 
-// redirect waits for the authorization URL and then delivers the browser
-// redirect carrying query, with the login's own state unless query sets one.
-func (h *awsLoginHarness) redirect(t *testing.T, query url.Values) {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), awsLoginLimit)
-	defer cancel()
-	select {
-	case authURL := <-h.authURLs:
-		require.NoError(t, h.deliver(ctx, authURL, query))
-	case <-ctx.Done():
-		t.Fatal("login never produced an authorization URL")
-	}
-}
-
 // deliver plays the browser that was sent to authURL: it brings query to the
 // callback listener, with the state of authURL unless query sets one. The end
 // of ctx ends the request, with errTestLoginLimit.
