@@ -24,10 +24,19 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// folderErrStore is hookedAliasStore with a RemoveFolder that can fail.
+// folderErrStore is hookedAliasStore with a RemoveFolder and a CreateFolder
+// that can fail.
 type folderErrStore struct {
 	hookedAliasStore
 	removeFolderErr error
+	createFolderErr error
+}
+
+func (s *folderErrStore) CreateFolder(path string) error {
+	if s.createFolderErr != nil {
+		return s.createFolderErr
+	}
+	return s.StaticPasswordDAOStore.CreateFolder(path)
 }
 
 func (s *folderErrStore) RemoveFolder(path string) error {
@@ -417,6 +426,58 @@ func TestRemoveDefaultAlias_WithoutAnObject(t *testing.T) {
 	require.Error(t, during)
 	assert.Empty(t, c.search(t, defaultPath, nil))
 	c.requireNoObject(t, defaultAlias)
+}
+
+// TestCreateDefaultCollection_KeepsTheStoredAlias fails the removal of
+// "default", or the Delete of its collection, so that the path has no object
+// while the store still names Work. Creating the default collection again does
+// not serve it there, and a repeated Delete does not empty it.
+func TestCreateDefaultCollection_KeepsTheStoredAlias(t *testing.T) {
+	for _, removal := range []string{"SetAlias", "Delete"} {
+		t.Run(removal, func(t *testing.T) {
+			store := &folderErrStore{hookedAliasStore: hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}}
+			barrier := newTestBarrier(t)
+			c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			item := c.mustCreateItem(t, defaultPath, "One", nil, "s3cret", false)
+			c.setAlias(t, DefaultCollection, c.newCollection(t, "Work", ""))
+
+			failing := true
+			hookAliasExport(t, func(_ *Daemon, folder string, _ dbus.ObjectPath) error {
+				if failing && folder == "Work" {
+					return errStoreUnavailable
+				}
+				return nil
+			})
+			store.onSet, store.createFolderErr = failWrites, errStoreUnavailable
+			if removal == "Delete" {
+				require.Error(t, c.deleteCollection(defaultAlias))
+			} else {
+				require.Error(t, c.call(ServicePath, ServiceInterface+".SetAlias", []any{DefaultCollection, dbus.ObjectPath("/")}))
+			}
+			c.requireNoObject(t, defaultAlias)
+			store.createFolderErr = nil
+
+			for range 2 {
+				require.Equal(t, defaultPath, c.newCollection(t, "", ""))
+				c.requireNoObject(t, defaultAlias)
+				require.Error(t, c.deleteCollection(defaultAlias))
+				assert.Equal(t, "s3cret", c.secret(t, item))
+			}
+
+			failing, store.onSet = false, nil
+			require.Equal(t, defaultPath, c.newCollection(t, "", ""))
+			again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			if removal == "Delete" {
+				// Work is gone, so the name means the default collection in a
+				// new daemon, where no client repeats a call.
+				c.requireNoObject(t, defaultAlias)
+				assert.Equal(t, DefaultCollection, again.label(t, defaultAlias))
+				return
+			}
+			assert.Equal(t, "Work", c.label(t, defaultAlias))
+			assert.Equal(t, "Work", again.label(t, defaultAlias))
+		})
+	}
 }
 
 // TestDelete_RefusesAnAliasThatMoved calls Delete on objects that were served

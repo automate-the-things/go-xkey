@@ -1137,14 +1137,49 @@ func (d *Daemon) serveAliasLocked(name, folder string) error {
 	return nil
 }
 
-// exportDefaultAliasLocked serves the default collection on aliases/default
-// unless a client has pointed that alias at another collection. The caller
-// holds aliasMu.
-func (d *Daemon) exportDefaultAliasLocked() error {
-	if folder, ok := d.aliases[DefaultCollection]; ok && folder != d.config.DefaultCollectionFolder {
+// exportDefaultAliasLocked serves aliases/default after an export of the
+// default collection: with the default collection, unless a client has pointed
+// that alias at another one. The stored target decides, because the alias may
+// not be served after a change that failed.
+//
+// A stored target without an object on the bus is not served. The alias then
+// means the default collection, as ReadAlias answers, but only from the first
+// export on a connection on. A path that lost its object later stays without
+// one: a client may still repeat a Delete it made there for the stored target.
+// While sealed the store cannot be read, and every call but a property read is
+// refused. The caller holds aliasMu.
+func (d *Daemon) exportDefaultAliasLocked(first bool) error {
+	own := d.config.DefaultCollectionFolder
+	served, isServed := d.aliases[DefaultCollection]
+	if isServed && served != own {
 		return nil
 	}
-	return d.serveAliasLocked(DefaultCollection, d.config.DefaultCollectionFolder)
+	if d.barrier.IsSealed() {
+		return d.serveAliasLocked(DefaultCollection, own)
+	}
+	target, found, err := d.lookupAliasLocked(DefaultCollection)
+	if err != nil {
+		return err
+	}
+	if !found || target == own {
+		return d.serveAliasLocked(DefaultCollection, own)
+	}
+	folders, err := d.collectionFolders()
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(folders, target) || !d.collectionServedLocked(target) {
+		if first || isServed {
+			return d.serveAliasLocked(DefaultCollection, own)
+		}
+		return nil
+	}
+	d.withdrawAliasLocked(DefaultCollection)
+	if err := d.serveAliasLocked(DefaultCollection, target); err != nil {
+		d.logger.Warn("failed to restore collection alias",
+			slog.String("alias", DefaultCollection), slog.String("error", err.Error()))
+	}
+	return nil
 }
 
 // withdrawAliasLocked removes the alias object of name from the bus. The

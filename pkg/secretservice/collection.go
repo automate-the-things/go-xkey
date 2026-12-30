@@ -97,9 +97,10 @@ func (d *Daemon) exportCollectionLocked(folder string) (dbus.ObjectPath, error) 
 	if err := d.exportCollectionAt(folder, path); err != nil {
 		return "", err
 	}
+	_, again := d.servedFolders[folder]
 	d.servedFolders[folder] = struct{}{}
 	if folder == d.config.DefaultCollectionFolder {
-		if err := d.exportDefaultAliasLocked(); err != nil {
+		if err := d.exportDefaultAliasLocked(!again); err != nil {
 			return "", err
 		}
 	}
