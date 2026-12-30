@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -402,6 +403,133 @@ func TestBridge_CloseEndsCallUnderWay(t *testing.T) {
 
 	require.NoError(t, bridge.Start(context.Background()), "a closed bridge can be started again")
 	require.NoError(t, bridge.Close())
+}
+
+// closeWithin closes the bridge and returns its error. It fails the test when
+// Close has not returned after the given time.
+func closeWithin(t *testing.T, bridge *Bridge, within time.Duration) error {
+	t.Helper()
+	closed := make(chan error, 1)
+	go func() { closed <- bridge.Close() }()
+	select {
+	case err := <-closed:
+		return err
+	case <-time.After(within):
+		require.FailNow(t, "Close did not return", "after %s", within)
+		return nil
+	}
+}
+
+// receiveWithin returns the next value of ch, and fails the test when none
+// comes in time.
+func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-bridgeTestTimeout():
+		require.FailNow(t, "timed out", "waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// TestBridge_CloseEndsBlockedWrite has a peer that stops reading, so that the
+// write of a large credential blocks. Close ends that write instead of waiting
+// for the deadline of its call.
+func TestBridge_CloseEndsBlockedWrite(t *testing.T) {
+	stopped := make(chan struct{}, 1)
+	release := make(chan struct{})
+	answer := successHandler()
+	ps := newPushableServer(t, func(msg []byte) []byte {
+		if strings.Contains(string(msg), "WebAuthn.addCredential") {
+			stopped <- struct{}{}
+			<-release
+			return nil
+		}
+		return answer(msg)
+	})
+	defer ps.close()
+	client := ps.client(t)
+	defer client.Close()
+	defer close(release)
+	bridge := NewBridge(client, testLogger())
+	require.NoError(t, bridge.Start(context.Background()))
+
+	// Fixed, small socket buffers, whatever the limits of the host are.
+	ps.mu.Lock()
+	peer, isTCP := ps.conn.NetConn().(*net.TCPConn)
+	ps.mu.Unlock()
+	require.True(t, isTCP)
+	require.NoError(t, peer.SetReadBuffer(64<<10))
+	own, isTCP := client.conn.NetConn().(*net.TCPConn)
+	require.True(t, isTCP)
+	require.NoError(t, own.SetWriteBuffer(64<<10))
+
+	// The server reads nothing more once it has the first credential.
+	first := make(chan error, 1)
+	go func() { first <- bridge.SyncCredentials(context.Background(), make([]StoredCredential, 1)) }()
+	receiveWithin(t, stopped, "the first credential")
+
+	// More than the socket buffers of both ends can hold.
+	large := []StoredCredential{{UserHandle: strings.Repeat("A", 4<<20)}}
+	second := make(chan error, 1)
+	go func() { second <- bridge.SyncCredentials(context.Background(), large) }()
+	require.Eventually(t, func() bool {
+		if client.writeMu.TryLock() {
+			client.writeMu.Unlock()
+			return false
+		}
+		return true
+	}, 3*callTimeout, time.Millisecond, "the large credential is being written")
+
+	require.Error(t, closeWithin(t, bridge, callTimeout/2), "the connection is unusable")
+	require.ErrorIs(t, receiveWithin(t, first, "the first sync"), context.Canceled)
+	require.ErrorIs(t, receiveWithin(t, second, "the second sync"), context.Canceled)
+	assert.False(t, bridge.started.Load())
+}
+
+// TestBridge_CloseLimitsTheWaitForAnOperation has a sink that does not return
+// during CaptureAll, an operation that Close cannot end.
+func TestBridge_CloseLimitsTheWaitForAnOperation(t *testing.T) {
+	answer := successHandler()
+	bridge, cleanup := newBridgeWithTestServer(t, func(msg []byte) []byte {
+		if strings.Contains(string(msg), "WebAuthn.getCredentials") {
+			return oneCredentialAnswer(msg)
+		}
+		return answer(msg)
+	})
+	defer cleanup()
+	saving := make(chan struct{}, 1)
+	release := make(chan struct{})
+	bridge.SetCredentialSink(func(StoredCredential) error {
+		saving <- struct{}{}
+		<-release
+		return nil
+	})
+	bridge.client.timeout = 500 * time.Millisecond
+	require.NoError(t, bridge.Start(context.Background()))
+
+	captured := make(chan error, 1)
+	go func() { captured <- bridge.CaptureAll(context.Background()) }()
+	receiveWithin(t, saving, "the sink")
+
+	err := closeWithin(t, bridge, callTimeout/2)
+	close(release)
+	require.ErrorIs(t, err, ErrCDPRequestTimeout)
+	require.NoError(t, receiveWithin(t, captured, "the capture"))
+	receiveWithin(t, bridge.client.done, "the end of the connection")
+
+	require.NoError(t, closeWithin(t, bridge, callTimeout/2), "the bridge is closed once the operation is over")
+	assert.False(t, bridge.started.Load())
+}
+
+// oneCredentialAnswer answers WebAuthn.getCredentials with one credential.
+func oneCredentialAnswer(msg []byte) []byte {
+	var req cdpRequest
+	if err := json.Unmarshal(msg, &req); err != nil {
+		return nil
+	}
+	return fmt.Appendf(nil, `{"id":%d,"result":{"credentials":[{"credentialId":"Y3JlZA==","rpId":"example.com","privateKey":"cGtjczgta2V5"}]}}`, req.ID)
 }
 
 // --- AuthenticatorID tests ---

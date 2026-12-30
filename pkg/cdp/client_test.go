@@ -513,6 +513,31 @@ func TestClient_Close(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// TestClient_CloseTwice closes a client whose connection is already closed.
+func TestClient_CloseTwice(t *testing.T) {
+	srv := newTestWSServer(t, func([]byte) []byte { return nil })
+	defer srv.Close()
+	client := connectTestClient(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+
+	require.NoError(t, client.Close())
+	receiveWithin(t, client.done, "the end of the read loop")
+	require.NoError(t, client.Close())
+}
+
+// awaitReceipt waits until the server has received a call. It fails the test
+// when the call ends first, with the error the call sends on result, and when
+// neither happens in time.
+func awaitReceipt(t *testing.T, received <-chan struct{}, result <-chan error) {
+	t.Helper()
+	select {
+	case <-received:
+	case err := <-result:
+		require.FailNow(t, "the call ended before the server received it", "error: %v", err)
+	case <-bridgeTestTimeout():
+		require.FailNow(t, "the server did not receive the call in time")
+	}
+}
+
 // TestClient_CloseDuringCall pins that a call whose answer never came fails
 // when the client closes. Close ends the read loop and closes the channel the
 // call waits on, so both can be ready at once, and neither may read as an
@@ -536,10 +561,10 @@ func TestClient_CloseDuringCall(t *testing.T) {
 			_, err := client.send(context.Background(), "WebAuthn.enable", nil)
 			result <- err
 		}()
-		<-received
+		awaitReceipt(t, received, result)
 		require.NoError(t, client.Close())
 
-		require.ErrorIs(t, <-result, ErrCDPConnectionFailed, "round %d", round)
+		require.ErrorIs(t, receiveWithin(t, result, "the end of the call"), ErrCDPConnectionFailed, "round %d", round)
 	}
 }
 
@@ -561,7 +586,7 @@ func TestClient_ClosedPendingChannelIsAnError(t *testing.T) {
 		_, err := client.send(context.Background(), "WebAuthn.enable", nil)
 		result <- err
 	}()
-	<-received
+	awaitReceipt(t, received, result)
 
 	client.mu.Lock()
 	for id, ch := range client.pending {
@@ -570,7 +595,7 @@ func TestClient_ClosedPendingChannelIsAnError(t *testing.T) {
 	}
 	client.mu.Unlock()
 
-	require.ErrorIs(t, <-result, ErrCDPConnectionFailed)
+	require.ErrorIs(t, receiveWithin(t, result, "the end of the call"), ErrCDPConnectionFailed)
 }
 
 // --- discoverWebSocketURL tests ---
