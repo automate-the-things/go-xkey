@@ -254,7 +254,9 @@ func (h *AWSCredentialsHandler) buildProfileSection(creds *AWSCredentials) map[s
 
 // setCredentialsProfile returns content with the managed keys of profile set
 // to values; a managed key that values lacks is removed. Every other line is
-// kept byte for byte. A profile that content lacks is added at the end.
+// kept byte for byte, except that an indented header directly after a section
+// that got new keys loses its indentation. A profile that content lacks is
+// added at the end.
 //
 // When content opens the same profile more than once, every copy gets the
 // values: some readers merge the copies and others take one of them, and all
@@ -289,12 +291,13 @@ type credentialsEditor struct {
 	found   bool // a section of profile was seen
 
 	// State of the current section.
+	inSection bool // false before the first header
 	inProfile bool
 	written   map[string]bool // managed keys already in the section
 	insertAt  int             // index in out after the header or last kept key
 
-	// State of the current key. A line indented deeper than its key
-	// continues the value of that key.
+	// State of the current key, in every section. A line indented deeper
+	// than its key continues the value of that key, whatever it contains.
 	hasKey   bool
 	indent   int
 	dropping bool // the old value of a managed key: continuations go too
@@ -304,21 +307,33 @@ type credentialsEditor struct {
 func (e *credentialsEditor) line(line string) {
 	text := strings.TrimRight(line, "\r\n")
 	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
+		e.out = append(e.out, line)
+		return
+	}
+
+	// A continuation line comes first: in a value, "[name]" is no header.
+	indent := len(text) - len(strings.TrimLeft(text, " \t"))
+	if e.hasKey && indent > e.indent {
+		if !e.dropping {
+			e.keep(line)
+		}
+		return
+	}
 
 	if name, ok := sectionName(trimmed); ok {
-		e.endSection()
+		if e.endSection() {
+			// The keys just added are not indented. A header that is
+			// would continue the last of them.
+			line = line[indent:]
+		}
 		e.out = append(e.out, line)
 		e.startSection(name == e.profile)
 		return
 	}
-	if !e.inProfile || trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
-		e.out = append(e.out, line)
-		return
-	}
 
-	indent := len(text) - len(strings.TrimLeft(text, " \t"))
-	if !e.hasKey || indent <= e.indent {
-		e.hasKey, e.indent = true, indent
+	e.hasKey, e.indent = e.inSection, indent
+	if e.inProfile {
 		key := keyName(trimmed)
 		e.dropping = slices.Contains(awsKeyOrder, key)
 		// An indented key is not replaced in place: not every reader
@@ -342,7 +357,7 @@ func (e *credentialsEditor) keep(line string) {
 
 // startSection resets the state after a header was copied to out.
 func (e *credentialsEditor) startSection(inProfile bool) {
-	e.inProfile = inProfile
+	e.inSection, e.inProfile = true, inProfile
 	e.found = e.found || inProfile
 	e.written = make(map[string]bool, len(awsKeyOrder))
 	e.insertAt = len(e.out)
@@ -350,18 +365,22 @@ func (e *credentialsEditor) startSection(inProfile bool) {
 }
 
 // endSection adds the managed keys that the current section does not have yet
-// after its last key, so that no indented line can follow and continue them.
-func (e *credentialsEditor) endSection() {
+// after its last key, so that no indented line of the section can follow and
+// continue them. It reports whether it added any.
+func (e *credentialsEditor) endSection() bool {
 	if !e.inProfile {
-		return
+		return false
 	}
+	added := false
 	for _, key := range awsKeyOrder {
 		if value, ok := e.values[key]; ok && !e.written[key] {
 			e.insert(e.insertAt, key+" = "+value)
 			e.insertAt++
+			added = true
 		}
 	}
 	e.inProfile = false
+	return added
 }
 
 // insert adds a line at index i of out, and ends the line before it when that
