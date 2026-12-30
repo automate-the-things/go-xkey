@@ -258,7 +258,7 @@ export interface SealedBlobEntry {
   created_at: string;
   category: string;
   backend_id: string;
-  storage_type: string;  // "disk" or "nvram"
+  storage_type: string;  // "disk"; "nvram" appears only on older blobs
 }
 
 export interface SealRequest {
@@ -269,7 +269,7 @@ export interface SealRequest {
   /** Optional password also required to unseal. */
   password: string;
   backend?: string;
-  storage_type?: string;  // "disk" (default) or "nvram"
+  storage_type?: string;  // "disk" (default), the only one for new blobs; "nvram" is refused
 }
 
 export interface SealProtectionStatus {
@@ -1168,6 +1168,8 @@ export interface RemoteCertificateInfo {
   is_expired: boolean;
   fingerprint: string;
   pem: string;
+  /** Set when the backend could not be read: the entry is not a certificate. */
+  error?: string;
 }
 
 // PKCS#11 Token Management Types

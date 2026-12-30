@@ -4,7 +4,18 @@
 #   usage: scripts/in-toolchain-image.sh <image> <command...>
 #   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
 #
-# in-toolchain-template: v8 (ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# in-toolchain-template: v10 (v9 was ci-template v1.90.0; v8 was ci-template v1.85.3; v7 was v1.85.0; v6 was v1.36; v5 was v1.34.1).
+# v10: two host bounds, as go-quicbaas has carried them. IN_IMAGE_CPUS_MAX
+#   (default 8) caps --cpus, GOMAXPROCS and -p: a runner unit with no CPU
+#   quota otherwise gives the stage every core of the host, and a few jobs at
+#   once overload it. CI_CGROUP_PARENT (default ci.slice) is the container's
+#   --cgroup-parent, so the host's CI slice bounds all stages together.
+# v9: the pids bound is 16384; it was 4096. The bound counts threads (cgroup
+#   v2), and a stage whose Go tools fork many processes passed 4096 on the
+#   hosts with many cores: the fork then fails with "resource temporarily
+#   unavailable" ("fork/exec ...") and the stage goes red for no code fault.
+#   go-trusted-platform has used 16384 since 2026-10. An IN_IMAGE_... setting
+#   is not offered: the bound is a safety limit, not a tuning value.
 # v8: a `pr` or `mq` volume that is nearly empty is seeded too, not only an
 #   empty one: each kind (gobuild, golangci, gomod) is copied from main's
 #   when the class's holds less than SEED_MIN_KIB (512 MiB) and less than a
@@ -67,7 +78,7 @@
 # when the job has no quota; IN_IMAGE_CPUS overrides), and the sibling gets
 # --cpus N with GOMAXPROCS=N and GOFLAGS=-p=N. golangci-lint's default
 # concurrency follows the container CPU quota, so lint takes N with no flag.
-# A 4-CPU slot on the Dells gives 4; never a hardcoded number.
+# From v10 the number is never above IN_IMAGE_CPUS_MAX.
 #
 # v4 (ci-template v1.29.4, ruling 261(c); claude-agents #379
 # comment 157032):
@@ -142,9 +153,28 @@ if [ -z "$cpus" ]; then
     *) cpus=$(((quota + period - 1) / period)) ;;
   esac
 fi
-case $cpus in
-  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS must be a positive integer: $cpus" >&2; exit 2 ;;
-esac
+# require_cpu_count exits 2 unless $2 is a decimal integer from 1 to 999999
+# with no leading zero: a longer value would make the -gt below fail quietly.
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer from 1 to 999999: $2" >&2
+    exit 2
+  fi
+}
+require_cpu_count IN_IMAGE_CPUS "$cpus"
+# v10: the cap holds whatever the cgroup, nproc or IN_IMAGE_CPUS gives.
+cpus_max=${IN_IMAGE_CPUS_MAX:-8}
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
+if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
+# v10: set CI_CGROUP_PARENT empty to pass no --cgroup-parent. Each /-separated
+# part starts with a letter, a digit or an underscore, so an empty, dot or
+# dash-led part is refused.
+cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
+cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
+if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
+  echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
+  exit 2
+fi
 memory=${IN_IMAGE_MEMORY:-}
 if [ -z "$memory" ]; then
   limit=max
@@ -171,7 +201,7 @@ args=(
   --init
   --cap-drop ALL
   --security-opt no-new-privileges:true
-  --pids-limit 4096
+  --pids-limit 16384
   --memory "$memory"
   --memory-swap "$memory"
   --ulimit memlock=67108864:67108864
@@ -188,6 +218,7 @@ args=(
   --env HOME=/tmp
   --env CI="${CI:-}"
 )
+if [ -n "$cgroup_parent" ]; then args+=(--cgroup-parent "$cgroup_parent"); fi
 modcache=/tmp/gomodcache
 if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
   # v7: the hosted Actions cache directory, bound in place of the volumes.

@@ -52,6 +52,19 @@
     copyTimeout = setTimeout(() => { copied = false; }, 2000);
   }
 
+  // The code the card showed last. The statement below can also run when only
+  // another property was updated, so the values are compared.
+  let shownCode = code;
+
+  /** Ends the copy of a code that the card no longer shows. */
+  function handleCode(next: string): void {
+    if (next === shownCode) return;
+    shownCode = next;
+    resetCopy();
+  }
+
+  $: handleCode(code);
+
   onDestroy(resetCopy);
 
   function handleDelete(): void {

@@ -22,4 +22,6 @@ import "os"
 
 func lockShared(*os.File) error { return nil }
 
+func tryLockExclusive(*os.File) error { return nil }
+
 func lockExclusive(*os.File) error { return nil }

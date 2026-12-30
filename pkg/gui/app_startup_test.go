@@ -205,7 +205,7 @@ func TestNewApp_CorruptBrowserConfigResetsToDefaults(t *testing.T) {
 	browserConfig := filepath.Join(cfgDir, "browser.json")
 	require.NoError(t, os.WriteFile(browserConfig, corrupt, 0o600))
 
-	app := NewApp(DefaultGUIConfig())
+	app := offWails(t, NewApp(DefaultGUIConfig()))
 
 	require.NotNil(t, app.browserService, "a corrupt browser config must not leave the app without a browser service")
 	assert.False(t, app.browserService.GetConfig().IncludeTrustBundle, "the reset config must hold the defaults")
@@ -235,11 +235,11 @@ func TestNewApp_SharedBrowserConfig(t *testing.T) {
 	t.Run("a file at the CLI's path is read", func(t *testing.T) {
 		shared, _ := browserConfigFiles(t)
 		require.NoError(t, os.WriteFile(shared, []byte(sharedMode), 0o600))
-		assert.Equal(t, services.ProfileModeShared, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+		assert.Equal(t, services.ProfileModeShared, offWails(t, NewApp(nil)).browserService.GetConfig().FirefoxProfileMode)
 	})
 	t.Run("a change is saved at the CLI's path", func(t *testing.T) {
 		shared, earlier := browserConfigFiles(t)
-		browserSvc := NewApp(nil).browserService
+		browserSvc := offWails(t, NewApp(nil)).browserService
 		cfg := browserSvc.GetConfig()
 		cfg.FirefoxProfileMode = services.ProfileModeShared
 		require.NoError(t, browserSvc.SetConfig(cfg))
@@ -249,21 +249,21 @@ func TestNewApp_SharedBrowserConfig(t *testing.T) {
 	t.Run("a file only in the earlier place is found and kept", func(t *testing.T) {
 		_, earlier := browserConfigFiles(t)
 		require.NoError(t, os.WriteFile(earlier, []byte(sharedMode), 0o600))
-		assert.Equal(t, services.ProfileModeShared, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+		assert.Equal(t, services.ProfileModeShared, offWails(t, NewApp(nil)).browserService.GetConfig().FirefoxProfileMode)
 		assert.FileExists(t, earlier)
 	})
 	t.Run("the shared file wins", func(t *testing.T) {
 		shared, earlier := browserConfigFiles(t)
 		require.NoError(t, os.WriteFile(shared, []byte(isolatedMode), 0o600))
 		require.NoError(t, os.WriteFile(earlier, []byte(sharedMode), 0o600))
-		assert.Equal(t, services.ProfileModeIsolated, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+		assert.Equal(t, services.ProfileModeIsolated, offWails(t, NewApp(nil)).browserService.GetConfig().FirefoxProfileMode)
 	})
 	t.Run("a corrupt shared file gives the defaults, also at the next start", func(t *testing.T) {
 		shared, earlier := browserConfigFiles(t)
 		require.NoError(t, os.WriteFile(shared, []byte("{not json"), 0o600))
 		require.NoError(t, os.WriteFile(earlier, []byte(sharedMode), 0o600))
 		for range 2 {
-			assert.Equal(t, services.ProfileModeIsolated, NewApp(nil).browserService.GetConfig().FirefoxProfileMode)
+			assert.Equal(t, services.ProfileModeIsolated, offWails(t, NewApp(nil)).browserService.GetConfig().FirefoxProfileMode)
 		}
 		assert.FileExists(t, earlier)
 	})

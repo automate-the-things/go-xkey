@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import {
-  activeFactors, factorState, loadFactors, markFactorRevoked, updateFactorLabel,
+  SecurityFactorService, activeFactors, factorState, loadFactors, markFactorRevoked, updateFactorLabel,
   type AuthFactor, type ListFactorsResponse,
 } from './auth-factors';
 
@@ -48,6 +48,29 @@ afterEach(() => {
 });
 
 const activeIDs = () => get(activeFactors).map((f) => f.id);
+
+describe('enumeratePIVCards', () => {
+  function answerWith(EnumeratePIVCards: () => Promise<unknown>): void {
+    (window as any).go = { services: { SecurityFactorService: { EnumeratePIVCards } } };
+  }
+
+  it('passes the error of the call to the caller', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerWith(() => Promise.reject('read PIV slots: reader is gone'));
+    await expect(SecurityFactorService.enumeratePIVCards()).rejects.toThrow('read PIV slots: reader is gone');
+  });
+
+  it.each([{ answer: null }, { answer: [] }])('gives an empty list for the answer $answer', async ({ answer }) => {
+    answerWith(() => Promise.resolve(answer));
+    await expect(SecurityFactorService.enumeratePIVCards()).resolves.toEqual([]);
+  });
+
+  it('gives the cards of the answer', async () => {
+    const card = { reader_name: 'Reader 0', card_vendor: 'Yubico', has_piv_applet: true };
+    answerWith(() => Promise.resolve([card]));
+    await expect(SecurityFactorService.enumeratePIVCards()).resolves.toEqual([card]);
+  });
+});
 
 describe('loadFactors', () => {
   it('shows the reply and ends the loading state', async () => {

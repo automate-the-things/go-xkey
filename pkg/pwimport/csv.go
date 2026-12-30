@@ -81,7 +81,8 @@ func (p *CSVParser) Parse(ctx context.Context, filePath string, opts *ImportOpti
 		row := records[i]
 		entry, err := p.parseRow(ctx, row, colIdx, opts)
 		if err != nil {
-			continue // Skip invalid rows
+			destroyEntries(entries)
+			return nil, err
 		}
 		if entry != nil {
 			entries = append(entries, entry)
@@ -93,6 +94,13 @@ func (p *CSVParser) Parse(ctx context.Context, filePath string, opts *ImportOpti
 	}
 
 	return entries, stoppedParsing(ctx)
+}
+
+// destroyEntries releases the passwords of entries that are not returned.
+func destroyEntries(entries []*ParsedEntry) {
+	for _, entry := range entries {
+		entry.Password.Destroy()
+	}
 }
 
 // parseHeader identifies column indices from the CSV header.

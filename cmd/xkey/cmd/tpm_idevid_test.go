@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,6 +53,62 @@ func TestTPMIDevIDCreate_FailureKeepsOldCertificate(t *testing.T) {
 	require.NoError(t, err)
 	_, err = sim.tpm.IDevIDCertificate()
 	assert.Error(t, err, "the successful create left the old certificate")
+}
+
+// TestTPMIDevIDCreate_ForceCertificateLookup: only a confirmed absence of the
+// old certificate lets a forced create skip its removal.
+func TestTPMIDevIDCreate_ForceCertificateLookup(t *testing.T) {
+	t.Run("the lookup fails", func(t *testing.T) {
+		sim := withProvisionedSimulatorTPM(t)
+		cert := issueTestCert(t, sim.caCert, sim.caKey, "xkey-001", sim.withIDevID(t))
+		require.NoError(t, sim.tpm.ProvisionIDevIDCert(nil, cert))
+		withFailingDevIDTPM(t, sim).lookupCertErr = errDevIDStep
+		setVar(t, &idevidCreateForce, true)
+
+		stdout, _, err := runTPMSubcommand(runIDevIDCreate)
+		assert.ErrorIs(t, err, ErrIDevIDCertRemove)
+		assert.ErrorIs(t, err, errDevIDStep)
+		assert.NotContains(t, stdout, "IDevID created successfully")
+	})
+
+	t.Run("no certificate at the index", func(t *testing.T) {
+		sim := withProvisionedSimulatorTPM(t)
+		sim.withIDevID(t)
+		require.NotZero(t, sim.tpm.Config().IDevID.CertHandle)
+		requireForcedIDevIDWithoutRemoval(t, sim)
+	})
+
+	t.Run("no index configured", func(t *testing.T) {
+		sim := withProvisionedSimulatorTPM(t)
+		sim.withIDevID(t)
+		sim.tpm.Config().IDevID.CertHandle = 0
+		requireForcedIDevIDWithoutRemoval(t, sim)
+	})
+
+	t.Run("the certificate is present", func(t *testing.T) {
+		sim := withProvisionedSimulatorTPM(t)
+		cert := issueTestCert(t, sim.caCert, sim.caKey, "xkey-001", sim.withIDevID(t))
+		require.NoError(t, sim.tpm.ProvisionIDevIDCert(nil, cert))
+		withFailingDevIDTPM(t, sim)
+		setVar(t, &idevidCreateForce, true)
+
+		_, _, err := runTPMSubcommand(runIDevIDCreate)
+		require.NoError(t, err)
+		_, err = sim.tpm.IDevIDCertificate()
+		assert.ErrorIs(t, err, tpm2.TPMRCHandle, "the old certificate is still at its index")
+	})
+}
+
+// requireForcedIDevIDWithoutRemoval runs a forced create on sim that must
+// succeed without a certificate removal, which would fail the command.
+func requireForcedIDevIDWithoutRemoval(t *testing.T, sim *provisionedSimulator) {
+	t.Helper()
+	withFailingDevIDTPM(t, sim).deleteCertErr = errDevIDStep
+	setVar(t, &idevidCreateForce, true)
+
+	stdout, _, err := runTPMSubcommand(runIDevIDCreate)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "IDevID created successfully")
 }
 
 // TestTPMIDevIDCreate_CSRSubject: the request cannot carry a subject, so the

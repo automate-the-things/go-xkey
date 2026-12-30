@@ -150,6 +150,9 @@ func TestMigrateExistingData_LocksTheSource(t *testing.T) {
 		saved <- errors.Join(os.WriteFile(filepath.Join(dataDir, "late"), nil, 0600), saving.Close())
 	}()
 
+	source, err := lockMigrationSource(t.Context(), io.Discard, dataDir)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, source.Close()) }()
 	require.NoError(t, migrateExistingData(io.Discard, fake, outsideContainer(t), "correct-horse"))
 	require.NoError(t, <-saved)
 	assert.NoDirExists(t, dataDir)

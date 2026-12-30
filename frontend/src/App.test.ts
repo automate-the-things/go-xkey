@@ -1,11 +1,13 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import App from './App.svelte';
 import { setSetupComplete, setupComplete } from '$lib/stores/app';
 import { resetWizard, setResult, wizardOnboardingChoices, wizardState } from '$lib/stores/wizard';
 import { setAuthMode, setEnterpriseMode } from '$lib/stores/auth';
+import { clearTouchPending } from '$lib/stores/touch';
 
 /**
  * The backend sends setup:completed and setup:user_onboarded as soon as it is
@@ -119,5 +121,95 @@ describe('App with the setup wizard', { timeout: TEST_TIMEOUT }, () => {
     expect(await view.findByText('check the audit log', undefined, SLOW)).toBeInTheDocument();
     expect(get(setupComplete)).toBe(true);
     expect(view.getByRole('button', { name: 'Get Started' })).toBeInTheDocument();
+  });
+});
+
+describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
+  const send = (event: string, data: unknown) => (handlers[event] ?? []).forEach((h) => h(data));
+  const shown = { operation: 'register', rp_id: 'example.com', rp_name: 'Example', user_name: 'alice' };
+
+  afterEach(() => clearTouchPending());
+
+  it('answers with the name of the request that it shows', async () => {
+    setSetupComplete(true);
+    const approve = vi.fn().mockResolvedValue(true);
+    installApp({ FIDO2DeviceService: { ApproveTouchRequestByName: approve } });
+    const view = render(App);
+    await view.findByTestId('touch-button', undefined, SLOW);
+    // Each request draws the prompt anew.
+    const button = () => view.getByTestId('touch-button');
+    await waitFor(() => expect(handlers['fido2:touch_request']).toBeDefined(), SLOW);
+
+    // A request that was settled before its prompt has no name to answer with.
+    send('fido2:touch_request', { ...shown, request: '' });
+    send('fido2:touch_required', shown);
+    await tick();
+    expect(button()).toBeDisabled();
+
+    send('fido2:touch_request', { ...shown, request: 'request-a' });
+    send('fido2:touch_required', shown);
+    await waitFor(() => expect(button()).toBeEnabled(), SLOW);
+    await fireEvent.click(button());
+    expect(approve.mock.calls).toEqual([['request-a']]);
+
+    send('fido2:touch_resolved', { request: 'request-a', approved: true });
+    await waitFor(() => expect(button()).toBeDisabled(), SLOW);
+  });
+
+  const requestA = { ...shown, request: 'request-a' };
+  const requestB = {
+    operation: 'login', rp_id: 'bank.test', rp_name: 'Bank', user_name: 'bob', request: 'request-b',
+  };
+
+  /** Renders the app with a prompt for each of the requests, in turn. */
+  async function prompted(services: Record<string, unknown>, ...requests: unknown[]) {
+    setSetupComplete(true);
+    installApp({ FIDO2DeviceService: services });
+    const view = render(App);
+    await waitFor(() => expect(handlers['fido2:touch_request']).toBeDefined(), SLOW);
+    for (const request of requests) {
+      send('fido2:touch_request', request);
+      await tick();
+    }
+    const prompt = within(await view.findByTestId('touch-prompt', undefined, SLOW));
+    return { view, prompt };
+  }
+
+  const text = (view: { getByTestId: (id: string) => HTMLElement }) => view.getByTestId('touch-prompt').textContent;
+
+  it('keeps the prompt of B when A resolves late, and closes it with B', async () => {
+    const approve = vi.fn().mockResolvedValue(true);
+    const { view } = await prompted({ ApproveTouchRequestByName: approve }, requestA, requestB);
+
+    send('fido2:touch_resolved', { request: 'request-a', approved: false });
+    await tick();
+    expect(text(view)).toMatch(/login.*Bank \(bank\.test\).*bob/);
+    expect(text(view)).not.toMatch(/register|example|alice/i);
+    await fireEvent.click(within(view.getByTestId('touch-prompt')).getByRole('button', { name: 'Approve' }));
+    expect(approve.mock.calls).toEqual([['request-b']]);
+
+    send('fido2:touch_resolved', { request: 'request-b', approved: true });
+    await waitFor(() => expect(view.queryByTestId('touch-prompt')).toBeNull(), SLOW);
+  });
+
+  it.each([
+    { name: 'Approve', method: 'ApproveTouchRequestByName', late: /Your approval came too late: .*Example/ },
+    { name: 'Deny', method: 'DenyTouchRequestByName', late: /Your denial came too late: .*Example/ },
+  ])('$name answers A by name when B arrives during the call', async ({ name, method, late }) => {
+    let settle: (answered: boolean) => void = () => {};
+    const call = vi.fn(() => new Promise<boolean>((resolve) => { settle = resolve; }));
+    const { view, prompt } = await prompted({ [method]: call }, requestA);
+    const buttonOfA = prompt.getByRole('button', { name });
+    await fireEvent.click(buttonOfA);
+
+    send('fido2:touch_request', requestB);
+    await tick();
+    // No button of A may turn into a button of B under the pointer.
+    expect(buttonOfA).not.toBeInTheDocument();
+    settle(false);
+    expect(await view.findByText(late, undefined, SLOW)).toBeInTheDocument();
+    expect(call.mock.calls).toEqual([['request-a']]);
+    expect(text(view)).toMatch(/login.*Bank \(bank\.test\).*bob/);
+    expect(within(view.getByTestId('touch-prompt')).getByRole('button', { name })).toBeEnabled();
   });
 });

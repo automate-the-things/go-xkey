@@ -18,10 +18,11 @@
 package xkey
 
 import (
-	"encoding/base64"
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -343,17 +344,20 @@ func TestCLI_PasswordDelete(t *testing.T) {
 	}
 }
 
-// recordBodyPattern finds the body of a record in a file of the store.
-var recordBodyPattern = regexp.MustCompile(`"body":"([A-Za-z0-9+/=]+)"`)
+// storedRecord is a record in a file of the store. The store keeps the entry as
+// base64 text in the body, which encoding/json decodes.
+type storedRecord struct {
+	Body []byte `json:"body"`
+}
 
-// TestCLI_Password_EncryptionVerified documents the storage behavior of the
+// TestCLI_Password_StorageFormat documents the storage behavior of the
 // static password store. The default BackendStore serializes passwords as
 // JSON. This test verifies that the raw file on disk reflects the expected
 // behavior: without a barrier protecting the store, the password value is
 // present in cleartext in the JSON file. At-rest confidentiality comes from
 // the xkey barrier (`xkey barrier init`), the same mechanism the OATH and
 // FIDO2 stores use -- there is no separate field-level encryption wrapper.
-func TestCLI_Password_EncryptionVerified(t *testing.T) {
+func TestCLI_Password_StorageFormat(t *testing.T) {
 	binary := getOrBuildBinary(t)
 	dataDir := SetupCleanEnvironment(t)
 	storePath := filepath.Join(dataDir, "passwords")
@@ -386,13 +390,14 @@ func TestCLI_Password_EncryptionVerified(t *testing.T) {
 			return readErr
 		}
 		content := string(data)
-		// The store keeps the entry as base64 text in the "body" of its record.
-		for _, match := range recordBodyPattern.FindAllSubmatch(data, -1) {
-			body, decodeErr := base64.StdEncoding.DecodeString(string(match[1]))
-			if decodeErr != nil {
-				return decodeErr
+		// A file of a record has the key of the record before its JSON object.
+		// The other files of the store have no object.
+		if start := bytes.IndexByte(data, '{'); start >= 0 {
+			var record storedRecord
+			if decodeErr := json.NewDecoder(bytes.NewReader(data[start:])).Decode(&record); decodeErr != nil {
+				return fmt.Errorf("record in %s: %w", path, decodeErr)
 			}
-			content += string(body)
+			content += string(record.Body)
 		}
 		if strings.Contains(content, "EncTest") {
 			found = true

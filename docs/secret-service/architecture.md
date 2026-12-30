@@ -80,8 +80,9 @@ feature uses:
   The store persists it with the rest of the entry, so no consumer silently
   drops it.
 - `DAOStore.SetAlias` / `GetAlias` — a persisted alias name → folder-path
-  mapping, kept as alias records beside the entries and folder markers
-  (`CreateFolder`/`RemoveFolder`). Not part of the `Store` interface (see
+  mapping, kept beside the entries and folder markers
+  (`CreateFolder`/`RemoveFolder`). The daemon keeps all its aliases in one
+  such record, so one write changes them together. Not part of the `Store` interface (see
   engineering.md "Capability interfaces"): the daemon probes for it, and
   `DAOStore`, which xkey opens over the barrier with
   `staticpw.NewBackendStore`, implements it.

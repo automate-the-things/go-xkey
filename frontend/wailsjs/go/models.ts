@@ -4320,6 +4320,7 @@ export namespace services {
 	    is_expired: boolean;
 	    fingerprint: string;
 	    pem: string;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RemoteCertificateInfo(source);
@@ -4338,6 +4339,7 @@ export namespace services {
 	        this.is_expired = source["is_expired"];
 	        this.fingerprint = source["fingerprint"];
 	        this.pem = source["pem"];
+	        this.error = source["error"];
 	    }
 	}
 	export class RemoteKeyInfo {

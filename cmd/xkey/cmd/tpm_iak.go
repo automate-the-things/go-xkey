@@ -330,15 +330,39 @@ func runIAKCreate(cmd *cobra.Command, args []string) (err error) {
 	// The certificate of the replaced IAK goes last: the key can be derived
 	// again, the certificate cannot, so a failed create must leave it.
 	if iakCreateForce {
-		if _, certErr := tpm.IAKCertificate(); certErr == nil {
-			if err := tpm.DeleteIAKCertificate([]byte(tpmCfg.hierarchyAuth)); err != nil {
-				return &SentinelCauseError{Sentinel: ErrIAKCertRemove, Cause: err}
-			}
+		if err := removeReplacedCert(tpm.IAKCertificate, tpm.DeleteIAKCertificate); err != nil {
+			return &SentinelCauseError{Sentinel: ErrIAKCertRemove, Cause: err}
 		}
 	}
 
 	_, _ = fmt.Fprintln(out, "IAK created successfully")
 	return nil
+}
+
+// removeReplacedCert removes the certificate of a replaced IAK or IDevID. Only
+// a lookup that confirms there is no certificate skips the removal; any other
+// lookup error is returned, because the old certificate may still be there.
+func removeReplacedCert(lookup func() (*x509.Certificate, error), remove func(hierarchyAuth []byte) error) error {
+	_, err := lookup()
+	if isNoCertificate(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return remove([]byte(tpmCfg.hierarchyAuth))
+}
+
+// isNoCertificate reports whether err, from the IAK or IDevID certificate
+// lookup, says that the device has no such certificate: the NV index is not
+// defined (TPM_RC_HANDLE), the certificate store has no entry, or neither an
+// index nor a store is configured.
+func isNoCertificate(err error) bool {
+	return errors.Is(err, tpm2.TPMRCHandle) ||
+		errors.Is(err, xkms.ErrTPMIAKCertNotFound) ||
+		errors.Is(err, xkms.ErrTPMIDevIDCertNotFound) ||
+		errors.Is(err, xkms.ErrTPMCertStoreNotConfigured) ||
+		errors.Is(err, xkms.ErrTPMNotConfigured)
 }
 
 // evictIAK frees the persistent handle of the IAK and leaves the IAK

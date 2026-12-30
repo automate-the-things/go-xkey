@@ -142,7 +142,7 @@ func TestApp_StartupReturningUser_ConfigErrorKeepsBarrierSettings(t *testing.T) 
 	sealBarrierOnDisk(t, first)
 	require.NoError(t, SaveGUIConfig(first.config))
 
-	app := NewApp(persistedConfig(t))
+	app := offWails(t, NewApp(persistedConfig(t)))
 	app.barrierService.SetBaseBackendFactory(app.openStore)
 	repair := danglingUnifiedConfig(t)
 	logs := captureLog(app)
@@ -179,7 +179,7 @@ func unlockAfterConfigRepair(t *testing.T, lib string) (*App, *logBuffer) {
 	sealBarrierOnDisk(t, first)
 	repair := danglingUnifiedConfig(t)
 
-	app := NewApp(first.config)
+	app := offWails(t, NewApp(first.config))
 	logs := captureLog(app)
 	t.Cleanup(func() { assert.NoError(t, app.pkcs11Service.Close()) })
 	app.startupReturningUser(context.Background())
@@ -248,7 +248,7 @@ func TestApp_Unlock_ConfigRepairRestoresBackends(t *testing.T) {
 func TestApp_OpenDataDir_BackendsStayUnknown(t *testing.T) {
 	isolateAppEnv(t)
 	repair := danglingUnifiedConfig(t)
-	app := NewApp(DefaultGUIConfig())
+	app := offWails(t, NewApp(DefaultGUIConfig()))
 	app.storageEngine = "file"
 
 	err := app.openDataDir()
@@ -293,7 +293,7 @@ func TestApp_Unlock_StoredBudgetHoldsAfterConfigRepair(t *testing.T) {
 			require.NoError(t, pinStore.Close())
 			require.NoError(t, os.WriteFile(filepath.Join(pinDir, "unlock_attempts"), []byte(`{"remaining":0}`), 0o600))
 
-			app := NewApp(first.config)
+			app := offWails(t, NewApp(first.config))
 			app.barrierService.SetBaseBackendFactory(app.openStore)
 			repair := danglingUnifiedConfig(t)
 			start(t, app)
@@ -346,7 +346,7 @@ func TestApp_Unlock_StoredBudgetHoldsAfterDataDirReturns(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	t.Setenv("XKEY_HOME", filepath.Join(file, "home"))
-	app := NewApp(first.config)
+	app := offWails(t, NewApp(first.config))
 	app.startupReturningUser(context.Background())
 
 	err = app.appLockService.Unlock("test-password")
@@ -396,7 +396,7 @@ func TestApp_Unlock_ConfigErrorChargesNoAttempt(t *testing.T) {
 
 			require.NoError(t, os.Remove(path))
 			repair := danglingUnifiedConfig(t)
-			app := NewApp(first.config)
+			app := offWails(t, NewApp(first.config))
 			app.startupReturningUser(context.Background())
 			for range 3 {
 				err := app.appLockService.Unlock("wrong-password")
@@ -574,7 +574,7 @@ func TestApp_Startup_UnfinishedOnboardingConfigError(t *testing.T) {
 // This guards old behaviour and passes with and without the config handling.
 func TestApp_OpenPINServiceEarly_NoDataDir(t *testing.T) {
 	isolateAppEnv(t)
-	app := NewApp(DefaultGUIConfig())
+	app := offWails(t, NewApp(DefaultGUIConfig()))
 	withoutTPM(t, app)
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))

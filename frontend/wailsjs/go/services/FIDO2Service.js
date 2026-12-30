@@ -70,6 +70,10 @@ export function SetDefaultBackend(arg1) {
   return window['go']['services']['FIDO2Service']['SetDefaultBackend'](arg1);
 }
 
+export function SetEmitFunc(arg1) {
+  return window['go']['services']['FIDO2Service']['SetEmitFunc'](arg1);
+}
+
 export function SetKeyBackend(arg1) {
   return window['go']['services']['FIDO2Service']['SetKeyBackend'](arg1);
 }

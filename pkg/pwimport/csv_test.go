@@ -14,10 +14,14 @@
 package pwimport
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 func TestCSVParser_Format(t *testing.T) {
@@ -273,5 +277,75 @@ func TestCSVParser_Parse_SkipsEmptyPasswords(t *testing.T) {
 	}
 	if entries[1].Title != "Entry3" {
 		t.Errorf("Entry 2 Title = %q, want %q", entries[1].Title, "Entry3")
+	}
+}
+
+// refusingContext reports an error at one look only and has not ended at any
+// other. A password that is protected at that look is refused, and the import
+// is not stopped.
+type refusingContext struct {
+	context.Context
+	refuseAt int
+	looks    int
+}
+
+func (c *refusingContext) Err() error {
+	c.looks++
+	if c.looks == c.refuseAt {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// TestParseCSV_ProtectedMemoryError refuses protected memory at each point of
+// the parse. No password may be missing without an error.
+func TestParseCSV_ProtectedMemoryError(t *testing.T) {
+	for name, rows := range map[string][]string{
+		"only row":     {"A,a,p1"},
+		"one of three": {"A,a,p1", "B,b,p2", "C,c,p3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := "name,username,password\n"
+			for _, row := range rows {
+				content += row + "\n"
+			}
+			path := writeTempFile(t, "test.csv", content)
+
+			refused := 0
+			for look := 1; ; look++ {
+				ctx := &refusingContext{Context: t.Context(), refuseAt: look}
+				entries, err := NewCSVParser().Parse(ctx, path, nil)
+
+				if err != nil && !errors.Is(err, ErrProtectedMemory) {
+					t.Fatalf("refused at look %d: error = %v, want ErrProtectedMemory", look, err)
+				}
+				if err != nil && len(entries) == 0 {
+					refused++
+				} else if len(entries) != len(rows) {
+					t.Fatalf("refused at look %d: %d entries, error %v, want %d entries or an error",
+						look, len(entries), err, len(rows))
+				}
+				if ctx.looks < look {
+					break // the parse ended before the refusal
+				}
+			}
+			if refused < len(rows) {
+				t.Errorf("%d refused passwords gave an error, want at least %d", refused, len(rows))
+			}
+		})
+	}
+}
+
+func TestDestroyEntries(t *testing.T) {
+	password, err := newParsedPassword(t.Context(), "p1")
+	if err != nil {
+		t.Fatalf("newParsedPassword() error = %v", err)
+	}
+
+	destroyEntries([]*ParsedEntry{{Password: password}, {Password: nil}})
+
+	var released *secure.NilSecretError
+	if _, err := password.Open(t.Context()); !errors.As(err, &released) {
+		t.Errorf("Open() error = %v, want NilSecretError", err)
 	}
 }
