@@ -43,7 +43,9 @@ import (
 const stubConnectMessage = "transport client creation requires a running xkmsd server"
 
 // isolatePlatformStoreEnv gives the CLI a clean home and clears every
-// ambient xkmsd endpoint source so tests observe only what they configure.
+// ambient xkmsd endpoint source and the ambient value to store, so tests
+// observe only what they configure. The commands treat an empty variable as
+// not set.
 func isolatePlatformStoreEnv(t *testing.T) string {
 	t.Helper()
 
@@ -54,6 +56,7 @@ func isolatePlatformStoreEnv(t *testing.T) string {
 	t.Setenv("XKEY_XKMSD_URL", "")
 	t.Setenv("XKMSD_TOKEN", "")
 	t.Setenv("XKMSD_TLS_CA", "")
+	t.Setenv("XKEY_PLATFORM_STORE_VALUE", "")
 
 	return xkeyHome
 }
