@@ -120,16 +120,20 @@ xkey oidc aws --region us-east-1 --dpop-key tpm
 
 The login and the refresh use the TPM that `TPM_DEVICE_PATH` names, or
 `/dev/tpmrm0` when it is not set. The value is a device path, the socket path of
-a software TPM (`*.sock`) or an address `tcp://host:port`. Enrollment, login and
-refresh must use the same TPM. The `xkey tpm` commands do not read
-`TPM_DEVICE_PATH`: name the same TPM there with `--device`.
+a software TPM (`*.sock`) or an address `tcp://host:port`. The refresh, also in
+the background, uses the value that was set for the login command that started it.
+The enrollment with `xkey tpm srk enroll` uses the TPM that `--device` names, or
+`/dev/tpmrm0` without that flag. The `xkey tpm` commands do not read
+`TPM_DEVICE_PATH`. Enrollment, login and refresh must use the same TPM, so when
+you set `TPM_DEVICE_PATH`, give the same value to `--device`.
 
 `xkey oidc providers add --type aws` takes the same flag and saves the choice.
 When the TPM is missing or has no Platform SRK, the login fails before the
 browser opens. xkey does not use a software key instead. After a change of the
 firmware, the Secure Boot state or the kernel, the TPM can refuse the key. The
-session has then ended, and you must log in again. For the setup and the steps
-after such a change, see
+session has then ended. The TPM also makes no new key until the Platform SRK is
+enrolled again, so a new login with `--dpop-key tpm` fails until then. For the
+setup and the steps after such a change, see
 [The DPoP key in the TPM](cli.md#the-dpop-key-in-the-tpm).
 
 ## Using a specific directory instead of the barrier

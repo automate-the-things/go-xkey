@@ -183,8 +183,11 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
   session holds the key's kind, reference and thumbprint, never a private key.
 - **A hardware key is never replaced by a software key.** A login or a refresh
   whose key cannot be made, opened or used fails with
-  `*aws.KeyUnavailableError`. The session store is opened and the key is made
-  before the authorization URL is shown.
+  `*aws.KeyUnavailableError`. The key is made before the authorization URL is
+  shown. When `--session-store` is not empty, the session store is opened before
+  the key is made. The session is stored after the login, and only when
+  `--session-store` is not empty and AWS returned a refresh token. Otherwise
+  no session is stored, and the login does not fail for that reason.
 - **Deleting the key of a failed login is best effort.** See
   [architecture.md](architecture.md#where-the-dpop-key-lives).
 
@@ -331,7 +334,7 @@ The DPoP key of the AWS login (`pkg/oidc/aws/errors.go`, `tpm_key.go`, and
 | `aws.ErrNotTPMKeyName` | The reference is not the name of a TPM login key, so no key is looked up |
 | `ErrAWSKeyHolderNotSupported` | No holder exists for this kind (`phone`) |
 | `ErrAWSSessionKeyMismatch` | The key that was found has another thumbprint than the session |
-| `ErrAWSHardwareSessionNotStored` | The session of a login with a hardware key cannot be stored, so the login fails |
+| `ErrAWSHardwareSessionNotStored` | The session store of a login with a hardware key cannot be opened, or its session cannot be stored, so the login fails. It is not returned when `--session-store` is empty. When AWS returned no refresh token, no session is stored, so only the opening of the store can return it |
 | `ErrAWSTPMNoPlatformSRK` | The TPM has no Platform SRK |
 | `ErrAWSTPMBootStateChanged` | The boot state changed since the Platform SRK was enrolled |
 | `ErrAWSTPMKeyRefused` | The TPM works but did not use the session's key |
@@ -421,7 +424,7 @@ their own, so run them with the same base tags:
 
 ```
 make test-oidc
-GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run 'OIDC|AWS'
+GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run 'OIDC|AWS|PlatformPCRChange'
 ```
 
 `oidc_barrier_test.go`'s tests drive a real passphrase barrier
