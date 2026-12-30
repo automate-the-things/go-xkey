@@ -7,7 +7,7 @@
     wizardDeploymentMode, wizardMaxStep, wizardIsQuickSetup,
     navigateStep, setChoice, setOnboardingChoice, setDeploymentMode,
     setProbe, setApplying, setResult, setError, resetWizard, setWizardFlow,
-    setQuickSetup, resetHiddenChoices
+    setQuickSetup, resetHiddenChoices, personalSetupChoices
   } from '$lib/stores/wizard';
   import type { EnvironmentProbe, SealerInfo, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
   import type { PINStatus } from '$lib/api/backend';
@@ -400,6 +400,10 @@
 
   function selectDeploymentMode(dm: DeploymentMode): void {
     resetConfirmFields();
+    // Quick Setup reset its hidden choices before the enterprise steps ran.
+    if (isQuickSetup && dm === 'personal' && choices.deployment_mode === 'enterprise') {
+      resetHiddenChoices();
+    }
     setDeploymentMode(dm);
     if (isQuickSetup && dm === 'personal') {
       navigateStep(4);
@@ -494,7 +498,7 @@
       return;
     }
     setApplying(true);
-    const payload = { ...choices, quick_setup: isQuickSetup };
+    const payload = { ...personalSetupChoices($wizardState), quick_setup: isQuickSetup };
     const { result: res, error: err } = await callBackendWithError<SetupResult>('SetupWizardService', 'ApplySetup', payload);
     if (res) {
       setResult(res);

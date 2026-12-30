@@ -921,6 +921,11 @@ func (s *PhoneService) pairOverTransport(
 		s.log.Error("failed to save phone config", "error", err)
 		return nil, ErrPhonePairFailed
 	}
+	// The record is saved, so the BlueZ trust the link granted to connect is
+	// the paired phone's to keep. On every other path Close revokes it.
+	if keeper, ok := transport.(interface{ KeepTrust() }); ok {
+		keeper.KeepTrust()
+	}
 
 	s.log.Info("pairing complete", "device", phoneName, "address", address,
 		"attested", attestResult != nil)

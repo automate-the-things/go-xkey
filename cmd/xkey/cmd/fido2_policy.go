@@ -36,6 +36,9 @@ var (
 	// ErrRPPolicyStoreCreationFailed indicates the RP policy store could not be created.
 	ErrRPPolicyStoreCreationFailed = errors.New("fido2 policy: store creation failed")
 
+	// ErrRPPolicyStoreCloseFailed indicates the RP policy store could not be closed.
+	ErrRPPolicyStoreCloseFailed = errors.New("fido2 policy: store close failed")
+
 	// ErrRPPolicyListFailed indicates listing policies failed.
 	ErrRPPolicyListFailed = errors.New("fido2 policy: list failed")
 
@@ -215,18 +218,47 @@ func init() {
 	fido2ProfileSetCmd.Flags().Bool("enterprise-attestation", false, "Enable enterprise attestation")
 }
 
+// openRPPolicyBackend opens the storage backend of the file-based RP policy
+// store. Only tests replace it, to count what is opened and closed.
+var openRPPolicyBackend = xkms.NewFileStorageBackend
+
+// rpPolicyStore is an RP policy store with the storage backend it runs on,
+// which the SDK's own store does not close because it may be shared. Here it
+// is not.
+type rpPolicyStore struct {
+	authenticator.RPPolicyStore
+	backend io.Closer // nil for the in-memory store
+}
+
+// Close closes the store's backend.
+func (s *rpPolicyStore) Close() error {
+	if s.backend == nil {
+		return nil
+	}
+	return s.backend.Close()
+}
+
+// closeInto closes the store at the end of a command and reports a failure
+// through the command's error.
+func (s *rpPolicyStore) closeInto(err *error) {
+	if closeErr := s.Close(); closeErr != nil {
+		*err = errors.Join(*err, ErrRPPolicyStoreCloseFailed, closeErr)
+	}
+}
+
 // createFIDO2RPPolicyStore creates an RPPolicyStore based on the FIDO2 config.
-func createFIDO2RPPolicyStore(cfg *FIDO2Config) (authenticator.RPPolicyStore, error) {
+// The caller closes it.
+func createFIDO2RPPolicyStore(cfg *FIDO2Config) (*rpPolicyStore, error) {
 	switch cfg.StorageType {
 	case FIDO2StorageTypeMemory:
-		return authenticator.NewMemoryRPPolicyStore(), nil
+		return &rpPolicyStore{RPPolicyStore: authenticator.NewMemoryRPPolicyStore()}, nil
 
 	case FIDO2StorageTypeFile:
 		storagePath, err := resolveFIDO2StoragePath(cfg)
 		if err != nil {
 			return nil, errors.Join(ErrRPPolicyStoreCreationFailed, err)
 		}
-		backend, err := xkms.NewFileStorageBackend(storagePath)
+		backend, err := openRPPolicyBackend(storagePath)
 		if err != nil {
 			return nil, errors.Join(ErrRPPolicyStoreCreationFailed, err)
 		}
@@ -234,7 +266,7 @@ func createFIDO2RPPolicyStore(cfg *FIDO2Config) (authenticator.RPPolicyStore, er
 		if err != nil {
 			return nil, errors.Join(ErrRPPolicyStoreCreationFailed, err, backend.Close())
 		}
-		return store, nil
+		return &rpPolicyStore{RPPolicyStore: store, backend: backend}, nil
 
 	default:
 		return nil, ErrFIDO2InvalidStorageType
@@ -242,7 +274,7 @@ func createFIDO2RPPolicyStore(cfg *FIDO2Config) (authenticator.RPPolicyStore, er
 }
 
 // runRPPolicyList lists all RP policies in table format.
-func runRPPolicyList(cmd *cobra.Command, args []string) error {
+func runRPPolicyList(cmd *cobra.Command, args []string) (retErr error) {
 	cfg, err := buildFIDO2Config()
 	if err != nil {
 		return err
@@ -251,6 +283,7 @@ func runRPPolicyList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer store.closeInto(&retErr)
 
 	policies, err := store.ListPolicies()
 	if err != nil {
@@ -290,7 +323,7 @@ func runRPPolicyList(cmd *cobra.Command, args []string) error {
 }
 
 // runRPPolicySet creates or updates an RP policy.
-func runRPPolicySet(cmd *cobra.Command, args []string) error {
+func runRPPolicySet(cmd *cobra.Command, args []string) (retErr error) {
 	rpid, err := cmd.Flags().GetString("rpid")
 	if err != nil {
 		return err
@@ -377,6 +410,7 @@ func runRPPolicySet(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer store.closeInto(&retErr)
 
 	if err := store.UpdatePolicy(update); err != nil {
 		return errors.Join(ErrRPPolicySetFailed, err)
@@ -387,7 +421,7 @@ func runRPPolicySet(cmd *cobra.Command, args []string) error {
 }
 
 // runRPPolicyGet retrieves and displays a specific RP policy as JSON.
-func runRPPolicyGet(cmd *cobra.Command, args []string) error {
+func runRPPolicyGet(cmd *cobra.Command, args []string) (retErr error) {
 	rpid, err := cmd.Flags().GetString("rpid")
 	if err != nil {
 		return err
@@ -404,6 +438,7 @@ func runRPPolicyGet(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer store.closeInto(&retErr)
 
 	policy, err := store.GetPolicy(rpid)
 	if err != nil {
@@ -420,7 +455,7 @@ func runRPPolicyGet(cmd *cobra.Command, args []string) error {
 }
 
 // runRPPolicyDelete deletes a specific RP policy.
-func runRPPolicyDelete(cmd *cobra.Command, args []string) error {
+func runRPPolicyDelete(cmd *cobra.Command, args []string) (retErr error) {
 	rpid, err := cmd.Flags().GetString("rpid")
 	if err != nil {
 		return err
@@ -437,6 +472,7 @@ func runRPPolicyDelete(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer store.closeInto(&retErr)
 
 	if err := store.DeletePolicy(rpid); err != nil {
 		return errors.Join(ErrRPPolicyDeleteFailed, err)

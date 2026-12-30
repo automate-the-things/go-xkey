@@ -55,12 +55,12 @@ func (d *Daemon) createPrompt(promptType PromptType, objects []dbus.ObjectPath) 
 	// directly). Production callers always have a connection by the time
 	// Unlock can be reached, since Start refuses to mark the daemon running
 	// without one.
-	if d.conn == nil {
+	if d.bus() == nil {
 		return path, nil
 	}
 
 	obj := &promptObject{daemon: d, path: path}
-	if err := d.conn.Export(obj, path, PromptInterface); err != nil {
+	if err := d.export(obj, path, PromptInterface); err != nil {
 		d.promptsMu.Lock()
 		delete(d.prompts, path)
 		d.promptsMu.Unlock()
@@ -78,18 +78,18 @@ func (d *Daemon) completePrompt(info *PromptInfo, dismissed bool, result []dbus.
 	d.promptsMu.Unlock()
 	close(info.done)
 
-	if d.conn == nil {
+	if d.bus() == nil {
 		return
 	}
 
 	if result == nil {
 		result = []dbus.ObjectPath{}
 	}
-	if err := d.conn.Emit(info.Path, PromptInterface+".Completed", dismissed, dbus.MakeVariant(result)); err != nil {
+	if err := d.emit(info.Path, PromptInterface+".Completed", dismissed, dbus.MakeVariant(result)); err != nil {
 		d.logger.Warn("failed to emit Prompt Completed signal",
 			slog.String("path", string(info.Path)), slog.String("error", err.Error()))
 	}
-	if err := d.conn.Export(nil, info.Path, PromptInterface); err != nil {
+	if err := d.export(nil, info.Path, PromptInterface); err != nil {
 		d.logger.Warn("failed to unexport Prompt object",
 			slog.String("path", string(info.Path)), slog.String("error", err.Error()))
 	}

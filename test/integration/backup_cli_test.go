@@ -70,7 +70,7 @@ func backupOATHStorePath(home string) string {
 
 // backupPasswordStorePath returns the default password store path for a home.
 func backupPasswordStorePath(home string) string {
-	return filepath.Join(backupDataDir(home), "passwords")
+	return filepath.Join(backupDataDir(home), "staticpw")
 }
 
 // seededBackupData names the entries seedBackupData writes, so assertions
@@ -93,11 +93,11 @@ func seedBackupData(t *testing.T, binary, home string) {
 	pemPath := writeCertFile(t, home, "backup-seed-ca.pem", pemBytes)
 	RunXKeyExpectSuccess(t, binary, "", "trust", "add", pemPath, "--purpose", "general")
 
-	RunXKeyExpectSuccess(t, binary, "",
+	RunXKeyExpectSuccess(t, binary, seedOATHSecret,
 		"oath", "add",
 		"--name", seedOATHName,
 		"--issuer", "Example",
-		"--secret", seedOATHSecret,
+		"--secret-stdin",
 		"--store", backupOATHStorePath(home))
 
 	RunXKeyExpectSuccess(t, binary, seedPasswordValue,
@@ -138,10 +138,11 @@ var generatedKeyPattern = regexp.MustCompile(`Generated encryption key \(save th
 // encryptedBackupEnvelope mirrors the on-disk format written by
 // cmd/xkey/cmd/backup.go: a plaintext header plus the sealed archive.
 type encryptedBackupEnvelope struct {
-	Magic      string `json:"magic"`
-	Version    int    `json:"version"`
-	Nonce      []byte `json:"nonce"`
-	Ciphertext []byte `json:"ciphertext"`
+	Magic      string          `json:"magic"`
+	Version    int             `json:"version"`
+	KDF        json.RawMessage `json:"kdf,omitempty"`
+	Nonce      []byte          `json:"nonce"`
+	Ciphertext []byte          `json:"ciphertext"`
 }
 
 // readBackupEnvelope parses a .xkb file and fails the test if it is not a
@@ -161,8 +162,8 @@ func readBackupEnvelope(t *testing.T, path string) encryptedBackupEnvelope {
 	if envelope.Magic != "XKBK" {
 		t.Errorf("Expected magic XKBK, got %q", envelope.Magic)
 	}
-	if envelope.Version != 1 {
-		t.Errorf("Expected envelope version 1, got %d", envelope.Version)
+	if envelope.Version != 3 {
+		t.Errorf("Expected envelope version 3, got %d", envelope.Version)
 	}
 	if len(envelope.Nonce) == 0 {
 		t.Error("Expected a non-empty nonce")
@@ -186,8 +187,8 @@ func readBackupEnvelope(t *testing.T, path string) encryptedBackupEnvelope {
 // backup create
 // ---------------------------------------------------------------------------
 
-// TestBackupCLI_Create_Success verifies that "backup create --password ..."
-// writes a sealed backup at the requested --output path and reports the
+// TestBackupCLI_Create_Success verifies that "backup create
+// --password-stdin" writes a sealed backup at the requested --output path and reports the
 // counts of the data it actually read.
 func TestBackupCLI_Create_Success(t *testing.T) {
 	binary := getOrBuildBinary(t)
@@ -195,13 +196,13 @@ func TestBackupCLI_Create_Success(t *testing.T) {
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "manual-backup.xkb")
-	stdout := RunXKeyExpectSuccess(t, binary, "",
-		"backup", "create", "--password", "s3cret-passphrase", "--output", output)
+	stdout := RunXKeyExpectSuccess(t, binary, "s3cret-passphrase",
+		"backup", "create", "--password-stdin", "--output", output)
 
 	if !strings.Contains(stdout, "Backup created: "+output) {
 		t.Errorf("Expected 'Backup created: %s' in output, got: %s", output, stdout)
 	}
-	if !strings.Contains(stdout, "Using password-derived encryption key.") {
+	if !strings.Contains(stdout, "Using password-derived encryption key (Argon2id, salted).") {
 		t.Errorf("Expected password-derived key notice, got: %s", stdout)
 	}
 
@@ -226,8 +227,8 @@ func TestBackupCLI_Create_NoData_Fails(t *testing.T) {
 	home := setupIsolatedBackupHome(t)
 
 	output := filepath.Join(home, "empty-backup.xkb")
-	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"backup", "create", "--password", "pw", "--output", output)
+	errOutput := RunXKeyExpectFailure(t, binary, "pw",
+		"backup", "create", "--password-stdin", "--output", output)
 
 	if !strings.Contains(errOutput, "no data available to back up") {
 		t.Errorf("Expected 'no data available to back up' in error output, got: %s", errOutput)
@@ -271,8 +272,8 @@ func TestBackupCLI_Create_GeneratedKey_RoundTrip(t *testing.T) {
 		t.Fatalf("Expected a generated hex key in output, got: %s", createOut)
 	}
 
-	contentsOut := RunXKeyExpectSuccess(t, binary, "",
-		"backup", "contents", output, "--key", match[1])
+	contentsOut := RunXKeyExpectSuccess(t, binary, match[1],
+		"backup", "contents", output, "--key-stdin")
 	if got := manifestCount(t, contentsOut, "Passwords:"); got != 1 {
 		t.Errorf("Expected the generated key to open the backup, got %d passwords\n%s", got, contentsOut)
 	}
@@ -288,14 +289,14 @@ func TestBackupCLI_Create_CustomStorePaths(t *testing.T) {
 	oathStore := filepath.Join(home, "custom", "oath.json")
 	passwordStore := filepath.Join(home, "custom", "passwords")
 
-	RunXKeyExpectSuccess(t, binary, "",
-		"oath", "add", "--name", "CustomStore", "--secret", seedOATHSecret, "--store", oathStore)
+	RunXKeyExpectSuccess(t, binary, seedOATHSecret,
+		"oath", "add", "--name", "CustomStore", "--secret-stdin", "--store", oathStore)
 	RunXKeyExpectSuccess(t, binary, "custom-value",
 		"password", "add", "--name", "CustomEntry", "--password-stdin", "--store", passwordStore)
 
 	output := filepath.Join(home, "custom-stores.xkb")
-	createOut := RunXKeyExpectSuccess(t, binary, "",
-		"backup", "create", "--password", "pw", "--output", output,
+	createOut := RunXKeyExpectSuccess(t, binary, "pw",
+		"backup", "create", "--password-stdin", "--output", output,
 		"--oath-store", oathStore, "--password-store", passwordStore)
 
 	if got := manifestCount(t, createOut, "OATH:"); got != 1 {
@@ -323,8 +324,8 @@ func TestBackupCLI_List_Success(t *testing.T) {
 	first := filepath.Join(home, ".xkey", "backups", "backup-one.xkb")
 	second := filepath.Join(home, ".xkey", "backups", "backup-two.xkb")
 
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "pw1", "--output", first)
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "pw2", "--output", second)
+	RunXKeyExpectSuccess(t, binary, "pw1", "backup", "create", "--password-stdin", "--output", first)
+	RunXKeyExpectSuccess(t, binary, "pw2", "backup", "create", "--password-stdin", "--output", second)
 
 	listOut := RunXKeyExpectSuccess(t, binary, "", "backup", "list")
 	if !strings.Contains(listOut, "backup-one.xkb") {
@@ -375,9 +376,9 @@ func TestBackupCLI_Contents_Success(t *testing.T) {
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "contents-test.xkb")
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "content-pw", "--output", output)
+	RunXKeyExpectSuccess(t, binary, "content-pw", "backup", "create", "--password-stdin", "--output", output)
 
-	contentsOut := RunXKeyExpectSuccess(t, binary, "", "backup", "contents", output, "--password", "content-pw")
+	contentsOut := RunXKeyExpectSuccess(t, binary, "content-pw", "backup", "contents", output, "--password-stdin")
 	if !strings.Contains(contentsOut, "Backup Contents: contents-test.xkb") {
 		t.Errorf("Expected contents header for contents-test.xkb, got: %s", contentsOut)
 	}
@@ -406,10 +407,10 @@ func TestBackupCLI_Contents_WrongPassword_Fails(t *testing.T) {
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "contents-wrong-pw.xkb")
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "the-real-one", "--output", output)
+	RunXKeyExpectSuccess(t, binary, "the-real-one", "backup", "create", "--password-stdin", "--output", output)
 
-	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"backup", "contents", output, "--password", "not-the-real-one")
+	errOutput := RunXKeyExpectFailure(t, binary, "not-the-real-one",
+		"backup", "contents", output, "--password-stdin")
 	if !strings.Contains(errOutput, "decryption failed") {
 		t.Errorf("Expected 'decryption failed' in error output, got: %s", errOutput)
 	}
@@ -419,17 +420,17 @@ func TestBackupCLI_Contents_WrongPassword_Fails(t *testing.T) {
 }
 
 // TestBackupCLI_Contents_WrongHexKey_Fails verifies that a syntactically
-// valid but incorrect --key is rejected.
+// valid but incorrect key on --key-stdin is rejected.
 func TestBackupCLI_Contents_WrongHexKey_Fails(t *testing.T) {
 	binary := getOrBuildBinary(t)
 	home := setupIsolatedBackupHome(t)
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "contents-wrong-key.xkb")
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "pw", "--output", output)
+	RunXKeyExpectSuccess(t, binary, "pw", "backup", "create", "--password-stdin", "--output", output)
 
 	wrongKey := strings.Repeat("ab", 32)
-	errOutput := RunXKeyExpectFailure(t, binary, "", "backup", "contents", output, "--key", wrongKey)
+	errOutput := RunXKeyExpectFailure(t, binary, wrongKey, "backup", "contents", output, "--key-stdin")
 	if !strings.Contains(errOutput, "incorrect password or key") {
 		t.Errorf("Expected 'incorrect password or key' in error output, got: %s", errOutput)
 	}
@@ -442,25 +443,26 @@ func TestBackupCLI_Contents_FileNotFound_Fails(t *testing.T) {
 	home := setupIsolatedBackupHome(t)
 
 	missing := filepath.Join(home, "no-such-backup.xkb")
-	errOutput := RunXKeyExpectFailure(t, binary, "", "backup", "contents", missing, "--password", "whatever")
+	errOutput := RunXKeyExpectFailure(t, binary, "whatever", "backup", "contents", missing, "--password-stdin")
 	if !strings.Contains(errOutput, "file not found") {
 		t.Errorf("Expected 'file not found' in error output, got: %s", errOutput)
 	}
 }
 
 // TestBackupCLI_Contents_MissingCredential_Fails verifies that "backup
-// contents" fails when neither --password nor --key is supplied.
+// contents" fails when neither a password nor a key is supplied.
 func TestBackupCLI_Contents_MissingCredential_Fails(t *testing.T) {
 	binary := getOrBuildBinary(t)
 	home := setupIsolatedBackupHome(t)
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "no-credential.xkb")
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "pw", "--output", output)
+	RunXKeyExpectSuccess(t, binary, "pw", "backup", "create", "--password-stdin", "--output", output)
 
 	errOutput := RunXKeyExpectFailure(t, binary, "", "backup", "contents", output)
-	if !strings.Contains(errOutput, "password or key required") {
-		t.Errorf("Expected 'password or key required' in error output, got: %s", errOutput)
+	want := "backup: password (--password-stdin or XKEY_BACKUP_PASSWORD) or key (--key-stdin or XKEY_BACKUP_KEY) required"
+	if !strings.Contains(errOutput, want) {
+		t.Errorf("Expected %q in error output, got: %s", want, errOutput)
 	}
 }
 
@@ -476,11 +478,11 @@ func TestBackupCLI_Restore_Success(t *testing.T) {
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "restore-test.xkb")
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "restore-pw", "--output", output)
+	RunXKeyExpectSuccess(t, binary, "restore-pw", "backup", "create", "--password-stdin", "--output", output)
 
 	restoreHome := switchBackupHome(t)
 
-	restoreOut := RunXKeyExpectSuccess(t, binary, "", "backup", "restore", output, "--password", "restore-pw")
+	restoreOut := RunXKeyExpectSuccess(t, binary, "restore-pw", "backup", "restore", output, "--password-stdin")
 	if !strings.Contains(restoreOut, "Restoring from: "+output) {
 		t.Errorf("Expected restore to report source file, got: %s", restoreOut)
 	}
@@ -508,13 +510,13 @@ func TestBackupCLI_Restore_WrongPassword_Fails(t *testing.T) {
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "wrongpw.xkb")
-	RunXKeyExpectSuccess(t, binary, "",
-		"backup", "create", "--password", "correct-horse-battery-staple", "--output", output)
+	RunXKeyExpectSuccess(t, binary, "correct-horse-battery-staple",
+		"backup", "create", "--password-stdin", "--output", output)
 
 	restoreHome := switchBackupHome(t)
 
-	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"backup", "restore", output, "--password", "totally-different-password")
+	errOutput := RunXKeyExpectFailure(t, binary, "totally-different-password",
+		"backup", "restore", output, "--password-stdin")
 	if !strings.Contains(errOutput, "decryption failed") {
 		t.Errorf("Expected 'decryption failed' in error output, got: %s", errOutput)
 	}
@@ -536,7 +538,7 @@ func TestBackupCLI_Restore_FileNotFound_Fails(t *testing.T) {
 	home := setupIsolatedBackupHome(t)
 
 	missing := filepath.Join(home, "ghost.xkb")
-	errOutput := RunXKeyExpectFailure(t, binary, "", "backup", "restore", missing, "--password", "irrelevant")
+	errOutput := RunXKeyExpectFailure(t, binary, "irrelevant", "backup", "restore", missing, "--password-stdin")
 	if !strings.Contains(errOutput, "file not found") {
 		t.Errorf("Expected 'file not found' in error output, got: %s", errOutput)
 	}
@@ -553,7 +555,7 @@ func TestBackupCLI_Restore_CorruptFile_Fails(t *testing.T) {
 		t.Fatalf("Failed to write corrupt backup file: %v", err)
 	}
 
-	errOutput := RunXKeyExpectFailure(t, binary, "", "backup", "restore", corrupt, "--password", "any-password")
+	errOutput := RunXKeyExpectFailure(t, binary, "any-password", "backup", "restore", corrupt, "--password-stdin")
 	if !strings.Contains(errOutput, "not an xkey backup envelope") {
 		t.Errorf("Expected 'not an xkey backup envelope' in error output, got: %s", errOutput)
 	}
@@ -568,9 +570,14 @@ func TestBackupCLI_Restore_TamperedCiphertext_Fails(t *testing.T) {
 	seedBackupData(t, binary, home)
 
 	output := filepath.Join(home, "tampered.xkb")
-	RunXKeyExpectSuccess(t, binary, "", "backup", "create", "--password", "tamper-pw", "--output", output)
+	RunXKeyExpectSuccess(t, binary, "tamper-pw", "backup", "create", "--password-stdin", "--output", output)
 
 	envelope := readBackupEnvelope(t, output)
+	// Without its KDF record the file would be refused as sealed with a raw
+	// key, before the tag of the ciphertext is checked.
+	if len(envelope.KDF) == 0 {
+		t.Fatal("Expected a KDF record in a backup sealed with a password")
+	}
 	envelope.Ciphertext[0] ^= 0xFF
 	tampered, err := json.Marshal(envelope)
 	if err != nil {
@@ -580,9 +587,9 @@ func TestBackupCLI_Restore_TamperedCiphertext_Fails(t *testing.T) {
 		t.Fatalf("Failed to write tampered backup: %v", err)
 	}
 
-	errOutput := RunXKeyExpectFailure(t, binary, "", "backup", "restore", output, "--password", "tamper-pw")
-	if !strings.Contains(errOutput, "decryption failed") {
-		t.Errorf("Expected 'decryption failed' for tampered ciphertext, got: %s", errOutput)
+	errOutput := RunXKeyExpectFailure(t, binary, "tamper-pw", "backup", "restore", output, "--password-stdin")
+	if !strings.Contains(errOutput, "decryption failed") || !strings.Contains(errOutput, "incorrect password or key") {
+		t.Errorf("Expected 'decryption failed' and 'incorrect password or key' for tampered ciphertext, got: %s", errOutput)
 	}
 }
 
@@ -602,8 +609,8 @@ func TestBackupCLI_FullLifecycle_CreateListContentsRestore(t *testing.T) {
 	backupPassword := "backup-encryption-password!"
 	output := filepath.Join(home, ".xkey", "backups", "lifecycle.xkb")
 
-	createOut := RunXKeyExpectSuccess(t, binary, "",
-		"backup", "create", "--password", backupPassword, "--output", output)
+	createOut := RunXKeyExpectSuccess(t, binary, backupPassword,
+		"backup", "create", "--password-stdin", "--output", output)
 	if !strings.Contains(createOut, "Backup created: "+output) {
 		t.Fatalf("Expected create confirmation for %s, got: %s", output, createOut)
 	}
@@ -613,8 +620,8 @@ func TestBackupCLI_FullLifecycle_CreateListContentsRestore(t *testing.T) {
 		t.Errorf("Expected list output to include lifecycle.xkb, got: %s", listOut)
 	}
 
-	contentsOut := RunXKeyExpectSuccess(t, binary, "",
-		"backup", "contents", output, "--password", backupPassword)
+	contentsOut := RunXKeyExpectSuccess(t, binary, backupPassword,
+		"backup", "contents", output, "--password-stdin")
 	if !strings.Contains(contentsOut, "Backup Contents:") {
 		t.Errorf("Expected contents header, got: %s", contentsOut)
 	}
@@ -627,8 +634,8 @@ func TestBackupCLI_FullLifecycle_CreateListContentsRestore(t *testing.T) {
 	// Restore into a second, clean home and confirm every category landed.
 	restoreHome := switchBackupHome(t)
 
-	restoreOut := RunXKeyExpectSuccess(t, binary, "",
-		"backup", "restore", output, "--password", backupPassword)
+	restoreOut := RunXKeyExpectSuccess(t, binary, backupPassword,
+		"backup", "restore", output, "--password-stdin")
 	if !strings.Contains(restoreOut, "Restore completed successfully.") {
 		t.Errorf("Expected restore success message, got: %s", restoreOut)
 	}
@@ -656,8 +663,8 @@ func TestBackupCLI_FullLifecycle_CreateListContentsRestore(t *testing.T) {
 	// A second backup taken from the restored home must see the same data,
 	// proving the restore wrote through to the stores the CLI reads.
 	secondBackup := filepath.Join(restoreHome, "round-two.xkb")
-	secondOut := RunXKeyExpectSuccess(t, binary, "",
-		"backup", "create", "--password", backupPassword, "--output", secondBackup)
+	secondOut := RunXKeyExpectSuccess(t, binary, backupPassword,
+		"backup", "create", "--password-stdin", "--output", secondBackup)
 	for label, want := range map[string]int{"Trust certs:": 1, "OATH:": 1, "Passwords:": 1} {
 		if got := manifestCount(t, secondOut, label); got != want {
 			t.Errorf("Expected %s %d in the second backup, got %d\n%s", label, want, got, secondOut)

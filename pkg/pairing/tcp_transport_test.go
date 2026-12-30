@@ -1193,7 +1193,7 @@ func TestTCPTransport_ClassifyReadError_GenericError(t *testing.T) {
 
 	// Directly test classifyReadError with a non-EOF, non-timeout error.
 	genericErr := errors.New("generic read error")
-	result := transport.classifyReadError(genericErr)
+	result := transport.classifyReadError(nil, genericErr, false)
 	assert.ErrorIs(t, result, pairingproto.ErrConnectionFailed)
 	assert.False(t, transport.IsConnected())
 }

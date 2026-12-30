@@ -5,7 +5,7 @@ import { authMode } from './auth';
 import { bridgeStatus } from './fido2';
 import { notificationsState } from './notifications';
 import { pairingState, setDisconnected } from './pairing';
-import { clearTouchPending, touchRequest } from './touch';
+import { clearTouchPending, touchPending, touchRequest } from './touch';
 
 type Handler = (data: unknown) => void;
 
@@ -92,24 +92,37 @@ describe('event payloads', () => {
   });
 
   it('bridge, mode and policy events unwrap the payload', () => {
-    emit('fido2:bridge_started', { running: true, deviceName: 'Pixel', connectionType: 'ble', uptime: 1, recentAuthentications: [] });
-    expect(get(bridgeStatus).deviceName).toBe('Pixel');
+    const started = new Date(Date.now() - 60_000).toISOString();
+    emit('fido2:bridge_started', { running: true, started_at: started, uptime: '1m0s', requests: 0 });
+    expect(get(bridgeStatus).running).toBe(true);
+    expect(get(bridgeStatus).uptime).toBeGreaterThanOrEqual(60_000);
+    emit('fido2:bridge_stopped', { running: false, started_at: '0001-01-01T00:00:00Z', requests: 0 });
+    expect(get(bridgeStatus)).toMatchObject({ running: false, uptime: 0 });
     emit('fido2:authentication', { success: true, relyingParty: 'example.com' });
     emit('auth:mode_changed', { mode: 'so_admin' });
     expect(get(authMode)).toBe('so_admin');
     emit('policy:tamper_detected', { changed_fields: ['pin', 'mode'] });
     expect(messages()).toEqual([
-      'FIDO2 phone bridge started',
       'Authentication successful: example.com',
       'Policy tamper detected: pin, mode',
     ]);
   });
 
   it('FIDO2 device events carry their fields at the top level', async () => {
-    const request = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
-    handlers['fido2:touch_required'](request);
+    const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
+    const request = { ...shown, request: 'request-a' };
+    handlers['fido2:touch_request'](request);
+    expect(get(touchRequest)).toEqual(request);
+    handlers['fido2:touch_required'](shown);
     expect(get(touchRequest)).toEqual(request);
     await handlers['fido2:credential_created']({ relying_party: 'Example' });
     expect(messages()).toEqual(['Touch required: Example (login)', 'New credential registered: Example']);
+  });
+
+  it('a touch notice without a request opens no prompt', () => {
+    handlers['fido2:touch_required']({ operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' });
+    expect(get(touchRequest)).toBeNull();
+    expect(get(touchPending)).toBe(false);
+    expect(messages()).toEqual(['Touch required: Example (login)']);
   });
 });

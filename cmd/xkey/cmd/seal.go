@@ -16,6 +16,7 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -58,6 +60,10 @@ var (
 // failure when a staged migration copy must be cleaned up after a
 // copy_to_temp failure.
 var removeAllFn = os.RemoveAll
+
+// sealWaitLimit is how long the migration waits for a running write to the data
+// directory. It is a variable so that tests can shorten it.
+var sealWaitLimit = 30 * time.Second
 
 var sealCmd = &cobra.Command{
 	Use:   "seal",
@@ -131,7 +137,11 @@ func runSeal(cmd *cobra.Command, args []string) error {
 
 	// If there's existing data, migrate it (unless --skip-migrate is set)
 	if existingData && !sealSkipMigrate {
-		if err := migrateExistingData(cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase); err != nil {
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := migrateExistingData(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase); err != nil {
 			return err
 		}
 	}
@@ -293,7 +303,10 @@ var _ migrateVolume = (*luks.Volume)(nil)
 //
 // container is the path of the volume's LUKS container, by default in dataDir.
 // It is not part of the data: it is neither copied nor removed.
-func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase string) error {
+//
+// The migration waits up to sealWaitLimit for a running write to dataDir, and
+// not longer than ctx.
+func migrateExistingData(ctx context.Context, out io.Writer, vol migrateVolume, container, passphrase string) error {
 	_, _ = fmt.Fprintln(out, "Migrating existing data to encrypted volume...")
 	dataDir := vol.GetMountPoint()
 
@@ -305,7 +318,7 @@ func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase
 	// From before the copy until the source is removed nothing may save to it.
 	// The password imports of the running app hold the shared lock for each
 	// write.
-	source, err := datadir.Exclusive(dataDir)
+	source, err := lockMigrationSource(ctx, out, dataDir, container)
 	if err == nil {
 		defer func() { _ = source.Close() }()
 		var containerInfo os.FileInfo
@@ -377,6 +390,24 @@ func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase
 
 	_, _ = fmt.Fprintln(out, "Data migration complete.")
 	return nil
+}
+
+// lockMigrationSource takes the exclusive lock of dataDir. It says on out that
+// it waits, and gives up after sealWaitLimit or when ctx ends. The container
+// exists by then and would stop the next `xkey luks2 seal`, so the error of the
+// limit names it.
+func lockMigrationSource(ctx context.Context, out io.Writer, dataDir, container string) (*os.File, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, sealWaitLimit)
+	defer cancel()
+	source, err := datadir.ExclusiveContext(waitCtx, dataDir, func() {
+		_, _ = fmt.Fprintf(out, "Waiting up to %s for a running write to %s to end...\n", sealWaitLimit, dataDir)
+	})
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, fmt.Errorf("a write to %s still runs after %s and no data was moved: "+
+			"close the xkey app or let its import end, delete the new, empty volume %s, "+
+			"then run the command again: %w", dataDir, sealWaitLimit, container, err)
+	}
+	return source, err
 }
 
 // verifyDirCopy confirms that every entry present in src also exists in

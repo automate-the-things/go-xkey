@@ -157,12 +157,16 @@ func xkmsdFullURL(rawURL string, _ *url.URL) string { return rawURL }
 // transports (gRPC, QUIC, MCP).
 func xkmsdHostPort(_ string, u *url.URL) string { return u.Host }
 
-// xkmsdSocketPath strips the unix:// scheme. The Unix transport prepends the
+// xkmsdSocketPath strips the unix:// scheme, in any letter case. The Unix transport prepends the
 // scheme itself when dialing, so leaving it in place yields
 // "unix://unix:///path", which gRPC rejects with
 // `invalid (non-empty) authority: unix:`.
 func xkmsdSocketPath(rawURL string, _ *url.URL) string {
-	return strings.TrimPrefix(rawURL, "unix://")
+	const prefix = "unix://"
+	if len(rawURL) >= len(prefix) && strings.EqualFold(rawURL[:len(prefix)], prefix) {
+		return rawURL[len(prefix):]
+	}
+	return rawURL
 }
 
 // xkmsdSupportedSchemes returns the sorted scheme list used in error messages.
