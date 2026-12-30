@@ -456,7 +456,9 @@ func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase
 // lockMigrationSource takes the exclusive lock of dataDir. It says on out that
 // it waits, and gives up after sealWaitLimit, when ctx ends, or on SIGINT and
 // SIGTERM. When it returns, the signals do again what they did before. It is
-// called before the volume is created, and its errors say so.
+// called before the volume is created, and its errors say so. An error that wraps
+// fs.ErrNotExist means that dataDir does not exist and that nothing ended the
+// wait.
 func lockMigrationSource(ctx context.Context, out io.Writer, dataDir string) (*os.File, error) {
 	signalCtx, interrupt := context.WithCancel(ctx)
 	defer interrupt()
@@ -488,6 +490,11 @@ func lockMigrationSource(ctx context.Context, out io.Writer, dataDir string) (*o
 		}
 		return nil, fmt.Errorf("%s: the wait for a write to %s was stopped, "+
 			"no volume was created and no data was moved: %w", sig, dataDir, context.Canceled)
+	}
+	// The end of the command or of its wait comes before what the file system
+	// says: the caller takes a missing directory for one without data.
+	if ended := waitCtx.Err(); err != nil && ended != nil && !errors.Is(err, ended) {
+		err = ended
 	}
 	switch {
 	case err == nil:

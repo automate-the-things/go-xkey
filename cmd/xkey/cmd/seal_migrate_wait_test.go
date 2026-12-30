@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -434,5 +435,47 @@ func TestSeal_HomeWithoutData(t *testing.T) {
 			assert.FileExists(t, m.container)
 			m.requireNoStaging(t)
 		})
+	}
+}
+
+// TestSeal_ContextEndedWithoutDirectory ends the command, or its wait, when there
+// is no data directory: that is not a home without data that gets a volume.
+func TestSeal_ContextEndedWithoutDirectory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		limit    time.Duration
+		canceled bool
+		want     error
+	}{
+		"canceled":         {time.Minute, true, context.Canceled},
+		"wait limit ended": {-time.Second, false, context.DeadlineExceeded},
+	} {
+		for _, hadData := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, had data %t", name, hadData), func(t *testing.T) {
+				m := newFreeSeal(t, tc.limit)
+				if hadData {
+					require.NoError(t, os.Mkdir(m.dataDir, 0o700))
+					writeTestFile(t, filepath.Join(m.dataDir, "data.db"), "data")
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				typePassphrase(t, func() {
+					assert.NoError(t, os.RemoveAll(m.dataDir))
+					if tc.canceled {
+						cancel()
+					}
+				})
+
+				_, err := m.run(ctx, func() { t.Error("the command waits") })
+
+				var sealErr *SealError
+				require.ErrorAs(t, err, &sealErr)
+				assert.Equal(t, "lock_source", sealErr.Operation)
+				require.ErrorIs(t, err, tc.want)
+				assert.ErrorContains(t, err, "no volume was created and no data was moved")
+				assert.Empty(t, m.host.calls)
+				assert.NoFileExists(t, m.container)
+				m.requireNoStaging(t)
+			})
+		}
 	}
 }
