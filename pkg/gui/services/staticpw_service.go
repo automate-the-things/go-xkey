@@ -1955,7 +1955,7 @@ func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*i
 	if err != nil {
 		var unsure *importHome
 		if failed {
-			unsure = unsureHome(path, dir, home.state.mountPoint)
+			unsure = unsureHome(path, dir, home.state.mountPoint, look)
 		}
 		return unsure, errors.Join(err, dir.Close())
 	}
@@ -1969,16 +1969,37 @@ func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*i
 // unsureHome returns the directory open as dir for changes that need no more than
 // the lock and the same directory at path. It keeps no handle open, because the
 // directory can be on a volume. It returns nil when dir cannot be looked at.
-func unsureHome(path string, dir *os.File, mountPoint string) *importHome {
-	opened, err := dir.Stat()
+//
+// lookAgain is the look that failed (see lookForChange).
+func unsureHome(path string, dir *os.File, mountPoint string, lookAgain func(dir *os.File) (homeState, error)) *importHome {
+	opened, err := identifyDir(dir)
 	if err != nil {
 		return nil
 	}
-	look := func(now *os.File) (homeState, error) {
-		info, err := now.Stat()
-		return homeState{usable: err == nil && os.SameFile(opened, info)}, err
+	return &importHome{path: path, look: lookForChange(opened, lookAgain), state: homeState{mountPoint: mountPoint}}
+}
+
+// lookForChange returns the look of a change by the user at a directory that was
+// opened when lookAgain failed. The change is refused in another directory than
+// opened. Otherwise it asks lookAgain once more, and the change
+//
+//   - goes on when lookAgain fails again, and when there is no volume.
+//   - is refused when there is a volume that is not mounted.
+//   - goes on when the volume is mounted, but only when it is certain that the
+//     directory is the opened one. Another volume can have the device and the
+//     inode number of the one before it.
+func lookForChange(opened dirIdentity, lookAgain func(dir *os.File) (homeState, error)) func(dir *os.File) (homeState, error) {
+	return func(dir *os.File) (homeState, error) {
+		now, err := identifyDir(dir)
+		if err != nil || !opened.same(now) {
+			return homeState{}, err
+		}
+		state, err := lookAgain(dir)
+		if err != nil {
+			return homeState{usable: true}, nil
+		}
+		return homeState{usable: state.usable && (state.volume == "" || opened.certain())}, nil
 	}
-	return &importHome{path: path, look: look, state: homeState{mountPoint: mountPoint}}
 }
 
 // lookAt returns the state of the directory open as dir. It is an error when the
@@ -2269,7 +2290,8 @@ func (g *importGate) dropHome() {
 // usable. Each later write looks at it again.
 //
 // When look fails, as it does on a system without encrypted volumes, only the
-// imports stay off. A change by the user needs the lock and the same directory.
+// imports stay off. A change by the user needs the lock and the same directory,
+// and no later look that finds the volume locked.
 func (g *importGate) bind(path string, look func(dir *os.File) (homeState, error)) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
