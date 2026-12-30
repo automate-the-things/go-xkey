@@ -112,10 +112,11 @@ func newAWSLoginKey(cmd *cobra.Command, kind aws.KeyKind) (*awsLoginKey, error) 
 }
 
 // deleteAbandonedAWSTPMKeys deletes the TPM keys that earlier logins left, for
-// a login whose own key is not in the TPM. It makes no data directory, opens
-// the TPM only for a note that is due, and reports a failure as a warning.
+// a login whose own key is not in the TPM. It makes no data directory, moves no
+// login store, opens the TPM only for a note that is due, and reports a failure
+// as a warning.
 func deleteAbandonedAWSTPMKeys(ctx context.Context, warnings io.Writer) {
-	dataDir, err := resolveDataDirExisting("")
+	dataDir, err := findDataDir("")
 	switch {
 	case errors.Is(err, xhome.ErrHomeNotResolved):
 		return // No login has left a note yet.
