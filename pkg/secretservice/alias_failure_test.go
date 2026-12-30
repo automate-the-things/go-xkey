@@ -352,6 +352,32 @@ func TestRemoveDefaultAlias_UndoFails(t *testing.T) {
 	c.requireAlias(t, store, DefaultCollection, "Work")
 }
 
+// TestDelete_RefusesAnAliasThatMoved calls Delete on objects that were served
+// on an alias path before the alias got its present target, as a call does
+// that waited for the change: neither collection loses anything.
+func TestDelete_RefusesAnAliasThatMoved(t *testing.T) {
+	c := newBusClient(t, newAliasStore(t))
+	work := c.newCollection(t, "Work", "")
+	kept := []dbus.ObjectPath{
+		c.mustCreateItem(t, defaultPath, "One", nil, "s3cret", false),
+		c.mustCreateItem(t, work, "Two", nil, "s3cret", false),
+	}
+	c.setAlias(t, DefaultCollection, work)
+
+	for _, stale := range []*collectionObject{
+		{daemon: c.Daemon, path: defaultPath, folder: "", alias: DefaultCollection},
+		{daemon: c.Daemon, path: work, folder: "Work", alias: "removed"},
+	} {
+		_, dbusErr := stale.Delete()
+		require.NotNil(t, dbusErr)
+		assert.Equal(t, dbusErrNoSuchObject, dbusErr.Name)
+	}
+	for _, item := range kept {
+		assert.Equal(t, "s3cret", c.secret(t, item))
+	}
+	assert.Equal(t, "Work", c.label(t, defaultAlias))
+}
+
 // TestSetAlias_ServesTheTargetOnlyAfterTheSave creates items through an alias
 // while the save of its new target is held back, and after that save failed:
 // they are in the folder of the old target.
