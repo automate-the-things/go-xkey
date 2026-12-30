@@ -129,21 +129,26 @@ func runSeal(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Create the volume
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Creating encrypted volume at %s...\n", vol.LUKSPath)
-	if err := ops.Create(sizeBytes, passphrase); err != nil {
-		return &SealError{Operation: "create_volume", Err: err}
+	// Create the volume. If there's existing data, migrate it (unless
+	// --skip-migrate is set).
+	create := func() error {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Creating encrypted volume at %s...\n", vol.LUKSPath)
+		if err := ops.Create(sizeBytes, passphrase); err != nil {
+			return &SealError{Operation: "create_volume", Err: err}
+		}
+		return nil
 	}
-
-	// If there's existing data, migrate it (unless --skip-migrate is set)
 	if existingData && !sealSkipMigrate {
 		ctx := cmd.Context()
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if err := migrateExistingData(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase); err != nil {
-			return err
-		}
+		err = createAndMigrate(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase, create)
+	} else {
+		err = create()
+	}
+	if err != nil {
+		return err
 	}
 
 	// If --unseal is set, unlock and mount the volume so it's ready for use.
@@ -288,6 +293,45 @@ type migrateVolume interface {
 // Compile-time check that *luks.Volume satisfies migrateVolume.
 var _ migrateVolume = (*luks.Volume)(nil)
 
+// createAndMigrate creates the volume with create and moves the existing data
+// into it. It holds the exclusive lock of the data directory from before the
+// creation until the migration has ended, so nothing is created while a write
+// to the directory runs. The wait for that write can be long, so it looks again
+// afterwards for a container and for the data. When the data is gone, it creates
+// the volume and moves nothing, as for a home that never had data.
+func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, create func() error) error {
+	dataDir := vol.GetMountPoint()
+	source, err := lockMigrationSource(ctx, out, dataDir)
+	gone := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !gone {
+		return &SealError{Operation: "lock_source", Err: err}
+	}
+	if !gone {
+		defer func() { _ = source.Close() }()
+	}
+	if vol.Exists() {
+		return luks.ErrVolumeAlreadyExists
+	}
+	hasData := false
+	if !gone {
+		// An error does not mean that there is no data: the mounted volume
+		// would hide data that was not moved.
+		entries, err := os.ReadDir(dataDir)
+		if err != nil {
+			return &SealError{Operation: "read_source", Err: err}
+		}
+		hasData = len(entries) > 0
+	}
+	if !hasData {
+		_, _ = fmt.Fprintf(out, "No data is left in %s, so none is migrated.\n", dataDir)
+		return create()
+	}
+	if err := create(); err != nil {
+		return err
+	}
+	return migrateExistingData(out, vol, container, passphrase)
+}
+
 // migrateExistingData migrates data from the existing plaintext directory
 // into the encrypted volume.
 //
@@ -304,9 +348,10 @@ var _ migrateVolume = (*luks.Volume)(nil)
 // container is the path of the volume's LUKS container, by default in dataDir.
 // It is not part of the data: it is neither copied nor removed.
 //
-// The migration waits up to sealWaitLimit for a running write to dataDir, and
-// not longer than ctx.
-func migrateExistingData(ctx context.Context, out io.Writer, vol migrateVolume, container, passphrase string) error {
+// The caller holds the exclusive lock of dataDir until the function returns:
+// from before the copy until the source is removed nothing may save to it. The
+// password imports of the running app hold the shared lock for each write.
+func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase string) error {
 	_, _ = fmt.Fprintln(out, "Migrating existing data to encrypted volume...")
 	dataDir := vol.GetMountPoint()
 
@@ -315,16 +360,9 @@ func migrateExistingData(ctx context.Context, out io.Writer, vol migrateVolume, 
 	if err != nil {
 		return &SealError{Operation: "create_temp", Err: err}
 	}
-	// From before the copy until the source is removed nothing may save to it.
-	// The password imports of the running app hold the shared lock for each
-	// write.
-	source, err := lockMigrationSource(ctx, out, dataDir, container)
+	containerInfo, err := os.Stat(container)
 	if err == nil {
-		defer func() { _ = source.Close() }()
-		var containerInfo os.FileInfo
-		if containerInfo, err = os.Stat(container); err == nil {
-			err = copyDirContents(dataDir, tmpDir, containerInfo)
-		}
+		err = copyDirContents(dataDir, tmpDir, containerInfo)
 	}
 	if err != nil {
 		if rmErr := removeAllFn(tmpDir); rmErr != nil {
@@ -393,21 +431,28 @@ func migrateExistingData(ctx context.Context, out io.Writer, vol migrateVolume, 
 }
 
 // lockMigrationSource takes the exclusive lock of dataDir. It says on out that
-// it waits, and gives up after sealWaitLimit or when ctx ends. The container
-// exists by then and would stop the next `xkey luks2 seal`, so the error of the
-// limit names it.
-func lockMigrationSource(ctx context.Context, out io.Writer, dataDir, container string) (*os.File, error) {
+// it waits, and gives up after sealWaitLimit or when ctx ends. It is called
+// before the volume is created, and its errors say so.
+func lockMigrationSource(ctx context.Context, out io.Writer, dataDir string) (*os.File, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, sealWaitLimit)
 	defer cancel()
+
 	source, err := datadir.ExclusiveContext(waitCtx, dataDir, func() {
 		_, _ = fmt.Fprintf(out, "Waiting up to %s for a running write to %s to end...\n", sealWaitLimit, dataDir)
 	})
-	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return nil, fmt.Errorf("a write to %s still runs after %s and no data was moved: "+
-			"close the xkey app or let its import end, delete the new, empty volume %s, "+
-			"then run the command again: %w", dataDir, sealWaitLimit, container, err)
+
+	switch {
+	case err == nil:
+		return source, nil
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("the wait for a write to %s was stopped, "+
+			"no volume was created and no data was moved: %w", dataDir, err)
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, fmt.Errorf("a write to %s still runs after %s, "+
+			"no volume was created and no data was moved: close the xkey app or let its import end, "+
+			"then run the command again: %w", dataDir, sealWaitLimit, err)
 	}
-	return source, err
+	return nil, err
 }
 
 // verifyDirCopy confirms that every entry present in src also exists in
