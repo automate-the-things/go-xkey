@@ -314,3 +314,125 @@ func TestSeal_SkipMigrateTakesNoLock(t *testing.T) {
 	delete(found, "xkey.luks")
 	assert.Equal(t, plaintextFiles, found)
 }
+
+// newFreeSeal is a waitingSeal without a running write, for a data directory that
+// does not exist yet. The directory is given with --mount-point: the command
+// creates the default one when it resolves the home.
+func newFreeSeal(t *testing.T, limit time.Duration) *waitingSeal {
+	t.Helper()
+	m := newWaitingSeal(t, limit)
+	require.NoError(t, m.writing.Close())
+	m.dataDir = filepath.Join(t.TempDir(), "data")
+	m.container = filepath.Join(t.TempDir(), "xkey.luks")
+	sealMountPoint, sealPath = m.dataDir, m.container
+	return m
+}
+
+// typePassphrase gives the command a passphrase and its confirmation, and calls
+// between after the first of the two. That line is larger than a pipe holds, so
+// its write ends only when the command reads the passphrase: what the command
+// does before that is done when between runs.
+func typePassphrase(t *testing.T, between func()) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	setVar(t, &os.Stdin, r)
+
+	line := strings.Repeat("p", 1<<20) + "\n"
+	typed := make(chan struct{})
+	go func() {
+		defer close(typed)
+		defer func() { assert.NoError(t, w.Close()) }()
+		if _, err := w.WriteString(line); !assert.NoError(t, err, "the command did not read the passphrase") {
+			return
+		}
+		between()
+		_, err := w.WriteString(line)
+		assert.NoError(t, err)
+	}()
+	t.Cleanup(func() {
+		assert.NoError(t, r.Close())
+		<-typed
+	})
+}
+
+// TestSeal_DataSavedDuringThePassphrase has a home without data that gets a file
+// while the passphrase is typed.
+func TestSeal_DataSavedDuringThePassphrase(t *testing.T) {
+	for name, prepare := range map[string]func(dir string) error{
+		"empty":   func(dir string) error { return os.Mkdir(dir, 0o700) },
+		"missing": func(string) error { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			require.NoError(t, prepare(m.dataDir))
+			late := filepath.Join(m.dataDir, "late")
+			typePassphrase(t, func() {
+				assert.NoError(t, os.MkdirAll(m.dataDir, 0o700))
+				assert.NoError(t, os.WriteFile(late, []byte("late secret"), 0o600))
+			})
+
+			out, err := m.run(t.Context(), nil)
+			require.NoError(t, err)
+
+			assert.Contains(t, out, "Data migration complete.")
+			assert.Equal(t, map[string]string{"late": "late secret"}, filesBelow(t, m.files))
+			assert.NoFileExists(t, late, "the volume would hide the file")
+			m.requireNoStaging(t)
+		})
+	}
+}
+
+// TestSeal_SourceIsNoReadableDirectory has something at the path of the home
+// that no user can read as a directory.
+func TestSeal_SourceIsNoReadableDirectory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		put  func(path string) error
+		want error
+	}{
+		"file":                {func(path string) error { return os.WriteFile(path, []byte("a file"), 0o600) }, unix.ENOTDIR},
+		"named pipe":          {func(path string) error { return unix.Mkfifo(path, 0o600) }, unix.ENOTDIR},
+		"link without target": {func(path string) error { return os.Symlink(path+".missing", path) }, unix.ENOTDIR},
+		"link to itself":      {func(path string) error { return os.Symlink(path, path) }, unix.ELOOP},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			require.NoError(t, tc.put(m.dataDir))
+
+			_, err := m.run(t.Context(), func() { t.Error("the command waits") })
+
+			var sealErr *SealError
+			require.ErrorAs(t, err, &sealErr)
+			require.ErrorIs(t, err, tc.want)
+			assert.Empty(t, m.host.calls)
+			assert.NoFileExists(t, m.container)
+			m.requireNoStaging(t)
+		})
+	}
+}
+
+// TestSeal_HomeWithoutData checks the whole output for a home that never had
+// data: it says nothing about data or a migration.
+func TestSeal_HomeWithoutData(t *testing.T) {
+	for name, prepare := range map[string]func(dir string) error{
+		"empty":   func(dir string) error { return os.Mkdir(dir, 0o700) },
+		"missing": func(string) error { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			require.NoError(t, prepare(m.dataDir))
+
+			out, err := m.run(t.Context(), nil)
+			require.NoError(t, err)
+
+			assert.Equal(t, "Creating encrypted volume at "+m.container+"...\n"+
+				"\nEncrypted storage created successfully!\n"+
+				"  LUKS file: "+m.container+"\n"+
+				"  Mount point: "+m.dataDir+"\n"+
+				"\nUse 'xkey luks2 unseal' to unlock the encrypted storage.\n", out)
+			assert.Equal(t, []string{"create xkey.luks"}, m.host.calls)
+			assert.FileExists(t, m.container)
+			m.requireNoStaging(t)
+		})
+	}
+}
