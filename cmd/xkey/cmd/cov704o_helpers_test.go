@@ -23,7 +23,16 @@ import (
 type awsLoginHarness struct {
 	callback oidc.Callback
 	authURLs chan string
+
+	// ctx is the context of every login of the harness; cancel ends them.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
+
+// awsLoginLimit bounds the wait for the authorization URL and the login's own
+// wait for the browser. It only ends a login that hangs: a sound login on a
+// loaded machine under the race detector can need more than ten seconds.
+const awsLoginLimit = 2 * time.Minute
 
 // newAWSLoginHarness points awsLogin at a token endpoint served by
 // tokenHandler for the duration of the test.
@@ -38,21 +47,35 @@ func newAWSLoginHarness(t *testing.T, tokenHandler http.HandlerFunc) *awsLoginHa
 	port := listener.Addr().(*net.TCPAddr).Port
 	require.NoError(t, listener.Close())
 
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	h := &awsLoginHarness{
 		callback: oidc.Callback{Host: "127.0.0.1", Port: port},
 		authURLs: make(chan string, 1),
+		ctx:      ctx,
+		cancel:   cancel,
 	}
 	original := awsLogin
-	awsLogin = func(ctx context.Context, opts aws.LoginOptions, onAuthURL func(string)) (*aws.LoginResult, error) {
-		opts.TokenEndpointOverride = tokenServer.URL
-		opts.Timeout = 10 * time.Second
-		return aws.Login(ctx, opts, func(authURL string) {
-			onAuthURL(authURL)
-			h.authURLs <- authURL
-		})
-	}
+	awsLogin = h.loginAt(tokenServer.URL)
 	t.Cleanup(func() { awsLogin = original })
 	return h
+}
+
+// loginAt returns an awsLogin that sends its token requests to tokenEndpoint,
+// hands the authorization URL to the harness and ends when h.cancel is called.
+// It replaces the caller's context, which `xkey oidc aws` never cancels.
+func (h *awsLoginHarness) loginAt(tokenEndpoint string) func(context.Context, aws.LoginOptions, func(string)) (*aws.LoginResult, error) {
+	return func(_ context.Context, opts aws.LoginOptions, onAuthURL func(string)) (*aws.LoginResult, error) {
+		opts.TokenEndpointOverride = tokenEndpoint
+		opts.Timeout = awsLoginLimit
+		return aws.Login(h.ctx, opts, func(authURL string) {
+			onAuthURL(authURL)
+			select {
+			case h.authURLs <- authURL:
+			case <-h.ctx.Done():
+			}
+		})
+	}
 }
 
 // redirect waits for the authorization URL and then delivers the browser
@@ -60,12 +83,19 @@ func newAWSLoginHarness(t *testing.T, tokenHandler http.HandlerFunc) *awsLoginHa
 func (h *awsLoginHarness) redirect(t *testing.T, query url.Values) {
 	t.Helper()
 
-	var authURL string
 	select {
-	case authURL = <-h.authURLs:
-	case <-time.After(10 * time.Second):
+	case authURL := <-h.authURLs:
+		h.deliver(t, authURL, query)
+	case <-time.After(awsLoginLimit):
 		t.Fatal("login never produced an authorization URL")
 	}
+}
+
+// deliver plays the browser that was sent to authURL: it brings query to the
+// callback listener, with the state of authURL unless query sets one.
+func (h *awsLoginHarness) deliver(t *testing.T, authURL string, query url.Values) {
+	t.Helper()
+
 	parsed, err := url.Parse(authURL)
 	require.NoError(t, err)
 	if !query.Has("state") {
