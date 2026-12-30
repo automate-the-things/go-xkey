@@ -1955,7 +1955,7 @@ func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*i
 	if err != nil {
 		var unsure *importHome
 		if failed {
-			unsure = unsureHome(path, dir, home.state.mountPoint)
+			unsure = unsureHome(path, dir, home.state.mountPoint, look)
 		}
 		return unsure, errors.Join(err, dir.Close())
 	}
@@ -1969,14 +1969,23 @@ func openImportHome(path string, look func(dir *os.File) (homeState, error)) (*i
 // unsureHome returns the directory open as dir for changes that need no more than
 // the lock and the same directory at path. It keeps no handle open, because the
 // directory can be on a volume. It returns nil when dir cannot be looked at.
-func unsureHome(path string, dir *os.File, mountPoint string) *importHome {
+//
+// Each change asks lookAgain, the look that failed, once more. The change is
+// refused when that look finds a volume that is not mounted. It goes on when the
+// look fails again and when there is no volume. It also goes on when the volume is
+// mounted now, because the directory at path is still the one that was open.
+func unsureHome(path string, dir *os.File, mountPoint string, lookAgain func(dir *os.File) (homeState, error)) *importHome {
 	opened, err := dir.Stat()
 	if err != nil {
 		return nil
 	}
 	look := func(now *os.File) (homeState, error) {
 		info, err := now.Stat()
-		return homeState{usable: err == nil && os.SameFile(opened, info)}, err
+		if err != nil || !os.SameFile(opened, info) {
+			return homeState{}, err
+		}
+		state, err := lookAgain(now)
+		return homeState{usable: err != nil || state.usable}, nil
 	}
 	return &importHome{path: path, look: look, state: homeState{mountPoint: mountPoint}}
 }
@@ -2269,7 +2278,8 @@ func (g *importGate) dropHome() {
 // usable. Each later write looks at it again.
 //
 // When look fails, as it does on a system without encrypted volumes, only the
-// imports stay off. A change by the user needs the lock and the same directory.
+// imports stay off. A change by the user needs the lock and the same directory,
+// and no later look that finds the volume locked.
 func (g *importGate) bind(path string, look func(dir *os.File) (homeState, error)) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()

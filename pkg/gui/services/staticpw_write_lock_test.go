@@ -231,6 +231,45 @@ func TestStaticPasswordService_ChangeWithUnknownVolume(t *testing.T) {
 	requireRefused(t, v.svc, one, ErrStaticPWDataDirLocked)
 }
 
+// TestStaticPasswordService_ChangeAsksForTheVolumeAgain binds a directory whose
+// volume cannot be looked at. A later look that succeeds decides about the
+// changes; one that fails again does not refuse them.
+func TestStaticPasswordService_ChangeAsksForTheVolumeAgain(t *testing.T) {
+	errLook := errors.New("mount table not readable")
+	for _, tt := range []struct {
+		name      string
+		container bool
+		mounted   bool
+		lookErr   error
+		refused   bool
+	}{
+		{name: "the look fails again", container: true, lookErr: errLook},
+		{name: "locked", container: true, refused: true},
+		{name: "no volume"},
+		{name: "mounted, with the same directory", container: true, mounted: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newPlainImportDir(t)
+			lookErr := errLook
+			v.storage.mounted = func() (bool, error) { return tt.mounted, lookErr }
+			require.ErrorIs(t, BindImportDir(v.storage, v.dir), errLook)
+			one := fillStore(t, v.svc)
+			if tt.container {
+				v.addContainer(t)
+			}
+
+			lookErr = tt.lookErr
+			if tt.refused {
+				requireRefused(t, v.svc, one, ErrStaticPWDataDirLocked)
+			} else {
+				require.NoError(t, v.svc.DeletePassword(one.ID, one.UpdatedAt))
+				assert.Equal(t, []string{"Work/two"}, contentOf(t, v.svc).places())
+			}
+			assert.False(t, v.busy(), "the directory is still open")
+		})
+	}
+}
+
 // heldWriteStore stops at its write number holdAt until release is closed. Its
 // write number failAt fails.
 type heldWriteStore struct {
