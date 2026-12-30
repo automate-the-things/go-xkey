@@ -472,13 +472,14 @@ backend that cannot reach its TPM does not silently become `software`.
 - **`barrier`** — the same `BackendStorage` over the barrier's
   `xkms.StorageBackend` instead; encrypted. With the password-based strategy
   the barrier password unseals it. With the `tpm2` strategy the TPM unseals it
-  (`openBarrierBackend` in `barrier_store.go`): first through an enrolled
-  TPM auto-unseal policy, otherwise directly with an empty password and the
-  given password ignored. A barrier made by `xkey barrier init` has the
-  password typed at init bound to the sealed object, so that direct unseal
-  fails unless an auto-unseal policy is enrolled. `FIDO2Config.Validate`
-  still refuses `barrier` storage without a password or password file, so a
-  non-empty value has to be supplied either way.
+  (`openBarrier` in `barrier_store.go`): first through an enrolled
+  TPM auto-unseal policy, otherwise directly. A barrier made by
+  `xkey barrier init` has the password typed at init bound to the sealed
+  object, so the direct unseal needs that password. A barrier without a
+  password opens with the TPM alone, and a password given for it causes a
+  warning. `FIDO2Config.Validate` does not ask for a password.
+  `openFIDO2Barrier` fails with `ErrFIDO2BarrierPasswordRequired` when the
+  barrier needs a password and none is configured.
 
 Credential records go through `storage_backend.go`'s `BackendStorage`; key
 material through `keybackend` to software, TPM or phone. RP policies are
@@ -490,8 +491,11 @@ material through `keybackend` to software, TPM or phone. RP policies are
   extensions, key wrapping, `BackendStorage`, and the RP policy DAO store.
 - **UHID** — `go-xkms/pkg/fido2/uhid` serialization and device tests; the stub build is
   compiled on non-Linux.
-- **Browser end to end** — Playwright specs against the CDP bridge, and
-  `go-xkms/test/integration/webauthn-browser`.
+- **Browser end to end** — Playwright specs in `test/integration/webauthn`,
+  and `go-xkms/test/integration/webauthn-browser`. The specs in
+  `test/integration/webauthn` use virtual authenticators that Chrome makes
+  itself, not xkey's CDP bridge. Go tests in `pkg/cdp` and
+  `cmd/xkey/cmd/fido2_cdp_test.go` cover the bridge.
 - **Cross-module** — `test/xkmsd/logins` drives xkey against a
   real relying party.
 - **Daemon end to end** — `test/integration/fido2` starts `xkey fido2` and

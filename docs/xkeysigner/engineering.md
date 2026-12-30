@@ -148,6 +148,6 @@ listening on and fails with `ErrSocketNotFound` unless `SocketPath` or
 | `pkg/gui/services` | `pkcs11_ipc_handler_test.go` | `TestPKCS11IPCHandler_PIVWithoutBackend_*`: the chosen backend answers, a changed key is refused until the certificate is requested again, a token or TPM that is not the chosen one is refused, a token stays connected while it signs, and key policy and key version apply. The tokens and TPMs are fakes |
 | `pkg/gui/services` | `piv_service_backend_test.go` | `TestPIVService_SetBackend_WhileIPCRequestsRun`: the choice changes while requests run, and each answer comes from one of the two backends |
 | `pkg/gui` | `app_pkcs11_softhsm_test.go` (build tag `pkcs11`) | `TestApp_PKCS11Connect_IPCRequestReachesOnlyTheChosenToken`: with two SoftHSM tokens, a request does not reach the token that is not chosen |
-| `pkg/gui` | `pivcert_pkcs11_hook_test.go` (build tag `pkcs11`) | a certificate store goes only with the keys that the same connection opened |
+| `pkg/gui` | `pivcert_pkcs11_hook_test.go` (build tag `pkcs11`, without `nogui`) | a certificate store goes only with the keys that the same connection opened |
 | `pkg/pivslot` | `pivslot_test.go` | `TestBackendSigner_*`: an invalid slot is refused, and a token's key is used only when the token confirms it |
 | `pkg/ipc` | `server_test.go` | `TestClientErrorMessage_NeverEchoesDetail`: the PIV refusals reach the client without their detail |
