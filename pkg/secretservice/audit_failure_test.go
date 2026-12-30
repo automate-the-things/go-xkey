@@ -138,8 +138,36 @@ func TestDelete_RecordsNoSuccessBeforeTheRemoval(t *testing.T) {
 	requireStarted(t, atRemoval[0], "Work", 1)
 	entries := recorded.deletes()
 	require.Len(t, entries, 2)
-	requireStarted(t, entries[0], "Work", 1)
-	requireDeleted(t, entries[1], "Work", 1)
+	id := requireStarted(t, entries[0], "Work", 1)
+	assert.Equal(t, id, requireDeleted(t, entries[1], "Work", 1))
+}
+
+// TestDelete_GivesEachCallItsOwnID deletes a collection, creates it again and
+// deletes it again: the folder and the count are the same, the ids are not. A
+// call that is refused before its start is recorded has no id.
+func TestDelete_GivesEachCallItsOwnID(t *testing.T) {
+	c := newBusClient(t, newAliasStore(t))
+	recorded := &recordingAudit{}
+	c.SetAuditLogger(recorded)
+	var work dbus.ObjectPath
+	for range 2 {
+		work = c.newCollection(t, "Work", "")
+		require.NoError(t, c.deleteCollection(work))
+	}
+	entries := recorded.deletes()
+	require.Len(t, entries, 4)
+	first := requireStarted(t, entries[0], "Work", 0)
+	assert.Equal(t, first, requireDeleted(t, entries[1], "Work", 0))
+	second := requireStarted(t, entries[2], "Work", 0)
+	assert.Equal(t, second, requireDeleted(t, entries[3], "Work", 0))
+	assert.NotEqual(t, first, second)
+
+	require.NoError(t, c.barrier.Seal())
+	_, dbusErr := (&collectionObject{daemon: c.Daemon, path: work, folder: "Work"}).Delete()
+	require.NotNil(t, dbusErr)
+	entries = recorded.deletes()
+	require.Len(t, entries, 5)
+	assert.Equal(t, map[string]any{"folder": "Work"}, entries[4].Details)
 }
 
 // secondFailsAudit records every entry but the second one, which it fails to

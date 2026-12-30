@@ -61,9 +61,6 @@ func (c *busClient) requireNoSuchObject(t *testing.T, name string, target dbus.O
 	assert.Equal(t, dbusErrNoSuchObject, dbusErr.Name)
 }
 
-// TestDelete_RetryThroughTheDefaultAlias repeats a failed Delete through
-// aliases/default, which points at a second folder: whatever step failed, the
-// alias stays there, and the passwords of the default folder are kept.
 // deletes returns the recorded entries of collection deletes.
 func (l *recordingAudit) deletes() []audit.Entry {
 	var entries []audit.Entry
@@ -75,25 +72,40 @@ func (l *recordingAudit) deletes() []audit.Entry {
 	return entries
 }
 
+// requireDetails checks the details of a record of a Delete that began, and
+// returns its delete_id.
+func requireDetails(t *testing.T, entry audit.Entry, phase, folder string, items int) string {
+	t.Helper()
+	id, ok := entry.Details["delete_id"].(string)
+	require.True(t, ok, "the record has no delete_id")
+	require.NotEmpty(t, id)
+	require.Equal(t, map[string]any{"phase": phase, "delete_id": id, "folder": folder, "item_count": items}, entry.Details)
+	return id
+}
+
 // requireStarted checks the record written before the first change of a
-// Delete, which must not read as a success.
-func requireStarted(t *testing.T, entry audit.Entry, folder string, items int) {
+// Delete, which must not read as a success, and returns its delete_id.
+func requireStarted(t *testing.T, entry audit.Entry, folder string, items int) string {
 	t.Helper()
 	require.Equal(t, audit.OpSecretServiceCollectionDeleted, entry.Operation)
 	require.False(t, entry.Success)
 	require.Empty(t, entry.Error)
-	require.Equal(t, map[string]any{"phase": "started", "folder": folder, "item_count": items}, entry.Details)
+	return requireDetails(t, entry, "started", folder, items)
 }
 
-// requireDeleted checks the record of a Delete that removed the collection.
-func requireDeleted(t *testing.T, entry audit.Entry, folder string, items int) {
+// requireDeleted checks the record of a Delete that removed the collection, and
+// returns its delete_id.
+func requireDeleted(t *testing.T, entry audit.Entry, folder string, items int) string {
 	t.Helper()
 	require.Equal(t, audit.OpSecretServiceCollectionDeleted, entry.Operation)
 	require.True(t, entry.Success)
 	require.Empty(t, entry.Error)
-	require.Equal(t, map[string]any{"phase": "finished", "folder": folder, "item_count": items}, entry.Details)
+	return requireDetails(t, entry, "finished", folder, items)
 }
 
+// TestDelete_RetryThroughTheDefaultAlias repeats a failed Delete through
+// aliases/default, which points at a second folder: whatever step failed, the
+// alias stays there, and the passwords of the default folder are kept.
 func TestDelete_RetryThroughTheDefaultAlias(t *testing.T) {
 	for _, failure := range []string{"folder", "alias", "audit"} {
 		t.Run(failure, func(t *testing.T) {
@@ -172,10 +184,10 @@ func TestDelete_FailureKeepsTheCollection(t *testing.T) {
 				assert.Empty(t, records)
 			} else {
 				require.Len(t, records, 2)
-				requireStarted(t, records[0], "Work", 1)
+				id := requireStarted(t, records[0], "Work", 1)
 				assert.False(t, records[1].Success)
 				assert.Contains(t, records[1].Error, errStoreUnavailable.Error())
-				assert.Equal(t, map[string]any{"phase": "finished", "folder": "Work"}, records[1].Details)
+				assert.Equal(t, id, requireDetails(t, records[1], "finished", "Work", 1))
 			}
 
 			again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
@@ -228,8 +240,8 @@ func TestDelete_RecordsTheItemsItKeeps(t *testing.T) {
 
 	entries := recorded.recorded()
 	require.Len(t, entries, 3)
-	requireStarted(t, entries[0], "Work", 2)
-	requireDeleted(t, entries[1], "Work", 2)
+	id := requireStarted(t, entries[0], "Work", 2)
+	assert.Equal(t, id, requireDeleted(t, entries[1], "Work", 2))
 	assert.Equal(t, audit.OpSecretServiceItemDeleted, entries[2].Operation)
 	assert.False(t, entries[2].Success)
 	assert.Equal(t, "Work", entries[2].Details["folder"])
