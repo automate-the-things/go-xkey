@@ -168,6 +168,10 @@ var (
 	// ErrFIDO2CDPCaptureMismatch indicates a captured credential that has the
 	// ID of a stored one but another relying party or public key.
 	ErrFIDO2CDPCaptureMismatch = errors.New("fido2: cdp credential differs from the stored one with its ID")
+
+	// ErrFIDO2CDPCaptureClosed indicates a credential captured after the daemon
+	// began to close its store. Nothing of it is saved.
+	ErrFIDO2CDPCaptureClosed = errors.New("fido2: cdp credential captured after the store closed")
 )
 
 // FIDO2StorageType represents the credential storage backend type.
@@ -878,6 +882,10 @@ type fido2Device struct {
 	// client and the shutdown sweep can both report the same credential.
 	captureMu sync.Mutex
 
+	// captureOver refuses further captures once the store is about to close.
+	// Guarded by captureMu.
+	captureOver bool
+
 	// storeLock makes this the only daemon on its store; nil for memory storage.
 	storeLock *fido2StoreLock
 }
@@ -1447,8 +1455,8 @@ func (d *fido2Device) Close() error {
 	}
 
 	// Close the connection to Chrome, which the bridge uses until it is closed.
-	// Its read loop can still be saving a credential, so this comes before the
-	// storage closes.
+	// Its read loop can still be saving a credential, so this comes before
+	// endCaptures.
 	if d.cdpClient != nil {
 		if err := d.cdpClient.Close(); err != nil {
 			errs = append(errs, err)
@@ -1473,6 +1481,9 @@ func (d *fido2Device) Close() error {
 		}
 		d.keyboard = nil
 	}
+
+	// Everything behind the credential store closes after this.
+	d.endCaptures()
 
 	// Close password store
 	if d.pwStore != nil {
@@ -1529,12 +1540,26 @@ func (d *fido2Device) Close() error {
 	return nil
 }
 
+// endCaptures waits for the captured credential being saved, if there is one,
+// and refuses those that come later. The bridge and its client stop waiting for
+// a save when their time is up. This wait has no limit, because closing the
+// store during a write is worse than ending late.
+func (d *fido2Device) endCaptures() {
+	if !d.captureMu.TryLock() {
+		d.logger.Warn("waiting for the captured credential that is still being saved")
+		d.captureMu.Lock()
+	}
+	defer d.captureMu.Unlock()
+	d.captureOver = true
+}
+
 // persistCapturedCredential is the cdp.CredentialSink. It maps a credential
 // created inside the Chrome virtual authenticator into xkey's StoredCredential
 // model and persists it to the configured --storage backend so the key
 // survives the CDP session and is re-synced into Chrome on the next start. For
 // a credential already stored it saves the signature counter, never a lower one,
-// and refuses a report with another relying party or public key.
+// and refuses a report with another relying party or public key. Once Close has
+// come to the store, it refuses every credential.
 func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error {
 	if d.storage == nil {
 		return ErrFIDO2CDPCaptureNoStorage
@@ -1593,6 +1618,9 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 
 	d.captureMu.Lock()
 	defer d.captureMu.Unlock()
+	if d.captureOver {
+		return ErrFIDO2CDPCaptureClosed
+	}
 
 	existing, err := d.loadCapturedCredential(credID)
 	if err != nil {
