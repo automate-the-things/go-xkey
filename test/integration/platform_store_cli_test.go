@@ -42,21 +42,22 @@ import (
 // client stub. No test may ever see it again.
 const stubConnectMessage = "transport client creation requires a running xkmsd server"
 
-// isolatePlatformStoreEnv gives the CLI a clean home and clears every
-// ambient xkmsd endpoint source and the ambient value to store, so tests
-// observe only what they configure. The commands treat an empty variable as
-// not set.
+// isolatePlatformStoreEnv gives the CLI a clean home and removes every xKey
+// and xkmsd setting of the caller (see clearXKeyEnv): the endpoint sources,
+// the token, the TLS files and the value to store. Tests observe only what
+// they configure.
+//
+// The home gets an empty config.yaml: without one the commands read the
+// system-wide configuration, which can name a server.
 func isolatePlatformStoreEnv(t *testing.T) string {
 	t.Helper()
 
 	xkeyHome := SetupCleanEnvironment(t)
+	require.NoError(t, os.WriteFile(filepath.Join(xkeyHome, "config.yaml"), nil, 0600))
+
+	clearXKeyEnv(t)
 	t.Setenv("XKEY_HOME", xkeyHome)
 	t.Setenv("HOME", xkeyHome)
-	t.Setenv("XKMSD_URL", "")
-	t.Setenv("XKEY_XKMSD_URL", "")
-	t.Setenv("XKMSD_TOKEN", "")
-	t.Setenv("XKMSD_TLS_CA", "")
-	t.Setenv("XKEY_PLATFORM_STORE_VALUE", "")
 
 	return xkeyHome
 }
