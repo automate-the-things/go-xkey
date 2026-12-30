@@ -121,6 +121,34 @@ func TestExclusiveContext_Canceled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+// endsAfterFirstLook is a context that ends right after the first look at its
+// error, which is the one before the try that takes the lock.
+type endsAfterFirstLook struct {
+	context.Context
+	end context.CancelFunc
+}
+
+func (c endsAfterFirstLook) Err() error {
+	defer c.end()
+	return c.Context.Err()
+}
+
+func TestExclusiveContext_EndsWhileTheLockIsTaken(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	held, err := ExclusiveContext(endsAfterFirstLook{ctx, cancel}, dir, notWaiting(t))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.ErrorContains(t, err, dir)
+	assert.Nil(t, held)
+
+	// An open file would still hold the lock.
+	after, err := Shared(dir)
+	require.NoError(t, err)
+	require.NoError(t, after.Close())
+}
+
 func TestExclusiveContext_NoDirectory(t *testing.T) {
 	_, err := ExclusiveContext(t.Context(), filepath.Join(t.TempDir(), "none"), notWaiting(t))
 	require.ErrorIs(t, err, os.ErrNotExist)
