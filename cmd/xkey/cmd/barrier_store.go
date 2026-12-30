@@ -150,18 +150,6 @@ func barrierNeedsPassword(dataDir string) bool {
 	return err != nil || strategy != xkms.StrategyTPM2
 }
 
-// openBarrierBackend is openBarrier for a caller that already holds the
-// password: fido2 (createBarrierStorage in fido2.go) takes it from the
-// fido2.barrier_password / fido2.barrier_password_file viper config, which
-// predates and does not use resolveBarrierPassword's environment-variable and
-// interactive-prompt fallbacks. An empty password is no password.
-func openBarrierBackend(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
-	return openBarrier(barrierPassword{
-		resolve: func() (string, error) { return password, nil },
-		given:   func() bool { return password != "" },
-	}, dataDir, tpmDevice)
-}
-
 // openBarrier unseals the xkey barrier for a one-shot or long-running
 // headless CLI command and returns it as a storage.Backend. It shares the
 // exact unseal mechanics the GUI and `xkey extension serve` already use: the
@@ -211,8 +199,9 @@ var openBarrierTPM = probeTPMModule
 // ssh, fido2): TPM-policy auto-unseal first (see `xkey tpm policy
 // auto-unseal`), then a direct TPM unseal. The direct unseal uses no password
 // unless the barrier was made with one (tpm2BarrierHasPassword); only then,
-// and only once the TPM is open, is password resolved. A password that was
-// given but that the barrier did not need is reported, not dropped in silence.
+// and only once the TPM is open, is password resolved, and an empty one is
+// refused with ErrServeBarrierPasswordRequired. A password that was given but
+// that the barrier did not need is reported, not dropped in silence.
 //
 // Both unseals need the TPM transport to stay live for as long as the returned
 // barrier-backed store is used, so unlike `xkey extension serve` (which threads
@@ -243,6 +232,10 @@ func unsealTPM2BarrierService(barrierSvc *services.BarrierService, password barr
 		pw, err := password.resolve()
 		if err != nil {
 			return err
+		}
+		if pw == "" {
+			// The TPM would count it as a failed authorisation.
+			return ErrServeBarrierPasswordRequired
 		}
 		return barrierSvc.Unseal(pw, string(xkms.StrategyTPM2))
 	}
