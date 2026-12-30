@@ -1985,21 +1985,33 @@ func unsureHome(path string, dir *os.File, mountPoint string, lookAgain func(dir
 //
 //   - goes on when lookAgain fails again, and when there is no volume.
 //   - is refused when there is a volume that is not mounted.
-//   - goes on when the volume is mounted, but only when it is certain that the
-//     directory is the opened one. Another volume can have the device and the
-//     inode number of the one before it.
+//   - goes on when the volume is mounted, but only when it is proven that the
+//     directory is the opened one, on the same mount. Another volume can have the
+//     device and the inode number of the one before it, and a copy of a volume
+//     also the birth time and the generation. A volume that was mounted again is
+//     another mount. Where the system does not give the proof, the change is
+//     refused.
 func lookForChange(opened dirIdentity, lookAgain func(dir *os.File) (homeState, error)) func(dir *os.File) (homeState, error) {
 	return func(dir *os.File) (homeState, error) {
 		now, err := identifyDir(dir)
-		if err != nil || !opened.same(now) {
+		if err != nil {
 			return homeState{}, err
 		}
-		state, err := lookAgain(dir)
-		if err != nil {
-			return homeState{usable: true}, nil
-		}
-		return homeState{usable: state.usable && (state.volume == "" || opened.certain())}, nil
+		usable := usableForChange(opened, now, func() (homeState, error) { return lookAgain(dir) })
+		return homeState{usable: usable}, nil
 	}
+}
+
+// usableForChange decides for lookForChange about the directory now.
+func usableForChange(opened, now dirIdentity, lookAgain func() (homeState, error)) bool {
+	if !opened.same(now) {
+		return false
+	}
+	state, err := lookAgain()
+	if err != nil {
+		return true
+	}
+	return state.usable && (state.volume == "" || opened.certainlySame(now))
 }
 
 // lookAt returns the state of the directory open as dir. It is an error when the
