@@ -306,14 +306,28 @@ A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
   error at each interval. The TPM makes no new key until the Platform SRK is
   enrolled again.
 - **Deletion.** The cleanup of keys is best effort. A login that replaces the
-  session tries to delete the TPM key of the old session, and a login that fails
-  tries to delete its own key. When a deletion fails, xkey prints a warning with
-  the name of the key. A note in the data directory names the key of a login that
-  has not stored its session. The next login with `--dpop-key tpm` tries to delete
-  the keys that such notes name. The note is removed just before the session is
-  stored. A login that stops between these two steps leaves its key in the key
-  store, and no later login deletes it. xkey prints no message about that key. The
-  old session stays stored, and its key is not deleted.
+  session tries to delete the TPM key of the old session. A login that fails
+  tries to delete its own key, but only while no session holds the key. An error
+  after the session was stored leaves the key. When a deletion fails, xkey prints
+  a warning with the name of the key.
+
+  A note in the data directory names each key that no stored session holds. The
+  next login, with a TPM key or a software key, tries to delete the keys whose
+  note is due. It finds the notes only when it uses the same data directory
+  (`XKEY_DATA_DIR`). A software login opens the TPM only when a note is due, and
+  a failed deletion does not fail the login.
+
+  - The note of a login that has not stored its session has the process ID of that
+    login. It is due only when that process ID is no longer in use.
+  - The note of a key that is no longer needed says `retired`. That is the key of
+    a replaced session, or of a login that failed. The note is due at once, also
+    while the process that wrote it still runs.
+
+  The note is removed just before the session is stored. A login that stops
+  between these two steps leaves its key in the key store, and no later login
+  deletes it. xkey prints no message about that key. The old session stays stored,
+  and its key is not deleted. When storing the session fails, the key gets its
+  note back.
 
 The commands are in [cli.md](cli.md#the-dpop-key-in-the-tpm).
 
