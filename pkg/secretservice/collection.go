@@ -340,11 +340,12 @@ func (d *Daemon) retryExport(ctx context.Context, items bool) (itemsLeft, over b
 // already-unlocked collection needs no further confirmation from this
 // daemon's client.
 //
-// A client may repeat a call that failed, on the same path. So as long as
-// Delete can fail, that path keeps serving this collection: the aliases move
-// or go away last, after the audit record is written, and all at once. The
-// root folder and the default folder are permanent (see permanentFolder):
-// they lose their items and stay served, with their aliases.
+// A client may repeat a call that failed, on the same path, also after a
+// restart. So nothing that can fail the call comes after the stored folder is
+// removed: the audit record and the aliases go before it (see
+// removeFolderLocked), the items after it. The root folder and the default
+// folder are permanent (see permanentFolder): they lose their items and stay
+// served, with their aliases.
 func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	done, err := c.daemon.beginChange()
 	if err != nil {
@@ -387,23 +388,14 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 			}
 		}()
 	}
-	itemCount, err := c.deleteContents()
+	passwords, err := d.store.ListByFolderDirect(c.folder)
 	if err == nil {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": itemCount}); auditErr != nil {
-			// The call fails, so the collection stays, with its aliases.
-			// Without its folder it would be gone after a restart.
-			if !d.permanentFolder(c.folder) {
-				auditErr = errors.Join(auditErr, d.store.CreateFolder(c.folder))
-			}
+		// The record comes before the first change: when it cannot be written,
+		// the collection is untouched. A later failure adds its own record.
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"folder": c.folder, "item_count": countDeletable(passwords)}); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
 		}
-		if !d.permanentFolder(c.folder) {
-			if err = d.dropAliasesOfLocked(c.folder); err != nil {
-				// The aliases still name this collection. Without its folder
-				// they would name another one, or none, after a restart.
-				err = errors.Join(err, d.store.CreateFolder(c.folder))
-			}
-		}
+		err = c.removeFolderLocked()
 	}
 	if err != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, err, map[string]any{"folder": c.folder}); auditErr != nil {
@@ -411,6 +403,7 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		}
 		return "/", dbus.MakeFailedError(err)
 	}
+	c.deleteItems(passwords)
 
 	signal := ".CollectionChanged"
 	if !d.permanentFolder(c.folder) {
@@ -438,36 +431,59 @@ func (d *Daemon) setRemovedLocked(folder string, removed bool) {
 	}
 }
 
-// deleteContents removes the stored folder (the root folder has no record to
-// remove) and every item directly in it, with the item objects, and returns
-// the number of items removed. The folder goes first: it does not hold the
-// items, so when it cannot be removed nothing is lost. An item that cannot be
-// deleted, such as a read-only one, is logged and kept.
-func (c *collectionObject) deleteContents() (int, error) {
+// removeFolderLocked removes the stored folder and, unless the collection is
+// permanent, its aliases. After an error both are as they were, unless the
+// store also refuses to take the aliases back. The root folder has no record
+// to remove. The caller holds aliasMu.
+func (c *collectionObject) removeFolderLocked() error {
+	d := c.daemon
+	remove := func() error { return d.store.RemoveFolder(c.folder) }
+	switch {
+	case c.folder == "":
+		return nil
+	case d.permanentFolder(c.folder):
+		return remove()
+	}
+	return d.dropAliasesOfLocked(c.folder, remove)
+}
+
+// countDeletable returns how many of passwords the store lets a client delete.
+func countDeletable(passwords []*xkms.StaticPassword) int {
+	count := 0
+	for _, pw := range passwords {
+		if !pw.ReadOnly {
+			count++
+		}
+	}
+	return count
+}
+
+// deleteItems removes passwords, the items of the collection, with their
+// objects. The collection is gone by now, so nothing here fails the call: an
+// item that cannot be deleted is logged and kept. A read-only one is not
+// counted in the audit record of the collection; any other gets a record of
+// its own.
+func (c *collectionObject) deleteItems(passwords []*xkms.StaticPassword) {
 	d := c.daemon
 	// An item CreateItem is about to replace must not go away in between.
 	d.itemMu.Lock()
 	defer d.itemMu.Unlock()
-	passwords, err := d.store.ListByFolderDirect(c.folder)
-	if err != nil {
-		return 0, err
-	}
-	if c.folder != "" {
-		if err := d.store.RemoveFolder(c.folder); err != nil {
-			return 0, err
-		}
-	}
-	removed := 0
 	for _, pw := range passwords {
-		if err := d.store.Delete(pw.ID); err != nil {
-			d.logger.Warn("collection delete: failed to delete item",
-				slog.String("folder", c.folder), slog.String("id", pw.ID), slog.String("error", err.Error()))
+		err := d.store.Delete(pw.ID)
+		if err == nil || errors.Is(err, xkms.ErrStaticPasswordNotFound) {
+			d.unexportItem(d.mapper.ItemPathFromPassword(c.path, pw.ID))
 			continue
 		}
-		removed++
-		d.unexportItem(d.mapper.ItemPathFromPassword(c.path, pw.ID))
+		d.logger.Warn("collection delete: failed to delete item",
+			slog.String("folder", c.folder), slog.String("id", pw.ID), slog.String("error", err.Error()))
+		if pw.ReadOnly {
+			continue
+		}
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, false, err, map[string]any{"folder": c.folder}); auditErr != nil {
+			d.logger.Warn("collection delete: failed to audit the item that was kept",
+				slog.String("folder", c.folder), slog.String("error", auditErr.Error()))
+		}
 	}
-	return removed, nil
 }
 
 // SearchItems searches only within this collection's folder.

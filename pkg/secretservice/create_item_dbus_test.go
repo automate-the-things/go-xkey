@@ -252,8 +252,8 @@ func TestCreateItem_CollectionGoesAway(t *testing.T) {
 	}
 }
 
-// TestCreateItem_DuringADelete creates an item while a Delete has emptied the
-// collection and is about to remove its aliases. It is refused at once; when
+// TestCreateItem_DuringADelete creates an item while a Delete has begun and is
+// about to remove the aliases of the collection. It is refused at once; when
 // the Delete fails after that, the collection takes items again.
 func TestCreateItem_DuringADelete(t *testing.T) {
 	store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}

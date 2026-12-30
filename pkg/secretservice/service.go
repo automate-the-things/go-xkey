@@ -1071,7 +1071,7 @@ func (d *Daemon) SetAlias(name string, collection dbus.ObjectPath) *dbus.Error {
 	d.lockAliases()
 	defer d.aliasMu.Unlock()
 	if collection == "/" {
-		if err := d.removeAliasesLocked([]string{name}); err != nil {
+		if err := d.removeAliasesLocked([]string{name}, nil); err != nil {
 			return dbus.MakeFailedError(err)
 		}
 		return nil
@@ -1342,12 +1342,30 @@ func (d *Daemon) withdrawAliasLocked(name string) {
 // when it fails, nothing was written. No call reaches it before the last write
 // is done (see switchAliasLocked). Each write leaves the answer for every
 // alias as it was, except the last one, which is atomic.
-func (d *Daemon) removeAliasesLocked(names []string) error {
+//
+// When then is not nil, it runs after that write, as the last step that can
+// fail. When it does, the aliases are written back; only if the store refuses
+// that as well are they gone after a restart.
+func (d *Daemon) removeAliasesLocked(names []string, then func() error) error {
 	table, records, err := d.findAliasesLocked(names)
 	if err != nil {
 		return err
 	}
-	remove := func() error { return d.deleteStoredAliasesLocked(table, records, names) }
+	former := maps.Clone(records)
+	if former == nil {
+		former = make(map[string]string)
+	}
+	maps.Copy(former, table)
+	remove := func() error {
+		if err := d.deleteStoredAliasesLocked(table, records, names); err != nil || then == nil {
+			return err
+		}
+		err := then()
+		if err == nil || len(table) == len(former) {
+			return err
+		}
+		return errors.Join(err, d.saveAliasesLocked(former))
+	}
 	if slices.Contains(names, DefaultCollection) {
 		err = d.switchAliasLocked(DefaultCollection, d.config.DefaultCollectionFolder, remove)
 	} else {
@@ -1467,10 +1485,11 @@ func (d *Daemon) deleteStoredAliasesLocked(table, records map[string]string, nam
 	return d.saveAliasesLocked(table)
 }
 
-// dropAliasesOfLocked removes every alias of a collection that was deleted.
-// An alias that is served counts with the target it serves, whatever a failed
-// change left in the store. The caller holds aliasMu.
-func (d *Daemon) dropAliasesOfLocked(folder string) error {
+// dropAliasesOfLocked removes every alias of a collection that is deleted,
+// and then its stored folder with remove (see removeAliasesLocked). An alias
+// that is served counts with the target it serves, whatever a failed change
+// left in the store. The caller holds aliasMu.
+func (d *Daemon) dropAliasesOfLocked(folder string, remove func() error) error {
 	aliases, err := d.loadAliasesLocked()
 	if err != nil {
 		return err
@@ -1482,7 +1501,7 @@ func (d *Daemon) dropAliasesOfLocked(folder string) error {
 			names = append(names, name)
 		}
 	}
-	return d.removeAliasesLocked(names)
+	return d.removeAliasesLocked(names, remove)
 }
 
 // restoreAliasesLocked serves the stored aliases of the collections of folders
