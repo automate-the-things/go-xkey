@@ -212,6 +212,21 @@ func TestPhoneKeyBackend_Close_EndsARunningConnect(t *testing.T) {
 	require.ErrorIs(t, backend.Connect(context.Background()), ErrBackendClosed)
 }
 
+// announcedReceive is a mockPipeTransport that tells when a Receive begins.
+// From then on only a message ends that Receive.
+type announcedReceive struct {
+	*mockPipeTransport
+	entered chan struct{}
+}
+
+func (a *announcedReceive) Receive(ctx context.Context) ([]byte, error) {
+	select {
+	case a.entered <- struct{}{}:
+	default:
+	}
+	return a.mockPipeTransport.Receive(ctx)
+}
+
 // TestPhoneKeyBackend_Connect_CancelEndsTheWaitForTheLink proves a cancelled
 // connect does not wait for what a lost session left running, sends the phone
 // nothing, and leaves the link free for the next one.
@@ -245,7 +260,14 @@ func TestPhoneKeyBackend_Connect_CancelEndsTheWaitForTheLink(t *testing.T) {
 			defer cancel()
 			require.NoError(t, backend.Connect(ctx))
 			waitFor(t, paired, "the phone's side of the handshake")
+			link := &announcedReceive{mockPipeTransport: desktopSide, entered: make(chan struct{}, 1)}
+			backend.mu.Lock()
+			backend.transport = link
+			backend.mu.Unlock()
 			require.NoError(t, backend.EnableBidirectional(nopRequestHandler{}))
+			// A router that is stopped before its first receive ends at
+			// once, and the link is free.
+			waitFor(t, link.entered, "the router's receive")
 			backend.connected.Store(false)
 			return backend, phoneSide, func() { phoneSide.sendCh <- []byte("wakes the receive") }
 		}},
