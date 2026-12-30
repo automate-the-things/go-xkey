@@ -570,6 +570,54 @@ func TestSeal_FailedCreationLeavesNoNewDirectory(t *testing.T) {
 	}
 }
 
+// TestSeal_UnsealHoldsTheLockUntilTheMount checks at each step of the volume, the
+// last unlock too, that nothing can be saved to the directory that it hides.
+func TestSeal_UnsealHoldsTheLockUntilTheMount(t *testing.T) {
+	withoutData := []string{"create xkey.luks", "unlock xkey.luks"}
+	for name, tc := range map[string]struct {
+		prepare func(t *testing.T, m *waitingSeal)
+		calls   []string
+	}{
+		"missing": {func(*testing.T, *waitingSeal) {}, withoutData},
+		"empty": {func(t *testing.T, m *waitingSeal) {
+			require.NoError(t, os.Mkdir(m.dataDir, 0o700))
+		}, withoutData},
+		"data and the container": {func(t *testing.T, m *waitingSeal) {
+			require.NoError(t, os.Mkdir(m.dataDir, 0o700))
+			writeTestFile(t, filepath.Join(m.dataDir, "data.db"), "data")
+			sealPath = filepath.Join(m.dataDir, "xkey.luks")
+		}, []string{"create xkey.luks", "unlock xkey.luks", "copy xkey.luks", "lock xkey.luks", "unlock xkey.luks"}},
+	} {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, unlock fails %t", name, fails), func(t *testing.T) {
+				m := newFreeSeal(t, time.Minute)
+				tc.prepare(t, m)
+				sealUnseal = true
+				// This host mounts nothing over the directory, so the path stays
+				// the directory.
+				host := c704cLUKS(t)
+				host.before = func(call string) { requireLocked(t, m.dataDir, call) }
+				if fails {
+					last := strings.Count(strings.Join(tc.calls, "\n"), "unlock")
+					host.fail[fmt.Sprintf("unlock xkey.luks#%d", last)] = errC704cHost
+				}
+
+				out, err := m.run(t.Context(), func() { t.Error("the command waits") })
+
+				if fails {
+					c704cRequireOp(t, err, "unseal_after_create")
+				} else {
+					require.NoError(t, err)
+					assert.Contains(t, out, "Volume is unlocked and mounted.")
+				}
+				assert.Equal(t, tc.calls, host.calls)
+				requireFree(t, m.dataDir)
+				m.requireNoStaging(t)
+			})
+		}
+	}
+}
+
 // TestSeal_ContextEndedWithoutDirectory ends the command, or its wait, when there
 // is no data directory: that is not a home without data that gets a volume.
 func TestSeal_ContextEndedWithoutDirectory(t *testing.T) {

@@ -146,11 +146,14 @@ func runSeal(cmd *cobra.Command, args []string) error {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		err = createAndMigrate(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase, hadData, create)
-	} else {
-		err = create()
-	}
-	if err != nil {
+		source, err := createAndMigrate(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase, hadData, create)
+		if err != nil {
+			return err
+		}
+		// With --unseal nothing may be saved to the directory before the volume
+		// is mounted over it.
+		defer func() { _ = source.Close() }()
+	} else if err := create(); err != nil {
 		return err
 	}
 
@@ -305,13 +308,20 @@ var _ migrateVolume = (*luks.Volume)(nil)
 // no volume is created. Every error before the creation ends the command: the
 // mounted volume would hide data that was not moved. hadData says that there was
 // data when the command started, so that the output reports when none is left.
-func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, hadData bool, create func() error) error {
+//
+// Without an error it returns the locked directory, and closing it ends the lock.
+// That is no longer the one at the path when the migration removed it, see
+// luks.RemoveDirExcept.
+func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, hadData bool, create func() error) (locked *os.File, err error) {
 	dataDir := vol.GetMountPoint()
 	if info, err := os.Stat(dataDir); err == nil && !info.IsDir() {
-		return notADirectory(dataDir)
+		return nil, notADirectory(dataDir)
 	}
 	source, created, err := lockOrCreateSource(ctx, out, dataDir)
 	defer func() {
+		if err == nil {
+			return
+		}
 		// Before the lock ends: nothing can be saved there until then.
 		removeEmptyDirs(created)
 		if source != nil {
@@ -319,27 +329,29 @@ func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, contai
 		}
 	}()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if vol.Exists() {
-		return luks.ErrVolumeAlreadyExists
+		return nil, luks.ErrVolumeAlreadyExists
 	}
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
-		return &SealError{Operation: "read_source", Err: err}
+		return nil, &SealError{Operation: "read_source", Err: err}
 	}
 	hasData := len(entries) > 0
 	if !hasData && hadData {
 		_, _ = fmt.Fprintf(out, "No data is left in %s, so none is migrated.\n", dataDir)
 	}
 	if err := create(); err != nil {
-		return err
+		return nil, err
 	}
 	created = nil // the volume needs its mount point
-	if !hasData {
-		return nil
+	if hasData {
+		if err := migrateExistingData(out, vol, container, passphrase); err != nil {
+			return nil, err
+		}
 	}
-	return migrateExistingData(out, vol, container, passphrase)
+	return source, nil
 }
 
 // lockOrCreateSource takes the exclusive lock of dataDir as lockMigrationSource
