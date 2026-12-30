@@ -23,6 +23,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws/awstest"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 )
@@ -414,6 +415,39 @@ func TestNewAWSLoginKey_DueNote(t *testing.T) {
 			assert.Contains(t, requireSoftwareAWSLogin(t), "Warning: failed to delete the DPoP key "+testAWSTPMKeyName)
 			assert.EqualValues(t, 1, openings.Load())
 			assert.FileExists(t, note)
+		})
+	}
+}
+
+// TestNewAWSLoginKey_SoftwareLeavesTheLoginStoreSetAside has the login store
+// where the setup of the storage puts it while it runs.
+func TestNewAWSLoginKey_SoftwareLeavesTheLoginStoreSetAside(t *testing.T) {
+	for name, source := range map[string]func(t *testing.T, home string){
+		"configured data directory":  func(t *testing.T, home string) { t.Setenv("XKEY_DATA_DIR", filepath.Join(home, "data")) },
+		"data directory of the home": func(t *testing.T, home string) { t.Setenv(xhome.EnvHome, home) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateDataDirSources(t)
+			home := t.TempDir()
+			source(t, home)
+			openings := countAWSTPMOpenings(t)
+			dataDir := filepath.Join(home, "data")
+			putAWSTPMNote(t, dataDir, awsTPMRetiredNote)
+			aside := dataDir + ".login-store"
+			require.NoError(t, os.Mkdir(aside, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(aside, "token"), []byte("test"), 0o600))
+			store := filepath.Join(dataDir, xhome.AuthDirName)
+
+			requireSoftwareAWSLogin(t)
+			assert.EqualValues(t, 1, openings.Load(), "the notes were not found")
+			assert.FileExists(t, filepath.Join(aside, "token"))
+			assert.NoDirExists(t, store)
+
+			got, err := resolveDataDirExisting("")
+			require.NoError(t, err)
+			assert.Equal(t, dataDir, got)
+			assert.FileExists(t, filepath.Join(store, "token"))
+			assert.NoDirExists(t, aside)
 		})
 	}
 }
