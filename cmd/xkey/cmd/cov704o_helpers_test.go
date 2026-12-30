@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,8 +30,16 @@ type awsLoginHarness struct {
 	cancel context.CancelFunc
 }
 
-// awsLoginLimit bounds the wait for the authorization URL and the login's own
-// wait for the browser. It only ends a login that hangs: a sound login on a
+// Errors of the runner of the login commands.
+var (
+	// errTestNoAuthURL says that a login gave the browser step nothing to open.
+	errTestNoAuthURL = errors.New("login never produced an authorization URL")
+	// errTestLoginLimit says that a login hung after its authorization URL.
+	errTestLoginLimit = errors.New("login did not end within its limit")
+)
+
+// awsLoginLimit bounds a whole login command, and in it the login's own wait
+// for the browser. It only ends a login that hangs: a sound login on a
 // loaded machine under the race detector can need more than ten seconds.
 const awsLoginLimit = 2 * time.Minute
 
@@ -78,33 +87,121 @@ func (h *awsLoginHarness) loginAt(tokenEndpoint string) func(context.Context, aw
 	}
 }
 
-// redirect waits for the authorization URL and then delivers the browser
-// redirect carrying query, with the login's own state unless query sets one.
-func (h *awsLoginHarness) redirect(t *testing.T, query url.Values) {
+// awsLoginRun is a login command that runs in its own goroutine.
+type awsLoginRun struct {
+	harness *awsLoginHarness
+	done    chan struct{} // closed when the command has ended
+	err     error         // the command's result; read it only after done
+}
+
+// beginAWSLogin starts run, a command that logs in through h. A command that
+// still runs when the test ends is cancelled and waited for before the cleanups
+// registered earlier, which set back the flags the command reads.
+//
+// The cancel ends a login, not the refresh loop that can follow it: a test that
+// keeps the loop running stops it in a cleanup registered after this call.
+func beginAWSLogin(t *testing.T, h *awsLoginHarness, run func() error) *awsLoginRun {
 	t.Helper()
 
+	r := &awsLoginRun{harness: h, done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		r.err = run()
+	}()
+	t.Cleanup(r.end)
+	return r
+}
+
+// browse waits for the authorization URL and brings the redirect with query to
+// the login. It returns the command's own error at once when the command ends
+// without a URL, and errTestNoAuthURL when ctx ends first.
+func (r *awsLoginRun) browse(ctx context.Context, query url.Values) error {
 	select {
-	case authURL := <-h.authURLs:
-		h.deliver(t, authURL, query)
-	case <-time.After(awsLoginLimit):
-		t.Fatal("login never produced an authorization URL")
+	case authURL := <-r.harness.authURLs:
+		return r.harness.deliver(ctx, authURL, query)
+	case <-r.done:
+		if r.err == nil {
+			return errTestNoAuthURL
+		}
+		return r.err
+	case <-ctx.Done():
+		return errTestNoAuthURL
 	}
 }
 
-// deliver plays the browser that was sent to authURL: it brings query to the
-// callback listener, with the state of authURL unless query sets one.
-func (h *awsLoginHarness) deliver(t *testing.T, authURL string, query url.Values) {
+// wait returns the command's result, or errTestLoginLimit when ctx ends first.
+func (r *awsLoginRun) wait(ctx context.Context) error {
+	select {
+	case <-r.done:
+		return r.err
+	case <-ctx.Done():
+		return errTestLoginLimit
+	}
+}
+
+// end cancels the command unless it has ended, and returns when it has. The
+// harness serves no later login after a cancel.
+func (r *awsLoginRun) end() {
+	select {
+	case <-r.done:
+	default:
+		r.harness.cancel()
+		<-r.done
+	}
+}
+
+// completeAWSLogin runs a login command with the browser step that brings query
+// to it, and returns the command's result.
+func completeAWSLogin(t *testing.T, h *awsLoginHarness, run func() error, query url.Values) error {
 	t.Helper()
 
+	ctx, cancel := context.WithTimeout(context.Background(), awsLoginLimit)
+	defer cancel()
+	return completeAWSLoginBy(ctx, t, h, run, query)
+}
+
+// completeAWSLoginBy is completeAWSLogin with the end of ctx as the one
+// deadline of the URL, the browser step and the command. The command has ended
+// when it returns: a failed browser step and the deadline cancel it.
+func completeAWSLoginBy(ctx context.Context, t *testing.T, h *awsLoginHarness, run func() error, query url.Values) error {
+	t.Helper()
+
+	r := beginAWSLogin(t, h, run)
+	err := r.browse(ctx, query)
+	if err == nil {
+		err = r.wait(ctx)
+	}
+	r.end()
+	if err != nil && r.err != nil && !errors.Is(err, r.err) {
+		return errors.Join(err, r.err)
+	}
+	return err
+}
+
+// deliver plays the browser that was sent to authURL: it brings query to the
+// callback listener, with the state of authURL unless query sets one. The end
+// of ctx ends the request, with errTestLoginLimit.
+func (h *awsLoginHarness) deliver(ctx context.Context, authURL string, query url.Values) error {
 	parsed, err := url.Parse(authURL)
-	require.NoError(t, err)
+	if err != nil {
+		return err
+	}
 	if !query.Has("state") {
 		query.Set("state", parsed.Query().Get("state"))
 	}
 
-	resp, err := http.Get(h.callback.AWSRedirectURL() + "?" + query.Encode())
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.callback.AWSRedirectURL()+"?"+query.Encode(), http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return errors.Join(errTestLoginLimit, err)
+		}
+		return err
+	}
+	return resp.Body.Close()
 }
 
 // awsTokenHandler answers a token request with temporary credentials and,

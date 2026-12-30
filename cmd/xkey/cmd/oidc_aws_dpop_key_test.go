@@ -230,9 +230,8 @@ func loginWithAWSKeyHolder(t *testing.T, holder aws.KeyHolder) map[string]any {
 
 	dir := filepath.Join(t.TempDir(), "session")
 	var out bytes.Buffer
-	done := startAWSLogin(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none", sessionStore: dir})
-	h.redirect(t, url.Values{"code": {"auth-code"}})
-	require.NoError(t, <-done)
+	run := awsLoginFunc(t, h, &out, filepath.Join(t.TempDir(), "credentials"), awsLoginArgs{output: "none", sessionStore: dir})
+	require.NoError(t, completeAWSLogin(t, h, run, url.Values{"code": {"auth-code"}}))
 
 	backend, err := xkms.NewFileStorageBackend(dir)
 	require.NoError(t, err)
