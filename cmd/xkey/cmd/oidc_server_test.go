@@ -18,12 +18,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +37,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/sdk/go/testutil/barriertest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // startOIDCXKMSd starts the harness xkmsd with an OIDC credential service
@@ -338,6 +341,123 @@ func TestOIDCServerMode_Refusals(t *testing.T) {
 
 	_, err = runOIDCCommand(t, oidcImportCmd, []string{"x"}, nil)
 	assert.ErrorIs(t, err, ErrOIDCImportSource)
+}
+
+// errOIDCRequestRecorded ends a command once its request is recorded.
+var errOIDCRequestRecorded = errors.New("request recorded")
+
+// recordingOIDCClient records what a server-mode command sends.
+type recordingOIDCClient struct {
+	transport.Client
+	sent any
+}
+
+func (c *recordingOIDCClient) OIDCCredentialCreate(_ context.Context, req *transport.OIDCCredentialCreateRequest) (*transport.OIDCCredential, error) {
+	c.sent = *req
+	return nil, errOIDCRequestRecorded
+}
+
+func (c *recordingOIDCClient) OIDCCredentialDeviceStart(_ context.Context, ref *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
+	c.sent = *ref
+	return nil, errOIDCRequestRecorded
+}
+
+func (c *recordingOIDCClient) Close() error { return nil }
+
+// recordOIDCRequest runs cmd in server mode and returns what it sent, nil
+// when it did not connect.
+func recordOIDCRequest(t *testing.T, cmd *cobra.Command, flags map[string]string) (any, error) {
+	t.Helper()
+	isolateXKMSdEndpoint(t)
+	xkmsdURL = "unix:///nonexistent.sock"
+	client := &recordingOIDCClient{}
+	connected := false
+	previous := oidcServerClientFactory
+	defer func() { oidcServerClientFactory = previous }()
+	oidcServerClientFactory = func(*cobra.Command) (transport.Client, error) {
+		connected = true
+		return client, nil
+	}
+	_, err := runOIDCCommand(t, cmd, nil, flags)
+	if !connected {
+		return nil, err
+	}
+	require.NotNil(t, client.sent, "the command connected and sent no request")
+	return client.sent, err
+}
+
+// ownFlags lists the flags cmd registers itself, without those of its
+// parents, which cobra merges into the same set when a command is executed.
+func ownFlags(cmd *cobra.Command) []*pflag.Flag {
+	var own []*pflag.Flag
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		for parent := cmd.Parent(); parent != nil; parent = parent.Parent() {
+			if parent.PersistentFlags().Lookup(f.Name) == f {
+				return
+			}
+		}
+		own = append(own, f)
+	})
+	return own
+}
+
+// TestOIDCServerMode_EveryFlagUsedOrRefused gives each registered flag to a
+// server-mode command: the flag changes the request, or it is refused by
+// name before the command connects.
+func TestOIDCServerMode_EveryFlagUsedOrRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cmd      *cobra.Command
+		nameFlag string
+		// notServer are flags that never reach the server path.
+		notServer []string
+	}{
+		{name: "providers add", cmd: oidcProvidersAddCmd, nameFlag: "name"},
+		// --background-worker selects the local refresh worker first.
+		{name: "login", cmd: oidcLoginCmd, nameFlag: "provider", notServer: []string{"background-worker"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseline, err := recordOIDCRequest(t, tc.cmd, map[string]string{tc.nameFlag: "x"})
+			require.ErrorIs(t, err, errOIDCRequestRecorded)
+			flags := ownFlags(tc.cmd)
+			require.NotEmpty(t, flags)
+			for _, f := range flags {
+				if slices.Contains(tc.notServer, f.Name) {
+					continue
+				}
+				t.Run(f.Name, func(t *testing.T) {
+					value := "sample"
+					switch {
+					case f.Name == awsDPoPKeyFlag:
+						value = "tpm"
+					case f.Value.Type() == "bool":
+						value = "true"
+					case f.Value.Type() == "int":
+						value = "7"
+					}
+					given := map[string]string{tc.nameFlag: "x"}
+					given[f.Name] = value
+					sent, err := recordOIDCRequest(t, tc.cmd, given)
+					if errors.Is(err, ErrOIDCServerLocalOnly) {
+						assert.ErrorContains(t, err, "--"+f.Name)
+						assert.Nil(t, sent, "a refused flag sends nothing")
+						return
+					}
+					require.ErrorIs(t, err, errOIDCRequestRecorded)
+					assert.NotEqual(t, baseline, sent, "--%s is neither used nor refused", f.Name)
+				})
+			}
+		})
+	}
+}
+
+// TestOIDCServerProvidersAdd_RefusesDPoPKey refuses the key setting of a
+// local AWS provider instead of dropping it.
+func TestOIDCServerProvidersAdd_RefusesDPoPKey(t *testing.T) {
+	sent, err := recordOIDCRequest(t, oidcProvidersAddCmd, map[string]string{"name": "x", awsDPoPKeyFlag: "tpm"})
+	require.ErrorIs(t, err, ErrOIDCServerLocalOnly)
+	assert.ErrorContains(t, err, "--"+awsDPoPKeyFlag)
+	assert.Nil(t, sent, "nothing is sent to the server")
 }
 
 func TestOIDCServerMode_Unreachable(t *testing.T) {

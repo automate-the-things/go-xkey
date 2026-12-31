@@ -139,7 +139,7 @@ func oidcServerRef(cmd *cobra.Command, name string) (*transport.OIDCCredentialRe
 }
 
 // refuseLocalOnlyFlags fails when any of flags -- settings of the local
-// backend's browser login and refresh loops -- was given.
+// backend: its browser login, refresh loops, keys and stores -- was given.
 func refuseLocalOnlyFlags(cmd *cobra.Command, flags ...string) error {
 	for _, name := range flags {
 		if commandFlagChanged(cmd, name) {
@@ -153,7 +153,7 @@ func refuseLocalOnlyFlags(cmd *cobra.Command, flags ...string) error {
 func runOIDCServerProvidersAdd(cmd *cobra.Command) error {
 	if err := refuseLocalOnlyFlags(cmd, "type", "redirect-url", "jwks-uri", "userinfo-endpoint", "exec",
 		"auto-refresh", "background", "log-file", "region", "profile", "credentials-file", "output",
-		"cross-device", "session-store"); err != nil {
+		"cross-device", "session-store", awsDPoPKeyFlag, "callback-host", "callback-port", "token-store"); err != nil {
 		return err
 	}
 	ref, err := oidcServerRef(cmd, commandFlagString(cmd, "name"))
@@ -234,7 +234,9 @@ func printServerOIDCCredentials(cmd *cobra.Command) error {
 func runOIDCServerLogin(cmd *cobra.Command) error {
 	if err := refuseLocalOnlyFlags(cmd, "issuer", "client-id", "client-secret", "redirect-url", "no-browser",
 		"exec", "auto-refresh", "background", "log-file", "authorization-endpoint", "token-endpoint",
-		"jwks-uri", "userinfo-endpoint", "token-encoding", "scopes"); err != nil {
+		"jwks-uri", "userinfo-endpoint", "token-encoding", "scopes", "callback-host", "callback-port",
+		"token-store", "barrier-password-stdin", "barrier-password-file", "provider-name", "session-id",
+		"provider-registration"); err != nil {
 		return err
 	}
 	ref, err := oidcServerRef(cmd, commandFlagString(cmd, "provider"))
