@@ -20,7 +20,6 @@ None open.
 - **xkey-luks** — the fail-closed LUKS2 lock gate shared by CLI and GUI — [#1479](https://github.com/automate-the-things/go-xkms/issues/1479), [#272](https://github.com/automate-the-things/go-xkey/issues/272) — done
 - **oath** — TOTP/HOTP credentials, QR scanning and barrier-backed storage — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **password** — static passwords, folders, autofill metadata and session access modes — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
-- **phone-hsm** — the phone-as-HSM backend and its pairing protocol — [v0.9.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.9.0-alpha) — done
 - **piv** — the `xkey piv` CLI and GUI — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11** — GUI token management, `PKCS11Transport` and `--backend pkcs11` — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11-manager** — the PKCS#11 module/token manager and per-slot registry sync — [v0.25.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.25.0-alpha) — done
@@ -55,6 +54,7 @@ None open.
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — open; the phone key waits for xkey-android #453
 - **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with its own generator
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open; the device path form of swtpm has no recorded pass
+- **phone-hsm** — the phone-as-HSM backend and its pairing protocol ship; a TLS 1.3 link with pinned keys over BLE, USB and TCP in place of Noise remains — [#261](https://github.com/automate-the-things/go-xkey/issues/261), [docs/plans/261.md](docs/plans/261.md), [SPEC](docs/SPEC.md#features) — open
 - **ble** — the GATT link carries the TLS device session — [#261](https://github.com/automate-the-things/go-xkey/issues/261), [SPEC](docs/SPEC.md#features) — blocked: with phone-hsm
 - **autofill** — the browser link on a negotiated HPKE suite; the identity key never exported — [#262](https://github.com/automate-the-things/go-xkey/issues/262), [SPEC](docs/SPEC.md#features) — blocked: [go-qrdb#2721](https://github.com/automate-the-things/go-qrdb/issues/2721) and [go-xkms#3211](https://github.com/automate-the-things/go-xkms/issues/3211)
 - **virtual-authenticator** — the app's window says when passkeys are lost at the end of the session — [#98](https://github.com/automate-the-things/go-xkey/issues/98), [docs/plans/98.md](docs/plans/98.md) — open
