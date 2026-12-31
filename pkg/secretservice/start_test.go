@@ -616,6 +616,31 @@ func TestUnlock_RetriesTheExports(t *testing.T) {
 // TestStart_RetryServesTheDefaultCollection starts in an outage with a target
 // of aliases/default that is gone, or with none: once this is known, the alias
 // means the default collection, as after any other start.
+// TestUnlock_FolderListUnreadable unlocks the store while the list of folders
+// cannot be read. The target of aliases/default is not known then, so the path
+// has no object until the list can be read.
+func TestUnlock_FolderListUnreadable(t *testing.T) {
+	d, store, _ := newOutage(t, true)
+	require.NoError(t, d.barrier.Seal())
+	c := startOnNewBus(t, d)
+	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
+
+	// Still sealed, the export fails as well, but the object stays.
+	require.Error(t, d.exportExistingCollections())
+	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
+
+	d.SetUnlockFunc(func(context.Context) (xkms.SealCredentials, error) { return testCredentials(t), nil })
+	path, err := d.createPrompt(PromptTypeUnlock, nil)
+	require.NoError(t, err)
+	require.Nil(t, (&promptObject{daemon: d, path: path}).Prompt(""))
+	require.False(t, d.barrier.IsSealed())
+	c.requireNoObject(t, defaultAlias)
+
+	store.down.Store(false)
+	waitForRetry(t, d)
+	assert.Equal(t, "Work", c.label(t, defaultAlias))
+}
+
 func TestStart_RetryServesTheDefaultCollection(t *testing.T) {
 	for name, prepare := range map[string]func(s *outageStore) error{
 		"target gone": func(s *outageStore) error {
