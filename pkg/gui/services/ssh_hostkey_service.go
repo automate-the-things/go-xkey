@@ -20,6 +20,8 @@ import (
 	"time"
 
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // SSHHostKeyInfo is the frontend-facing view of a pinned SSH host key.
@@ -38,10 +40,11 @@ type SSHHostKeyInfo struct {
 // has no server mode.
 //
 // The service is not bound to the window yet: it has no caller outside its
-// tests, and it writes no audit entry.
+// tests. A removed pin is recorded with the audit logger, if one is set.
 type SSHHostKeyService struct {
-	ctx      context.Context
-	embedded sshclient.Client
+	ctx         context.Context
+	embedded    sshclient.Client
+	auditLogger audit.Logger
 }
 
 // NewSSHHostKeyService constructs an SSHHostKeyService backed by the embedded
@@ -56,6 +59,9 @@ func (s *SSHHostKeyService) SetContext(ctx context.Context) { s.ctx = ctx }
 
 // SetEmbeddedClient sets/replaces the embedded SSH client.
 func (s *SSHHostKeyService) SetEmbeddedClient(c sshclient.Client) { s.embedded = c }
+
+// SetAuditLogger sets the audit logger that records removed pins.
+func (s *SSHHostKeyService) SetAuditLogger(l audit.Logger) { s.auditLogger = l }
 
 // ListHostKeys returns the host keys the app has pinned, sorted by host. The
 // list is empty, not nil, when there are none.
@@ -105,15 +111,37 @@ func (s *SSHHostKeyService) ListHostKeys() ([]*SSHHostKeyInfo, error) {
 // not end the session: it runs until StopAll or for sshSessionTTL. A removal
 // after that is not undone by the session.
 func (s *SSHHostKeyService) RemoveHostKey(host string) error {
+	start := time.Now()
 	if s.embedded == nil {
 		return ErrSSHUnavailable
 	}
 	if host == "" {
 		return &SSHHostKeyMissingHostError{}
 	}
-	return s.embedded.KnownHosts().Remove(s.bg(), sshclient.RemoveKnownHostRequest{
+	fingerprint := s.pinnedFingerprint(host)
+	err := s.embedded.KnownHosts().Remove(s.bg(), sshclient.RemoveKnownHostRequest{
 		Scope: sshConnectScope, Owner: sshConnectOwner, Host: host,
 	})
+	return auditSSHEntryChange(s.auditLogger, audit.OpKeyDeleted, sshAuditHostKeys, host, fingerprint, err, start)
+}
+
+// pinnedFingerprint returns the fingerprint that is pinned for host, for the
+// audit entry of its removal. It is "" without an audit logger, and when the
+// pin cannot be read: such a pin can still be removed.
+func (s *SSHHostKeyService) pinnedFingerprint(host string) string {
+	if s.auditLogger == nil {
+		return ""
+	}
+	pins, err := s.ListHostKeys()
+	if err != nil {
+		return ""
+	}
+	for _, p := range pins {
+		if p.Host == host {
+			return p.Fingerprint
+		}
+	}
+	return ""
 }
 
 // bg returns the service context, falling back to background before startup.
