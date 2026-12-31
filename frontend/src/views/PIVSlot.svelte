@@ -12,7 +12,7 @@
   } from '$lib/utils/icons';
   import { navigateTo, appState } from '$lib/stores/app';
   import { formatDateTime, formatFingerprint } from '$lib/utils/format';
-  import { isWailsAvailable, callBackend, callBackendWithError } from '$lib/api/backend';
+  import { isWailsAvailable, callBackendWithError } from '$lib/api/backend';
   import type { BackendPIVSlot } from '$lib/api/backend';
   import type { PIVSlot } from '$lib/types';
 
@@ -24,6 +24,9 @@
     '9E': { label: 'Card Authentication', purpose: 'Physical access, card authentication' },
     'F9': { label: 'Attestation', purpose: 'Device attestation certificate' },
   };
+
+  /** Text of ErrPIVNoCertificate, the error of a slot without a certificate */
+  const noCertificateText = 'no certificate in slot';
 
   /** Response shape from PIVService.GetCertificate */
   interface CertificateResponse {
@@ -43,7 +46,7 @@
   let certPEM = '';
   let slot: PIVSlot | null = null;
   let slotId = '';
-  // Set when the slots could not be read, so that nothing is known of this one.
+  // Set when the certificate or the slots could not be read, so that nothing is known of this one.
   let slotError = '';
 
   $: slotId = ($appState.modalProps?.slotId as string) || '';
@@ -73,7 +76,15 @@
       return;
     }
 
-    const cert = await callBackend<CertificateResponse>('PIVService', 'GetCertificate', id);
+    const { result: cert, error: certError } =
+      await callBackendWithError<CertificateResponse>('PIVService', 'GetCertificate', id);
+    if (certError !== undefined && !certError.includes(noCertificateText)) {
+      // A certificate that cannot be read is not a missing one.
+      slot = null;
+      slotError = certError || 'unknown error';
+      loading = false;
+      return;
+    }
 
     if (cert) {
       const daysRemaining = cert.not_after
