@@ -706,6 +706,18 @@ func TestTrustService_IsSystemInstalled_WithStore(t *testing.T) {
 	}
 }
 
+func TestIsSystemInstalled_ShortFingerprint(t *testing.T) {
+	store := newTestFileStore(t)
+	defer store.Close()
+	svc := NewTrustService(store)
+
+	for _, fingerprint := range []string{"", "abc", strings.Repeat("a", osLabelFingerprintLen-1)} {
+		installed, err := svc.IsSystemInstalled(fingerprint)
+		require.ErrorIs(t, err, ErrFingerprintTooShort, "fingerprint %q", fingerprint)
+		assert.False(t, installed)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // findCertByFingerprint tests
 // ---------------------------------------------------------------------------
@@ -1036,6 +1048,129 @@ func TestExportBrowserTrustBundleFollowsTheTLSPurpose(t *testing.T) {
 	assert.ElementsMatch(t, want, certs)
 	assert.ElementsMatch(t, want, listed)
 	assert.False(t, svc.GetBrowserBundleStatus(bundlePath).Stale)
+}
+
+// interleavedStore runs between once, after the first list of certificates
+// that a reader takes from it.
+type interleavedStore struct {
+	truststore.TrustStore
+	between func()
+}
+
+func (s *interleavedStore) listed() {
+	if between := s.between; between != nil {
+		s.between = nil
+		between()
+	}
+}
+
+func (s *interleavedStore) Certificates() ([]*x509.Certificate, error) {
+	defer s.listed()
+	return s.TrustStore.Certificates()
+}
+
+func (s *interleavedStore) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	certs, err := s.TrustStore.CertificatesByPurpose(purpose)
+	if len(certs) > 0 {
+		s.listed()
+	}
+	return certs, err
+}
+
+// TestBundleCertificates_OneStateOfTheStore moves a certificate between two
+// states that both keep it out of the bundle: a TLS purpose without the tag,
+// and the tag without a TLS purpose. Only a mix of the two would let it in.
+func TestBundleCertificates_OneStateOfTheStore(t *testing.T) {
+	add := func(t *testing.T, store truststore.TrustStore) string {
+		cert := generateTestCert(t)
+		require.NoError(t, store.AddCertificateWithOptions(cert, &truststore.AddCertificateOptions{Purpose: truststore.PurposeUserCA}))
+		return truststore.Fingerprint(cert)
+	}
+	// Each order of the two writes passes through the mixed state.
+	tagged := func(fp string) func(store truststore.TrustStore) error {
+		return func(store truststore.TrustStore) error {
+			return errors.Join(store.SetTags(fp, []string{TagBrowserExport}), store.SetPurpose(fp, truststore.PurposeSynced))
+		}
+	}
+	anchor := func(fp string) func(store truststore.TrustStore) error {
+		return func(store truststore.TrustStore) error {
+			return errors.Join(store.SetPurpose(fp, truststore.PurposeUserCA), store.SetTags(fp, nil))
+		}
+	}
+
+	t.Run("changed by another process during the read", func(t *testing.T) {
+		dir := t.TempDir()
+		own, err := xkeytrust.Open(dir)
+		require.NoError(t, err)
+		defer own.Close()
+		other, err := xkeytrust.Open(dir)
+		require.NoError(t, err)
+		defer other.Close()
+		fp := add(t, own)
+
+		store := &interleavedStore{TrustStore: own}
+		svc := NewTrustService(store)
+		store.between = func() {
+			assert.NoError(t, other.Update(tagged(fp)))
+			assert.NoError(t, own.Reload())
+		}
+		certs, err := svc.bundleCertificates()
+		require.NoError(t, err)
+		assert.Nil(t, store.between, "the change ran during the read")
+		assert.Empty(t, certs)
+	})
+
+	t.Run("changed by this service at the same time", func(t *testing.T) {
+		store := newTestFileStore(t)
+		defer store.Close()
+		fp := add(t, store)
+		svc := NewTrustService(store)
+
+		const rounds = 50
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for range rounds {
+				assert.NoError(t, svc.update(tagged(fp)))
+				assert.NoError(t, svc.update(anchor(fp)))
+			}
+		})
+		wg.Go(func() {
+			for range rounds {
+				certs, err := svc.bundleCertificates()
+				assert.NoError(t, err)
+				assert.Empty(t, certs)
+			}
+		})
+		wg.Wait()
+	})
+}
+
+// TestBundleCertificates_DoesNotWaitForAnotherProcess reads while the lock of
+// the store files is held.
+func TestBundleCertificates_DoesNotWaitForAnotherProcess(t *testing.T) {
+	dir := t.TempDir()
+	store, err := xkeytrust.Open(dir)
+	require.NoError(t, err)
+	defer store.Close()
+	svc := NewTrustService(store)
+	unlock, err := xkeytrust.LockDir(dir)
+	require.NoError(t, err)
+
+	writer := make(chan error, 1)
+	go func() { writer <- svc.update(func(truststore.TrustStore) error { return nil }) }()
+	read := make(chan error, 1)
+	go func() {
+		_, err := svc.bundleCertificates()
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		assert.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Error("the read waits for the lock of the store files")
+	}
+	require.NoError(t, unlock())
+	require.NoError(t, <-writer)
 }
 
 // TestExportBrowserTrustBundleReportsManifestItCannotRemove expects an error
@@ -1810,6 +1945,9 @@ func TestTrustService_ClosesInterruptedPurposeChange(t *testing.T) {
 			return store.SetPurpose(fp, truststore.PurposeUserCA)
 		}, "committed", ""},
 		{"change was not saved", func(truststore.TrustStore, string) error { return nil }, "failed", "android-hardware"},
+		{"purpose was changed again", func(store truststore.TrustStore, fp string) error {
+			return store.SetPurpose(fp, truststore.PurposeGeneral)
+		}, "unknown", string(truststore.PurposeGeneral)},
 		{"certificate is gone", func(store truststore.TrustStore, fp string) error {
 			return store.RemoveCertificate(fp)
 		}, "failed", truststore.ErrCertificateNotFound.Error()},
