@@ -116,6 +116,157 @@ func TestResolve_EnvRelativePath(t *testing.T) {
 	}
 }
 
+// envModes are the ways to resolve the home that take XKEY_HOME.
+var envModes = map[string]func() (*Home, error){
+	"create":   Resolve,
+	"existing": ResolveExisting,
+	"planned":  ResolvePlanned,
+}
+
+// linkedHome makes the working directory hold "link", a link to the directory
+// "sub" of another directory, which it returns. The working directory comes
+// first. Both paths are free of links.
+func linkedHome(t *testing.T) (string, string) {
+	t.Helper()
+	ResetRoot()
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(archive, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(archive, "sub"), filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	return work, archive
+}
+
+// TestResolve_EnvDotDotAfterLink has XKEY_HOME name the directory the system
+// finds: it follows a link before the ".." that comes after it.
+func TestResolve_EnvDotDotAfterLink(t *testing.T) {
+	for mode, resolveHome := range envModes {
+		for _, relative := range []bool{false, true} {
+			t.Run(mode+map[bool]string{false: " absolute", true: " relative"}[relative], func(t *testing.T) {
+				work, archive := linkedHome(t)
+				for _, dir := range []string{work, archive} {
+					if err := os.Mkdir(filepath.Join(dir, "data"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				env := "link/../data"
+				if !relative {
+					env = work + "/" + env
+				}
+				t.Setenv(EnvHome, env)
+
+				h, err := resolveHome()
+				if err != nil {
+					t.Fatalf("resolve error: %v", err)
+				}
+				if want := filepath.Join(archive, "data"); h.Root != want {
+					t.Errorf("Root = %q, want %q", h.Root, want)
+				}
+			})
+		}
+	}
+}
+
+// TestResolve_EnvDotDotMissingDir has the last parts of XKEY_HOME missing: the
+// planned directory is the one that is created.
+func TestResolve_EnvDotDotMissingDir(t *testing.T) {
+	work, archive := linkedHome(t)
+	t.Setenv(EnvHome, "link/../new/home")
+	want := filepath.Join(archive, "new", "home")
+
+	if _, err := ResolveExisting(); !errors.Is(err, ErrHomeNotResolved) {
+		t.Errorf("ResolveExisting() error = %v, want ErrHomeNotResolved", err)
+	}
+	h, err := ResolvePlanned()
+	if err != nil {
+		t.Fatalf("ResolvePlanned() error: %v", err)
+	}
+	if h.Root != want {
+		t.Errorf("planned Root = %q, want %q", h.Root, want)
+	}
+	if fileExists(filepath.Join(archive, "new")) {
+		t.Error("ResolvePlanned() created a directory")
+	}
+	h, err = Resolve()
+	if err != nil {
+		t.Fatalf("Resolve() error: %v", err)
+	}
+	if h.Root != want {
+		t.Errorf("Root = %q, want %q", h.Root, want)
+	}
+	if !isDir(want) {
+		t.Errorf("%s was not created", want)
+	}
+	if fileExists(filepath.Join(work, "new")) {
+		t.Error("a directory was created beside the link")
+	}
+}
+
+// TestResolve_EnvDotDotNoDir has an XKEY_HOME that names no directory for the
+// system: no mode takes another one in its place.
+func TestResolve_EnvDotDotNoDir(t *testing.T) {
+	for mode, resolveHome := range envModes {
+		for name, prepare := range map[string]func(work string) error{
+			"link without a target": func(work string) error {
+				return os.Symlink(filepath.Join(work, "gone"), filepath.Join(work, "first"))
+			},
+			"file": func(work string) error {
+				return os.WriteFile(filepath.Join(work, "first"), nil, 0600)
+			},
+			"working directory removed": os.Remove,
+		} {
+			t.Run(mode+" "+name, func(t *testing.T) {
+				work, _ := linkedHome(t)
+				if err := os.Remove("link"); err != nil {
+					t.Fatal(err)
+				}
+				if err := prepare(work); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(EnvHome, "first/../data")
+
+				_, err := resolveHome()
+				var re *ResolveError
+				if !isResolveError(err, &re) || re.Strategy != "env" || !errors.Is(err, ErrHomeNotResolved) {
+					t.Errorf("error = %v, want a *ResolveError of env with ErrHomeNotResolved", err)
+				}
+				if fileExists(filepath.Join(work, "data")) {
+					t.Error("a directory was created")
+				}
+			})
+		}
+	}
+}
+
+// TestResolve_EnvWithoutDotDot keeps the path as it is given, links included.
+func TestResolve_EnvWithoutDotDot(t *testing.T) {
+	for mode, resolveHome := range envModes {
+		t.Run(mode, func(t *testing.T) {
+			work, _ := linkedHome(t)
+			for _, env := range []string{"link", "./link/", work + "/link", work + "//link"} {
+				t.Setenv(EnvHome, env)
+				h, err := resolveHome()
+				if err != nil {
+					t.Fatalf("%s: resolve error: %v", env, err)
+				}
+				if want := filepath.Join(work, "link"); h.Root != want {
+					t.Errorf("%s: Root = %q, want %q", env, h.Root, want)
+				}
+			}
+		})
+	}
+}
+
 // TestResolve_BinaryDirMarker verifies that a .xkey-home marker file
 // in the test binary's directory causes strategy 2 to succeed. This
 // exercises the real binaryDir + marker detection path without using
