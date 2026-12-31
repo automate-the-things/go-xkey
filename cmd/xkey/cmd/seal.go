@@ -80,7 +80,7 @@ var sealCmd = &cobra.Command{
 This command:
 1. Creates a new LUKS2 encrypted container
 2. If existing data exists in ~/.xkey, migrates it to the encrypted volume
-3. Removes the unencrypted data directory
+3. Removes the unencrypted data; its directory stays, empty except for a container in it
 4. Future xkey commands will auto-detect and prompt for passphrase
 
 Requires root privileges for LUKS operations.
