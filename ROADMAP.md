@@ -65,12 +65,12 @@ None open.
 ## Later
 
 - **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
+- **phone-attestation-required** — no phone is paired without a checked hardware attestation; the setting that allowed one goes — [#545](https://github.com/automate-the-things/go-xkey/issues/545), [plan](docs/plans/545.md), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
 - **continual-attestation** — a device is verified at a connection and at an operation that needs it, within an accepted age — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — with a server: go-xkms `identity-standing` and `attestation-verdict-api`
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
 - **barrier-pin-binding** — a user PIN change stops when a PIN-bound barrier does not verify the current PIN — [#8](https://github.com/automate-the-things/go-xkey/issues/8), [SPEC](docs/SPEC.md#features) — open
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [#123](https://github.com/automate-the-things/go-xkey/issues/123), [go-xkms#1775](https://github.com/automate-the-things/go-xkms/issues/1775), [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
-- **phone-attestation-required** — no phone is paired without a checked hardware attestation; the setting that allowed one goes — [#545](https://github.com/automate-the-things/go-xkey/issues/545), [plan](docs/plans/545.md), [SPEC](docs/SPEC.md#features) — open
 - **ca** — a local user CA in standalone xkey as well as a server's CA, in both modes — [#120](https://github.com/automate-the-things/go-xkey/issues/120), [go-xkms#4019](https://github.com/automate-the-things/go-xkms/issues/4019), [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
