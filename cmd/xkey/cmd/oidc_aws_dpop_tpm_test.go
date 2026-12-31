@@ -429,11 +429,9 @@ func TestRunAWSLogin_TPMKey_FailedLoginDeletesItsKey(t *testing.T) {
 		h := useAWSProvider(t, awstest.NewProvider(t))
 		name := made(t)
 		cmd, _ := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "tpm", "session-store": filepath.Join(t.TempDir(), "session")})
-		done := make(chan error, 1)
-		go func() { done <- runOIDCAWS(cmd, nil) }()
-		h.redirect(t, map[string][]string{"error": {"access_denied"}})
+		run := func() error { return runOIDCAWS(cmd, nil) }
 
-		require.Error(t, <-done)
+		require.Error(t, completeAWSLogin(t, h, run, map[string][]string{"error": {"access_denied"}}))
 		require.True(t, aws.IsTPMKeyName(*name))
 		assert.False(t, awsTPMKeyExists(t, device, *name))
 		assert.Empty(t, awsTPMLoginNotes(t))

@@ -22,10 +22,12 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
+	"github.com/stretchr/testify/require"
 	"tinygo.org/x/bluetooth"
 )
 
@@ -42,7 +44,7 @@ var errDBusStale = errors.New("org.freedesktop.DBus.Properties: object path does
 
 // newCentralTransport builds a transport over central the way NewBLETransport
 // would, with sleeps elided.
-func newCentralTransport(t *testing.T, central *fakeCentral, ctl *fakeBluetoothctl) *BLETransport {
+func newCentralTransport(t *testing.T, central bleCentral, ctl *fakeBluetoothctl) *BLETransport {
 	t.Helper()
 	cfg := DefaultBLETransportConfig()
 	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -69,6 +71,70 @@ func connectedTransport(t *testing.T) (*BLETransport, *fakePhone, *fakeBluetooth
 		t.Fatalf("Connect() error = %v", err)
 	}
 	return tr, phone, ctl
+}
+
+// endableContext is a context the test ends itself, with the error it wants.
+// awaited is closed once somebody waits for its end.
+type endableContext struct {
+	context.Context
+	cause     error
+	done      chan struct{}
+	awaited   chan struct{}
+	endOnce   sync.Once
+	awaitOnce sync.Once
+}
+
+func newEndableContext(cause error) *endableContext {
+	return &endableContext{
+		Context: context.Background(),
+		cause:   cause,
+		done:    make(chan struct{}),
+		awaited: make(chan struct{}),
+	}
+}
+
+func (c *endableContext) end() { c.endOnce.Do(func() { close(c.done) }) }
+
+func (c *endableContext) Done() <-chan struct{} {
+	c.awaitOnce.Do(func() { close(c.awaited) })
+	return c.done
+}
+
+func (c *endableContext) Err() error {
+	select {
+	case <-c.done:
+		return c.cause
+	default:
+		return nil
+	}
+}
+
+// giveUpRunningSend starts a Send, lets its deadline pass once the write is
+// running at the phone, and returns the result. The caller blocks the write.
+func giveUpRunningSend(t *testing.T, tr *BLETransport) error {
+	t.Helper()
+	ctx := newEndableContext(context.DeadlineExceeded)
+	defer ctx.end()
+	sent := make(chan error, 1)
+	go func() { sent <- tr.Send(ctx, []byte("x")) }()
+	require.Eventually(t, func() bool {
+		tr.writesMu.Lock()
+		defer tr.writesMu.Unlock()
+		return tr.writes.InFlight() == 1
+	}, 5*time.Second, time.Millisecond, "the write did not start")
+	ctx.end()
+	return waitFor(t, sent, "the Send that was given up")
+}
+
+// endingCentral calls end, which ends a context, while the adapter connects.
+type endingCentral struct {
+	*fakeCentral
+	end func()
+}
+
+func (c *endingCentral) Connect(address bluetooth.Address) (bleDevice, error) {
+	c.end()
+	return c.fakeCentral.Connect(address)
 }
 
 // fragments splits msg the way the phone would before notifying it.
@@ -386,6 +452,135 @@ func TestBLETransport_KeepTrust_KeepsOnlyTheVerifiedAddress(t *testing.T) {
 	}
 }
 
+// The trust this transport granted goes with the BlueZ entry. An entry that
+// appears again was trusted by somebody else, and Close leaves that alone.
+func TestBLETransport_Close_LeavesTheTrustOfANewEntry(t *testing.T) {
+	const unpaired = "Paired: no\nBonded: no\nConnected: no\nUUID: Audio Sink\nTrusted: "
+	stale := func(tr *BLETransport, central *fakeCentral) {
+		central.connectErrs = []error{nil, errDBusStale}
+		if err := tr.Connect(context.Background(), phoneAddr); !errors.Is(err, ErrDBusStaleObject) {
+			t.Errorf("Connect() error = %v, want %v", err, ErrDBusStaleObject)
+		}
+	}
+	tests := []struct {
+		name        string
+		removeErr   error
+		remove      func(tr *BLETransport, central *fakeCentral)
+		wantUntrust int
+	}{
+		{name: "stale object", remove: stale},
+		{name: "forced removal", remove: func(tr *BLETransport, _ *fakeCentral) {
+			tr.attemptAddress = phoneAddr
+			if err := tr.DisconnectAndRemove(); err != nil {
+				t.Errorf("DisconnectAndRemove() error = %v", err)
+			}
+		}},
+		{name: "stale cache entry", remove: func(tr *BLETransport, _ *fakeCentral) {
+			tr.CleanStaleBlueZEntry(phoneAddr)
+		}},
+		{name: "failed removal keeps the record", removeErr: errors.New("exit status 1"), remove: stale, wantUntrust: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("info", unpaired+"no", nil).reply("remove", "", tc.removeErr)
+			central := &fakeCentral{device: newFakePhone().device}
+			tr := newCentralTransport(t, central, ctl)
+			if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+				t.Fatalf("Connect() error = %v", err)
+			}
+			if err := tr.Disconnect(); err != nil {
+				t.Fatalf("Disconnect() error = %v", err)
+			}
+
+			tc.remove(tr, central)
+			if ctl.called("remove", phoneAddr) != 1 {
+				t.Fatalf("bluetoothctl calls = %v, want one remove", ctl.calls)
+			}
+
+			ctl.reply("info", unpaired+"yes", nil)
+			if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+				t.Fatalf("Connect() to the new entry error = %v", err)
+			}
+			if err := tr.Close(); err != nil {
+				t.Fatalf("Close() error = %v", err)
+			}
+			if got := ctl.called("untrust", phoneAddr); got != tc.wantUntrust {
+				t.Fatalf("untrust calls = %d, want %d (bluetoothctl calls %v)", got, tc.wantUntrust, ctl.calls)
+			}
+		})
+	}
+}
+
+// TestBLETransport_GrantedTrust_IgnoresTheSpelling proves a grant recorded
+// under one spelling of an address is found under another, and that
+// bluetoothctl gets the address as it was granted.
+func TestBLETransport_GrantedTrust_IgnoresTheSpelling(t *testing.T) {
+	const (
+		upper = "AA:BB:CC:DD:EE:FF"
+		lower = "aa:bb:cc:dd:ee:ff"
+	)
+	grant := func(t *testing.T, tr *BLETransport, address string) {
+		t.Helper()
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		if err := tr.grantTrustLocked(address); err != nil {
+			t.Fatalf("grantTrustLocked(%s) error = %v", address, err)
+		}
+	}
+	tests := []struct {
+		name        string
+		act         func(t *testing.T, tr *BLETransport, other string)
+		wantUntrust int // for the spelling of the grant
+	}{
+		{name: "nobody keeps it", act: func(*testing.T, *BLETransport, string) {}, wantUntrust: 1},
+		{name: "removed", act: func(t *testing.T, tr *BLETransport, other string) {
+			tr.mu.Lock()
+			defer tr.mu.Unlock()
+			if err := tr.removeBlueZDevice(other); err != nil {
+				t.Fatalf("removeBlueZDevice() error = %v", err)
+			}
+		}},
+		{name: "kept", act: func(_ *testing.T, tr *BLETransport, other string) {
+			tr.connectedAddress.Store(other)
+			tr.KeepTrust()
+		}},
+	}
+	for _, tc := range tests {
+		for granted, other := range map[string]string{upper: lower, lower: upper} {
+			t.Run(tc.name+" "+granted, func(t *testing.T) {
+				ctl := newFakeBluetoothctl().reply("info", "Trusted: no", nil)
+				tr := newCentralTransport(t, newFakeCentral(), ctl)
+				grant(t, tr, granted)
+				tc.act(t, tr, other)
+
+				if err := tr.Close(); err != nil {
+					t.Fatalf("Close() error = %v", err)
+				}
+				if ctl.called("untrust", granted) != tc.wantUntrust || ctl.called("untrust", other) != 0 {
+					t.Fatalf("bluetoothctl calls = %v, want %d untrust of %s and none of %s",
+						ctl.calls, tc.wantUntrust, granted, other)
+				}
+			})
+		}
+	}
+
+	t.Run("granted again", func(t *testing.T) {
+		ctl := newFakeBluetoothctl().reply("info", "Trusted: no", nil)
+		tr := newCentralTransport(t, newFakeCentral(), ctl)
+		grant(t, tr, lower)
+		// The own grant must not read as trust the device had before.
+		ctl.reply("info", "Trusted: yes", nil)
+		grant(t, tr, upper)
+
+		if err := tr.Close(); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+		if ctl.called("trust", upper) != 1 || ctl.called("untrust", lower)+ctl.called("untrust", upper) != 1 {
+			t.Fatalf("bluetoothctl calls = %v, want the device trusted again and untrusted once", ctl.calls)
+		}
+	})
+}
+
 func TestBLETransport_Close_ReportsFailedUntrust(t *testing.T) {
 	tr, _, ctl := connectedTransport(t)
 	ctl.reply("untrust", "org.bluez.Error.Failed", errors.New("exit status 1"))
@@ -497,6 +692,50 @@ func TestBLETransport_Connect_RotatedAddressLeavesTheSavedEntry(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// A whole Connect to a phone that advertises another address than the saved
+// one asks BlueZ nothing about the saved one.
+func TestPhoneKeyBackend_Connect_RotatedAddressLeavesTheSavedEntry(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	ctl := newFakeBluetoothctl().
+		reply("info", "Paired: no\nBonded: no\nTrusted: no\nConnected: no\nUUID: Audio Sink", nil)
+	central := &fakeCentral{
+		results: []bluetooth.ScanResult{scanResult(t, phoneAddr, "Pixel", XKeyServiceUUID)},
+		device:  newFakePhone().device,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr := newCentralTransport(t, &endingCentral{fakeCentral: central, end: cancel}, ctl)
+	backend, err := NewPhoneKeyBackendWithTransport(&PhoneKeyBackendConfig{
+		TrustNewDevices: true,
+		DeviceAddress:   bondedAddr,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}, tr)
+	if err != nil {
+		t.Fatalf("NewPhoneKeyBackendWithTransport() error = %v", err)
+	}
+	defer func() {
+		if err := backend.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+
+	// The phone does not answer a handshake: the connect ends with the link.
+	if err := backend.Connect(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Connect() error = %v, want %v", err, context.Canceled)
+	}
+	if connects, _ := central.counts(); connects != 1 || ctl.called("trust", phoneAddr) != 1 {
+		t.Fatalf("adapter Connect calls = %d, bluetoothctl calls = %v; want the scanned phone connected once",
+			connects, ctl.calls)
+	}
+	for _, call := range ctl.calls {
+		if strings.HasSuffix(call, bondedAddr) {
+			t.Fatalf("bluetoothctl calls = %v, want none for %s", ctl.calls, bondedAddr)
 		}
 	}
 }
@@ -717,9 +956,8 @@ func TestBLETransport_Connect_StatusIsOptional(t *testing.T) {
 func TestBLETransport_Connect_CancelledContextDisconnects(t *testing.T) {
 	phone := newFakePhone()
 	ctl := newFakeBluetoothctl()
-	tr := newCentralTransport(t, &fakeCentral{device: phone.device}, ctl)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx := newEndableContext(context.Canceled)
+	tr := newCentralTransport(t, &endingCentral{fakeCentral: &fakeCentral{device: phone.device}, end: ctx.end}, ctl)
 
 	if err := tr.Connect(ctx, phoneAddr); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Connect() error = %v, want %v", err, ErrTimeout)
@@ -733,19 +971,14 @@ func TestBLETransport_Connect_CancelledContextDisconnects(t *testing.T) {
 // An attempt whose context ended, by a cancel or by its deadline, removes no
 // BlueZ entry and reports which of the two ended it.
 func TestBLETransport_Connect_EndedContextRemovesNothing(t *testing.T) {
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
-	defer cancelExpired()
 	stale := errors.New("Method org.freedesktop.DBus.Properties doesn't exist")
 
 	for _, ended := range []struct {
 		name string
-		ctx  context.Context
 		want error
 	}{
-		{name: "cancelled", ctx: cancelled, want: context.Canceled},
-		{name: "deadline", ctx: expired, want: context.DeadlineExceeded},
+		{name: "cancelled", want: context.Canceled},
+		{name: "deadline", want: context.DeadlineExceeded},
 	} {
 		for _, adapter := range []struct {
 			name         string
@@ -759,9 +992,10 @@ func TestBLETransport_Connect_EndedContextRemovesNothing(t *testing.T) {
 			t.Run(ended.name+"/"+adapter.name, func(t *testing.T) {
 				ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
 				central := &fakeCentral{connectErrs: adapter.errs, device: newFakePhone().device}
-				tr := newCentralTransport(t, central, ctl)
+				ctx := newEndableContext(ended.want)
+				tr := newCentralTransport(t, &endingCentral{fakeCentral: central, end: ctx.end}, ctl)
 
-				err := tr.ConnectWithBondedAddress(ended.ctx, phoneAddr, bondedAddr)
+				err := tr.ConnectWithBondedAddress(ctx, phoneAddr, bondedAddr)
 				if !errors.Is(err, ErrTimeout) || !errors.Is(err, ended.want) {
 					t.Fatalf("ConnectWithBondedAddress() error = %v, want %v and %v", err, ErrTimeout, ended.want)
 				}
@@ -773,6 +1007,50 @@ func TestBLETransport_Connect_EndedContextRemovesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Nothing is trusted and nothing connects any more once the context ended.
+func TestBLETransport_Connect_StopsWhereItsContextEnds(t *testing.T) {
+	tests := []struct {
+		name         string
+		endAt        string // the bluetoothctl verb that ends the context; empty for before the connect
+		wantTrusts   int
+		wantConnects int
+	}{
+		{name: "before the connect"},
+		{name: "while the device is trusted", endAt: "trust", wantTrusts: 1},
+		{name: "during the cleanup of a failed attempt", endAt: "remove", wantTrusts: 1, wantConnects: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
+			central := &fakeCentral{
+				connectErrs: []error{errors.New("le-connection-abort-by-local")},
+				device:      newFakePhone().device,
+			}
+			tr := newCentralTransport(t, central, ctl)
+			ctx := newEndableContext(context.Canceled)
+			if tc.endAt == "" {
+				ctx.end()
+			}
+			tr.bluetoothctl = func(args ...string) ([]byte, error) {
+				if args[0] == tc.endAt {
+					ctx.end()
+				}
+				return ctl.run(args...)
+			}
+
+			if err := tr.Connect(ctx, phoneAddr); !errors.Is(err, ErrTimeout) || !errors.Is(err, context.Canceled) {
+				t.Errorf("Connect() error = %v, want %v and %v", err, ErrTimeout, context.Canceled)
+			}
+			if got := ctl.called("trust", phoneAddr); got != tc.wantTrusts {
+				t.Errorf("trust calls = %d, want %d (bluetoothctl calls %v)", got, tc.wantTrusts, ctl.calls)
+			}
+			if connects, _ := central.counts(); connects != tc.wantConnects {
+				t.Errorf("adapter Connect calls = %d, want %d", connects, tc.wantConnects)
+			}
+		})
 	}
 }
 
@@ -851,10 +1129,8 @@ func TestBLETransport_Send_CancelledDuringBlockedWrite(t *testing.T) {
 	tr, phone, _ := connectedTransport(t)
 	phone.control.release = make(chan struct{})
 	defer close(phone.control.release)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
 
-	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
+	if err := giveUpRunningSend(t, tr); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
 	}
 }
@@ -872,11 +1148,10 @@ func TestBLETransport_Connect_WaitsForTheWriteOfTheLostConnection(t *testing.T) 
 	}
 	release := make(chan struct{})
 	phone.control.release = release
+	endWrite := sync.OnceFunc(func() { close(release) })
+	defer endWrite()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
-		close(release)
+	if err := giveUpRunningSend(t, tr); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
 	}
 	if err := tr.Disconnect(); err != nil {
@@ -895,7 +1170,7 @@ func TestBLETransport_Connect_WaitsForTheWriteOfTheLostConnection(t *testing.T) 
 	tr.writeDrainTimeout = 10 * time.Second
 	reconnected := make(chan error, 1)
 	go func() { reconnected <- tr.Connect(context.Background(), phoneAddr) }()
-	close(release)
+	endWrite()
 	if err := <-reconnected; err != nil {
 		t.Fatalf("Connect() after the write ended error = %v", err)
 	}
@@ -912,9 +1187,7 @@ func TestBLETransport_Connect_WaitForAnOldWriteEndsWithTheContext(t *testing.T) 
 	defer close(release)
 	tr.writeDrainTimeout = time.Minute
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := tr.Send(ctx, []byte("x")); !errors.Is(err, ErrTimeout) {
+	if err := giveUpRunningSend(t, tr); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
 	}
 	if err := tr.Disconnect(); err != nil {
@@ -926,6 +1199,47 @@ func TestBLETransport_Connect_WaitForAnOldWriteEndsWithTheContext(t *testing.T) 
 	err := tr.Connect(connectCtx, phoneAddr)
 	if !errors.Is(err, ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Connect() error = %v, want %v and %v", err, ErrTimeout, context.DeadlineExceeded)
+	}
+}
+
+// A cancel ends the wait at once, also without a deadline.
+func TestBLETransport_Connect_WaitForAnOldWriteEndsWithACancel(t *testing.T) {
+	tr, phone, ctl := connectedTransport(t)
+	release := make(chan struct{})
+	phone.control.release = release
+	defer close(release)
+	tr.writeDrainTimeout = time.Minute
+
+	// The send is given up only once its write runs: without a running write
+	// the next connect has nothing to wait for.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() { sent <- tr.Send(ctx, []byte("x")) }()
+	require.Eventually(t, func() bool {
+		tr.writesMu.Lock()
+		defer tr.writesMu.Unlock()
+		return tr.writes.InFlight() == 1
+	}, 5*time.Second, time.Millisecond, "the write did not start")
+	cancel()
+	if err := waitFor(t, sent, "the cancelled Send"); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("Send() error = %v, want %v", err, ErrTimeout)
+	}
+	if err := tr.Disconnect(); err != nil {
+		t.Errorf("Disconnect() error = %v", err)
+	}
+	trusts := ctl.called("trust", phoneAddr)
+
+	connectCtx := newEndableContext(context.Canceled)
+	connected := make(chan error, 1)
+	go func() { connected <- tr.Connect(connectCtx, phoneAddr) }()
+	waitFor(t, connectCtx.awaited, "Connect to wait for the old write")
+	connectCtx.end()
+	if err := waitFor(t, connected, "the cancelled Connect"); !errors.Is(err, ErrTimeout) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Connect() error = %v, want %v and %v", err, ErrTimeout, context.Canceled)
+	}
+	if got := ctl.called("trust", phoneAddr); got != trusts {
+		t.Errorf("the cancelled Connect trusted the device (bluetoothctl calls %v)", ctl.calls)
 	}
 }
 
@@ -1093,6 +1407,51 @@ func TestBLETransport_DisconnectAndRemove_RefusedFirstConnectKeepsTheBond(t *tes
 	}
 }
 
+// TestBLETransport_ConnectUnconfirmed_KeepsTheEntry proves an attempt at an
+// address no scan confirmed never removes its BlueZ entry, also one without a
+// bond, and that the next confirmed attempt clears it as before.
+func TestBLETransport_ConnectUnconfirmed_KeepsTheEntry(t *testing.T) {
+	refused := errors.New("le-connection-abort-by-local")
+	tests := []struct {
+		name        string
+		connectErrs []error
+		want        error
+	}{
+		{name: "refused", connectErrs: []error{refused, refused, refused}, want: ErrConnectionFailed},
+		{name: "stale object", connectErrs: []error{errDBusStale}, want: ErrDBusStaleObject},
+		{name: "connected and forced to disconnect"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctl := newFakeBluetoothctl().reply("info", "Paired: no\nBonded: no\nTrusted: no", nil)
+			central := &fakeCentral{connectErrs: tc.connectErrs, device: newFakePhone().device}
+			tr := newCentralTransport(t, central, ctl)
+
+			if err := tr.ConnectUnconfirmed(context.Background(), phoneAddr); !errors.Is(err, tc.want) {
+				t.Fatalf("ConnectUnconfirmed() error = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil {
+				if err := tr.DisconnectAndRemove(); err != nil {
+					t.Fatalf("DisconnectAndRemove() error = %v", err)
+				}
+			}
+			if ctl.called("remove", phoneAddr) != 0 || ctl.called("disconnect", phoneAddr) == 0 {
+				t.Fatalf("bluetoothctl calls = %v, want the entry disconnected and kept", ctl.calls)
+			}
+
+			if err := tr.Connect(context.Background(), phoneAddr); err != nil {
+				t.Fatalf("Connect() error = %v", err)
+			}
+			if err := tr.DisconnectAndRemove(); err != nil {
+				t.Fatalf("DisconnectAndRemove() error = %v", err)
+			}
+			if ctl.called("remove", phoneAddr) != 1 {
+				t.Fatalf("bluetoothctl calls = %v, want the entry of the found phone removed", ctl.calls)
+			}
+		})
+	}
+}
+
 // Closing a live link with DisconnectAndRemove keeps every entry that may
 // hold a bond: such a device is only disconnected.
 func TestBLETransport_DisconnectAndRemove_ConnectedPhoneKeepsItsBond(t *testing.T) {
@@ -1169,10 +1528,17 @@ func TestBLETransport_CleanStaleBlueZEntry(t *testing.T) {
 			ctl.reply("remove", "", errors.New("exit status 1"))
 			tr := newCentralTransport(t, newFakeCentral(), ctl)
 
-			tr.CleanStaleBlueZEntry(phoneAddr)
+			if tr.RemoveStaleBlueZEntry(phoneAddr) {
+				t.Error("RemoveStaleBlueZEntry() = true, want false: BlueZ removed nothing")
+			}
 
 			if removed := ctl.called("remove", phoneAddr) == 1; removed != tc.wantRemove {
 				t.Fatalf("removed = %v, want %v (bluetoothctl calls %v)", removed, tc.wantRemove, ctl.calls)
+			}
+
+			ctl.reply("remove", "", nil)
+			if got := tr.RemoveStaleBlueZEntry(phoneAddr); got != tc.wantRemove {
+				t.Errorf("RemoveStaleBlueZEntry() = %v, want %v", got, tc.wantRemove)
 			}
 		})
 	}

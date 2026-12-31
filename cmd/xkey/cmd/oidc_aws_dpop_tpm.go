@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +80,13 @@ const awsTPMRetiredNote = "retired"
 // awsTPMNoteWriteLimit is the age from which the temporary file of a note was
 // left by a process that was stopped. Writing a note takes far less time.
 const awsTPMNoteWriteLimit = time.Hour
+
+// linuxPIDLimit is the number from which Linux gives no process ID, the
+// PID_MAX_LIMIT of a 64-bit kernel. The system says of such a number that there
+// is no process, which is no proof that a login ended. The setting
+// kernel.pid_max is not used: it can be lowered while a process with a higher
+// number runs.
+const linuxPIDLimit = 1 << 22
 
 // awsTPMDevice is an open TPM with its key store.
 type awsTPMDevice interface {
@@ -318,8 +326,8 @@ func (k *awsTPMKeys) recordLogin(name string) error {
 	return k.writeNote(name, strconv.Itoa(os.Getpid()))
 }
 
-// writeNote writes the note of the key under name in one step: a login that
-// read an empty note would delete the key.
+// writeNote writes the note of the key under name in one step: an empty note
+// does not show whether the key is needed.
 func (k *awsTPMKeys) writeNote(name, content string) error {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	write := func() error {
@@ -353,7 +361,8 @@ func (k *awsTPMKeys) forgetLogin(name string) error {
 // deleteAbandoned deletes the keys whose note is due: the process of the login
 // that made the key ended before a session held it, or the key is retired and
 // its deletion failed. The key of a login that still runs is left alone, and so
-// is every key that a stored session holds, wherever that is stored.
+// is every key that a stored session holds, wherever that is stored. A key whose
+// note does not show whether it is due is kept, with a warning.
 func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 	dir := filepath.Join(k.dataDir, awsTPMLoginsDir)
 	entries, err := os.ReadDir(dir)
@@ -371,15 +380,62 @@ func (k *awsTPMKeys) deleteAbandoned(ctx context.Context, warnings io.Writer) {
 			continue
 		}
 		note := filepath.Join(dir, name)
-		if _, running := isAWSProcessRunning(note); running {
-			continue
-		}
+		due, err := isAWSTPMNoteDue(note)
 		// A note that is gone since the directory was read is not due: its login
-		// may have stored the session that holds the key.
-		if _, err := os.Lstat(note); errors.Is(err, os.ErrNotExist) {
+		// may have stored the session that holds the key. That login can also
+		// have ended since its note was read, so this comes after the check.
+		if _, statErr := os.Lstat(note); errors.Is(statErr, os.ErrNotExist) {
 			continue
 		}
-		k.deleteLoginKey(ctx, name, warnings)
+		switch {
+		case err != nil:
+			_, _ = fmt.Fprintf(warnings, "Warning: kept the DPoP key %s, because its note does not show whether a login needs it: %v\n", name, err)
+		case due:
+			k.deleteLoginKey(ctx, name, warnings)
+		}
+	}
+}
+
+// isAWSTPMNoteDue reports whether no login needs the key of the note in file any
+// more. The error names the file and says why the note does not show that.
+func isAWSTPMNoteDue(file string) (bool, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return false, err
+	}
+	content := strings.TrimSpace(string(data))
+	if content == awsTPMRetiredNote {
+		return true, nil
+	}
+	// A process ID has 32 bits. The system would cut a longer number, and so
+	// answer for another process.
+	pid, err := strconv.ParseInt(content, 10, 32)
+	if err != nil || pid <= 0 || (runtime.GOOS == "linux" && pid >= linuxPIDLimit) {
+		return false, fmt.Errorf("%s has no valid process ID and does not say %q", file, awsTPMRetiredNote)
+	}
+	process, err := os.FindProcess(int(pid))
+	if err == nil {
+		err = process.Signal(syscall.Signal(0))
+	}
+	ended, err := awsTPMLoginEnded(err)
+	if err != nil {
+		return false, fmt.Errorf("%s: failed to look for process %d: %w", file, pid, err)
+	}
+	return ended, nil
+}
+
+// awsTPMLoginEnded reports whether the process of a login has ended. probe is
+// the result of sending it the signal 0. A process that this user may not
+// signal runs. Any other failure is returned, because it does not answer the
+// question.
+func awsTPMLoginEnded(probe error) (bool, error) {
+	switch {
+	case probe == nil, errors.Is(probe, os.ErrPermission):
+		return false, nil
+	case errors.Is(probe, os.ErrProcessDone), errors.Is(probe, syscall.ESRCH):
+		return true, nil
+	default:
+		return false, probe
 	}
 }
 

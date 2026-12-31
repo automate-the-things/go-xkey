@@ -156,7 +156,7 @@ func TestSocketHandler_ExpiryMeetsAnswer(t *testing.T) {
 					}), newTestLogger())
 					logger := &recordingAuditLogger{}
 					h.SetAuditLogger(logger)
-					h.SetOnResolved(func(approved bool) {
+					h.SetOnResolved(func(_ string, approved bool) {
 						resolved = append(resolved, approved)
 					})
 
@@ -194,8 +194,11 @@ func TestSocketHandler_LateAnswerAfterExpiry(t *testing.T) {
 		var h *SocketHandler
 		h = NewSocketHandler(promptHook(func() { seen = h.PendingRequest() }), newTestLogger())
 		resolved := 0
-		h.SetOnResolved(func(approved bool) {
+		h.SetOnResolved(func(request string, approved bool) {
 			resolved++
+			if request != seen || request == "" {
+				t.Errorf("the callback named %q, want %q", request, seen)
+			}
 			if approved {
 				t.Error("the callback saw an approval")
 			}
@@ -211,6 +214,57 @@ func TestSocketHandler_LateAnswerAfterExpiry(t *testing.T) {
 			t.Fatalf("onResolved ran %d times, want 1", resolved)
 		}
 	})
+}
+
+// TestSocketHandler_OnResolved_NamesItsOwnRequest lets request A resolve while
+// request B already holds the handler: the callback names A, then B.
+func TestSocketHandler_OnResolved_NamesItsOwnRequest(t *testing.T) {
+	t.Parallel()
+
+	type resolution struct {
+		request  string
+		approved bool
+	}
+	prompts := make(chan struct{}, 1)
+	h := NewSocketHandler(promptHook(func() { prompts <- struct{}{} }), newTestLogger())
+	resolved := make(chan resolution, 2)
+	h.SetOnResolved(func(request string, approved bool) {
+		resolved <- resolution{request, approved}
+	})
+
+	ctxA, cancelA := context.WithCancel(t.Context())
+	defer cancelA()
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := h.RequestUserPresence(ctxA, auditTestRequest(time.Hour))
+		doneA <- err
+	}()
+	<-prompts
+	nameA := h.PendingRequest()
+
+	doneB := startRequest(t, h, prompts)
+	nameB := h.PendingRequest()
+	if nameA == "" || nameB == "" || nameA == nameB {
+		t.Fatalf("request names = %q, %q; want two different names", nameA, nameB)
+	}
+
+	cancelA()
+	if err := awaitResult(t, doneA); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiter A error = %v, want context.Canceled", err)
+	}
+	if got, want := <-resolved, (resolution{nameA, false}); got != want {
+		t.Fatalf("first resolution = %+v, want %+v", got, want)
+	}
+
+	if approved, err := h.ApproveRequest(nameB); err != nil || !approved {
+		t.Fatalf("ApproveRequest(B) = %v, %v; want true", approved, err)
+	}
+	if err := awaitResult(t, doneB); err != nil {
+		t.Fatalf("waiter B error = %v", err)
+	}
+	if got, want := <-resolved, (resolution{nameB, true}); got != want {
+		t.Fatalf("second resolution = %+v, want %+v", got, want)
+	}
 }
 
 // TestSocketHandler_LateAnswerGetsTheRecordError answers a request after its
@@ -317,7 +371,7 @@ func TestSocketHandler_ApprovalWaitsForItsRecord(t *testing.T) {
 			prompts := make(chan struct{}, 1)
 			h := NewSocketHandler(promptHook(func() { prompts <- struct{}{} }), newTestLogger())
 			callback := make(chan bool, 1)
-			h.SetOnResolved(func(approved bool) { callback <- approved })
+			h.SetOnResolved(func(_ string, approved bool) { callback <- approved })
 
 			var done <-chan error
 			var seen string

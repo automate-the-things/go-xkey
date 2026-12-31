@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -58,6 +59,7 @@ var auditRecords = map[outcome]auditRecord{
 type pendingRequest struct {
 	handler *SocketHandler
 	name    string               // identifies this request, also in its audit records; never reused
+	order   uint64               // grows with each request that takes the handler; set by register
 	prompt  *notify.TouchRequest // the prompt raised for this request
 	ctx     context.Context      // carries the request's deadline
 	state   atomic.Int32         // holds an outcome
@@ -152,15 +154,17 @@ func (p *pendingRequest) outcome() outcome {
 // interactive terminal prompts, it receives user presence approvals via IPC
 // (e.g. from a CLI touch command or desktop agent).
 //
-// The handler uses lock-free atomic operations for pending request management.
+// The handler answers and settles requests with lock-free atomic operations; only
+// taking the handler for a new request holds a lock, for its number.
 // All methods are safe for concurrent use. The zero value is ready to use, with
 // notifications and the audit log off.
 type SocketHandler struct {
+	registerMu sync.Mutex // makes numbering a request and publishing it one step
 	pendingReq atomic.Pointer[pendingRequest]
 	notifier   atomic.Pointer[notify.Notifier]
 	logger     *slog.Logger
 	auditLog   atomic.Pointer[audit.Logger]
-	onResolved func(approved bool) // optional callback fired when a request resolves
+	onResolved func(request string, approved bool) // optional callback fired when a request resolves
 }
 
 // NewSocketHandler creates a SocketHandler that dispatches touch notifications
@@ -238,8 +242,26 @@ func logUserPresence(logger audit.Logger, op audit.OperationType, source string,
 // request resolves — by approval, denial, or timeout. The approved parameter
 // is true only when the user explicitly approved and the approval was recorded. This allows the GUI layer
 // to clear pending UI state on timeout without polling.
-func (h *SocketHandler) SetOnResolved(fn func(approved bool)) {
+//
+// request is the name of the request that resolved. By the time the callback
+// runs the handler may hold a newer request, so a caller that shows a prompt
+// must compare the name before it closes it.
+func (h *SocketHandler) SetOnResolved(fn func(request string, approved bool)) {
 	h.onResolved = fn
+}
+
+// lastOrder is the number of the newest request of any SocketHandler in this
+// process. It is not a field of the handler: a client that ignores numbers lower
+// than the newest it saw must accept the requests of a handler made later.
+var lastOrder atomic.Uint64
+
+// register makes p the current request and numbers it. The lock keeps the numbers
+// in the order in which the requests became current.
+func (h *SocketHandler) register(p *pendingRequest) {
+	h.registerMu.Lock()
+	defer h.registerMu.Unlock()
+	p.order = lastOrder.Add(1)
+	h.pendingReq.Store(p)
 }
 
 // RequestUserPresence blocks until the pending request is approved, denied,
@@ -273,7 +295,7 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 		ctx:     timeoutCtx,
 		settled: make(chan struct{}),
 	}
-	h.pendingReq.Store(pending)
+	h.register(pending)
 
 	// Fire notification; failures are logged but do not abort the UP request.
 	if notifier := h.currentNotifier(); notifier != nil {
@@ -296,7 +318,7 @@ func (h *SocketHandler) RequestUserPresence(ctx context.Context, req *authentica
 
 	result := pending.outcome()
 	if h.onResolved != nil {
-		h.onResolved(result == outcomeApproved)
+		h.onResolved(name, result == outcomeApproved)
 	}
 
 	switch result {
@@ -337,10 +359,18 @@ func (h *SocketHandler) PendingRequest() string {
 // that request no longer holds the handler. prompt must be the value the
 // notifier received, not a copy.
 func (h *SocketHandler) RequestFor(prompt *notify.TouchRequest) string {
+	name, _ := h.OrderedRequestFor(prompt)
+	return name
+}
+
+// OrderedRequestFor is RequestFor with the number of the request, which is 0 if
+// there is no name. A request that became current later has a higher number, also
+// when its notification runs first.
+func (h *SocketHandler) OrderedRequestFor(prompt *notify.TouchRequest) (name string, order uint64) {
 	if pending := h.pendingReq.Load(); pending != nil && pending.prompt == prompt {
-		return pending.name
+		return pending.name, pending.order
 	}
-	return ""
+	return "", 0
 }
 
 // HasPending reports whether a user presence request is currently awaiting

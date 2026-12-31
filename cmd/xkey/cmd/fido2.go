@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -876,9 +877,10 @@ type fido2Device struct {
 	// client and the shutdown sweep can both report the same credential.
 	captureMu sync.Mutex
 
-	// captureOver refuses further captures once the store is about to close.
-	// Guarded by captureMu.
-	captureOver bool
+	// captureOver refuses further captures once the store is about to close. It
+	// is set without captureMu, so that it also refuses the captures that
+	// already wait for that lock, and read with captureMu held.
+	captureOver atomic.Bool
 
 	// storeLock makes this the only daemon on its store; nil for memory storage.
 	storeLock *fido2StoreLock
@@ -1534,17 +1536,17 @@ func (d *fido2Device) Close() error {
 	return nil
 }
 
-// endCaptures waits for the captured credential being saved, if there is one,
-// and refuses those that come later. The bridge and its client stop waiting for
-// a save when their time is up. This wait has no limit, because closing the
-// store during a write is worse than ending late.
+// endCaptures refuses every captured credential that is not being saved yet,
+// and then waits for the one that is, if there is one. The bridge and its
+// client stop waiting for a save when their time is up. This wait has no limit,
+// because closing the store during a write is worse than ending late.
 func (d *fido2Device) endCaptures() {
+	d.captureOver.Store(true)
 	if !d.captureMu.TryLock() {
 		d.logger.Warn("waiting for the captured credential that is still being saved")
 		d.captureMu.Lock()
 	}
-	defer d.captureMu.Unlock()
-	d.captureOver = true
+	d.captureMu.Unlock()
 }
 
 // persistCapturedCredential is the cdp.CredentialSink. It maps a credential
@@ -1612,7 +1614,7 @@ func (d *fido2Device) persistCapturedCredential(cred cdp.StoredCredential) error
 
 	d.captureMu.Lock()
 	defer d.captureMu.Unlock()
-	if d.captureOver {
+	if d.captureOver.Load() {
 		return ErrFIDO2CDPCaptureClosed
 	}
 

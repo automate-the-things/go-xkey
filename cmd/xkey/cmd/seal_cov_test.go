@@ -32,7 +32,7 @@ func TestMigrateExistingData_StagingUnavailableTouchesNothing(t *testing.T) {
 	fake := &fakeMigrateVolume{mountPoint: dataDir}
 
 	var out bytes.Buffer
-	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 
 	var sealErr *SealError
 	require.ErrorAs(t, err, &sealErr)
@@ -58,7 +58,7 @@ func TestMigrateExistingData_CopyFailureReportsFailedLock(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 	require.ErrorIs(t, err, copyErr)
 
 	var sealErr *SealError
@@ -82,7 +82,7 @@ func TestMigrateExistingData_VerifyFailureReportsFailedLock(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(t.Context(), &out, fake, outsideContainer(t), "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 
 	var sealErr *SealError
 	require.ErrorAs(t, err, &sealErr)

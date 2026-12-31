@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
@@ -273,8 +274,11 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 	// Emit fido2:touch_resolved on every resolution (approve, deny, timeout)
 	// so the frontend clears the pending TouchButton state. Without this,
 	// a timeout leaves the button pulsing indefinitely.
-	candidate.SetOnResolved(func(approved bool) {
-		s.emit("fido2:touch_resolved", map[string]bool{"approved": approved})
+	candidate.SetOnResolved(func(request string, approved bool) {
+		s.emit(string(events.EventFIDO2TouchResolved), events.TouchResolvedPayload{
+			Request:  request,
+			Approved: approved,
+		})
 		// Do NOT hide the window after touch approval. The user may be on
 		// multiple monitors and wants xkey to remain visible. The browser
 		// will regain focus naturally once the FIDO2 ceremony completes.
@@ -297,12 +301,14 @@ type touchNameNotifier struct {
 // event carries the name together with what the dialog shows, so the dialog
 // never pairs the name of one request with the text of another.
 func (n *touchNameNotifier) NotifyTouchRequired(req *notify.TouchRequest) error {
-	n.emit("fido2:touch_request", map[string]string{
-		"request":   n.handler.RequestFor(req),
-		"operation": req.Operation,
-		"rp_id":     req.RPID,
-		"rp_name":   req.RPName,
-		"user_name": req.UserName,
+	name, order := n.handler.OrderedRequestFor(req)
+	n.emit("fido2:touch_request", events.TouchRequestPayload{
+		Request:   name,
+		Order:     order,
+		Operation: req.Operation,
+		RPID:      req.RPID,
+		RPName:    req.RPName,
+		UserName:  req.UserName,
 	})
 	if n.next == nil {
 		return nil

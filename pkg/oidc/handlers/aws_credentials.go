@@ -256,23 +256,22 @@ func (h *AWSCredentialsHandler) buildProfileSection(creds *AWSCredentials) map[s
 
 // setCredentialsProfile returns content with the managed keys of profile set
 // to values; a managed key that values lacks is removed. Every other line is
-// kept byte for byte, except that an indented header directly after a section
-// that got new keys loses its indentation. A profile that content lacks is
-// added at the end.
+// kept byte for byte, with two exceptions: an indented header directly after a
+// section that got new keys loses its indentation, and a line that ends in a
+// lone "\r" ends in "\r\n" when the removal of a key puts it before a blank
+// line "\n". A last line without an ending gets one when a line is added after
+// it. A profile that content lacks is added at the end.
 //
 // When content opens the same profile more than once, every copy gets the
 // values: some readers merge the copies and others take one of them, and all
 // of them must find the new credentials.
 func setCredentialsProfile(content []byte, profile string, values map[string]string) []byte {
 	e := &credentialsEditor{profile: profile, values: values, eol: "\n"}
-	lines := strings.SplitAfter(string(content), "\n")
-	if strings.HasSuffix(lines[0], "\r\n") {
-		e.eol = "\r\n"
-	}
-	for _, line := range lines {
-		if line != "" {
-			e.line(line)
+	for i, line := range splitLines(string(content)) {
+		if _, eol := cutLineEnding(line); i == 0 && eol != "" {
+			e.eol = eol
 		}
+		e.line(line)
 	}
 	e.endSection()
 	if !e.found {
@@ -280,7 +279,48 @@ func setCredentialsProfile(content []byte, profile string, values map[string]str
 		e.startSection(true)
 		e.endSection()
 	}
-	return []byte(strings.Join(e.out, ""))
+	return []byte(joinLines(e.out))
+}
+
+// joinLines puts the lines of an edited file together. When a removed line
+// stood between a line that ends in a lone "\r" and a blank line "\n", the two
+// would become one line ending, and the blank line would be gone: the first
+// line then ends in "\r\n". splitLines never returns such a pair, so only an
+// edit makes one.
+func joinLines(lines []string) string {
+	var b strings.Builder
+	for i, line := range lines {
+		b.WriteString(line)
+		if strings.HasSuffix(line, "\r") && i+1 < len(lines) && lines[i+1] == "\n" {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// splitLines splits content into lines that keep their endings. Python ends a
+// line of a text file at "\r\n", at "\n" and at a lone "\r".
+func splitLines(content string) []string {
+	var lines []string
+	for content != "" {
+		end := len(content)
+		if i := strings.IndexAny(content, "\r\n"); i >= 0 {
+			end = i + 1
+			if strings.HasPrefix(content[i:], "\r\n") {
+				end++
+			}
+		}
+		lines = append(lines, content[:end])
+		content = content[end:]
+	}
+	return lines
+}
+
+// cutLineEnding splits a line of splitLines into its text and its ending,
+// which is empty for a last line without one.
+func cutLineEnding(line string) (text, eol string) {
+	text = strings.TrimRight(line, "\r\n")
+	return text, line[len(text):]
 }
 
 // credentialsEditor copies the lines of a credentials file to out and edits
@@ -307,7 +347,7 @@ type credentialsEditor struct {
 
 // line handles one line, which includes its line ending.
 func (e *credentialsEditor) line(line string) {
-	text := strings.TrimRight(line, "\r\n")
+	text, eol := cutLineEnding(line)
 	trimmed := strings.TrimFunc(text, isPythonSpace)
 	if trimmed == "" || trimmed[0] == '#' || trimmed[0] == ';' {
 		e.out = append(e.out, line)
@@ -343,7 +383,7 @@ func (e *credentialsEditor) line(line string) {
 		// accepts one. endSection adds it without the indentation.
 		if value, ok := e.values[key]; ok && e.dropping && indent == 0 && !e.written[key] {
 			e.written[key] = true
-			e.keep(key + " = " + value + line[len(text):])
+			e.keep(key + " = " + value + eol)
 			return
 		}
 	}
@@ -389,21 +429,26 @@ func (e *credentialsEditor) endSection() bool {
 // insert adds a line at index i of out, and ends the line before it when that
 // is the last line of a file with no final line break.
 func (e *credentialsEditor) insert(i int, text string) {
-	if i > 0 && !strings.HasSuffix(e.out[i-1], "\n") {
-		e.out[i-1] += e.eol
+	if i > 0 {
+		if _, eol := cutLineEnding(e.out[i-1]); eol == "" {
+			e.out[i-1] += e.eol
+		}
 	}
-	e.out = slices.Insert(e.out, i, text+e.eol)
+	eol := e.eol
+	if eol == "\r" && i < len(e.out) && e.out[i] == "\n" {
+		// The two would become one line ending, and the blank line after
+		// the new one would be gone.
+		eol = "\n"
+	}
+	e.out = slices.Insert(e.out, i, text+eol)
 }
 
 // indentation returns the white space that text starts with. The AWS CLI reads
 // the file with Python's configparser, whose rule this follows: every character
 // that Python calls white space counts, and counts as one, whatever its width
-// or its length in bytes. A carriage return ends the indentation, because
-// Python reads it as a line break.
+// or its length in bytes.
 func indentation(text string) string {
-	rest := strings.TrimLeftFunc(text, func(r rune) bool {
-		return r != '\r' && isPythonSpace(r)
-	})
+	rest := strings.TrimLeftFunc(text, isPythonSpace)
 	return text[:len(text)-len(rest)]
 }
 
@@ -414,7 +459,8 @@ func isPythonSpace(r rune) bool {
 }
 
 // sectionName reports whether a trimmed line opens a section, and its name.
-// Text after the bracket, such as a comment, is not part of the name. A line
+// The name ends at the last closing bracket of the line, as it does for the
+// AWS CLI: "[a]b]" opens "a]b". Text after that bracket is ignored. A line
 // with no closing bracket opens a section with no name, so that the keys below
 // it are never taken for keys of the profile above it.
 func sectionName(trimmed string) (string, bool) {
@@ -422,11 +468,11 @@ func sectionName(trimmed string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	name, _, closed := strings.Cut(rest, "]")
-	if !closed {
+	end := strings.LastIndexByte(rest, ']')
+	if end < 0 {
 		return "", true
 	}
-	return name, true
+	return rest[:end], true
 }
 
 // keyName returns the key of a trimmed line in lower case. Readers of the file

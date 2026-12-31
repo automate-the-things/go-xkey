@@ -98,6 +98,7 @@ func TestExpandPath(t *testing.T) {
 		expected string
 	}{
 		{"expand tilde", "~/test/path", filepath.Join(home, "test/path")},
+		{"tilde with a parent directory", "~/link/../path", home + "/link/../path"},
 		{"absolute path unchanged", "/absolute/path", "/absolute/path"},
 		{"relative path unchanged", "relative/path", "relative/path"},
 		{"tilde only", "~", "~"},
@@ -107,6 +108,66 @@ func TestExpandPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, ExpandPath(tt.input))
+		})
+	}
+}
+
+// TestNewVolumeWithPaths_MountPointWithDotDot has the mount point as the system
+// lists it: a mount under another spelling looks as not mounted.
+func TestNewVolumeWithPaths_MountPointWithDotDot(t *testing.T) {
+	home, archive := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(archive, "sub"), 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(archive, "data"), 0700))
+	require.NoError(t, os.Symlink(filepath.Join(archive, "sub"), filepath.Join(home, "link")))
+	want, err := filepath.EvalSymlinks(filepath.Join(archive, "data"))
+	require.NoError(t, err)
+
+	assert.Equal(t, want, NewVolumeWithPaths("", "~/link/../data").MountPoint)
+	assert.Equal(t, want, NewVolumeWithPaths("", home+"/link/../data").MountPoint)
+	assert.Equal(t, home+"/gone/../data", NewVolumeWithPaths("", "~/gone/../data").MountPoint)
+	assert.Equal(t, home+"/link", NewVolumeWithPaths("", "~/link").MountPoint, "no \"..\", no change")
+}
+
+// TestNewVolumeWithPaths_RelativeMountPoint has the path that reaches the mount
+// check, and the executor when the volume is locked, for a relative mount point.
+func TestNewVolumeWithPaths_RelativeMountPoint(t *testing.T) {
+	work, archive := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(archive, "sub"), 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(archive, "data"), 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(work, "data"), 0700))
+	require.NoError(t, os.Symlink(filepath.Join(archive, "sub"), filepath.Join(work, "link")))
+	archiveData, err := filepath.EvalSymlinks(filepath.Join(archive, "data"))
+	require.NoError(t, err)
+	workData, err := filepath.EvalSymlinks(filepath.Join(work, "data"))
+	require.NoError(t, err)
+	t.Chdir(work)
+
+	for mountPoint, want := range map[string]string{
+		"link/../data":      archiveData,
+		"data/../data":      workData,
+		"data":              "data",
+		"link":              "link",
+		"gone/../data":      "gone/../data",
+		"link/../data/gone": "link/../data/gone",
+	} {
+		t.Run(mountPoint, func(t *testing.T) {
+			var checked, unmounted string
+			withMountChecks(t, func(path string) (bool, error) {
+				checked = path
+				return true, nil
+			}, func(string) bool { return false })
+			withFakeExecutor(t, &fakeExecutor{
+				unmountFn: func(_ context.Context, cfg *sdkluks.VolumeConfig) error {
+					unmounted = cfg.MountPoint
+					return nil
+				},
+				lockFn: func(context.Context, *sdkluks.VolumeConfig) error { return nil },
+			})
+
+			require.NoError(t, NewVolumeWithPaths("", mountPoint).Lock())
+			assert.Equal(t, want, checked)
+			assert.Equal(t, want, unmounted)
 		})
 	}
 }
@@ -558,10 +619,7 @@ func TestExcept_ContainerOutsideMovesTheWholeDirectory(t *testing.T) {
 }
 
 func TestExcept_SymlinkToTheContainerStays(t *testing.T) {
-	for name, clean := range map[string]func(dir, container string) error{
-		"remove": RemoveDirExcept,
-		"backup": func(dir, container string) error { return BackupDirExcept(dir, dir+"-backup", container) },
-	} {
+	for name, clean := range cleanUps {
 		t.Run(name, func(t *testing.T) {
 			dir, container := exceptDir(t)
 			link := filepath.Join(dir, "xkey.luks")
@@ -575,6 +633,216 @@ func TestExcept_SymlinkToTheContainerStays(t *testing.T) {
 			entries, err := os.ReadDir(dir)
 			require.NoError(t, err)
 			assert.Len(t, entries, 1)
+		})
+	}
+}
+
+// cleanUps are the two ways to clean up a directory, with the container kept.
+var cleanUps = map[string]func(dir, container string) error{
+	"remove": RemoveDirExcept,
+	"backup": func(dir, container string) error { return BackupDirExcept(dir, dir+"-backup", container) },
+}
+
+// TestExcept_DirectoryLinkInTheContainerPathStays has a container outside the
+// directory. Its path goes through symlinks in the directory.
+func TestExcept_DirectoryLinkInTheContainerPathStays(t *testing.T) {
+	for name, tt := range map[string]struct {
+		links     map[string]string // target by path, both below the parent of dir
+		container string
+		left      []string // in dir
+	}{
+		"one link":       {map[string]string{"home/cfg": "../out"}, "home/cfg/box", []string{"cfg"}},
+		"in a subdir":    {map[string]string{"home/deep/cfg": "../../out"}, "home/deep/cfg/box", []string{"deep", "deep/cfg"}},
+		"chain":          {map[string]string{"home/a": "b", "home/b": "../out"}, "home/a/box", []string{"a", "b"}},
+		"file link":      {map[string]string{"home/x": "cfg/box", "home/cfg": "../out"}, "home/x", []string{"cfg", "x"}},
+		"from outside":   {map[string]string{"link": "home/cfg", "home/cfg": "../out"}, "link/box", []string{"cfg"}},
+		"parent of link": {map[string]string{"home/cfg": "../out/sub"}, "home/cfg/../box", []string{"cfg"}},
+		"double slash":   {map[string]string{"home/cfg": "..//out/"}, "home//cfg//box", []string{"cfg"}},
+	} {
+		for how, clean := range cleanUps {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				dir, outside := exceptDir(t)
+				parent := filepath.Dir(dir)
+				require.NoError(t, os.MkdirAll(filepath.Join(parent, "out", "sub"), 0700))
+				require.NoError(t, os.Mkdir(filepath.Join(dir, "deep"), 0700))
+				require.NoError(t, os.Rename(outside, filepath.Join(parent, "out", "box")))
+				for path, target := range tt.links {
+					require.NoError(t, os.Symlink(target, filepath.Join(parent, path)))
+				}
+				require.NoError(t, os.Symlink("../out", filepath.Join(dir, "unused")))
+				container := parent + "/" + tt.container // Join would drop the ".."
+
+				require.NoError(t, clean(dir, container))
+				content, err := os.ReadFile(container)
+				require.NoError(t, err, "the container is still at its path")
+				assert.Equal(t, "container", string(content))
+				assert.Equal(t, tt.left, pathsBelow(t, dir))
+				if how == "backup" {
+					assert.Subset(t, pathsBelow(t, dir+"-backup"), []string{"secret.txt", "unused"})
+				}
+			})
+		}
+	}
+}
+
+// pathsBelow returns the relative path of each entry below dir, in order.
+func pathsBelow(t *testing.T, dir string) []string {
+	t.Helper()
+	var paths []string
+	require.NoError(t, filepath.WalkDir(dir, func(path string, _ os.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		paths = append(paths, rel)
+		return err
+	}))
+	return paths
+}
+
+func TestBackupDirExcept_DirectoryLinkInTheOldBackup(t *testing.T) {
+	dir, outside := exceptDir(t)
+	backup := dir + "-backup"
+	require.NoError(t, os.Mkdir(backup, 0700))
+	require.NoError(t, os.Symlink("..", filepath.Join(backup, "cfg")))
+	container := filepath.Join(backup, "cfg", filepath.Base(outside))
+
+	require.ErrorIs(t, BackupDirExcept(dir, backup, container), ErrContainerInBackup)
+	assert.FileExists(t, container)
+	assert.FileExists(t, filepath.Join(dir, "secret.txt"))
+}
+
+// TestExcept_NamesThatAreNotUTF8 has directory and file names that are only
+// bytes, as an older system can leave them.
+func TestExcept_NamesThatAreNotUTF8(t *testing.T) {
+	const odd = "caf\xe9"
+	for name, tt := range map[string]struct {
+		container string // below dir, empty for one outside
+		left      []string
+	}{
+		"container outside":        {"", nil},
+		"container in the source":  {"box", []string{"box"}},
+		"container in the odd dir": {odd + "/box", []string{odd, odd + "/box"}},
+	} {
+		for how, clean := range cleanUps {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				dir, container := exceptDir(t)
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, odd, "deep"+odd), 0700))
+				key := filepath.Join(odd, "deep"+odd, "key"+odd)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, key), []byte("payload"), 0600))
+				if tt.container != "" {
+					inside := filepath.Join(dir, tt.container)
+					require.NoError(t, os.Rename(container, inside))
+					container = inside
+				}
+
+				require.NoError(t, clean(dir, container))
+				assert.FileExists(t, container)
+				if tt.left == nil {
+					assert.NoDirExists(t, dir)
+				} else {
+					assert.Equal(t, tt.left, pathsBelow(t, dir))
+				}
+				if how == "backup" {
+					assert.FileExists(t, filepath.Join(dir+"-backup", key))
+				}
+			})
+		}
+	}
+}
+
+// TestExcept_DirectoryBeforeDotDotStays has directories that the path of the
+// container only goes through: it leaves them again with a "..".
+func TestExcept_DirectoryBeforeDotDotStays(t *testing.T) {
+	for name, tt := range map[string]struct {
+		link, container string // the target of home/cfg, and the path
+		left            []string
+	}{
+		"in a link":     {"scratch/../../out", "home/cfg/box", []string{"cfg", "scratch"}},
+		"in the path":   {"unused", "home/scratch/../../out/box", []string{"scratch"}},
+		"below another": {"unused", "home/deep/er/../../../out/box", []string{"deep", "deep/er"}},
+		"the directory": {"unused", "home/../out/box", nil},
+	} {
+		for how, clean := range cleanUps {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				dir, outside := exceptDir(t)
+				parent := filepath.Dir(dir)
+				for _, sub := range []string{"out", "home/scratch", "home/deep/er"} {
+					require.NoError(t, os.MkdirAll(filepath.Join(parent, sub), 0700))
+				}
+				for _, sub := range []string{"scratch", "deep/er"} {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, sub, "key"), []byte("payload"), 0600))
+				}
+				require.NoError(t, os.Rename(outside, filepath.Join(parent, "out", "box")))
+				require.NoError(t, os.Symlink(tt.link, filepath.Join(dir, "cfg")))
+				container := parent + "/" + tt.container // Join would drop the ".."
+
+				require.NoError(t, clean(dir, container))
+				content, err := os.ReadFile(container)
+				require.NoError(t, err, "the container is still at its path")
+				assert.Equal(t, "container", string(content))
+				assert.Equal(t, tt.left, pathsBelow(t, dir), "the other contents are gone")
+				if how == "backup" {
+					assert.Subset(t, pathsBelow(t, dir+"-backup"), []string{"secret.txt", "scratch/key", "deep/er/key"})
+				}
+			})
+		}
+	}
+}
+
+// TestBackupDirExcept_PathGoesThroughTheOldBackup has an older backup that the
+// path of the container goes through, but that does not hold the container.
+func TestBackupDirExcept_PathGoesThroughTheOldBackup(t *testing.T) {
+	for name, tt := range map[string]struct {
+		link bool // the older backup is a link to out/sub
+		path string
+	}{
+		"link":                  {true, "home-backup/../box"},
+		"directory":             {false, "home-backup/../out/box"},
+		"directory in a backup": {false, "home-backup/old/../../out/box"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, outside := exceptDir(t)
+			parent := filepath.Dir(dir)
+			backup := dir + "-backup"
+			require.NoError(t, os.MkdirAll(filepath.Join(parent, "out", "sub"), 0700))
+			require.NoError(t, os.Rename(outside, filepath.Join(parent, "out", "box")))
+			if tt.link {
+				require.NoError(t, os.Symlink("out/sub", backup))
+			} else {
+				require.NoError(t, os.MkdirAll(filepath.Join(backup, "old"), 0700))
+			}
+			before := pathsBelow(t, parent)
+			container := parent + "/" + tt.path
+
+			require.ErrorIs(t, BackupDirExcept(dir, backup, container), ErrContainerInBackup)
+			assert.Equal(t, before, pathsBelow(t, parent))
+			assert.FileExists(t, container)
+		})
+	}
+}
+
+// TestExcept_SourceBehindALinkAndDotDot names the directory by a path whose
+// meaning changes when its ".." is removed by text.
+func TestExcept_SourceBehindALinkAndDotDot(t *testing.T) {
+	for how, clean := range cleanUps {
+		t.Run(how, func(t *testing.T) {
+			dir, outside := exceptDir(t)
+			parent, work := filepath.Dir(dir), t.TempDir()
+			container := filepath.Join(dir, "box")
+			require.NoError(t, os.Rename(outside, container))
+			require.NoError(t, os.Mkdir(filepath.Join(parent, "sub"), 0700))
+			require.NoError(t, os.Symlink(filepath.Join(parent, "sub"), filepath.Join(work, "link")))
+			other := filepath.Join(work, "home", "secret.txt")
+			require.NoError(t, os.Mkdir(filepath.Dir(other), 0700))
+			require.NoError(t, os.WriteFile(other, nil, 0600))
+
+			require.NoError(t, clean(work+"/link/../home", container))
+			assert.Equal(t, []string{"box"}, pathsBelow(t, dir))
+			assert.FileExists(t, other)
+			if how == "backup" {
+				assert.Equal(t, []string{"secret.txt"}, pathsBelow(t, dir+"-backup"))
+			}
 		})
 	}
 }

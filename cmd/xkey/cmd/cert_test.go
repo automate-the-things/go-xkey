@@ -470,6 +470,23 @@ func TestRunCertRequest_InvalidSlotNumeric(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrPIVInvalidSlot))
 }
 
+// The PIV storage type is invalid, so the PIV initializer returns an error if
+// it is called.
+func TestCert_MissingSPKIPinFailsFirst(t *testing.T) {
+	withFilePIVStorage(t)
+	loadedConfig.PIV.Storage = "invalid"
+	cmd := newCertRequestCmd(t)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "server", "https://xkms.example.com:8443"))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "cn", "device"))
+
+	err := cmd.RunE(cmd, nil)
+	require.ErrorIs(t, err, ErrCertTrustRequired)
+	require.NotErrorIs(t, err, ErrCertSignerUnavailable)
+
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "spki-pin", "abc123"))
+	require.ErrorIs(t, cmd.RunE(cmd, nil), ErrCertSignerUnavailable, "with a pin, the PIV initializer is called")
+}
+
 // --- runCertShow flag validation tests ---
 
 func TestRunCertShow_InvalidSlot(t *testing.T) {

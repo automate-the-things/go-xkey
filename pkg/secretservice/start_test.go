@@ -14,9 +14,11 @@
 package secretservice
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -230,9 +232,40 @@ func requireNotServedAfterRestart(t *testing.T, d *Daemon, folder string) {
 	assert.Equal(t, folder, c.label(t, AliasPathPrefix+"second"))
 }
 
+// stopDuring stops d while a change is held in the store. Once Stop has begun,
+// a new change is refused at once, although the held one has the lock. It then
+// releases the held one, and returns when Stop has.
+func stopDuring(t *testing.T, d *Daemon, release func()) {
+	t.Helper()
+	stopping := d.ctx.Done()
+	stopped := make(chan error, 1)
+	go func() { stopped <- d.Stop() }()
+	<-stopping
+	refused := make(chan *dbus.Error, 1)
+	go func() { refused <- d.SetAlias("refused", defaultPath) }()
+	var dbusErr *dbus.Error
+	early := false
+	select {
+	case dbusErr = <-refused:
+	case <-stopped:
+		early = true
+	}
+	release()
+	require.False(t, early, "Stop returned with a change in progress")
+	require.NoError(t, <-stopped)
+	requireRefused(t, dbusErr)
+}
+
+// requireRefused checks that a change was refused because of Stop.
+func requireRefused(t *testing.T, dbusErr *dbus.Error) {
+	t.Helper()
+	require.NotNil(t, dbusErr, "a change started after Stop")
+	assert.Contains(t, dbusErr.Error(), ErrServiceNotRunning.Error())
+}
+
 // TestStop_DuringACreateCollection stops the daemon while a CreateCollection
-// is in the store. Stop does not wait for it, and what the call exports
-// afterwards does not count for the next connection.
+// is in the store. Stop waits for it, and what the call exported does not
+// count for the next connection.
 func TestStop_DuringACreateCollection(t *testing.T) {
 	store := &createFolderStore{StaticPasswordDAOStore: newAliasStore(t)}
 	d := newBusClient(t, store).Daemon
@@ -251,12 +284,424 @@ func TestStop_DuringACreateCollection(t *testing.T) {
 		created <- dbusErr
 	}()
 	<-entered
-	stopWithin(t, d, 30*time.Second, func() { close(release) })
-	close(release)
+	stopDuring(t, d, func() { close(release) })
 	require.Nil(t, <-created)
 	store.onCreate = nil
 
 	requireNotServedAfterRestart(t, d, "Late")
+}
+
+// TestStop_DuringADelete stops the daemon while a Delete is between the folder
+// and its aliases. When Stop has returned, a new daemon on the same store
+// finds neither, or both when the write failed.
+func TestStop_DuringADelete(t *testing.T) {
+	for name, writeErr := range map[string]error{"write works": nil, "write fails": errStoreUnavailable} {
+		t.Run(name, func(t *testing.T) {
+			store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+			barrier := newTestBarrier(t)
+			c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			c.running.Store(true)
+			work := c.newCollection(t, "Work", "")
+			c.setAlias(t, "mine", work)
+
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			store.onSet = func(string) error {
+				once.Do(func() { close(entered) })
+				<-release
+				return writeErr
+			}
+			deleted := make(chan *dbus.Error, 1)
+			go func() {
+				_, dbusErr := (&collectionObject{daemon: c.Daemon, path: work, folder: "Work"}).Delete()
+				deleted <- dbusErr
+			}()
+			<-entered
+			stopDuring(t, c.Daemon, func() { close(release) })
+			store.onSet = nil
+
+			again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			if writeErr == nil {
+				again.requireNoObject(t, work)
+				again.requireUnset(t, "mine")
+			} else {
+				assert.Equal(t, "Work", again.label(t, work))
+				assert.Equal(t, "Work", again.label(t, mineAlias))
+			}
+			assert.Equal(t, writeErr == nil, <-deleted == nil)
+		})
+	}
+}
+
+// TestDelete_AuditFails deletes a collection while the deletion cannot be
+// audited. The call fails, so the collection and its aliases are still there,
+// also for a new daemon on the same store, and a repeated Delete finishes.
+func TestDelete_AuditFails(t *testing.T) {
+	store := newAliasStore(t)
+	barrier := newTestBarrier(t)
+	c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	work := c.newCollection(t, "Work", "")
+	c.setAlias(t, "mine", work)
+	c.setAlias(t, DefaultCollection, work)
+
+	c.SetAuditLogger(failingAuditLogger{})
+	require.Error(t, c.deleteCollection(work))
+	c.SetAuditLogger(&recordingAudit{})
+
+	again := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	for _, client := range []*busClient{c, again} {
+		for _, path := range []dbus.ObjectPath{work, mineAlias, defaultAlias} {
+			assert.Equal(t, "Work", client.label(t, path))
+		}
+		for _, name := range []string{"mine", DefaultCollection} {
+			read, dbusErr := client.ReadAlias(name)
+			require.Nil(t, dbusErr)
+			assert.Equal(t, work, read)
+		}
+	}
+	require.NoError(t, again.deleteCollection(work))
+	again.requireNoObject(t, work)
+	again.requireUnset(t, "mine")
+}
+
+// TestStop_RefusesLaterChanges makes every kind of change after Stop. Each is
+// refused and leaves the store as it was; after the next Start they work.
+func TestStop_RefusesLaterChanges(t *testing.T) {
+	store := newAliasStore(t)
+	c := newBusClient(t, store)
+	d := c.Daemon
+	d.running.Store(true)
+	work := c.newCollection(t, "Work", "")
+	itemPath := c.mustCreateItem(t, work, "Token", nil, "s3cret", false)
+	_, id, err := d.mapper.PasswordIDFromItemPath(itemPath)
+	require.NoError(t, err)
+	collection := &collectionObject{daemon: d, path: work, folder: "Work"}
+	item := &itemObject{daemon: d, path: itemPath, passwordID: id}
+	label := map[string]dbus.Variant{
+		"org.freedesktop.Secret.Collection.Label": dbus.MakeVariant("Late"),
+		"org.freedesktop.Secret.Item.Label":       dbus.MakeVariant("Late"),
+	}
+	require.NoError(t, d.Stop())
+	secret := testSecret(t, d, "changed")
+
+	changes := map[string]func() *dbus.Error{
+		"CreateCollection": func() *dbus.Error { _, _, dbusErr := d.CreateCollection(label, ""); return dbusErr },
+		"SetAlias":         func() *dbus.Error { return d.SetAlias("mine", work) },
+		"CreateItem":       func() *dbus.Error { _, _, dbusErr := collection.CreateItem(label, secret, false); return dbusErr },
+		"SetSecret":        func() *dbus.Error { return item.SetSecret(secret) },
+		"Set":              func() *dbus.Error { return item.Set(ItemInterface, "Label", dbus.MakeVariant("Late")) },
+		"Item.Delete":      func() *dbus.Error { _, dbusErr := item.Delete(); return dbusErr },
+		"Delete":           func() *dbus.Error { _, dbusErr := collection.Delete(); return dbusErr },
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) { requireRefused(t, change()) })
+	}
+	folders, err := store.ListFolders()
+	require.NoError(t, err)
+	assert.Contains(t, folders, "Work")
+	assert.NotContains(t, folders, "Late")
+	passwords, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, passwords, 1)
+	assert.Equal(t, "Token", passwords[0].DisplayTitle())
+	assert.Equal(t, "s3cret", passwords[0].Password)
+	_, found, err := store.GetAlias(aliasTableName)
+	require.NoError(t, err)
+	assert.False(t, found)
+
+	server, _ := newPeerBus(t)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return server, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+	require.NoError(t, d.Start())
+	require.Nil(t, changes["SetAlias"]())
+}
+
+// TestStart_GivesEachStartItsOwnContext starts the daemon again after Stop: a
+// new prompt gets a live context and unlocks. A prompt of the first start,
+// answered only now, does not.
+func TestStart_GivesEachStartItsOwnContext(t *testing.T) {
+	d := newBusClient(t, newAliasStore(t)).Daemon
+	d.running.Store(true)
+	require.NoError(t, d.barrier.Seal())
+	entered, release := make(chan struct{}), make(chan struct{})
+	prompt := func(fn UnlockFunc) *dbus.Error {
+		d.SetUnlockFunc(fn)
+		path, err := d.createPrompt(PromptTypeUnlock, nil)
+		require.NoError(t, err)
+		return (&promptObject{daemon: d, path: path}).Prompt("")
+	}
+	answered := make(chan *dbus.Error, 1)
+	go func() {
+		answered <- prompt(func(context.Context) (xkms.SealCredentials, error) {
+			close(entered)
+			<-release
+			return testCredentials(t), nil
+		})
+	}()
+	<-entered
+	require.NoError(t, d.Stop())
+
+	server, _ := newPeerBus(t)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return server, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+	require.NoError(t, d.Start())
+	close(release)
+	<-answered
+	assert.True(t, d.barrier.IsSealed(), "a prompt of an earlier start unlocked the barrier")
+
+	require.Nil(t, prompt(func(ctx context.Context) (xkms.SealCredentials, error) {
+		return testCredentials(t), ctx.Err()
+	}))
+	assert.False(t, d.barrier.IsSealed(), "a prompt after the second start did not unlock")
+}
+
+// startOnNewBus starts d on a new peer bus and returns the client side of it.
+func startOnNewBus(t *testing.T, d *Daemon) *busClient {
+	t.Helper()
+	server, client := newPeerBus(t)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return server, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+	require.NoError(t, d.Start())
+	return &busClient{Daemon: d, client: client}
+}
+
+// TestPrompt_HeldOverARestart holds a Prompt call between the read of its
+// entry and the question for the password, and restarts the daemon meanwhile.
+// The answer is correct, but the prompt belongs to the start that has ended.
+func TestPrompt_HeldOverARestart(t *testing.T) {
+	d := newBusClient(t, newAliasStore(t)).Daemon
+	d.running.Store(true)
+	require.NoError(t, d.barrier.Seal())
+	auditLog := &recordingAudit{}
+	d.SetAuditLogger(auditLog)
+	var asked context.Context
+	d.SetUnlockFunc(func(ctx context.Context) (xkms.SealCredentials, error) {
+		asked = ctx
+		return testCredentials(t), nil
+	})
+	path, err := d.createPrompt(PromptTypeUnlock, nil)
+	require.NoError(t, err)
+
+	// The first half of Prompt.
+	d.promptsMu.Lock()
+	info := d.prompts[path]
+	d.promptsMu.Unlock()
+	require.NotNil(t, info)
+
+	require.NoError(t, d.Stop())
+	startOnNewBus(t, d)
+	require.Nil(t, d.resolveUnlockPrompt(info))
+
+	assert.True(t, d.barrier.IsSealed(), "a prompt of an earlier start unlocked the barrier")
+	require.NotNil(t, asked)
+	require.ErrorIs(t, asked.Err(), context.Canceled)
+	entries := auditLog.recorded()
+	require.NotEmpty(t, entries)
+	assert.False(t, entries[len(entries)-1].Success)
+}
+
+// outageStore is the production store with an outage: while it lasts, the
+// aliases cannot be read, and with folders the list of folders neither.
+type outageStore struct {
+	*xkms.StaticPasswordDAOStore
+	down    atomic.Bool
+	folders bool
+	reads   atomic.Int64
+}
+
+func (s *outageStore) GetAlias(name string) (string, bool, error) {
+	s.reads.Add(1)
+	if s.down.Load() {
+		return "", false, errStoreUnavailable
+	}
+	return s.StaticPasswordDAOStore.GetAlias(name)
+}
+
+func (s *outageStore) ListFolders() ([]string, error) {
+	s.reads.Add(1)
+	if s.folders && s.down.Load() {
+		return nil, errStoreUnavailable
+	}
+	return s.StaticPasswordDAOStore.ListFolders()
+}
+
+// newOutage returns a daemon that is not started yet, on a store in an outage.
+// The store has the collection Work with one item, which "mine" and "default"
+// point at.
+func newOutage(t *testing.T, folders bool) (*Daemon, *outageStore, dbus.ObjectPath) {
+	t.Helper()
+	store := &outageStore{StaticPasswordDAOStore: newAliasStore(t), folders: folders}
+	barrier := newTestBarrier(t)
+	first := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+	work := first.newCollection(t, "Work", "")
+	item := first.mustCreateItem(t, work, "Token", nil, "s3cret", false)
+	first.setAlias(t, "mine", work)
+	first.setAlias(t, DefaultCollection, work)
+
+	d, err := NewDaemon(store, barrier, DefaultConfig(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	d.retryPause = time.Millisecond
+	t.Cleanup(func() { assert.NoError(t, d.Stop()) })
+	store.down.Store(true)
+	return d, store, item
+}
+
+// waitForReads returns once the store was read n more times.
+func (s *outageStore) waitForReads(t *testing.T, n int64) {
+	t.Helper()
+	before := s.reads.Load()
+	require.Eventually(t, func() bool { return s.reads.Load() >= before+n }, 30*time.Second, time.Millisecond)
+}
+
+// waitForRetry returns once the background retry of d is over.
+func waitForRetry(t *testing.T, d *Daemon) {
+	t.Helper()
+	d.retryMu.Lock()
+	retry := d.retry
+	d.retryMu.Unlock()
+	require.NotNil(t, retry, "no retry was started")
+	select {
+	case <-retry.done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the retry is not over")
+	}
+}
+
+// TestStart_RetriesTheExports starts the daemon on an unsealed store in an
+// outage. No collection stands in for the target of aliases/default. When the
+// store works again, the aliases are served without a call of a client, and so
+// are the collections and items if those could not be read either.
+func TestStart_RetriesTheExports(t *testing.T) {
+	for name, folders := range map[string]bool{"aliases": false, "aliases and folders": true} {
+		t.Run(name, func(t *testing.T) {
+			d, store, item := newOutage(t, folders)
+			c := startOnNewBus(t, d)
+			store.waitForReads(t, 10)
+			c.requireNoObject(t, defaultAlias)
+			c.requireNoObject(t, mineAlias)
+
+			store.down.Store(false)
+			waitForRetry(t, d)
+			assert.Equal(t, "Work", c.label(t, defaultAlias))
+			assert.Equal(t, "Work", c.label(t, mineAlias))
+			assert.Equal(t, "s3cret", c.secret(t, item))
+		})
+	}
+}
+
+// TestUnlock_RetriesTheExports unlocks the store during an outage. While
+// sealed, aliases/default was served with the default collection; from the
+// unlock on it is not, until its target could be read.
+func TestUnlock_RetriesTheExports(t *testing.T) {
+	d, store, _ := newOutage(t, false)
+	require.NoError(t, d.barrier.Seal())
+	c := startOnNewBus(t, d)
+	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
+	d.SetUnlockFunc(func(context.Context) (xkms.SealCredentials, error) { return testCredentials(t), nil })
+	path, err := d.createPrompt(PromptTypeUnlock, nil)
+	require.NoError(t, err)
+	require.Nil(t, (&promptObject{daemon: d, path: path}).Prompt(""))
+	require.False(t, d.barrier.IsSealed())
+
+	_, err = c.createItem(t, defaultAlias, "Lost", nil, "s3cret", false)
+	require.Error(t, err)
+	c.requireNoObject(t, defaultAlias)
+
+	store.down.Store(false)
+	waitForRetry(t, d)
+	assert.Equal(t, "Work", c.label(t, defaultAlias))
+	assert.Equal(t, "Work", c.label(t, mineAlias))
+}
+
+// TestStart_RetryServesTheDefaultCollection starts in an outage with a target
+// of aliases/default that is gone, or with none: once this is known, the alias
+// means the default collection, as after any other start.
+func TestStart_RetryServesTheDefaultCollection(t *testing.T) {
+	for name, prepare := range map[string]func(s *outageStore) error{
+		"target gone": func(s *outageStore) error {
+			// A folder with an item in it is still listed.
+			passwords, err := s.List()
+			for _, pw := range passwords {
+				err = errors.Join(err, s.Delete(pw.ID))
+			}
+			return errors.Join(err, s.RemoveFolder("Work"))
+		},
+		"no target": func(s *outageStore) error { return s.SetAlias(aliasTableName, "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, store, _ := newOutage(t, false)
+			require.NoError(t, prepare(store))
+			c := startOnNewBus(t, d)
+			c.requireNoObject(t, defaultAlias)
+			store.down.Store(false)
+			waitForRetry(t, d)
+			assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
+			c.requireNoObject(t, mineAlias)
+		})
+	}
+}
+
+// TestStart_RetryEnds ends the retry with Stop, and with a seal, although the
+// outage goes on: the store is not read any more. A second retry takes the
+// place of the first.
+func TestStart_RetryEnds(t *testing.T) {
+	for name, end := range map[string]func(d *Daemon) error{
+		"Stop": func(d *Daemon) error { return d.Stop() },
+		"seal": func(d *Daemon) error { return d.barrier.Seal() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, store, _ := newOutage(t, false)
+			startOnNewBus(t, d)
+			store.waitForReads(t, 5)
+			first := d.retry
+			d.startRetry(d.startContext(), false)
+			store.waitForReads(t, 5)
+			select {
+			case <-first.done:
+			default:
+				t.Error("two retries are at work")
+			}
+
+			require.NoError(t, end(d))
+			waitForRetry(t, d)
+			reads := store.reads.Load()
+			time.Sleep(50 * time.Millisecond)
+			assert.Equal(t, reads, store.reads.Load())
+		})
+	}
+}
+
+// TestNextRetryPause checks that the pause grows from one second to thirty.
+func TestNextRetryPause(t *testing.T) {
+	var pauses []time.Duration
+	for pause := minRetryPause; len(pauses) < 7; pause = nextRetryPause(pause) {
+		pauses = append(pauses, pause/time.Second)
+	}
+	assert.Equal(t, []time.Duration{1, 2, 4, 8, 16, 30, 30}, pauses)
+}
+
+// TestStop_DuringAnUnlockPrompt stops the daemon while a prompt waits for the
+// password. Stop does not wait for a person to answer, and the answer given
+// after it does not unlock the barrier.
+func TestStop_DuringAnUnlockPrompt(t *testing.T) {
+	d := newBusClient(t, newAliasStore(t)).Daemon
+	d.running.Store(true)
+	require.NoError(t, d.barrier.Seal())
+	entered, release := make(chan struct{}), make(chan struct{})
+	d.SetUnlockFunc(func(context.Context) (xkms.SealCredentials, error) {
+		close(entered)
+		<-release
+		return testCredentials(t), nil
+	})
+	path, err := d.createPrompt(PromptTypeUnlock, nil)
+	require.NoError(t, err)
+	answered := make(chan *dbus.Error, 1)
+	go func() { answered <- (&promptObject{daemon: d, path: path}).Prompt("") }()
+	<-entered
+	stopWithin(t, d, 30*time.Second, func() { close(release) })
+	close(release)
+	<-answered
+	assert.True(t, d.barrier.IsSealed(), "a prompt unlocked the barrier after Stop")
 }
 
 // TestStop_WithCallsInProgress runs every kind of call that uses the bus

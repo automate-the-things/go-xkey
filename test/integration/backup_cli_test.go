@@ -35,26 +35,43 @@ import (
 	"testing"
 )
 
-// setupIsolatedBackupHome creates a temporary directory and points HOME at
-// it. "xkey backup" commands resolve paths via $HOME/.xkey (see
-// getBackupDir and backupDataDir in cmd/xkey/cmd/backup.go) rather than
-// XKEY_HOME, so isolating HOME is required to keep these tests hermetic.
+// setupIsolatedBackupHome creates a temporary directory and points HOME,
+// XKEY_HOME and XKEY_DATA_DIR into it. The commands resolve the xKey home
+// from XKEY_HOME before $HOME/.xkey, and the data directory from
+// XKEY_DATA_DIR before the xKey home (see getBackupDir in
+// cmd/xkey/cmd/backup.go and resolveDataDir in cmd/xkey/cmd/datadir.go), so
+// all three are set to keep these tests away from the caller's stores.
+//
+// The home gets an empty config.yaml: without one the commands read the
+// system-wide configuration, which can name another data directory. Every
+// xKey setting of the caller is removed first (see clearXKeyEnv): the backup
+// credentials, and the variables that override a config key, such as
+// XKEY_TRUST_STORE_PATH.
 func setupIsolatedBackupHome(t *testing.T) string {
 	t.Helper()
 
 	dir := SetupCleanEnvironment(t)
+	xkeyHome := filepath.Join(dir, ".xkey")
+	if err := os.MkdirAll(xkeyHome, 0700); err != nil {
+		t.Fatalf("Failed to create the xKey home: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(xkeyHome, "config.yaml"), nil, 0600); err != nil {
+		t.Fatalf("Failed to write the empty configuration: %v", err)
+	}
+
+	clearXKeyEnv(t)
 	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	t.Setenv("XKEY_HOME", xkeyHome)
+	t.Setenv("XKEY_DATA_DIR", backupDataDir(dir))
 	return dir
 }
 
-// switchBackupHome points HOME at a second temporary directory so a restore
-// can be verified against stores that started out empty.
+// switchBackupHome points the commands at a second isolated home so a
+// restore can be verified against stores that started out empty.
 func switchBackupHome(t *testing.T) string {
 	t.Helper()
-
-	dir := SetupCleanEnvironment(t)
-	t.Setenv("HOME", dir)
-	return dir
+	return setupIsolatedBackupHome(t)
 }
 
 // backupDataDir returns the xkey data directory beneath an isolated home.
@@ -497,6 +514,38 @@ func TestBackupCLI_Restore_Success(t *testing.T) {
 		"password", "list", "--store", backupPasswordStorePath(restoreHome))
 	if !strings.Contains(pwOut, seedPasswordName) {
 		t.Errorf("Expected %s in the restored password store, got: %s", seedPasswordName, pwOut)
+	}
+}
+
+// TestBackupCLI_Restore_IgnoresCallerTrustStorePath verifies that
+// setupIsolatedBackupHome removes a trust store path the caller has set.
+// "backup restore" writes the certificates of the backup into the trust
+// store, so an inherited XKEY_TRUST_STORE_PATH would change the caller's
+// store instead of the one in the isolated home.
+func TestBackupCLI_Restore_IgnoresCallerTrustStorePath(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	home := setupIsolatedBackupHome(t)
+	seedBackupData(t, binary, home)
+
+	output := filepath.Join(home, "caller-trust.xkb")
+	RunXKeyExpectSuccess(t, binary, "restore-pw", "backup", "create", "--password-stdin", "--output", output)
+
+	// Set only now, so that the restore is the one command that could use it.
+	callerStore := filepath.Join(t.TempDir(), "caller-trust")
+	t.Setenv("XKEY_TRUST_STORE_PATH", callerStore)
+	restoreHome := setupIsolatedBackupHome(t)
+
+	restoreOut := RunXKeyExpectSuccess(t, binary, "restore-pw", "backup", "restore", output, "--password-stdin")
+	if !restoreResultPattern("trust-store", 1).MatchString(restoreOut) {
+		t.Errorf("Expected the trust store restore result, got: %s", restoreOut)
+	}
+
+	if _, err := os.Stat(callerStore); !os.IsNotExist(err) {
+		t.Errorf("The restore must not touch the caller's trust store %s, stat error was: %v", callerStore, err)
+	}
+	isolatedStore := filepath.Join(backupDataDir(restoreHome), "trust")
+	if _, err := os.Stat(isolatedStore); err != nil {
+		t.Errorf("Expected the restored trust store in the isolated home: %v", err)
 	}
 }
 

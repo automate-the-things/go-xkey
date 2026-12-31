@@ -38,10 +38,10 @@ func (t *OIDCStoredToken) Destroy()
 ```
 
 `MarshalJSON`/`UnmarshalJSON` are the one persistence boundary where the
-protected fields materialize as plain strings (`oidcStoredTokenJSON`), the
-instant before a `Put` and the instant after a `Get`. There is no other
-place in this package that reads or writes the token strings as plain Go
-values.
+protected fields leave protected memory (`oidcStoredTokenJSON`), the
+instant before a `Put` and the instant after a `Get`. The tokens are
+`xkms.SecretBytes` there, not Go strings. The accessors return a copy that
+the caller wipes with `secure.Wipe`.
 
 `openOIDCTokenStore(cmd *cobra.Command, storeFlagPath string) (*oidcCLITokenStore, error)`
 is the one function that decides where the CLI's active session lives — see
@@ -99,18 +99,20 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
 
 ## Invariants
 
-- **A token's protected fields are never a plain Go string except at the
-  `MarshalJSON`/`UnmarshalJSON` boundary and at true display/transport
-  boundaries** (an HTTP request body, an exec payload, a `--show-full`
+- **A token's protected fields are never a plain Go string except at true
+  display/transport boundaries** (an HTTP request body, an exec payload, a `--show-full`
   display line). Every other read goes through `AccessToken()`/
   `RefreshToken()`/`IDToken()` and is used immediately, not retained.
+  The one exception is `parseIDToken` (`cmd/xkey/cmd/oidc.go`), which reads
+  the claims: go-jose parses a token only from a string, so the ID token
+  becomes a Go string there.
 - **`Destroy()` is called on every `OIDCStoredToken` a command or the
   auto-refresh loop obtains**, on every return path — including the error
   paths, via `defer`. The auto-refresh loop's per-tick token is loaded and
   destroyed inside a dedicated function call (`doTick`, a function literal
   wrapping one load → refresh → save → exec cycle) specifically so `defer
-  token.Destroy()` fires at the end of *that* call rather than accumulating
-  across the whole life of the loop.
+  record.destroy()`, which calls `token.Destroy()`, fires at the end of *that*
+  call rather than accumulating across the whole life of the loop.
 - **`oidcCLITokenStore` is opened once per process invocation that uses it**
   — once in `runOIDCLogin` (foreground or before spawning the background
   process), once in `runBackgroundWorker` (the detached process), once in
@@ -214,17 +216,17 @@ such as `credential_process`, which AWS tooling executes. So:
   | region (configured, else from the response) | `a-z 0-9 -` | `ErrAWSInvalidRegion` |
 
   None of these admits `\n`, `\r`, NUL or any other control byte. Only the
-  secret admits `[` or `=`, and it only ever appears after `key = ` on its
-  own line. The expiration is formatted by xkey (`2006-01-02T15:04:05Z`, in
+  secret admits `[`, and only the secret and the session token admit `=`.
+  Both only ever appear after `key = ` on their own line. The expiration is formatted by xkey (`2006-01-02T15:04:05Z`, in
   UTC), not copied from the response.
 - **Refusals never echo the value.** The error is a `*DetailError` over the
   field's sentinel, carrying only the length or the offending byte offset
   (for example `handlers: invalid AWS secret access key: disallowed byte at
   offset 9`).
 - **The file is replaced atomically with mode `0600`.** `writeCredentialsFile`
-  writes a temporary file in the same directory, `chmod`s it to `0600`,
-  writes, `fsync`s, closes, renames it over the target and `fsync`s the
-  directory (`fsutil.WriteFileAtomic`). A failure before the rename removes the temporary file and
+  writes a temporary file in the same directory, `fsync`s it, `chmod`s it to
+  `0600`, renames it over the target and `fsync`s the directory
+  (`fsutil.WriteFileAtomic`). A failure before the rename removes the temporary file and
   leaves the target untouched. A pre-existing file with a looser mode ends
   up `0600`. The directory is created `0700` when missing.
 - **A login edits the text of the file and changes only its own keys.**
@@ -235,10 +237,18 @@ such as `credential_process`, which AWS tooling executes. So:
   other line stays byte for byte the same, in that profile too: comments,
   blank lines, unknown keys, continuation lines, line endings and the order
   of the profiles.
-  - A header may have white space or a comment (`#` or `;`) after the `]`.
+  - The name in a header ends at the last `]` of the line, as it does for the
+    AWS CLI. Text after that `]` is ignored.
+  - A line that is indented deeper than its key continues the value of that
+    key, also when it looks like a header. Each white space character that
+    Python knows counts as one. Blank lines and whole-line comments (the first
+    character after the indentation is `#` or `;`) are the exception: they are
+    kept at any indentation, and they do not end the value.
+  - An indented header directly after a profile that got added keys loses its
+    indentation. Otherwise it would continue the last of them.
   - A managed key is replaced where it stands, as a whole line: a comment
     after the value, and indented lines that continue it, go with the old
-    value. A repeated or indented managed key is removed. Keys that are then
+    value. Blank lines and whole-line comments between those lines stay. A repeated or indented managed key is removed. Keys that are then
     missing are added after the last key of the profile, in the order above.
   - A profile that is not in the file is added at the end, after a line
     break when the last line has none.

@@ -297,7 +297,10 @@ A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
   PCR 7 and PCR 11 have when the key is made.
 - **Login.** The session store is opened and the key is made before the browser
   opens. When one of them fails, the login fails. There is no fallback to a
-  software key. A login whose session cannot be stored also fails.
+  software key. A login whose session cannot be stored also fails. When
+  `--session-store` is empty, no session store is opened and no session is
+  stored. No session is stored either when AWS returns no refresh token. The
+  login does not fail for these two reasons.
 - **Refresh.** The key is found by its name, and its thumbprint must be the one in
   the session. xkey opens the TPM for each use and closes it after.
 - **Change of the boot state.** When PCR 7 or PCR 11 changes, the TPM refuses the
@@ -306,22 +309,30 @@ A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
   error at each interval. The TPM makes no new key until the Platform SRK is
   enrolled again.
 - **Deletion.** The cleanup of keys is best effort. A login that replaces the
-  session tries to delete the TPM key of the old session. A login that fails
-  tries to delete its own key, but only while no session holds the key. An error
-  after the session was stored leaves the key. When a deletion fails, xkey prints
-  a warning with the name of the key.
+  session tries to delete the TPM key of the old session. A login that fails, or
+  that ends without a stored session, tries to delete its own key, but only while
+  no session holds the key. An error after the session was stored leaves the key.
+  When the TPM does not answer in time while it makes the key, the login leaves
+  the deletion to a later login. When a deletion fails, xkey prints a warning with
+  the name of the key.
 
   A note in the data directory names each key that no stored session holds. The
   next login, with a TPM key or a software key, tries to delete the keys whose
   note is due. It finds the notes only when it uses the same data directory
-  (`XKEY_DATA_DIR`). A software login opens the TPM only when a note is due, and
-  a failed deletion does not fail the login.
+  (`XKEY_DATA_DIR`). A software login opens the TPM only when a note is due or
+  when it replaces a session that has a TPM key. A failed deletion does not fail
+  the login.
 
   - The note of a login that has not stored its session has the process ID of that
-    login. It is due only when that process ID is no longer in use.
+    login. It is due only when the system says that this process has ended. A
+    process of another user counts as running.
   - The note of a key that is no longer needed says `retired`. That is the key of
-    a replaced session, or of a login that failed. The note is due at once, also
-    while the process that wrote it still runs.
+    a replaced session, or of a login that failed or stored no session. The note
+    is due at once, also while the process that wrote it still runs.
+  - A note that cannot be read, or that has neither a valid process ID nor
+    `retired`, is not due. The same holds when the system does not say whether the
+    process has ended. The key and the note stay, and each login prints a warning
+    with the name of the note and the reason.
 
   The note is removed just before the session is stored. A login that stops
   between these two steps leaves its key in the key store, and no later login

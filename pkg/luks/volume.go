@@ -21,6 +21,7 @@
 package luks
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -29,7 +30,10 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"syscall"
 
 	sdkluks "github.com/jeremyhahn/go-xkms/sdk/go/luks"
 
@@ -61,11 +65,25 @@ func NewVolume() (*Volume, error) {
 	return NewVolumeFromHome(h), nil
 }
 
-// NewVolumeWithPaths creates a Volume with custom paths.
+// NewVolumeWithPaths creates a Volume with custom paths. A mount point with a
+// "..", absolute or relative to the working directory, is resolved when it
+// exists: the system lists a mount by that path, and under another spelling it
+// looks as not mounted.
 func NewVolumeWithPaths(luksPath, mountPoint string) *Volume {
+	mountPoint = ExpandPath(mountPoint)
+	if hasParentName(mountPoint) {
+		full := mountPoint
+		if workDir, err := os.Getwd(); err == nil && !filepath.IsAbs(full) {
+			// filepath.Join would remove the ".." before the links are followed.
+			full = workDir + string(filepath.Separator) + full
+		}
+		if resolved, err := filepath.EvalSymlinks(full); err == nil {
+			mountPoint = resolved
+		}
+	}
 	return &Volume{
 		LUKSPath:   ExpandPath(luksPath),
-		MountPoint: ExpandPath(mountPoint),
+		MountPoint: mountPoint,
 		MapperName: MapperName,
 	}
 }
@@ -408,10 +426,12 @@ func IsFile(path string, info os.FileInfo) bool {
 
 // RemoveDirExcept removes the directory dir. When the LUKS container at the path
 // container lies in it, that file, each symlink to it and the directories above
-// them stay as they are. It removes nothing when it cannot find the container,
-// and returns a *DataLeftError when something else is left.
+// them stay as they are. So does each symlink and each directory that path goes
+// through, without the other contents of such a directory. It removes nothing
+// when it cannot find the container, and returns a *DataLeftError when something
+// else is left.
 func RemoveDirExcept(dir, container string) error {
-	keep, err := os.Stat(container)
+	keep, err := findContainer(container)
 	if err != nil {
 		return err
 	}
@@ -424,34 +444,107 @@ func RemoveDirExcept(dir, container string) error {
 	}
 	var left DataLeftError
 	kept := removeTree(root, ".", keep, &left)
-	if err := errors.Join(left.orNil(), root.Close()); err != nil || kept {
+	if err := errors.Join(left.orNil(), root.Close()); err != nil || kept || keep.needs(dir) {
 		return err
 	}
 	return os.Remove(dir)
 }
 
-// removeTree removes what is below the directory dir of root except the file
-// keep, and reports whether that file is there. It adds what it cannot remove
-// to left.
-func removeTree(root *os.Root, dir string, keep os.FileInfo, left *DataLeftError) (kept bool) {
-	entries, err := fs.ReadDir(root.FS(), dir)
+// containerPath is what the configured path of a LUKS container needs to stay
+// valid: the container and each symlink and directory the path goes through.
+type containerPath struct {
+	file    os.FileInfo
+	through []os.FileInfo
+}
+
+// maxContainerLinks is the number of symlinks a path can go through. Linux
+// follows 40, so only a path that changes meanwhile has more.
+const maxContainerLinks = 40
+
+// findContainer follows path to the container, one name at a time.
+func findContainer(path string) (*containerPath, error) {
+	file, err := os.Stat(path) // refuses a loop of symlinks
 	if err != nil {
-		left.add(filepath.Join(root.Name(), dir), err)
+		return nil, err
+	}
+	found := &containerPath{file: file}
+	const separator = string(filepath.Separator)
+	at, rest, links := ".", path, 0
+	if !filepath.IsAbs(path) {
+		// The path starts in the working directory without naming it.
+		info, err := os.Stat(at)
+		if err != nil {
+			return nil, err
+		}
+		found.through = append(found.through, info)
+	}
+	for rest != "" {
+		if filepath.IsAbs(rest) {
+			at = separator
+		}
+		var name string
+		name, rest, _ = strings.Cut(strings.TrimLeft(rest, separator), separator)
+		rest = strings.TrimLeft(rest, separator)
+		if name == "" {
+			continue
+		}
+		// Not Join: it would drop the name before a "..".
+		next := at + separator + name
+		info, err := os.Lstat(next)
+		if err != nil {
+			return nil, err
+		}
+		found.through = append(found.through, info)
+		if info.Mode()&fs.ModeSymlink == 0 {
+			at = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return nil, err
+		}
+		if links++; links > maxContainerLinks {
+			return nil, &fs.PathError{Op: "readlink", Path: path, Err: syscall.ELOOP}
+		}
+		rest = target + separator + rest
+	}
+	return found, nil
+}
+
+// needs reports whether path is the container, a symlink to it, or a symlink
+// or directory the configured path goes through.
+func (c *containerPath) needs(path string) bool {
+	if IsFile(path, c.file) {
+		return true
+	}
+	info, err := os.Lstat(path)
+	return err == nil && slices.ContainsFunc(c.through, func(part os.FileInfo) bool {
+		return os.SameFile(part, info)
+	})
+}
+
+// removeTree removes what is below the directory dir of root except what keep
+// needs, and reports whether some of that is there. It adds what it cannot
+// remove to left.
+func removeTree(root *os.Root, dir string, keep *containerPath, left *DataLeftError) (kept bool) {
+	entries, err := readDir(root, dir)
+	if err != nil {
+		left.add(pathIn(root, dir), err)
 		return false
 	}
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		full := filepath.Join(root.Name(), path)
+		full := pathIn(root, path)
 		if entry.IsDir() {
 			before := len(left.Paths)
-			if removeTree(root, path, keep, left) {
+			if removeTree(root, path, keep, left) || keep.needs(full) {
 				kept = true
 				continue
 			}
 			if len(left.Paths) > before {
 				continue
 			}
-		} else if IsFile(full, keep) {
+		} else if keep.needs(full) {
 			kept = true
 			continue
 		}
@@ -465,33 +558,41 @@ func removeTree(root *os.Root, dir string, keep os.FileInfo, left *DataLeftError
 // BackupDirExcept moves the directory dir to backup, a path beside it, and
 // replaces an older backup. When the LUKS container at the path container lies
 // in dir, that file, each symlink to it and the directories above them stay as
-// they are and the rest moves. It returns ErrContainerInBackup, and changes
-// nothing, when the container lies in the older backup, and a *DataLeftError
-// when something is left in dir that should have moved.
+// they are, as does each symlink and each directory that path goes through, and
+// the rest moves. It returns ErrContainerInBackup, and changes nothing, when the
+// container, such a symlink or such a directory is or lies in the older backup, and a
+// *DataLeftError when something is left in dir that should have moved.
 func BackupDirExcept(dir, backup, container string) error {
-	keep, err := os.Stat(container)
+	keep, err := findContainer(container)
 	if err != nil {
 		return err
 	}
-	inBackup, err := holdsFile(backup, keep)
+	if keep.needs(backup) {
+		// Not below it: the path of the container goes through backup itself,
+		// a symlink or a directory.
+		return &WrappedError{Msg: backup, Err: ErrContainerInBackup}
+	}
+	inBackup, err := holdsContainer(backup, keep)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if inBackup {
 		return &WrappedError{Msg: backup, Err: ErrContainerInBackup}
 	}
-	inDir, err := holdsFile(dir, keep)
+	inDir, err := holdsContainer(dir, keep)
 	if err != nil {
 		return err
 	}
-	if !inDir {
+	if !inDir && !keep.needs(dir) {
 		if err := os.RemoveAll(backup); err != nil {
 			return err
 		}
 		return os.Rename(dir, backup)
 	}
 
-	parent, err := os.OpenRoot(filepath.Dir(dir))
+	// Not Dir: see pathIn.
+	above, _ := filepath.Split(dir)
+	parent, err := os.OpenRoot(cmp.Or(above, "."))
 	if err != nil {
 		return err
 	}
@@ -509,33 +610,33 @@ func BackupDirExcept(dir, backup, container string) error {
 }
 
 // moveTree makes the directory to and moves what is in the directory from there,
-// except the file keep. Both are paths in root. It adds what it cannot move to
+// except what keep needs. Both are paths in root. It adds what it cannot move to
 // left.
-func moveTree(root *os.Root, from, to string, keep os.FileInfo, left *DataLeftError) {
-	entries, err := fs.ReadDir(root.FS(), from)
+func moveTree(root *os.Root, from, to string, keep *containerPath, left *DataLeftError) {
+	entries, err := readDir(root, from)
 	if err == nil {
 		err = root.Mkdir(to, 0700)
 	}
 	if err != nil {
-		left.add(filepath.Join(root.Name(), from), err)
+		left.add(pathIn(root, from), err)
 		return
 	}
-	ChownToCallingUser(filepath.Join(root.Name(), to))
+	ChownToCallingUser(pathIn(root, to))
 
 	for _, entry := range entries {
 		path, target := filepath.Join(from, entry.Name()), filepath.Join(to, entry.Name())
-		full := filepath.Join(root.Name(), path)
+		full := pathIn(root, path)
 		if entry.IsDir() {
-			inside, err := holdsFile(full, keep)
+			inside, err := holdsContainer(full, keep)
 			if err != nil {
 				left.add(full, err)
 				continue
 			}
-			if inside {
+			if inside || keep.needs(full) {
 				moveTree(root, path, target, keep, left)
 				continue
 			}
-		} else if IsFile(full, keep) {
+		} else if keep.needs(full) {
 			continue
 		}
 		if err := root.Rename(path, target); err != nil {
@@ -544,24 +645,57 @@ func moveTree(root *os.Root, from, to string, keep os.FileInfo, left *DataLeftEr
 	}
 }
 
-// holdsFile reports whether the file info describes is anywhere below dir.
-func holdsFile(dir string, info os.FileInfo) (bool, error) {
+// holdsContainer reports whether something keep needs is anywhere below dir.
+func holdsContainer(dir string, keep *containerPath) (bool, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return false, err
 	}
-	found := false
-	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if !entry.IsDir() && IsFile(filepath.Join(dir, path), info) {
-			found = true
-			return fs.SkipAll
-		}
-		return nil
-	})
+	found, err := treeHolds(root, ".", keep)
 	return found, errors.Join(err, root.Close())
+}
+
+// treeHolds reports whether something keep needs is below the directory dir of
+// root.
+func treeHolds(root *os.Root, dir string, keep *containerPath) (bool, error) {
+	entries, err := readDir(root, dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if keep.needs(pathIn(root, path)) {
+			return true, nil
+		}
+		if !entry.IsDir() {
+			continue
+		}
+		if found, err := treeHolds(root, path, keep); found || err != nil {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
+// pathIn returns the path of the entry path of root. Not Join: it would remove a
+// ".." in the name of root by text, which after a symlink is another directory.
+func pathIn(root *os.Root, path string) string {
+	if path == "." {
+		return root.Name()
+	}
+	return strings.TrimSuffix(root.Name(), string(filepath.Separator)) + string(filepath.Separator) + path
+}
+
+// readDir returns the entries of the directory dir of root in the order of their
+// names. A name can be any bytes: root.FS() refuses one that is not UTF-8.
+func readDir(root *os.Root, dir string) ([]os.DirEntry, error) {
+	file, err := root.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := file.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, errors.Join(err, file.Close())
 }
 
 // copyDir recursively copies a directory, except the file keep, which can be nil.

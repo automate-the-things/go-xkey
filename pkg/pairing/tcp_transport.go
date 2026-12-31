@@ -94,6 +94,11 @@ type TCPTransport struct {
 	// calls share its connection instead of replacing it.
 	dialSlot chan struct{}
 
+	// writeSlot is held by the Send that writes, until it has handled a write
+	// error: no frame may follow one that was cut off. Close and Disconnect do
+	// not take it, so that they can end a write that hangs.
+	writeSlot chan struct{}
+
 	connected atomic.Bool
 	closed    atomic.Bool
 }
@@ -123,9 +128,10 @@ func NewTCPTransport(cfg *TCPTransportConfig) (*TCPTransport, error) {
 	}
 
 	return &TCPTransport{
-		cfg:      cfg,
-		log:      cfg.Logger.With("component", "tcp_transport"),
-		dialSlot: make(chan struct{}, 1),
+		cfg:       cfg,
+		log:       cfg.Logger.With("component", "tcp_transport"),
+		dialSlot:  make(chan struct{}, 1),
+		writeSlot: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -201,7 +207,11 @@ func (t *TCPTransport) Disconnect() error {
 	return nil
 }
 
-// Send transmits a length-prefixed message to the connected phone.
+// Send transmits a length-prefixed message to the connected phone. Messages are
+// written one at a time: the operation timeout limits the wait for the ones
+// before this, and then again the write. A message is only written to the
+// connection that was up when Send was called. When a write ends after part of
+// a message, the connection is closed.
 func (t *TCPTransport) Send(ctx context.Context, message []byte) error {
 	if t.closed.Load() {
 		return pairingproto.ErrBackendClosed
@@ -226,13 +236,31 @@ func (t *TCPTransport) Send(ctx context.Context, message []byte) error {
 		return pairingproto.ErrNotConnected
 	}
 
+	if err := t.claimWrite(ctx); err != nil {
+		return err
+	}
+	defer func() { <-t.writeSlot }()
+	// The connection may have ended while this call waited.
+	if t.closed.Load() {
+		return pairingproto.ErrBackendClosed
+	}
+	if !t.isUp(conn) {
+		return pairingproto.ErrNotConnected
+	}
+
 	// Determine the deadline from either the context or the configured operation timeout.
 	deadline := t.resolveDeadline(ctx)
 	if err := conn.SetWriteDeadline(deadline); err != nil {
 		return pairingproto.ErrConnectionFailed
 	}
 
-	if _, err := conn.Write(frame); err != nil {
+	if n, err := conn.Write(frame); err != nil {
+		if n > 0 {
+			// The peer waits for the rest of this frame and would take the
+			// next one for it. The end of the stream tells it that none comes.
+			t.log.Warn("TCP message was cut off", "written", n, "size", len(frame))
+			t.dropConnection(conn)
+		}
 		t.handleWriteError(conn, err)
 		if isTimeoutError(err) {
 			return pairingproto.ErrTimeout
@@ -356,7 +384,9 @@ func (t *TCPTransport) classifyReadError(conn net.Conn, err error, midFrame bool
 	return pairingproto.ErrConnectionFailed
 }
 
-// handleWriteError updates connection state on write failures.
+// handleWriteError updates connection state on write failures. A timeout
+// before the first byte leaves the connection usable; Send itself closes it when
+// part of the frame was written.
 func (t *TCPTransport) handleWriteError(conn net.Conn, err error) {
 	if !isTimeoutError(err) {
 		t.log.Error("TCP write error", "error", err)
@@ -372,6 +402,59 @@ func (t *TCPTransport) markDown(conn net.Conn) {
 	defer t.mu.Unlock()
 	if t.conn == conn {
 		t.connected.Store(false)
+	}
+}
+
+// claimWrite waits until no other Send writes and takes the write slot. The
+// wait ends with ctx and with the operation timeout; nothing was sent then, and
+// the connection stays as it is.
+func (t *TCPTransport) claimWrite(ctx context.Context) error {
+	select {
+	case t.writeSlot <- struct{}{}:
+		return nil
+	default:
+	}
+
+	timer := time.NewTimer(t.cfg.OperationTimeout)
+	defer timer.Stop()
+	select {
+	case t.writeSlot <- struct{}{}:
+		// A select picks at random when ctx ended as well.
+		if err := ctx.Err(); err != nil {
+			<-t.writeSlot
+			return errors.Join(pairingproto.ErrTimeout, err)
+		}
+		return nil
+	case <-ctx.Done():
+		return errors.Join(pairingproto.ErrTimeout, ctx.Err())
+	case <-timer.C:
+		return pairingproto.ErrTimeout
+	}
+}
+
+// isUp reports whether conn is the current connection and has not failed.
+func (t *TCPTransport) isUp(conn net.Conn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.conn == conn && t.connected.Load()
+}
+
+// dropConnection takes conn out of the transport and closes it. A connection
+// that is not the current one any more was closed by the call that took it out.
+func (t *TCPTransport) dropConnection(conn net.Conn) {
+	t.mu.Lock()
+	current := t.conn == conn
+	if current {
+		t.conn = nil
+		t.connected.Store(false)
+	}
+	t.mu.Unlock()
+
+	if !current {
+		return
+	}
+	if err := conn.Close(); err != nil {
+		t.log.Debug("closing the failed TCP connection failed", "error", err)
 	}
 }
 

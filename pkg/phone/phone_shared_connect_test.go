@@ -15,6 +15,7 @@ package phone
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,4 +211,122 @@ func TestPhoneKeyBackend_Close_EndsARunningConnect(t *testing.T) {
 	require.ErrorIs(t, waitFor(t, connecting, "Connect"), ErrBackendClosed)
 	assert.False(t, backend.IsConnected())
 	require.ErrorIs(t, backend.Connect(context.Background()), ErrBackendClosed)
+}
+
+// announcedReceive is a mockPipeTransport that tells when a Receive begins.
+// From then on only a message ends that Receive.
+type announcedReceive struct {
+	*mockPipeTransport
+	entered chan struct{}
+}
+
+func (a *announcedReceive) Receive(ctx context.Context) ([]byte, error) {
+	select {
+	case a.entered <- struct{}{}:
+	default:
+	}
+	return a.mockPipeTransport.Receive(ctx)
+}
+
+// TestPhoneKeyBackend_Connect_CancelEndsTheWaitForTheLink proves a cancelled
+// connect does not wait for what a lost session left running, sends the phone
+// nothing, and leaves the link free for the next one.
+func TestPhoneKeyBackend_Connect_CancelEndsTheWaitForTheLink(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	// Each case returns the backend with something on its link, and what ends that.
+	tests := []struct {
+		name string
+		busy func(t *testing.T) (*PhoneKeyBackend, *mockPipeTransport, func())
+	}{
+		{name: "message router", busy: func(t *testing.T) (*PhoneKeyBackend, *mockPipeTransport, func()) {
+			phoneKey, err := bootstrap.GenerateNoiseStaticKey()
+			require.NoError(t, err)
+			t.Cleanup(phoneKey.Destroy)
+			// The receive of this transport ignores its context, so the
+			// router stays in it when it is stopped.
+			desktopSide, phoneSide := newPipeTransports()
+			backend, err := NewPhoneKeyBackendWithTransport(&PhoneKeyBackendConfig{
+				ExpectedRemoteStatic: phoneKey.PublicBytes(),
+				Logger:               slog.New(slog.DiscardHandler),
+			}, desktopSide)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = backend.Close() })
+			paired := make(chan *bootstrap.NoiseSession, 1)
+			go func() { paired <- runKeyedResponder(t, phoneSide, phoneKey) }()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			require.NoError(t, backend.Connect(ctx))
+			waitFor(t, paired, "the phone's side of the handshake")
+			link := &announcedReceive{mockPipeTransport: desktopSide, entered: make(chan struct{}, 1)}
+			backend.mu.Lock()
+			backend.transport = link
+			backend.mu.Unlock()
+			// Registered after Close, so it runs before it: Close waits for a
+			// router that still sits in its receive.
+			wake := sync.OnceFunc(func() { phoneSide.sendCh <- []byte("wakes the receive") })
+			t.Cleanup(wake)
+			require.NoError(t, backend.EnableBidirectional(nopRequestHandler{}))
+			// A router that is stopped before its first receive ends at
+			// once, and the link is free.
+			waitFor(t, link.entered, "the router's receive")
+			backend.connected.Store(false)
+			return backend, phoneSide, wake
+		}},
+		{name: "direct exchange", busy: func(t *testing.T) (*PhoneKeyBackend, *mockPipeTransport, func()) {
+			backend, _, phoneSide, _ := newDroppableBackend(t, 5*time.Second, nil)
+			loseSession(t, backend, phoneSide)
+			backend.directSlot <- struct{}{}
+			return backend, phoneSide, func() { <-backend.directSlot }
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			backend, phoneSide, finish := tc.busy(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			connected := connectAsync(ctx, backend)
+			require.Eventually(t, func() bool {
+				backend.mu.RLock()
+				defer backend.mu.RUnlock()
+				return backend.connecting != nil
+			}, 5*time.Second, time.Millisecond, "the connect did not start")
+			cancel()
+			select {
+			case err := <-connected:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(routerShutdownTimeout / 5):
+				t.Error("the cancelled connect still waits for the link")
+			}
+
+			finish()
+			assert.Empty(t, backend.directSlot, "the cancelled connect kept the link")
+			assert.Empty(t, phoneSide.recvCh, "the cancelled connect sent the phone something")
+		})
+	}
+}
+
+// TestPhoneKeyBackend_ClaimLink_EndedContextTakesNothing proves a free link is
+// not taken for a context that is done.
+func TestPhoneKeyBackend_ClaimLink_EndedContextTakesNothing(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+	backend, _ := newBlockedConnectBackend(t)
+	t.Cleanup(func() { _ = backend.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for range 20 { // a select picks among ready cases at random
+		release, err := backend.claimLink(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, release)
+		require.Empty(t, backend.directSlot)
+	}
 }

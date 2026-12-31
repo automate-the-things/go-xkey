@@ -68,6 +68,11 @@ var (
 	// could not be stored: the worker would load an older session, or none.
 	ErrAWSSessionNotStored = errors.New("aws: background refresh not started, failed to store session")
 
+	// ErrAWSBackgroundNeedsSessionStore indicates a --background refresh
+	// asked for together with an empty --session-store: the worker reads the
+	// session this login stores, and an empty value stores none.
+	ErrAWSBackgroundNeedsSessionStore = errors.New("aws: --background with --auto-refresh needs a session store, --session-store is empty")
+
 	// ErrAWSExpirationParseFailed indicates the AWS token response's
 	// credential expiration could not be parsed.
 	ErrAWSExpirationParseFailed = errors.New("aws: failed to parse credential expiration")
@@ -219,6 +224,11 @@ func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile strin
 	if region == "" {
 		return ErrAWSMissingRegion
 	}
+	// The worker refreshes the session this login stores, so without a store
+	// it would load an older session, or none.
+	if background && autoRefresh > 0 && sessionStore == "" {
+		return ErrAWSBackgroundNeedsSessionStore
+	}
 	sessionStoreOverride := ""
 	if sessionStoreExplicit {
 		sessionStoreOverride = sessionStore
@@ -294,23 +304,16 @@ func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile strin
 		return &WrappedError{Msg: "failed to convert token data", Err: err}
 	}
 
-	// Process output
-	if err := handleAWSOutput(output, tokenData, profile, credentialsFile, execCmd); err != nil {
-		return err
-	}
-
-	// Print success message
 	creds := tokenResp.GetCredentials()
 	expiration, err := tokenResp.GetExpirationTime()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrAWSExpirationParseFailed, Cause: err}
 	}
-	writeAWSLoginSummary(out, region, profile, creds.AccessKeyID, expiration)
-	_, _ = fmt.Fprintf(out, "  DPoP key:       %s\n", keyKind)
 
-	// Store session for refresh (if refresh token available). The foreground
-	// refresh saves to this same store, so a barrier is unsealed only once; it
-	// saves nothing when this login stored no session.
+	// Store session for refresh (if refresh token available). This comes before
+	// any output, so a login refused here hands out no credentials. The
+	// foreground refresh saves to this same store, so a barrier is unsealed only
+	// once; it saves nothing when this login stored no session.
 	var saveRefreshToken func(refreshToken string) error
 	if tokenResp.RefreshToken != "" && sessionStore != "" {
 		session := AWSStoredSession{
@@ -336,11 +339,25 @@ func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile strin
 			if background && autoRefresh > 0 {
 				return &SentinelCauseError{Sentinel: ErrAWSSessionNotStored, Cause: err}
 			}
+			// A barrier that does not open is a refusal, not a storage fault.
+			if errors.Is(err, ErrBarrierStoreOpenFailed) {
+				return err
+			}
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: failed to store session: %v\n", err)
 		} else {
 			saveRefreshToken = awsRefreshTokenSaver(store, session.RefreshToken)
 		}
 	}
+
+	// Process output. The stored session stays when this fails: it belongs to a
+	// login that succeeded.
+	if err := handleAWSOutput(output, tokenData, profile, credentialsFile, execCmd); err != nil {
+		return err
+	}
+
+	// Print success message
+	writeAWSLoginSummary(out, region, profile, creds.AccessKeyID, expiration)
+	_, _ = fmt.Fprintf(out, "  DPoP key:       %s\n", keyKind)
 
 	// Auto-refresh loop
 	if autoRefresh > 0 {

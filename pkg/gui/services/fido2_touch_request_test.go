@@ -17,6 +17,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
@@ -43,6 +45,8 @@ type touchHost struct {
 	named    string
 	prompts  chan touchPrompt
 	resolved chan bool
+
+	resolvedNames chan string // the names fido2:touch_resolved carried
 }
 
 // NotifyTouchRequired is the app's own notifier. It runs after the event that
@@ -60,13 +64,17 @@ func newTouchHost(t *testing.T) *touchHost {
 		svc:      NewFIDO2DeviceService(slog.New(slog.DiscardHandler)),
 		prompts:  make(chan touchPrompt, 1),
 		resolved: make(chan bool, 4),
+
+		resolvedNames: make(chan string, 64),
 	}
 	h.svc.SetEmitFunc(func(eventType string, data any) {
 		switch eventType {
 		case "fido2:touch_request":
-			h.named = data.(map[string]string)["request"]
+			h.named = data.(events.TouchRequestPayload).Request
 		case "fido2:touch_resolved":
-			h.resolved <- data.(map[string]bool)["approved"]
+			payload := data.(events.TouchResolvedPayload)
+			h.resolvedNames <- payload.Request
+			h.resolved <- payload.Approved
 		}
 	})
 	return h
@@ -112,6 +120,7 @@ func TestFIDO2DeviceService_AnswerByName_OnlyItsOwnRequest(t *testing.T) {
 	promptA, doneA := h.request(t)
 	require.True(t, h.svc.DenyTouchRequest())
 	require.ErrorIs(t, awaitTouch(t, doneA), authenticator.ErrUserPresenceDenied)
+	require.Equal(t, promptA.request, <-h.resolvedNames)
 
 	promptB, doneB := h.request(t)
 	require.NotEqual(t, promptA.request, promptB.request)
@@ -129,6 +138,7 @@ func TestFIDO2DeviceService_AnswerByName_OnlyItsOwnRequest(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, approved)
 	require.NoError(t, awaitTouch(t, doneB))
+	require.Equal(t, promptB.request, <-h.resolvedNames)
 
 	promptC, doneC := h.request(t)
 	denied, err := h.svc.DenyTouchRequestByName(promptC.request)
@@ -143,27 +153,58 @@ func TestFIDO2DeviceService_AnswerByName_OnlyItsOwnRequest(t *testing.T) {
 // the dialog is drawn from: the name and the shown details come together.
 func TestFIDO2DeviceService_TouchRequestEventNamesWhatItShows(t *testing.T) {
 	h := newTouchHost(t)
-	events := make(chan map[string]string, 1)
+	requests := make(chan events.TouchRequestPayload, 1)
 	h.svc.SetEmitFunc(func(eventType string, data any) {
 		if eventType == "fido2:touch_request" {
-			payload := data.(map[string]string)
-			h.named = payload["request"]
-			events <- payload
+			payload := data.(events.TouchRequestPayload)
+			h.named = payload.Request
+			requests <- payload
 		}
 	})
 	h.svc.AttachPresenceHandler(h)
 
 	_, done := h.request(t)
-	shown := <-events
+	wire, err := json.Marshal(<-requests)
+	require.NoError(t, err)
+	var shown map[string]any
+	require.NoError(t, json.Unmarshal(wire, &shown))
 	require.Equal(t, "register", shown["operation"])
 	require.Equal(t, "example.com", shown["rp_id"])
 	require.Contains(t, shown, "rp_name")
 	require.Contains(t, shown, "user_name")
+	require.Positive(t, shown["order"])
 
-	approved, err := h.svc.ApproveTouchRequestByName(shown["request"])
+	approved, err := h.svc.ApproveTouchRequestByName(shown["request"].(string))
 	require.NoError(t, err)
 	require.True(t, approved)
 	require.NoError(t, awaitTouch(t, done))
+}
+
+// TestFIDO2DeviceService_TouchRequestOrderGrows reads the numbers of requests
+// that follow each other, on one service and then on a new one: a frontend that
+// outlives the first service must not take the requests of the second for old.
+func TestFIDO2DeviceService_TouchRequestOrderGrows(t *testing.T) {
+	var last uint64
+	for range 2 {
+		h := newTouchHost(t)
+		orders := make(chan uint64, 1)
+		h.svc.SetEmitFunc(func(eventType string, data any) {
+			if eventType == "fido2:touch_request" {
+				payload := data.(events.TouchRequestPayload)
+				h.named = payload.Request
+				orders <- payload.Order
+			}
+		})
+		h.svc.AttachPresenceHandler(h)
+		for range 2 {
+			_, done := h.request(t)
+			order := <-orders
+			require.Greater(t, order, last)
+			last = order
+			require.True(t, h.svc.DenyTouchRequest())
+			require.ErrorIs(t, awaitTouch(t, done), authenticator.ErrUserPresenceDenied)
+		}
+	}
 }
 
 func TestFIDO2DeviceService_AnswerByName_NoHandler(t *testing.T) {

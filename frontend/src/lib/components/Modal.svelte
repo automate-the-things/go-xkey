@@ -1,13 +1,23 @@
 <script context="module" lang="ts">
+  import { get, writable } from 'svelte/store';
+
   // The Escape action of each open dialog, the last opened one at the end.
-  const openDialogs: (() => void)[] = [];
+  const openDialogs = writable<(() => void)[]>([]);
+
+  // The z-index of the first open dialog. Each later one is one layer higher.
+  // Toasts are at 2000 (Toast.svelte), so they stay above the first 1000 open
+  // dialogs. Nothing here enforces that limit.
+  const BASE_LAYER = 1000;
+
+  // Counts the instances, so that each dialog is named by its own title.
+  let instances = 0;
 
   // Escape is for the dialog on top only. Each Modal listens on the window, so
   // one event arrives here more than once: the first call marks it as handled.
   // A control in the dialog that used Escape itself has marked it as well.
   function handleKeydown(e: KeyboardEvent): void {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
-    const escapeTop = openDialogs[openDialogs.length - 1];
+    const escapeTop = get(openDialogs).at(-1);
     if (!escapeTop) return;
     e.preventDefault();
     escapeTop();
@@ -27,6 +37,8 @@
   // while an operation runs that the user must not leave.
   export let busy: boolean = false;
 
+  const titleId = `modal-title-${++instances}`;
+
   // Sent when the user closes the dialog here, not when the parent sets `open`.
   const dispatch = createEventDispatcher<{ close: void }>();
 
@@ -42,12 +54,15 @@
   }
 
   function track(isOpen: boolean): void {
-    const index = openDialogs.indexOf(dismiss);
-    if (isOpen && index < 0) openDialogs.push(dismiss);
-    if (!isOpen && index >= 0) openDialogs.splice(index, 1);
+    const tracked = get(openDialogs).includes(dismiss);
+    if (isOpen && !tracked) openDialogs.update((dialogs) => [...dialogs, dismiss]);
+    if (!isOpen && tracked) openDialogs.update((dialogs) => dialogs.filter((d) => d !== dismiss));
   }
 
   $: track(open);
+  // The dialog that gets Escape is also the one painted on top, whatever the
+  // order of the dialogs in the document.
+  $: layer = BASE_LAYER + $openDialogs.indexOf(dismiss);
   onDestroy(() => track(false));
 </script>
 
@@ -55,7 +70,7 @@
 
 {#if open}
   <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-  <div class="modal-backdrop" on:click={dismiss} on:keydown role="presentation">
+  <div class="modal-backdrop" style="z-index: {layer}" on:click={dismiss} on:keydown role="presentation">
     <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
     <div
       class="modal-surface"
@@ -64,11 +79,11 @@
       on:keydown|stopPropagation={handleKeydown}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
       {...$$restProps}
     >
       <div class="modal-header">
-        <h2 id="modal-title" class="text-title-large modal-title">{title}</h2>
+        <h2 id={titleId} class="text-title-large modal-title">{title}</h2>
         <button class="modal-close" on:click={close} disabled={busy} aria-label="Close dialog">
           <Icon path={mdiClose} size={20} />
         </button>
@@ -91,7 +106,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 1000;
     animation: fade-in 200ms ease;
     padding: 24px;
   }

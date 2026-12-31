@@ -18,8 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -34,6 +36,8 @@ import (
 var (
 	ErrImportDataNoSource = &ImportDataError{Operation: "validate", Message: "source directory does not exist or is empty"}
 	ErrImportDataNoVolume = &ImportDataError{Operation: "validate", Message: "LUKS volume does not exist"}
+
+	errLinkToDirectory = errors.New("a link to a directory cannot be imported: replace it with the directory, or move it out of the source")
 )
 
 var (
@@ -117,6 +121,10 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 	} else {
 		sourceDir = luks.ExpandPath(sourceDir)
 	}
+	sourceDir, err = resolveSourceDir(sourceDir)
+	if err != nil {
+		return &ImportDataError{Operation: "resolve_source", Err: err}
+	}
 
 	mountPoint := importDataMountPoint
 	if mountPoint == "" {
@@ -152,6 +160,10 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 		return &ImportDataError{Operation: "lock_source", Err: err}
 	}
 	defer func() { _ = source.Close() }()
+
+	if err := refuseLinkedDirs(sourceDir); err != nil {
+		return &ImportDataError{Operation: "copy_data", Err: err}
+	}
 
 	// Create a temporary mount point so we don't conflict with the
 	// source directory (which may be the same as the default mount point).
@@ -284,6 +296,47 @@ func removeTempMount(out io.Writer, vol importDataVolume, tmpMount string) {
 	if err := os.Remove(tmpMount); err != nil {
 		_, _ = fmt.Fprintf(out, "Warning: failed to remove temporary mount point %s: %v\n", tmpMount, err)
 	}
+}
+
+// resolveSourceDir returns the absolute path of the source directory, which ends
+// in the name of a directory: the backup path is that path with a suffix. In a
+// path with a "..", it follows the symlinks first. Removed by text, a ".."
+// after a symlink would lead to another directory.
+func resolveSourceDir(path string) (string, error) {
+	if !slices.Contains(strings.Split(path, string(filepath.Separator)), "..") {
+		return filepath.Abs(path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.IsAbs(resolved) {
+		return resolved, err
+	}
+	// The result can still begin with "..", and the working directory can be
+	// known by a path with a symlink.
+	workDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	workDir, err = filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(workDir, resolved), nil
+}
+
+// refuseLinkedDirs returns an error that names the first link to a directory
+// below dir. The copy takes the content of a linked file, but cannot take a
+// linked directory. The link is not followed; dir itself can be a link.
+func refuseLinkedDirs(dir string) error {
+	source := os.DirFS(dir)
+	return fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.Type()&fs.ModeSymlink == 0 {
+			return err
+		}
+		if info, err := fs.Stat(source, name); err == nil && info.IsDir() {
+			return &fs.PathError{Op: "import", Path: filepath.Join(dir, name), Err: errLinkToDirectory}
+		}
+		return nil
+	})
 }
 
 // cleanupSourceDir removes plaintext data from the source directory after

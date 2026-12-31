@@ -22,6 +22,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// openDir opens the directory at the path dir. Anything else there is an error at
+// once: without O_DIRECTORY the open of a named pipe waits for a writer.
+func openDir(dir string) (*os.File, error) {
+	return os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY, 0)
+}
+
 // lockShared takes a shared flock(2) on f without waiting. The lock belongs to
 // the open file, so it holds against other processes and other opens in this one.
 func lockShared(f *os.File) error { return tryFlock(f, unix.LOCK_SH) }

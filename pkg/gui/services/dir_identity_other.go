@@ -30,5 +30,6 @@ func identifyDir(dir *os.File) (dirIdentity, error) {
 // same reports whether both are the identity of one directory.
 func (id dirIdentity) same(other dirIdentity) bool { return os.SameFile(id.info, other.info) }
 
-// certain reports whether no other directory can have the identity.
-func (id dirIdentity) certain() bool { return false }
+// certainlySame reports whether it is proven that both are one directory on one
+// mount, which the numbers alone do not prove.
+func (id dirIdentity) certainlySame(dirIdentity) bool { return false }

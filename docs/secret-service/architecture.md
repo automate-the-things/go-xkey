@@ -52,10 +52,10 @@ engineering.md for the exact contract.
 `Service.Unlock` on a sealed barrier returns a `Prompt` object rather than
 failing outright, matching the API. Resolving that prompt calls a
 `secretservice.UnlockFunc` supplied by whoever wires the daemon — the CLI
-verb resolves a password exactly the way `xkey barrier unseal` does
-(`--barrier-password-stdin`, `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`,
-then an interactive terminal prompt, or a line of piped standard input when
-there is no terminal), so this feature does not introduce a
+verb resolves a password from `--barrier-password-stdin`,
+`--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and then, the way
+`xkey barrier unseal` does, an interactive terminal prompt, or a line of piped
+standard input when there is no terminal, so this feature does not introduce a
 second unseal code path. No GUI dialog is wired to it; the daemon itself
 does not know or care which source supplies the unlock.
 

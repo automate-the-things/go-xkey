@@ -12,7 +12,7 @@ Persistent flags on `xkey ssh` (inherited by every subcommand):
 | `--server` | *(empty)* | Remote xkmsd URL, e.g. `grpcs://host:9443`, `quic://host:8444`, `unix:///path/xkms.sock` |
 | `--tls-ca` | *(empty)* | TLS CA certificate file used to verify the server |
 | `--local` | `false` | Use the local SSH store even when an xkmsd is configured |
-| `--barrier-password-stdin` | `false` | Read the barrier password from standard input, when the local store is in the barrier |
+| `--barrier-password-stdin` | `false` | Read the barrier password from standard input, when the local store is in a barrier that needs one |
 | `--barrier-password-file` | *(empty)* | Read the barrier password from a file (first line) |
 
 `connect` and `console` define their own `--local`, which shadows this
@@ -37,14 +37,17 @@ refused, and a server whose SSH API cannot be reached fails closed); when
 the connection goes, it returns to the local store.
 
 Once `xkey barrier init` has run, the local store is in the barrier, and
-every command that opens it needs the barrier password, whether the app is
-locked or unlocked (`xkeySSHBackend`, `ssh.go`). The password comes from
+every command that uses this store opens the barrier, whether the app is
+locked or unlocked (`xkeySSHBackend`, `ssh.go`). A `tpm2` barrier needs the
+TPM. It needs a password only when it was made with one and no TPM
+auto-unseal policy opens it. For every other barrier the password is always
+read. The password comes from
 `--barrier-password-stdin`, `--barrier-password-file`,
 `XKEY_BARRIER_PASSWORD` or a prompt on a terminal, in this order, and is
-read once per command. A missing password, or one that does not
+read once per command. A needed password that is missing, or one that does not
 open the barrier, fails with `ErrBarrierStoreOpenFailed`; the command never
-falls back to a plain store. A `tpm2` barrier is opened by the TPM: a password
-must still be given, but its value is not used.
+falls back to a plain store. When the TPM opens the barrier without the
+password you gave, the command logs a warning.
 Without a barrier no password is read.
 
 With a server, `keys`, `host-keys` and `authorized-keys` do not open the
@@ -53,11 +56,11 @@ local store. `profile` and `sessions` always do. So does `console`, and
 in the saved profiles, and a store that cannot be opened is an error. Only
 `connect --ssh-config-alias <alias>` without a target opens no store.
 
-With a barrier, `--barrier-password-stdin` is refused
+`--barrier-password-stdin` is refused
 (`SSHStdinConflictError`) where the command reads standard input itself:
-`console`, `connect` with a target, and a local `keys import` of an
-encrypted key off a terminal. Use `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD` there.
+`console`, `connect`, and `keys import` of an encrypted key off a terminal.
+This holds for every kind of barrier, without a barrier, and with a server.
+Use `--barrier-password-file` or `XKEY_BARRIER_PASSWORD` there.
 
 ## `xkey ssh keys`
 

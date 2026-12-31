@@ -34,7 +34,7 @@ var ErrLocked = errors.New("datadir: the directory is being moved or removed")
 // ErrLocked while the exclusive lock is held. Closing the file ends the lock.
 // The directory at the path can be another one by the time Shared returns.
 func Shared(dir string) (*os.File, error) {
-	f, err := os.Open(dir)
+	f, err := openDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -54,16 +54,25 @@ func Exclusive(dir string) (*os.File, error) {
 }
 
 // ExclusiveContext is Exclusive with an end to the wait: when ctx ends before
-// the lock is free, it returns an error that wraps the one of ctx. It calls
+// the lock is taken, it returns an error that wraps the one of ctx. It calls
 // waiting once, before the first wait, and not at all when the lock is free.
 func ExclusiveContext(ctx context.Context, dir string, waiting func()) (*os.File, error) {
 	waits := false
+	ended := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("datadir: no exclusive lock on %s: %w", dir, err)
+		}
+		return nil
+	}
 	return exclusive(dir, func(f *os.File) error {
 		for {
-			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("datadir: no exclusive lock on %s: %w", dir, err)
+			if err := ended(); err != nil {
+				return err
 			}
-			if err := tryLockExclusive(f); !errors.Is(err, ErrLocked) {
+			if err := tryLockExclusive(f); err == nil {
+				// ctx can have ended since the look above.
+				return ended()
+			} else if !errors.Is(err, ErrLocked) {
 				return err
 			}
 			if !waits {
@@ -79,10 +88,10 @@ func ExclusiveContext(ctx context.Context, dir string, waiting func()) (*os.File
 }
 
 // exclusive opens dir and locks it with lock, again when the directory at the
-// path is another one by then.
+// path is another one by then. What is no directory by then is an error.
 func exclusive(dir string, lock func(*os.File) error) (*os.File, error) {
 	for {
-		f, err := os.Open(dir)
+		f, err := openDir(dir)
 		if err != nil {
 			return nil, err
 		}
