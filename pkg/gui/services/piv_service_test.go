@@ -687,7 +687,9 @@ func TestPIVService_GetCertificate_InvalidPEM(t *testing.T) {
 	svc.SetContext(context.Background())
 
 	_, err := svc.GetCertificate("9a")
-	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
+	require.ErrorIs(t, err, ErrPIVInvalidPEM)
+	require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	assert.Contains(t, err.Error(), "cannot read the certificate of slot 9a")
 }
 
 func TestPIVService_GetCertificate_InvalidDER(t *testing.T) {
@@ -707,7 +709,16 @@ func TestPIVService_GetCertificate_InvalidDER(t *testing.T) {
 	svc.SetContext(context.Background())
 
 	_, err := svc.GetCertificate("9a")
-	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	assert.Contains(t, err.Error(), "cannot read the certificate of slot 9a")
+
+	// The cause of the parser is still in the chain.
+	_, parseErr := x509.ParseCertificate([]byte("garbage DER content"))
+	require.Error(t, parseErr)
+	var wrapped *WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Equal(t, parseErr, wrapped.Err)
 }
 
 func TestPIVService_GetCertificate_Success(t *testing.T) {

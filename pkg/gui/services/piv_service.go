@@ -1658,15 +1658,17 @@ func (s *PIVService) resolveBackendDisplayName(backendID string) string {
 }
 
 // parseCertificateResponse decodes a PEM certificate response into a PIVCertificate.
+// Data that cannot be decoded is a certificate that cannot be read, and never
+// ErrPIVNoCertificate: the slot is not empty.
 func parseCertificateResponse(slot string, certData []byte) (*PIVCertificate, error) {
 	block, _ := pem.Decode(certData)
 	if block == nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, ErrPIVInvalidPEM, false)
 	}
 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, err, false)
 	}
 
 	fingerprint := sha256.Sum256(cert.Raw)
