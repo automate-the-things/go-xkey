@@ -242,8 +242,8 @@ two via file or environment variable.
 completes every step that still can run (PIN, FIDO2, PIV) and reports SSH key
 generation as skipped rather than failing the whole command: this command
 generates an SSH key only on a fresh home, before its own barrier step runs.
-On an initialized home, generate one with `xkey ssh keys generate` and the
-barrier password (see [`../ssh/cli.md`](../ssh/cli.md)).
+On an initialized home, generate one with `xkey ssh keys generate`, which
+takes the barrier password if the barrier needs one (see [`../ssh/cli.md`](../ssh/cli.md)).
 
 The report (human-readable, or `--json`) names the `XKEY_HOME` export line,
 the resolved IPC socket path, the FIDO2 AAGUID and token state, the PIV slots
