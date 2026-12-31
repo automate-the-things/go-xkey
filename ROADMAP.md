@@ -23,6 +23,7 @@ None open.
 - **xkey-luks** — the fail-closed LUKS2 lock gate shared by CLI and GUI — [#1479](https://github.com/automate-the-things/go-xkms/issues/1479), [#272](https://github.com/automate-the-things/go-xkey/issues/272) — done
 - **oath** — TOTP/HOTP credentials, QR scanning and barrier-backed storage — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **password** — static passwords, folders, autofill metadata and session access modes — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
+- **phone-hsm** — the phone-as-HSM backend and its pairing protocol — [v0.9.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.9.0-alpha) — done
 - **piv** — the `xkey piv` CLI and GUI — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11** — GUI token management, `PKCS11Transport` and `--backend pkcs11` — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11-manager** — the PKCS#11 module/token manager and per-slot registry sync — [v0.25.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.25.0-alpha) — done
@@ -44,7 +45,6 @@ None open.
 - **agent** — a laptop or desktop pairs with another xkey as a phone does, in place of the network agent; two hosts cannot pair yet — [#103](https://github.com/automate-the-things/go-xkey/issues/103), [SPEC](docs/SPEC.md#features) — open
 - **device** — client-side agent enrollment, and pairing and management of paired devices; with no xkms, this xkey is the authority of a pairing — [SPEC](docs/SPEC.md#features) — open
 - **phone** — the phone FIDO2 key backend and its transports; BLE and the TCP relay ship, USB remains — [#102](https://github.com/automate-the-things/go-xkey/issues/102), [SPEC](docs/SPEC.md#features) — open
-- **phone-hsm** — the phone-as-HSM backend and its pairing protocol; open: a phone paired without a verified attestation can be used and is marked as such — [#545](https://github.com/automate-the-things/go-xkey/issues/545), [plan](docs/plans/545.md), [SPEC](docs/SPEC.md#features) — open
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [#45](https://github.com/automate-the-things/go-xkey/issues/45), [go-xkms#3214](https://github.com/automate-the-things/go-xkms/issues/3214), [SPEC](docs/SPEC.md#features) — open; the remote source waits for go-xkms `device-policy-document`
 - **oidc** — an AWS login changes only its own profile in the credentials file — [#287](https://github.com/automate-the-things/go-xkey/issues/287), [SPEC](docs/SPEC.md#features) — in review
 - **authz-xkey-uid0** — audit reads authorized through go-qrdb identity and RBAC; production binds no desktop identity yet — [#106](https://github.com/automate-the-things/go-xkey/issues/106), [go-xkms#4059](https://github.com/automate-the-things/go-xkms/issues/4059), [go-xkms#3078](https://github.com/automate-the-things/go-xkms/issues/3078), [SPEC](docs/SPEC.md#features) — open
@@ -70,6 +70,7 @@ None open.
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
 - **barrier-pin-binding** — a user PIN change stops when a PIN-bound barrier does not verify the current PIN — [#8](https://github.com/automate-the-things/go-xkey/issues/8), [SPEC](docs/SPEC.md#features) — open
 - **usb-store-scheme** — the `usb://` server URL for the phone's stores — [#123](https://github.com/automate-the-things/go-xkey/issues/123), [go-xkms#1775](https://github.com/automate-the-things/go-xkms/issues/1775), [SPEC](docs/SPEC.md#features) — blocked: after e2eprobe-usb
+- **phone-attestation-required** — no phone is paired without a checked hardware attestation; the setting that allowed one goes — [#545](https://github.com/automate-the-things/go-xkey/issues/545), [plan](docs/plans/545.md), [SPEC](docs/SPEC.md#features) — open
 - **ca** — a local user CA in standalone xkey as well as a server's CA, in both modes — [#120](https://github.com/automate-the-things/go-xkey/issues/120), [go-xkms#4019](https://github.com/automate-the-things/go-xkms/issues/4019), [#2627](https://github.com/automate-the-things/go-xkms/issues/2627), [SPEC](docs/SPEC.md#features) — open
 
 ## Future
