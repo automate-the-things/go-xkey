@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/pem"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,9 +16,9 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-// testKeyFile is where the test binary finds the key when git runs it under
-// ProgramName. It stands for the store of xkey.
-const testKeyFile = "test-key.pem"
+// testSeedFile is where the test binary finds the ed25519 seed of the key when
+// git runs it under ProgramName. It stands for the store of xkey.
+const testSeedFile = "test-key.seed"
 
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == ProgramName {
@@ -43,11 +42,14 @@ func answerGit() int {
 	home, err := HomeOf(os.Args[0])
 	if err == nil {
 		err = Sign(ctx, home, args, func(context.Context, KeyRef) (gossh.Signer, func(), error) {
-			data, err := os.ReadFile(filepath.Join(home, testKeyFile))
+			seed, err := os.ReadFile(filepath.Join(home, testSeedFile))
 			if err != nil {
 				return nil, nil, err
 			}
-			signer, err := gossh.ParsePrivateKey(data)
+			if len(seed) != ed25519.SeedSize {
+				return nil, nil, fmt.Errorf("%s has %d bytes, want %d", testSeedFile, len(seed), ed25519.SeedSize)
+			}
+			signer, err := gossh.NewSignerFromKey(ed25519.NewKeyFromSeed(seed))
 			return signer, func() {}, err
 		}, std)
 	}
@@ -86,9 +88,7 @@ func newTestKey(t *testing.T, home string) gossh.Signer {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	block, err := gossh.MarshalPrivateKey(private, "")
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(home, testKeyFile), pem.EncodeToMemory(block), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, testSeedFile), private.Seed(), 0o600))
 	signer, err := gossh.NewSignerFromKey(private)
 	require.NoError(t, err)
 	return signer
@@ -161,7 +161,7 @@ func TestEnable_CommitAndTagVerify(t *testing.T) {
 	gitIn(t, dir, "verify-commit", "HEAD")
 
 	// The key that the store no longer gives signs nothing.
-	require.NoError(t, os.Remove(filepath.Join(home, testKeyFile)))
+	require.NoError(t, os.Remove(filepath.Join(home, testSeedFile)))
 	before := gitIn(t, dir, "rev-parse", "HEAD")
 	out, err := tryGit(dir, "commit", "--allow-empty", "-m", "not signed")
 	require.Error(t, err)
@@ -209,7 +209,7 @@ func TestDisable_RestoresWhatStood(t *testing.T) {
 	left, err := os.ReadDir(home)
 	require.NoError(t, err)
 	require.Len(t, left, 1, "xkey leaves none of its files")
-	assert.Equal(t, testKeyFile, left[0].Name())
+	assert.Equal(t, testSeedFile, left[0].Name())
 
 	_, err = Disable(t.Context(), Options{Home: home, Dir: dir})
 	require.ErrorIs(t, err, ErrNotEnabled)
