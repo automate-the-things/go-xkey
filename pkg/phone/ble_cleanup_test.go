@@ -15,9 +15,11 @@ package phone
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -97,17 +99,28 @@ func TestNewPhoneKeyBackendWithTransport_BoolCleanupKeepsOptionalMethods(t *test
 	t.Parallel()
 
 	const saved = "11:22:33:44:55:66"
-	fake := &fakeBLETransport{} // no scan finds the phone
+	phoneKey, err := bootstrap.GenerateNoiseStaticKey()
+	require.NoError(t, err)
+	t.Cleanup(phoneKey.Destroy)
+	desktopSide, phoneSide := newPipeTransports()
+	fake := &fakeBLETransport{inner: desktopSide} // no scan finds the phone
 	transport := &boolCleanupOptionalBLE{&boolCleanupBLE{&plainBLETransport{Transport: fake, fake: fake}}}
-	backend := newBLEConnectFixtureOver(t, &PhoneKeyBackendConfig{
-		TrustNewDevices: true,
-		DeviceAddress:   saved,
-	}, transport, fake, 0)
+	backend, err := NewPhoneKeyBackendWithTransport(&PhoneKeyBackendConfig{
+		ExpectedRemoteStatic: phoneKey.PublicBytes(), // only a proved phone keeps the trust
+		DeviceAddress:        saved,
+		Logger:               slog.New(slog.DiscardHandler),
+	}, transport)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	paired := make(chan *bootstrap.NoiseSession, 1)
+	go func() { paired <- runKeyedResponder(t, phoneSide, phoneKey) }()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	require.NoError(t, backend.Connect(ctx))
+	waitFor(t, paired, "the phone's side of the handshake")
 	assert.Equal(t, saved, backend.ConnectedAddress())
+	assert.True(t, fake.trustKept(), "a phone that proved the pinned key keeps the trust")
 
 	bleTransport, ok := asBLECapable(transport)
 	require.True(t, ok)
