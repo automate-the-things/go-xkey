@@ -124,6 +124,26 @@ describe('App with the setup wizard', { timeout: TEST_TIMEOUT }, () => {
   });
 });
 
+describe('App activity for the automatic lock', { timeout: TEST_TIMEOUT }, () => {
+  it('counts a key that is pressed inside an open dialog, once in 30 s', async () => {
+    setSetupComplete(true);
+    const record = vi.fn().mockResolvedValue(undefined);
+    installApp({ AppLockService: { RecordActivity: record } });
+    const view = render(App);
+    await waitFor(() => expect(handlers['extension:pairing_request']).toBeDefined(), SLOW);
+    handlers['extension:pairing_request'].forEach((h) => h({ code: '123456', origin: 'example' }));
+    const button = await view.findByTitle('Copy code to clipboard', undefined, SLOW);
+    button.focus();
+    expect(button).toHaveFocus();
+    expect(record).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(button, { key: 'a' });
+    expect(record).toHaveBeenCalledTimes(1);
+    await fireEvent.keyDown(button, { key: 'b' });
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
   const send = (event: string, data: unknown) => (handlers[event] ?? []).forEach((h) => h(data));
   const shown = { operation: 'register', rp_id: 'example.com', rp_name: 'Example', user_name: 'alice' };
