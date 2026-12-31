@@ -27,6 +27,9 @@ import (
 // are zeroed once Noise has encrypted the response, and that the phone still
 // receives the response intact.
 func TestBLEPeripheral_ProcessRequestWipesPlaintexts(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	handler := &retainingHandler{}
 	writer := newCaptureWriter()
 	p := newTestPeripheral(t, handler, writer)
