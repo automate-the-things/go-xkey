@@ -613,9 +613,6 @@ func TestUnlock_RetriesTheExports(t *testing.T) {
 	assert.Equal(t, "Work", c.label(t, mineAlias))
 }
 
-// TestStart_RetryServesTheDefaultCollection starts in an outage with a target
-// of aliases/default that is gone, or with none: once this is known, the alias
-// means the default collection, as after any other start.
 // TestUnlock_FolderListUnreadable unlocks the store while the list of folders
 // cannot be read. The target of aliases/default is not known then, so the path
 // has no object until the list can be read.
@@ -641,6 +638,9 @@ func TestUnlock_FolderListUnreadable(t *testing.T) {
 	assert.Equal(t, "Work", c.label(t, defaultAlias))
 }
 
+// TestStart_RetryServesTheDefaultCollection starts in an outage with a target
+// of aliases/default that is gone, or with none: once this is known, the alias
+// means the default collection, as after any other start.
 func TestStart_RetryServesTheDefaultCollection(t *testing.T) {
 	for name, prepare := range map[string]func(s *outageStore) error{
 		"target gone": func(s *outageStore) error {

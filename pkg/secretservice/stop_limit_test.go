@@ -104,8 +104,11 @@ func requireStartRefused(t *testing.T, d *Daemon) {
 // requireReleased returns once the connection of the last Stop is closed.
 func requireReleased(t *testing.T, d *Daemon) {
 	t.Helper()
+	d.mu.RLock()
+	released := d.released
+	d.mu.RUnlock()
 	select {
-	case <-d.released:
+	case <-released:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the bus connection is not closed")
 	}
@@ -280,8 +283,6 @@ func TestStart_FailureEndsAtTheLimit(t *testing.T) {
 	startOnNewBus(t, d)
 }
 
-// TestChangeGate_Wait counts two changes at the same time, and a third one
-// after the gate was open again.
 // TestStart_FailureClosesTheConnection lets a Start fail at the export of the
 // service while no change is in progress. The connection is closed at once.
 func TestStart_FailureClosesTheConnection(t *testing.T) {
@@ -334,6 +335,8 @@ func TestStop_BrokenConnection(t *testing.T) {
 	assert.Contains(t, out.String(), errCloseRefused.Error())
 }
 
+// TestChangeGate_Wait counts two changes at the same time, and a third one
+// after the gate was open again.
 func TestChangeGate_Wait(t *testing.T) {
 	var gate changeGate
 	assert.True(t, gate.wait(0))
