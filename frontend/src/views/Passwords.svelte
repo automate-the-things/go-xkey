@@ -374,7 +374,9 @@
   async function confirmDeleteFolder(): Promise<void> {
     if (!deleteFolderPath) return;
     const path = deleteFolderPath;
+    deleting = true;
     const { ok, error } = await callBackendVoidWithError('StaticPasswordService', 'DeleteFolder', path);
+    deleting = false;
     deleteFolderPath = null;
     if (ok) {
       addNotification('info', `Folder "${path}" deleted`);
@@ -804,21 +806,15 @@
     </svelte:fragment>
   </Modal>
 
-  {#if deleteFolderPath}
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div class="confirm-overlay" on:click|self={cancelDeleteFolder} on:keydown={(e) => e.key === 'Escape' && cancelDeleteFolder()} role="dialog" aria-modal="true" tabindex="-1">
-      <div class="confirm-dialog">
-        <h3 class="text-title-medium confirm-title">Delete Folder</h3>
-        <p class="text-body-medium confirm-message">
-          Are you sure you want to delete the folder "{deleteFolderPath}"? All passwords in this folder and its subfolders will be deleted too. This action cannot be undone.
-        </p>
-        <div class="confirm-actions">
-          <Button variant="text" on:click={cancelDeleteFolder}>Cancel</Button>
-          <Button variant="danger" on:click={confirmDeleteFolder}>Delete</Button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <Modal title="Delete Folder" maxWidth="400px" open={deleteFolderPath !== null} busy={deleting} on:close={cancelDeleteFolder}>
+    <p class="text-body-medium confirm-message">
+      Are you sure you want to delete the folder "{deleteFolderPath}"? All passwords in this folder and its subfolders will be deleted too. This action cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="text" disabled={deleting} on:click={cancelDeleteFolder}>Cancel</Button>
+      <Button variant="danger" loading={deleting} on:click={confirmDeleteFolder}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
 
   <TeamManageDialog
     bind:open={showTeamDialog}
