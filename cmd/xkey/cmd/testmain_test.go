@@ -16,6 +16,7 @@ import (
 // runners with a deep TMPDIR (#2248), and keeps the tests out of the home and
 // the data directory of the person who runs them (#97).
 func TestMain(m *testing.M) {
+	envProbeReport = takeEnvProbeFile()
 	code := shortTMPDIR(func() int { return withoutUserEnv(m.Run) })
 	if code == 0 {
 		code = childExitCode
@@ -35,8 +36,9 @@ const testParentEnv = "CMD_TEST_PARENT_PID"
 
 // withoutUserEnv calls run with a new, empty HOME and without the variables
 // that lead to the files or the server of the person who runs the tests: every
-// XKEY_ and XKMSD_ variable, and the XDG base directories, which come before
-// HOME. It restores the environment afterwards and returns run's exit code.
+// XKEY_ and XKMSD_ variable, the XDG base directories, which come before HOME,
+// and the variables of sudo, which lead to the home of the account that called
+// it. It restores the environment afterwards and returns run's exit code.
 //
 // No XKEY_ variable from outside is kept, because no test of this package reads
 // one: XKEY_BINARY, XKEY_CLI_BIN and XKEY_CLI_BUILD_TAGS steer test/integration.
@@ -88,7 +90,8 @@ func withoutUserEnv(run func() int) int {
 // isUserEnv reports whether withoutUserEnv removes the variable name.
 func isUserEnv(name string) bool {
 	switch name {
-	case "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME":
+	case "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+		"SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND":
 		return true
 	}
 	return strings.HasPrefix(name, "XKEY_") || strings.HasPrefix(name, "XKMSD_")
