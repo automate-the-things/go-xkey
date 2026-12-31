@@ -2235,6 +2235,39 @@ Usage: `xkey secret-service [flags]`
 | `--strategy` | string |  | barrier seal strategy override (default: the strategy the barrier was initialized with) |
 | `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
 
+## xkey share
+
+Manage the Shamir shares you hold
+
+Usage: `xkey share`
+
+## xkey share delete
+
+Delete a share you hold
+
+Usage: `xkey share delete <name> [flags]`
+
+Aliases: rm
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--force`, `-f` | bool | false | Delete without asking |
+
+## xkey share list
+
+List the shares you hold
+
+Usage: `xkey share list [flags]`
+
+Aliases: ls
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+
 ## xkey ssh
 
 SSH key, host-key, and authorized-key management
