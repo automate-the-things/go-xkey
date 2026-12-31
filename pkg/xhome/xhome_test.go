@@ -248,6 +248,38 @@ func TestResolve_EnvDotDotNoDir(t *testing.T) {
 	}
 }
 
+// TestResolve_EnvMissingDirBeforeDotDot names a missing directory before a "..".
+// The system finds nothing there, although the path without both names exists.
+func TestResolve_EnvMissingDirBeforeDotDot(t *testing.T) {
+	for mode, resolveHome := range envModes {
+		for _, env := range []string{"link/../gone/../data", "link/../gone/deeper/../../data", "gone/../data"} {
+			t.Run(mode+" "+env, func(t *testing.T) {
+				work, archive := linkedHome(t)
+				for _, dir := range []string{work, archive} {
+					if err := os.Mkdir(filepath.Join(dir, "data"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv(EnvHome, env)
+
+				_, err := resolveHome()
+				var re *ResolveError
+				if !isResolveError(err, &re) || re.Strategy != "env" || !errors.Is(err, ErrHomeNotResolved) {
+					t.Errorf("error = %v, want a *ResolveError of env with ErrHomeNotResolved", err)
+				}
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("error = %v, want the os.ErrNotExist of the system", err)
+				}
+				for _, dir := range []string{work, archive} {
+					if fileExists(filepath.Join(dir, "gone")) {
+						t.Errorf("a directory was created in %s", dir)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestResolve_EnvWithoutDotDot keeps the path as it is given, links included.
 func TestResolve_EnvWithoutDotDot(t *testing.T) {
 	for mode, resolveHome := range envModes {
