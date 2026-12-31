@@ -69,6 +69,7 @@ None open.
 
 - **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
+- **policy-phone-push** — `xkey policy push` hands the organization's signed policy to a paired phone and reports its answer — [#628](https://github.com/automate-the-things/go-xkey/issues/628), [docs/plans/628.md](docs/plans/628.md) — blocked: waits on `signed-policy-file` and [go-xkms#4677](https://github.com/automate-the-things/go-xkms/issues/4677)
 - **phone-boot-key-list** — a phone with its own, self-signed system is accepted when its boot key is on a kept list — [#566](https://github.com/automate-the-things/go-xkey/issues/566), [SPEC](docs/SPEC.md#features) — open
 - **continual-attestation** — a device is verified at a connection and at an operation that needs it, within an accepted age — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — with a server: go-xkms `identity-standing` and `attestation-verdict-api`
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
