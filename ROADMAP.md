@@ -65,7 +65,7 @@ None open.
 ## Later
 
 - **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
-- **phone-attestation-required** — no phone is paired without a checked hardware attestation; the setting that allowed one goes — [#545](https://github.com/automate-the-things/go-xkey/issues/545), [plan](docs/plans/545.md), [SPEC](docs/SPEC.md#features) — open
+- **unattested-phone** — a phone that cannot be verified can be used where the setting allows it, off by default, and is marked as unattested — [#545](https://github.com/automate-the-things/go-xkey/issues/545), [plan](docs/plans/545.md), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
 - **continual-attestation** — a device is verified at a connection and at an operation that needs it, within an accepted age — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — with a server: go-xkms `identity-standing` and `attestation-verdict-api`
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
