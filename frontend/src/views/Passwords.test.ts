@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import Passwords from './Passwords.svelte';
+import Modal from '$lib/components/Modal.svelte';
 import Toast from '$lib/components/Toast.svelte';
 import { clearAllNotifications, notificationsState } from '$lib/stores/notifications';
 import { get } from 'svelte/store';
@@ -71,9 +72,13 @@ async function confirmDelete(view: View) {
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 }
 
-async function openFolderMenu(view: View, item: string) {
+async function clickFolderMenu(view: View, item: string) {
   await fireEvent.click(await view.findByRole('button', { name: 'Folder options for Work' }));
   await fireEvent.click(await view.findByRole('menuitem', { name: item }));
+}
+
+async function openFolderMenu(view: View, item: string) {
+  await clickFolderMenu(view, item);
   return view.findByRole('dialog');
 }
 
@@ -101,6 +106,95 @@ afterEach(() => {
   clearAllNotifications();
   delete (window as any).go;
   vi.restoreAllMocks();
+});
+
+// Each dialog that asks before something is deleted: how to open it, the
+// backend method its Delete button calls, and with what.
+const confirmations = [
+  {
+    title: 'Delete Password',
+    method: 'DeletePassword',
+    args: [mail.id, loadedAt],
+    open: async (view: View) => fireEvent.click(await view.findByTitle('Delete')),
+  },
+  {
+    title: 'Delete Folder',
+    method: 'DeleteFolder',
+    args: ['Work'],
+    open: (view: View) => clickFolderMenu(view, 'Delete'),
+  },
+  {
+    title: 'Delete Team',
+    method: 'DeleteTeam',
+    args: ['Ops'],
+    open: async (view: View) => {
+      // A click on the selected team clears the selection.
+      if (!view.queryByRole('button', { name: 'Delete Ops' })) await fireEvent.click(await view.findByText('Ops'));
+      await fireEvent.click(await view.findByRole('button', { name: 'Delete Ops' }));
+    },
+  },
+];
+
+describe.each(confirmations)('The "$title" dialog', ({ title, method, args, open }) => {
+  // Every method that deletes stays pending until the test ends it.
+  async function openConfirmation() {
+    let finish: () => void = () => {};
+    const remove = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    installMock();
+    const { StaticPasswordService, TeamService } = (window as any).go.services;
+    TeamService.ListTeams.mockResolvedValue([{ id: 1, name: 'Ops', owner_id: 'owner', members: [] }]);
+    (method in StaticPasswordService ? StaticPasswordService : TeamService)[method] = remove;
+    const view = renderView();
+    await open(view);
+    await view.findByRole('heading', { name: title });
+    return { view, remove, finish: () => finish() };
+  }
+
+  const isOpen = (view: View) => view.queryByRole('heading', { name: title }) !== null;
+
+  it('gets Escape before a dialog that was opened earlier', async () => {
+    const earlierClose = vi.fn();
+    render(Modal, { props: { open: true, title: 'Earlier dialog' }, events: { close: earlierClose } });
+    const { view } = await openConfirmation();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(earlierClose).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(earlierClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: 'Escape', act: () => fireEvent.keyDown(window, { key: 'Escape' }) },
+    { name: 'the backdrop', act: () => fireEvent.click(document.querySelector('.modal-backdrop') as HTMLElement) },
+    { name: 'Cancel', act: (view: View) => fireEvent.click(view.getByRole('button', { name: 'Cancel' })) },
+  ])('is closed by $name, deletes nothing, and opens again', async ({ act }) => {
+    const { view, remove } = await openConfirmation();
+    await act(view);
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).not.toHaveBeenCalled();
+
+    await open(view);
+    await waitFor(() => expect(isOpen(view)).toBe(true));
+  });
+
+  it('deletes once and stays open until that is done', async () => {
+    const { view, remove, finish } = await openConfirmation();
+    const dialog = view.getByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+
+    await fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(isOpen(view)).toBe(true);
+
+    finish();
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith(...args);
+  });
 });
 
 describe('Passwords view', () => {
