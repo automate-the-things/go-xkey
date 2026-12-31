@@ -345,6 +345,10 @@ func TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack(t *testing.T) {
 				return nil, "", errTestNoLoginKey
 			})
 
+			// The harness makes its channels, cancelled and authURLs, outside the
+			// bubble. That is right: an operation on a channel from outside the
+			// bubble does not count as durably blocked, so the clock stands still
+			// while the login waits for its cancel.
 			synctest.Test(t, func(t *testing.T) {
 				var ended atomic.Bool
 				run := func() error {
