@@ -34,6 +34,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1966,6 +1968,48 @@ func TestPKCS11IPCHandler_PIVWithoutBackend_KeyPolicyCountsUses(t *testing.T) {
 	require.True(t, found)
 	assert.EqualValues(t, allowed, record.Usage.Uses)
 	assert.EqualValues(t, allowed, record.OperationCounts["sign"])
+}
+
+func TestWaitForKeyUse_FirstAttemptDoesNotWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		require.NoError(t, waitForKeyUse(t.Context(), 0))
+		assert.Zero(t, time.Since(start))
+	})
+}
+
+func TestWaitForKeyUse_CancelledContextReturnsAtOnce(t *testing.T) {
+	for _, attempt := range []int{0, 1, maxKeyUseAttempts - 1} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			start := time.Now()
+			require.ErrorIs(t, waitForKeyUse(ctx, attempt), context.Canceled)
+			assert.Zero(t, time.Since(start))
+		})
+	}
+}
+
+func TestWaitForKeyUse_StaysWithinTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		waits := make(map[time.Duration]struct{})
+		for attempt := 1; attempt <= 100; attempt++ {
+			start := time.Now()
+			require.NoError(t, waitForKeyUse(t.Context(), attempt))
+			wait := time.Since(start)
+			assert.GreaterOrEqual(t, wait, time.Millisecond, "attempt %d", attempt)
+			assert.Less(t, wait, time.Duration(min(attempt, 19)+1)*time.Millisecond, "attempt %d", attempt)
+			waits[wait] = struct{}{}
+		}
+		assert.Greater(t, len(waits), 1, "the wait is not random")
+	})
+}
+
+func TestKeyUseWait_WithoutRandomDataWaitsForTheLimit(t *testing.T) {
+	failing := iotest.ErrReader(errors.New("no random data"))
+	assert.Equal(t, 2*time.Millisecond, keyUseWait(failing, 1))
+	assert.Equal(t, 20*time.Millisecond, keyUseWait(failing, 19))
+	assert.Equal(t, 20*time.Millisecond, keyUseWait(failing, 100))
 }
 
 // TestPKCS11IPCHandler_PIVWithoutBackend_KeyVersion has the key of slot 9a and a
