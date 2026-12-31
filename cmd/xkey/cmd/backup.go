@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -355,7 +356,8 @@ func runBackupCreate(cmd *cobra.Command, args []string) error {
 	}
 	defer sources.Close()
 
-	svc, err := backup.NewService(&backup.Config{DeviceName: getHostname()}, sources.readerOptions()...)
+	svc, err := backup.NewService(&backup.Config{DeviceName: getHostname()}, append(sources.readerOptions(),
+		backup.WithKeysNotIncluded(keysNotIncluded(cmd, sources, backupKeyLists)))...)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrBackupCreateFailed, Cause: err}
 	}
@@ -391,6 +393,7 @@ func runBackupCreate(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintf(out, "  Format:       %s v%d (AES-256-GCM)\n", encrypted.Magic, encrypted.Version)
 	_, _ = fmt.Fprintf(out, "  Size:         %s\n", formatSize(size))
 	writeSkippedSources(out, sources.skipped)
+	writeKeysNotIncluded(out, manifest.KeysNotIncluded)
 
 	return nil
 }
@@ -439,6 +442,7 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "Restoring from: %s\n", filePath)
 	writeManifestSummary(out, newBackupManifest(&archive.Manifest))
+	writeKeysNotIncluded(out, archive.Manifest.KeysNotIncluded)
 	_, _ = fmt.Fprintln(out)
 
 	results, err := restoreArchive(svc, archive, sources)
@@ -573,6 +577,7 @@ func runBackupContents(cmd *cobra.Command, args []string) error {
 	writeManifestSummary(out, newBackupManifest(manifest))
 	_, _ = fmt.Fprintf(out, "  Format:       %s v%d (AES-256-GCM)\n", encrypted.Magic, encrypted.Version)
 	_, _ = fmt.Fprintf(out, "  Checksum:     %s\n", manifest.Checksum)
+	writeKeysNotIncluded(out, manifest.KeysNotIncluded)
 
 	return nil
 }
@@ -877,6 +882,67 @@ func writeSkippedSources(w io.Writer, skipped []backupSkippedSource) {
 	for _, skip := range skipped {
 		_, _ = fmt.Fprintf(w, "  %s: %s\n", skip.Item, skip.Reason)
 	}
+}
+
+// backupKeyList reads the keys of one kind that exist on this device. A backup
+// holds none of them. read can return keys and an error together: the keys it
+// could read, and why the list is not complete.
+type backupKeyList struct {
+	kind string
+	read func(cmd *cobra.Command, sources *backupSources) ([]backup.KeyNotIncluded, error)
+}
+
+// backupKeyLists are the lists of keys that a new backup names as not included.
+var backupKeyLists []backupKeyList
+
+// keysNotIncluded reads lists for the manifest of a new backup. A list that
+// cannot be read is recorded as incomplete and does not fail the backup.
+func keysNotIncluded(cmd *cobra.Command, sources *backupSources, lists []backupKeyList) *backup.KeysNotIncluded {
+	found := &backup.KeysNotIncluded{Keys: []backup.KeyNotIncluded{}}
+	for _, list := range lists {
+		keys, err := list.read(cmd, sources)
+		found.Keys = append(found.Keys, keys...)
+		if err != nil {
+			found.Incomplete = append(found.Incomplete, backup.IncompleteKeyList{Kind: list.kind, Reason: err.Error()})
+		}
+	}
+	return found
+}
+
+// writeKeysNotIncluded prints the keys that the manifest of a backup names as
+// not included. They are apart from the categories of writeSkippedSources: a
+// skipped category can be in the next backup, these keys are in none. A nil
+// list means that the backup does not record them.
+func writeKeysNotIncluded(w io.Writer, list *backup.KeysNotIncluded) {
+	if list == nil {
+		_, _ = fmt.Fprintln(w, "Keys not in this backup: not recorded (the backup does not say which keys it leaves out)")
+		return
+	}
+	if len(list.Keys) == 0 && len(list.Incomplete) == 0 {
+		_, _ = fmt.Fprintln(w, "Keys not in this backup: none found when it was made")
+		return
+	}
+	_, _ = fmt.Fprintln(w, "Keys not in this backup:")
+	for _, key := range list.Keys {
+		_, _ = fmt.Fprintf(w, "  %s: %s  place: %s\n",
+			printableText(key.Kind), printableText(key.Name), printableText(firstNonEmpty(key.Place, unknownKeyPlace)))
+	}
+	for _, missing := range list.Incomplete {
+		_, _ = fmt.Fprintf(w, "  %s: the list is incomplete: %s\n",
+			printableText(missing.Kind), printableText(missing.Reason))
+	}
+}
+
+// printableText returns text on one line and without control characters. Parts
+// of a key's name come from outside xkey, such as the account name at a
+// website.
+func printableText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return ' '
+	}, text)
 }
 
 // backupDataDir returns the xkey data directory holding the GUI-visible

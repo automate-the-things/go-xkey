@@ -1081,3 +1081,140 @@ func TestBackupCreate_PasswordStdinRoundTrip(t *testing.T) {
 	require.NoError(t, runBackupContents(backupContentsCmd, []string{backupFile}))
 	assert.Contains(t, contentsBuf.String(), "Passwords:    1")
 }
+
+// --- Keys that a backup does not hold ---
+
+const backupKeyListPassword = "key-list-password"
+
+// useKeyLists replaces the lists of keys that a backup reads.
+func useKeyLists(t *testing.T, lists ...backupKeyList) {
+	t.Helper()
+	previous := backupKeyLists
+	backupKeyLists = lists
+	t.Cleanup(func() { backupKeyLists = previous })
+}
+
+// givenKeyList is a list of one kind with the given answer.
+func givenKeyList(kind string, err error, keys ...backup.KeyNotIncluded) backupKeyList {
+	return backupKeyList{kind: kind, read: func(*cobra.Command, *backupSources) ([]backup.KeyNotIncluded, error) {
+		return keys, err
+	}}
+}
+
+// runBackupForOutput runs a backup command with the password of these tests.
+func runBackupForOutput(t *testing.T, cmd *cobra.Command, run func(*cobra.Command, []string) error, flags map[string]string, args ...string) string {
+	t.Helper()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	t.Cleanup(func() { cmd.SetOut(nil) })
+	values := map[string]string{"password": backupKeyListPassword}
+	for name, value := range flags {
+		values[name] = value
+	}
+	setBackupFlags(t, cmd, values)
+	require.NoError(t, run(cmd, args), out.String())
+	return out.String()
+}
+
+// createBackupForOutput backs up the seeded stores of home.
+func createBackupForOutput(t *testing.T, home string) (file, output string) {
+	t.Helper()
+	seedBackupStores(t, home)
+	file = filepath.Join(t.TempDir(), "keys.xkb")
+	return file, runBackupForOutput(t, backupCreateCmd, runBackupCreate, map[string]string{"output": file})
+}
+
+// restoreAndContents returns what restore into a new home and contents print.
+func restoreAndContents(t *testing.T, file string) map[string]string {
+	t.Helper()
+	isolatedBackupHome(t)
+	return map[string]string{
+		"restore":  runBackupForOutput(t, backupRestoreCmd, runBackupRestore, nil, file),
+		"contents": runBackupForOutput(t, backupContentsCmd, runBackupContents, nil, file),
+	}
+}
+
+func TestBackupRestore_RepeatsTheList(t *testing.T) {
+	const want = "Keys not in this backup:\n" +
+		"  SSH: user/alice/chip  place: tpm2\n" +
+		"  PIV: 9a (PIV Authentication)  place: unknown\n" +
+		"  FIDO2: example.com, alice  place: pkcs11\n"
+	useKeyLists(t,
+		givenKeyList(backup.KeyKindSSH, nil, backup.KeyNotIncluded{Kind: backup.KeyKindSSH, Name: "user/alice/chip", Place: "tpm2"}),
+		givenKeyList(backup.KeyKindPIV, nil, backup.KeyNotIncluded{Kind: backup.KeyKindPIV, Name: "9a (PIV Authentication)"}),
+		givenKeyList(backup.KeyKindFIDO2, nil, backup.KeyNotIncluded{Kind: backup.KeyKindFIDO2, Name: "example.com, alice", Place: "pkcs11"}),
+	)
+	file, created := createBackupForOutput(t, isolatedBackupHome(t))
+	assert.Contains(t, created, want)
+
+	// The machine of the restore has other keys, or none.
+	useKeyLists(t)
+	for command, output := range restoreAndContents(t, file) {
+		assert.Contains(t, output, want, command)
+	}
+}
+
+func TestBackupCreate_KeyListThatCannotBeRead(t *testing.T) {
+	const want = "Keys not in this backup:\n" +
+		"  SSH: user/alice/first  place: software\n" +
+		"  SSH: the list is incomplete: the barrier is sealed\n"
+	useKeyLists(t,
+		givenKeyList(backup.KeyKindSSH, errors.New("the barrier is sealed"),
+			backup.KeyNotIncluded{Kind: backup.KeyKindSSH, Name: "user/alice/first", Place: "software"}),
+		givenKeyList(backup.KeyKindPIV, nil),
+	)
+	file, created := createBackupForOutput(t, isolatedBackupHome(t))
+	assert.Contains(t, created, "Backup created: "+file)
+	assert.Contains(t, created, want)
+	assert.NotContains(t, created, "PIV: the list is incomplete")
+
+	for command, output := range restoreAndContents(t, file) {
+		assert.Contains(t, output, want, command)
+	}
+}
+
+func TestBackupRestore_ListNotRecordedIsNotAnEmptyList(t *testing.T) {
+	const notRecorded = "Keys not in this backup: not recorded"
+	const none = "Keys not in this backup: none found"
+
+	t.Run("a backup without the field", func(t *testing.T) {
+		home := isolatedBackupHome(t)
+		seedBackupStores(t, home)
+		setBackupPassword(t, backupKeyListPassword)
+		key, err := resolveSealingKey(backupCreateCmd, ErrBackupCreateFailed)
+		require.NoError(t, err)
+		defer key.Wipe()
+		sources, err := resolveBackupSources(backupCreateCmd, backupStorePaths{}, true)
+		require.NoError(t, err)
+		defer sources.Close()
+		svc, err := backup.NewService(&backup.Config{DeviceName: "older"}, sources.readerOptions()...)
+		require.NoError(t, err)
+		sealed, err := svc.CreateBackup(key)
+		require.NoError(t, err)
+		file := filepath.Join(t.TempDir(), "older.xkb")
+		require.NoError(t, writeEncryptedBackup(file, sealed))
+
+		for command, output := range restoreAndContents(t, file) {
+			assert.Contains(t, output, notRecorded, command)
+			assert.NotContains(t, output, none, command)
+		}
+	})
+
+	t.Run("a backup with an empty list", func(t *testing.T) {
+		useKeyLists(t, givenKeyList(backup.KeyKindSSH, nil))
+		file, created := createBackupForOutput(t, isolatedBackupHome(t))
+		assert.Contains(t, created, none)
+		for command, output := range restoreAndContents(t, file) {
+			assert.Contains(t, output, none, command)
+			assert.NotContains(t, output, notRecorded, command)
+		}
+	})
+}
+
+func TestWriteKeysNotIncluded_NamesStayOnOneLine(t *testing.T) {
+	var out bytes.Buffer
+	writeKeysNotIncluded(&out, &backup.KeysNotIncluded{Keys: []backup.KeyNotIncluded{
+		{Kind: backup.KeyKindFIDO2, Name: "example.com, a\x1b[2J\nb", Place: "tpm2"},
+	}})
+	assert.Equal(t, "Keys not in this backup:\n  FIDO2: example.com, a [2J b  place: tpm2\n", out.String())
+}
