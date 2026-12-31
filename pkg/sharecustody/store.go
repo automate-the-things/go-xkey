@@ -11,16 +11,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package sharecustody provides a client-side, storage-backed vault for the
-// Shamir secret shares a custodian holds locally.
+// Package sharecustody keeps the shares of a split unseal or recovery key for
+// the person who holds them.
 //
-// This is the CUSTODIAN'S OWN local holding of shares received from one or more
-// servers — distinct from a server's share-collection, which the xkms server
-// delegates to the hosted go-qrdb node. A custodian receives shares (over the
-// SDK), stores them here in their local ~/.xkey data via a storage.Backend, and
-// later submits a stored share back to a server during a barrier-unseal
-// ceremony. The xkey GUI and CLI both consume this vault through the xkms SDK
-// re-export so the local-storage logic lives in one reusable place.
+// A holding is the sealed envelope that a server gave out, with what a view
+// needs to name it. The store keeps holdings in a storage backend, which is
+// the barrier's: the command line and the window use the same store. An opened
+// share is never stored.
 package sharecustody
 
 import (
@@ -29,193 +26,154 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
-	"strconv"
+	"strings"
 	"sync"
-	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// Errors returned by the share store.
-var (
-	// ErrShareExists is returned by Save when a share with the same
-	// (server URL, group ID, share index) is already stored.
-	ErrShareExists = errors.New("sharestore: share already exists")
+// BarrierPrefix is the namespace of the holdings in the barrier.
+const BarrierPrefix = "shares/"
 
-	// ErrShareNotFound is returned by Load and Delete when no share matches
-	// the given (server URL, group ID, share index).
-	ErrShareNotFound = errors.New("sharestore: share not found")
-
-	// ErrInvalidShare is returned by ShareEntry.Validate when a share is
-	// missing required fields.
-	ErrInvalidShare = errors.New("sharestore: invalid share entry")
-
-	// ErrInvalidServerURL is returned by ShareEntry.Validate when the server
-	// URL is empty.
-	ErrInvalidServerURL = errors.New("sharestore: server URL is required")
-
-	// ErrInvalidGroupID is returned by ShareEntry.Validate when the group ID
-	// is empty.
-	ErrInvalidGroupID = errors.New("sharestore: group ID is required")
-
-	// ErrEmptyShareData is returned by ShareEntry.Validate when the share
-	// material is empty.
-	ErrEmptyShareData = errors.New("sharestore: share data is required")
-
-	// ErrNilStorage is returned by NewBackendShareStore when the backing
-	// storage is nil.
-	ErrNilStorage = errors.New("sharestore: storage backend must not be nil")
-)
-
-// ShareEntry is a single Shamir share held locally by a custodian, together
-// with the metadata needed to identify the issuing server, group, and slot.
-type ShareEntry struct {
-	// ServerURL identifies the server the share was received from.
-	ServerURL string `json:"server_url"`
-	// GroupID is the custodian group the share belongs to.
-	GroupID string `json:"group_id"`
-	// GroupName is the human-readable group name (optional).
-	GroupName string `json:"group_name,omitempty"`
-	// ShareIndex is the share's position within the group.
-	ShareIndex int `json:"share_index"`
-	// ShareData is the raw share material.
-	ShareData []byte `json:"share_data"`
-	// Purpose describes what the share unseals (e.g. "barrier").
-	Purpose string `json:"purpose,omitempty"`
-	// ReceivedAt is when the custodian received the share.
-	ReceivedAt time.Time `json:"received_at"`
-	// TenantID scopes the share to a tenant (optional).
-	TenantID string `json:"tenant_id,omitempty"`
+// holdingRecord is the stored form of a holding, the only one that has the
+// envelope.
+type holdingRecord struct {
+	Holding
+	Envelope []byte `json:"envelope"`
 }
 
-// Validate reports whether the entry carries the fields required to store and
-// later submit it: a server URL, a group ID, and non-empty share material.
-func (e *ShareEntry) Validate() error {
-	if e == nil {
-		return ErrInvalidShare
-	}
-	if e.ServerURL == "" {
-		return ErrInvalidServerURL
-	}
-	if e.GroupID == "" {
-		return ErrInvalidGroupID
-	}
-	if len(e.ShareData) == 0 {
-		return ErrEmptyShareData
-	}
-	return nil
+// encodeHolding returns the stored form of h.
+func encodeHolding(h *Holding) ([]byte, error) {
+	return json.Marshal(holdingRecord{Holding: *h, Envelope: h.Envelope()})
 }
 
-// ShareStore is a custodian's local vault of received shares.
+// decodeHolding reads the stored form of the holding that name was stored
+// under.
+func decodeHolding(name string, data []byte) (*Holding, error) {
+	var record holdingRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return nil, &HoldingError{Name: name, Err: &UnreadableError{Cause: err}}
+	}
+	h := record.Holding
+	h.envelope = sealedEnvelope(record.Envelope)
+	if err := h.Validate(); err != nil {
+		return nil, &HoldingError{Name: name, Err: &UnreadableError{Cause: err}}
+	}
+	if h.Name != name {
+		return nil, &HoldingError{Name: name, Err: ErrHoldingUnreadable}
+	}
+	return &h, nil
+}
+
+// sortHoldings orders holdings by name.
+func sortHoldings(holdings []*Holding) {
+	sort.Slice(holdings, func(i, j int) bool { return holdings[i].Name < holdings[j].Name })
+}
+
+// ShareStore keeps the holdings of this xkey, one for each name.
 type ShareStore interface {
-	// Save persists a share. It returns ErrShareExists when a share with the
-	// same (server URL, group ID, share index) is already present.
-	Save(ctx context.Context, entry *ShareEntry) error
-	// Load returns the share matching the given coordinates, or
-	// ErrShareNotFound.
-	Load(ctx context.Context, serverURL, groupID string, shareIndex int) (*ShareEntry, error)
-	// List returns every stored share.
-	List(ctx context.Context) ([]*ShareEntry, error)
-	// Delete removes the share matching the given coordinates, or returns
-	// ErrShareNotFound.
-	Delete(ctx context.Context, serverURL, groupID string, shareIndex int) error
+	// Save stores a new holding. A second holding of one name is refused with
+	// ErrHoldingExists, and the first one stays as it is.
+	Save(ctx context.Context, holding *Holding) error
+	// Load returns the holding of the given name, or ErrHoldingNotFound.
+	Load(ctx context.Context, name string) (*Holding, error)
+	// List returns every holding, ordered by name.
+	List(ctx context.Context) ([]*Holding, error)
+	// Delete removes the holding of the given name, or returns
+	// ErrHoldingNotFound.
+	Delete(ctx context.Context, name string) error
 	// Close releases the underlying storage backend.
 	Close() error
 }
 
-// backendShareStore implements ShareStore over a storage.Backend. Each share is
-// stored as a JSON document under a deterministic key derived from its
-// coordinates, so Load and Delete are direct lookups and List is a prefix scan.
+// backendShareStore implements ShareStore over a storage backend. Each holding
+// is a JSON document under a key made from its name, so Load and Delete are
+// direct lookups and List is a prefix scan.
 type backendShareStore struct {
-	backend storage.Backend
+	backend xkms.StorageBackend
 	prefix  string
 }
 
 // NewBackendShareStore returns a ShareStore backed by the given storage
 // backend. The prefix namespaces the store's keys within the backend (it may
 // be empty when the backend is already scoped, e.g. a PrefixBackend).
-func NewBackendShareStore(backend storage.Backend, prefix string) (ShareStore, error) {
+func NewBackendShareStore(backend xkms.StorageBackend, prefix string) (ShareStore, error) {
 	if backend == nil {
 		return nil, ErrNilStorage
 	}
 	return &backendShareStore{backend: backend, prefix: prefix}, nil
 }
 
-// key builds the deterministic storage key for a share's coordinates. The
-// server URL is base64url-encoded so it cannot collide with the path
-// separators used between segments.
-func (s *backendShareStore) key(serverURL, groupID string, shareIndex int) string {
-	return s.prefix +
-		base64.RawURLEncoding.EncodeToString([]byte(serverURL)) + "/" +
-		base64.RawURLEncoding.EncodeToString([]byte(groupID)) + "/" +
-		strconv.Itoa(shareIndex)
+// key builds the storage key of a name. The name is base64url-encoded, so that
+// it cannot contain a path separator.
+func (s *backendShareStore) key(name string) string {
+	return s.prefix + base64.RawURLEncoding.EncodeToString([]byte(name))
 }
 
-func (s *backendShareStore) Save(ctx context.Context, entry *ShareEntry) error {
-	if err := entry.Validate(); err != nil {
-		return err
-	}
-	k := s.key(entry.ServerURL, entry.GroupID, entry.ShareIndex)
-	exists, err := s.backend.Exists(ctx, k)
+// nameOf returns the name that key was built from, or the key itself when it
+// was not built by the store.
+func (s *backendShareStore) nameOf(key string) string {
+	name, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, s.prefix))
 	if err != nil {
-		return err
+		return key
 	}
-	if exists {
-		return ErrShareExists
-	}
-	data, err := json.Marshal(entry)
-	if err != nil {
-		return err
-	}
-	return s.backend.Put(ctx, k, data)
+	return string(name)
 }
 
-func (s *backendShareStore) Load(ctx context.Context, serverURL, groupID string, shareIndex int) (*ShareEntry, error) {
-	data, err := s.backend.Get(ctx, s.key(serverURL, groupID, shareIndex))
+func (s *backendShareStore) Save(ctx context.Context, holding *Holding) error {
+	if err := holding.Validate(); err != nil {
+		return err
+	}
+	data, err := encodeHolding(holding)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, ErrShareNotFound
+		return err
+	}
+	stored, err := s.backend.PutIfAbsent(ctx, s.key(holding.Name), data)
+	if err != nil {
+		return err
+	}
+	if !stored {
+		return &HoldingError{Name: holding.Name, Err: ErrHoldingExists}
+	}
+	return nil
+}
+
+func (s *backendShareStore) Load(ctx context.Context, name string) (*Holding, error) {
+	data, err := s.backend.Get(ctx, s.key(name))
+	if err != nil {
+		if errors.Is(err, xkms.ErrStorageNotFound) {
+			return nil, &HoldingError{Name: name, Err: ErrHoldingNotFound}
 		}
 		return nil, err
 	}
-	var entry ShareEntry
-	if err := json.Unmarshal(data, &entry); err != nil {
-		return nil, err
-	}
-	return &entry, nil
+	return decodeHolding(name, data)
 }
 
-func (s *backendShareStore) List(ctx context.Context) ([]*ShareEntry, error) {
-	var entries []*ShareEntry
-	err := s.backend.Scan(ctx, s.prefix, func(_ string, value []byte) error {
-		var entry ShareEntry
-		if err := json.Unmarshal(value, &entry); err != nil {
+func (s *backendShareStore) List(ctx context.Context) ([]*Holding, error) {
+	var holdings []*Holding
+	err := s.backend.Scan(ctx, s.prefix, func(key string, value []byte) error {
+		holding, err := decodeHolding(s.nameOf(key), value)
+		if err != nil {
 			return err
 		}
-		entries = append(entries, &entry)
+		holdings = append(holdings, holding)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	// Deterministic order: group, then index.
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].GroupID != entries[j].GroupID {
-			return entries[i].GroupID < entries[j].GroupID
-		}
-		return entries[i].ShareIndex < entries[j].ShareIndex
-	})
-	return entries, nil
+	sortHoldings(holdings)
+	return holdings, nil
 }
 
-func (s *backendShareStore) Delete(ctx context.Context, serverURL, groupID string, shareIndex int) error {
-	k := s.key(serverURL, groupID, shareIndex)
+func (s *backendShareStore) Delete(ctx context.Context, name string) error {
+	k := s.key(name)
 	exists, err := s.backend.Exists(ctx, k)
 	if err != nil {
 		return err
 	}
 	if !exists {
-		return ErrShareNotFound
+		return &HoldingError{Name: name, Err: ErrHoldingNotFound}
 	}
 	return s.backend.Delete(ctx, k)
 }
@@ -227,71 +185,60 @@ func (s *backendShareStore) Close() error {
 
 // memoryShareStore is an in-memory ShareStore for tests and ephemeral use.
 type memoryShareStore struct {
-	mu      sync.RWMutex
-	entries map[string]*ShareEntry
+	mu       sync.RWMutex
+	holdings map[string]*Holding
 }
 
 // NewMemoryShareStore returns an in-memory ShareStore. It is intended for
 // tests and ephemeral use; nothing is persisted.
 func NewMemoryShareStore() ShareStore {
-	return &memoryShareStore{entries: make(map[string]*ShareEntry)}
+	return &memoryShareStore{holdings: make(map[string]*Holding)}
 }
 
-func memKey(serverURL, groupID string, shareIndex int) string {
-	return serverURL + "\x00" + groupID + "\x00" + strconv.Itoa(shareIndex)
-}
-
-func (m *memoryShareStore) Save(_ context.Context, entry *ShareEntry) error {
-	if err := entry.Validate(); err != nil {
+func (m *memoryShareStore) Save(_ context.Context, holding *Holding) error {
+	if err := holding.Validate(); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := memKey(entry.ServerURL, entry.GroupID, entry.ShareIndex)
-	if _, ok := m.entries[k]; ok {
-		return ErrShareExists
+	if _, ok := m.holdings[holding.Name]; ok {
+		return &HoldingError{Name: holding.Name, Err: ErrHoldingExists}
 	}
-	clone := *entry
-	m.entries[k] = &clone
+	clone := *holding
+	m.holdings[holding.Name] = &clone
 	return nil
 }
 
-func (m *memoryShareStore) Load(_ context.Context, serverURL, groupID string, shareIndex int) (*ShareEntry, error) {
+func (m *memoryShareStore) Load(_ context.Context, name string) (*Holding, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	entry, ok := m.entries[memKey(serverURL, groupID, shareIndex)]
+	holding, ok := m.holdings[name]
 	if !ok {
-		return nil, ErrShareNotFound
+		return nil, &HoldingError{Name: name, Err: ErrHoldingNotFound}
 	}
-	clone := *entry
+	clone := *holding
 	return &clone, nil
 }
 
-func (m *memoryShareStore) List(_ context.Context) ([]*ShareEntry, error) {
+func (m *memoryShareStore) List(_ context.Context) ([]*Holding, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	entries := make([]*ShareEntry, 0, len(m.entries))
-	for _, e := range m.entries {
-		clone := *e
-		entries = append(entries, &clone)
+	holdings := make([]*Holding, 0, len(m.holdings))
+	for _, h := range m.holdings {
+		clone := *h
+		holdings = append(holdings, &clone)
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].GroupID != entries[j].GroupID {
-			return entries[i].GroupID < entries[j].GroupID
-		}
-		return entries[i].ShareIndex < entries[j].ShareIndex
-	})
-	return entries, nil
+	sortHoldings(holdings)
+	return holdings, nil
 }
 
-func (m *memoryShareStore) Delete(_ context.Context, serverURL, groupID string, shareIndex int) error {
+func (m *memoryShareStore) Delete(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := memKey(serverURL, groupID, shareIndex)
-	if _, ok := m.entries[k]; !ok {
-		return ErrShareNotFound
+	if _, ok := m.holdings[name]; !ok {
+		return &HoldingError{Name: name, Err: ErrHoldingNotFound}
 	}
-	delete(m.entries, k)
+	delete(m.holdings, name)
 	return nil
 }
 
