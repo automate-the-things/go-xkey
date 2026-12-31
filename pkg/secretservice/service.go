@@ -189,6 +189,9 @@ type Daemon struct {
 	// them. A call that changes the store passes it before it takes a lock.
 	changes changeGate
 
+	// stopLimit is how long Stop, and a Start that fails, wait for them.
+	stopLimit time.Duration
+
 	// running indicates whether the service is running.
 	running atomic.Bool
 
@@ -202,24 +205,71 @@ type Daemon struct {
 	auditLog atomic.Pointer[audit.Logger]
 }
 
+// defaultStopLimit is the stopLimit of a new daemon.
+const defaultStopLimit = 10 * time.Second
+
 // changeGate lets changes in until it refuses them, and waits for the ones it
 // let in. The zero value lets them in.
 type changeGate struct {
 	mu      sync.Mutex
 	refused bool
-	active  sync.WaitGroup
+
+	// active is the number of changes in progress. idle is closed when it
+	// falls to zero, and made anew when it leaves zero.
+	active int
+	idle   chan struct{}
 }
 
 // begin reports whether a change may start. The caller of a change that may
-// calls active.Done when the change is over.
+// calls end when the change is over.
 func (g *changeGate) begin() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refused {
 		return false
 	}
-	g.active.Add(1)
+	if g.active == 0 {
+		g.idle = make(chan struct{})
+	}
+	g.active++
 	return true
+}
+
+// end records that a change begin let in is over.
+func (g *changeGate) end() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.active--
+	if g.active == 0 {
+		close(g.idle)
+	}
+}
+
+// wait waits until no change is in progress, for limit at most, and reports
+// whether that is so. The caller has refused new changes before.
+func (g *changeGate) wait(limit time.Duration) bool {
+	g.mu.Lock()
+	active, idle := g.active, g.idle
+	g.mu.Unlock()
+	if active == 0 {
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// leftover reports whether a change is still in progress although new ones are
+// refused: it began before they were.
+func (g *changeGate) leftover() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refused && g.active > 0
 }
 
 // refuse sets whether later calls of begin are refused.
@@ -252,7 +302,22 @@ func (d *Daemon) beginChange() (func(), error) {
 	if !d.changes.begin() {
 		return nil, ErrServiceNotRunning
 	}
-	return d.changes.active.Done, nil
+	return d.changes.end, nil
+}
+
+// endChanges refuses new changes and waits for the ones in progress, for
+// stopLimit at most. It returns ErrChangeInProgress when one is still not over
+// then. A change may need any lock but mu, so the caller holds no other one.
+// Canceling the context keeps an unlock in progress short.
+func (d *Daemon) endChanges() error {
+	d.changes.refuse(true)
+	d.cancel()
+	if d.changes.wait(d.stopLimit) {
+		return nil
+	}
+	d.logger.Error("a change of the store is still in progress, not waiting for it any longer",
+		slog.Duration("limit", d.stopLimit))
+	return ErrChangeInProgress
 }
 
 // NewDaemon creates a new Secret Service daemon. store and barrier must be
@@ -288,6 +353,7 @@ func NewDaemon(store xkms.StaticPasswordStore, barrier *xkms.Barrier, config *Se
 		removed:       make(map[string]struct{}),
 		aliasDB:       aliasDB,
 		retryPause:    minRetryPause,
+		stopLimit:     defaultStopLimit,
 		ctx:           ctx,
 		cancel:        cancel,
 	}, nil
@@ -340,13 +406,20 @@ func classifyRequestNameReply(reply dbus.RequestNameReply) error {
 	return nil
 }
 
-// Start connects to D-Bus and registers the Secret Service.
+// Start connects to D-Bus and registers the Secret Service. It returns
+// ErrChangeInProgress, without connecting, while a change that an earlier Stop
+// or failed Start did not wait for any longer is still not over.
 func (d *Daemon) Start() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	if d.running.Load() {
 		return ErrServiceAlreadyRunning
+	}
+	// New changes stay refused until refuse(false) below, so none can begin
+	// after this check and before that.
+	if d.changes.leftover() {
+		return ErrChangeInProgress
 	}
 
 	conn, err := dialBus(d.config.Bus)
@@ -384,11 +457,9 @@ func (d *Daemon) Start() error {
 
 	// Export the service object
 	if err := d.exportObjects(); err != nil {
-		d.changes.refuse(true)
-		d.cancel()
-		d.changes.active.Wait()
+		changesErr := d.endChanges()
 		d.setBus(nil)
-		return errors.Join(err, conn.Close())
+		return errors.Join(err, changesErr, conn.Close())
 	}
 
 	// The default collection is always addressable, even while sealed (its
@@ -412,7 +483,11 @@ func (d *Daemon) Start() error {
 	return nil
 }
 
-// Stop shuts down the Secret Service daemon.
+// Stop shuts down the Secret Service daemon. It waits for the changes of the
+// store in progress, but only for a limited time: a store call may hang, and the
+// process must still end. Stop then does everything else and returns
+// ErrChangeInProgress. New changes stay refused, and Start does not work until
+// the old one is over.
 func (d *Daemon) Stop() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -421,14 +496,10 @@ func (d *Daemon) Stop() error {
 		return nil
 	}
 
-	// Refuse new changes first, then wait for the ones in progress. They may
-	// need any lock but mu, so Stop holds no other one here. Canceling the
-	// context keeps an unlock in progress short. The bus name is released
-	// only afterwards, so the next owner finds the store at rest.
-	d.changes.refuse(true)
-	d.cancel()
+	// The bus name is released only after the changes, so the next owner finds
+	// the store at rest, unless one of them outlasts the limit.
 	d.running.Store(false)
-	d.changes.active.Wait()
+	changesErr := d.endChanges()
 
 	// Close all sessions
 	d.sessionsMu.Lock()
@@ -459,7 +530,7 @@ func (d *Daemon) Stop() error {
 	}
 
 	d.logger.Info("Secret Service daemon stopped")
-	return nil
+	return changesErr
 }
 
 // IsRunning returns whether the daemon is running.

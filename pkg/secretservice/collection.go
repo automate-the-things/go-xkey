@@ -15,6 +15,7 @@ package secretservice
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"maps"
@@ -349,8 +350,9 @@ func (d *Daemon) retryExport(ctx context.Context, items bool) (itemsLeft, over b
 // The audit log gets two records. The one with the phase "started" comes
 // before the first change and never says success; when it cannot be written,
 // the call fails and nothing is changed. The one with the phase "finished"
-// says whether the folder was removed. A log that ends with "started" is of a
-// delete whose outcome is not known.
+// says whether the folder was removed, not whether every item was. Both carry
+// the same random "delete_id", which no other call has. A "started" without its
+// "finished" is of a delete whose outcome is not known.
 //
 // A success that cannot be recorded does not fail the call: the failed write
 // is logged and the delete is completed. After the removal the alias "default"
@@ -405,17 +407,20 @@ func (c *collectionObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 		}
 		return "/", dbus.MakeFailedError(err)
 	}
-	itemCount := countDeletable(passwords)
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, nil, map[string]any{"phase": "started", "folder": c.folder, "item_count": itemCount}); auditErr != nil {
+	deleteID, itemCount := rand.Text(), countDeletable(passwords)
+	details := func(phase string) map[string]any {
+		return map[string]any{"phase": phase, "delete_id": deleteID, "folder": c.folder, "item_count": itemCount}
+	}
+	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, nil, details("started")); auditErr != nil {
 		return "/", dbus.MakeFailedError(auditErr)
 	}
 	if err := c.removeFolderLocked(); err != nil {
-		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, err, map[string]any{"phase": "finished", "folder": c.folder}); auditErr != nil {
+		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, false, err, details("finished")); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
 		}
 		return "/", dbus.MakeFailedError(err)
 	}
-	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, map[string]any{"phase": "finished", "folder": c.folder, "item_count": itemCount}); auditErr != nil {
+	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceCollectionDeleted, true, nil, details("finished")); auditErr != nil {
 		// Not returned: the client would repeat the call (see above).
 		d.logger.Error("collection delete: failed to audit the finished delete",
 			slog.String("folder", c.folder), slog.String("error", auditErr.Error()))
