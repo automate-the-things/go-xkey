@@ -102,9 +102,9 @@ export FAKE_XKEY_RC=3
 run test-oidc-full-flow.sh
 check "full flow: a failed login fails the script" [ "$rc" -ne 0 ]
 check "full flow: a failed login shows the output of xkey" shows "fake xkey output"
-check "full flow: a failed login shows the exit code" shows "exited with code 3"
+check "full flow: a failed login shows the exit code" shows "Login process exited with code 3"
 check "full flow: a failed login shows the exit code before the output of xkey" \
-	in_order "exited with code 3" "fake xkey output"
+	in_order "Login process exited with code 3" "fake xkey output"
 check "full flow: a failed login is not reported as passed" not shows "PASSED"
 
 export FAKE_XKEY_RC=0
@@ -138,7 +138,7 @@ lost() { # lost CASE CODE: the flow failed and said that the log is not availabl
 		check "$what_ran: the script says so" shows "The login log is not available"
 		check "$what_ran: not reported as passed" not shows "PASSED"
 		check "$what_ran: the exit code is shown first" \
-			in_order "exited with code $2" "The login log is not available"
+			in_order "Login process exited with code $2" "The login log is not available"
 	done
 }
 lose "before the URL" 4
@@ -206,9 +206,9 @@ stops() { # stops CASE ERROR: the flow failed with ERROR, in each state of the l
 		check "$what_ran: the script fails" [ "$(cat "$out.rc")" -ne 0 ]
 		check "$what_ran: the error is shown" shows "ERROR: $2"
 		check "$what_ran: the output of xkey is shown" shows "fake xkey output"
-		check "$what_ran: the exit code is shown" shows "exited with code $code"
+		check "$what_ran: the exit code is shown" shows "Login process exited with code $code"
 		check "$what_ran: the exit code is shown before the output of xkey" \
-			in_order "exited with code $code" "fake xkey output"
+			in_order "Login process exited with code $code" "fake xkey output"
 		[ "$state" = ended ] || check "$what_ran: the login did run" [ -s "$FAKE_PIDS" ]
 		if [ "$state" = late ]; then
 			check "$what_ran: the login still ran at the failure" [ -e "$FAKE_STEPS.noticed" ]
