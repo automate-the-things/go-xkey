@@ -35,12 +35,12 @@ describe('TouchPrompt', () => {
   });
 
   it.each([
-    { rp_name: 'Example', user_name: 'alice', want: ['example.com', 'register', 'Example (example.com)', 'alice'] },
+    { rp_name: 'Example', user_name: 'alice', want: ['example.com', 'register', 'Example', 'alice'] },
     { rp_name: 'example.com', user_name: 'alice', want: ['example.com', 'register', 'example.com', 'alice'] },
     { rp_name: '', user_name: '', want: ['example.com', 'register'] },
     {
       rp_id: '', rp_name: 'example.com', user_name: 'alice',
-      want: ['no relying party ID', 'register', 'example.com (no relying party ID)', 'alice'],
+      want: ['no relying party ID', 'register', 'example.com', 'alice'],
     },
     { rp_id: '', rp_name: '', user_name: '', want: ['no relying party ID', 'register'] },
   ])('shows the details of the request: $want', ({ want, ...fields }) => {
@@ -74,7 +74,7 @@ describe('TouchPrompt', () => {
     }
 
     for (const [label, text] of [
-      ['Operation', 'register'], ['Relying party', `${rp_name} (${rp_id})`], ['User', user_name],
+      ['Operation', 'register'], ['Relying party', rp_name], ['User', user_name],
     ]) {
       const value = view.getByText(text);
       expect(value).toHaveClass('clamped');

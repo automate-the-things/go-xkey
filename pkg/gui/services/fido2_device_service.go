@@ -274,9 +274,10 @@ func (s *FIDO2DeviceService) ensurePresenceHandler(notifier notify.Notifier) *pr
 	// Emit fido2:touch_resolved on every resolution (approve, deny, timeout)
 	// so the frontend clears the pending TouchButton state. Without this,
 	// a timeout leaves the button pulsing indefinitely.
-	candidate.SetOnResolved(func(request string, approved bool) {
+	candidate.SetOnResolved(func(request string, order uint64, approved bool) {
 		s.emit(string(events.EventFIDO2TouchResolved), events.TouchResolvedPayload{
 			Request:  request,
+			Order:    order,
 			Approved: approved,
 		})
 		// Do NOT hide the window after touch approval. The user may be on

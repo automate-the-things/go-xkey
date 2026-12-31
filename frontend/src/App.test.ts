@@ -183,7 +183,7 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
 
     send('fido2:touch_resolved', { request: 'request-a', approved: false });
     await tick();
-    expect(text(view)).toMatch(/login.*Bank \(bank\.test\).*bob/);
+    expect(text(view)).toMatch(/bank\.test.*login.*Bank.*bob/);
     expect(text(view)).not.toMatch(/register|example|alice/i);
     await fireEvent.click(within(view.getByTestId('touch-prompt')).getByRole('button', { name: 'Approve' }));
     expect(approve.mock.calls).toEqual([['request-b']]);
@@ -192,10 +192,20 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
     await waitFor(() => expect(view.queryByTestId('touch-prompt')).toBeNull(), SLOW);
   });
 
+  it('closes the prompt of A when only the end of the newer request B arrives', async () => {
+    const { view } = await prompted({}, { ...requestA, order: 1 });
+    // B was settled before its prompt could be shown: its event has no name and no number.
+    send('fido2:touch_request', { ...requestB, request: '', order: 0 });
+    await tick();
+    expect(view.getByTestId('touch-prompt')).toBeInTheDocument();
+    send('fido2:touch_resolved', { request: 'request-b', order: 2, approved: true });
+    await waitFor(() => expect(view.queryByTestId('touch-prompt')).toBeNull(), SLOW);
+  });
+
   // The numbers of the backend never start again while the page is open.
   it.each([
-    { sequence: 'A, B', orderA: 1, orderB: 2 },
-    { sequence: 'B, A', orderA: 3, orderB: 4 },
+    { sequence: 'A, B', orderA: 3, orderB: 4 },
+    { sequence: 'B, A', orderA: 5, orderB: 6 },
   ])('shows and answers the newer request B after the events $sequence', async ({ sequence, orderA, orderB }) => {
     const approve = vi.fn().mockResolvedValue(true);
     const a = { ...requestA, request: `request-a-${orderA}`, order: orderA };
@@ -204,7 +214,7 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
       { ApproveTouchRequestByName: approve }, ...(sequence === 'A, B' ? [a, b] : [b, a]),
     );
 
-    expect(text(view)).toMatch(/login.*Bank \(bank\.test\).*bob/);
+    expect(text(view)).toMatch(/bank\.test.*login.*Bank.*bob/);
     expect(text(view)).not.toMatch(/register|example|alice/i);
     await fireEvent.click(prompt.getByRole('button', { name: 'Approve' }));
     expect(approve.mock.calls).toEqual([[b.request]]);
@@ -227,7 +237,7 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
     settle(false);
     expect(await view.findByText(late, undefined, SLOW)).toBeInTheDocument();
     expect(call.mock.calls).toEqual([['request-a']]);
-    expect(text(view)).toMatch(/login.*Bank \(bank\.test\).*bob/);
+    expect(text(view)).toMatch(/bank\.test.*login.*Bank.*bob/);
     expect(within(view.getByTestId('touch-prompt')).getByRole('button', { name })).toBeEnabled();
   });
 });
