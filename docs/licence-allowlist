@@ -11,7 +11,7 @@
 # MPL-2.0 and its source is offered, but linking it does not put the rest of
 # xKey under the MPL.
 #
-# Exceptions. A dependency whose licence is not on this list ships only
+# Exceptions. A dependency from outside whose licence is not on this list ships only
 # under an exception the owner has approved. Each exception is recorded
 # below, under "Exceptions", as a comment that names:
 #   - the dependency (module or package path and version or, where the owner
@@ -31,20 +31,38 @@ Apache-2.0
 ISC
 MPL-2.0
 
-# Exceptions
+# Our own modules
+#
+# A module of one of the company's own repositories is not a dependency from
+# outside: the company holds its copyright and licenses it. It is named here,
+# under its licence, and needs no exception. That is decided by the plan under
+# company ruling 2306, on the owner's decisions about the licences: products are
+# under AGPL-3.0 with a commercial licence beside it, libraries under a licence
+# of the list above (company rulings 2195 and 2441). A module of our own whose
+# licence is on that list is not repeated here. go-qrdb is our own too; its
+# entry is under "Exceptions".
+#
+# Every dependency from outside needs a licence on the list or an exception the
+# owner has approved by name.
 #
 # go-objstore
-#   - Dependency: github.com/jeremyhahn/go-objstore. The owner decided for the
-#     module by name, as one of the company's own products, so no version is
-#     named here. (go.mod has v0.9.2-alpha when this is recorded.)
-#   - Licence: AGPL-3.0, or the commercial licence.
+#   - Module: github.com/jeremyhahn/go-objstore.
+#   - Licence: AGPL-3.0, or the commercial licence (company ruling 2441).
 #   - Linked: in all four release variants (standard, fips, cli and cli-fips),
 #     on amd64 and arm64.
-#   - Reason: it stores the objects of go-qrdb, on which xKey's stores are
-#     built. xKey itself does not import it.
-#   - Approval: owner ruling 2441 (2026-12-31): go-objstore is a product and
-#     stays under the AGPL with the commercial licence beside it.
-#   This exception covers go-objstore only.
+#   - Use: it stores the objects of go-qrdb, on which xKey's stores are built.
+#     xKey itself does not import it.
+#
+# go-xkms
+#   - Modules: github.com/jeremyhahn/go-xkms, its Go SDK
+#     github.com/jeremyhahn/go-xkms/sdk/go, and its TypeScript SDK @go-xkms/sdk.
+#   - Licence: AGPL-3.0, or the commercial licence.
+#   - Linked: the Go modules in all four release variants, on amd64 and arm64;
+#     the TypeScript SDK in the frontend of standard and fips.
+#   - Use: xKey's keys, certificates and hardware, and its client of an xkms
+#     server.
+#
+# Exceptions
 #
 # go-qrdb
 #   - Dependency: github.com/jeremyhahn/go-qrdb and its SDK module
