@@ -1,7 +1,9 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { get } from 'svelte/store';
 import { dashboardRefreshToken } from '$lib/stores/events';
+import { notifications, notificationsState } from '$lib/stores/notifications';
 import Dashboard from './Dashboard.svelte';
 
 const sealed = {
@@ -98,5 +100,83 @@ describe('Dashboard unseal dialog', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(view.queryByRole('dialog')).not.toBeInTheDocument();
     expect(view.getByText('Unsealed')).toBeInTheDocument();
+  });
+});
+
+describe('Dashboard recent activity', () => {
+  const refusal = 'admin_service: audit read refused (no authorizer)';
+  const reason = 'xKey is locked, or its local service has not started.';
+  const entry = {
+    timestamp: '2026-01-01T00:00:00Z', operation: 'sign', backend: 'tpm2', key_id: 'k', device_name: '',
+    device_id: '', success: true,
+  };
+
+  /** Installs the backend and returns its audit read. */
+  function installAudit() {
+    installMock(unsealed);
+    return (window as any).go.services.AuditService.GetEntries;
+  }
+
+  it('says why the read was refused, in place of the empty state', async () => {
+    // An earlier test can leave a notification behind.
+    notificationsState.set({ items: [] });
+    installAudit().mockRejectedValue(refusal);
+    const view = render(Dashboard);
+    expect(await view.findByText('Audit log unavailable')).toBeInTheDocument();
+    expect(view.getByText(reason)).toBeInTheDocument();
+    expect(view.queryByText('No recent activity')).not.toBeInTheDocument();
+    expect(get(notifications)).toEqual([]);
+  });
+
+  it('reports a failure without a text', async () => {
+    installAudit().mockRejectedValue('');
+    const view = render(Dashboard);
+    expect(await view.findByText('Audit log unavailable')).toBeInTheDocument();
+    expect(view.getByText('The audit log could not be read.')).toBeInTheDocument();
+  });
+
+  it.each([['an empty list', []], ['null', null]])('shows the empty state only after a read that gives %s', async (_name, entries) => {
+    let answer: (entries: unknown) => void = () => {};
+    const read = installAudit().mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const view = render(Dashboard);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(view.queryByText('No recent activity')).not.toBeInTheDocument();
+    answer(entries);
+    expect(await view.findByText('No recent activity')).toBeInTheDocument();
+    expect(view.queryByText('Audit log unavailable')).not.toBeInTheDocument();
+  });
+
+  it('reads again on a refresh after a refusal and shows the entries', async () => {
+    const read = installAudit().mockRejectedValueOnce(refusal).mockResolvedValue([entry]);
+    const view = render(Dashboard);
+    await view.findByText('Audit log unavailable');
+    await refresh();
+    expect(await view.findByText('sign on tpm2')).toBeInTheDocument();
+    expect(view.queryByText('Audit log unavailable')).not.toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes the entries when a refresh is refused', async () => {
+    installAudit().mockResolvedValueOnce([entry]).mockRejectedValue(refusal);
+    const view = render(Dashboard);
+    await view.findByText('sign on tpm2');
+    await refresh();
+    expect(await view.findByText('Audit log unavailable')).toBeInTheDocument();
+    expect(view.queryByText('sign on tpm2')).not.toBeInTheDocument();
+  });
+
+  it('ignores a refusal that ends after a newer read', async () => {
+    let refuseFirst: (error: unknown) => void = () => {};
+    const read = installAudit()
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { refuseFirst = reject; }))
+      .mockResolvedValue([entry]);
+    const view = render(Dashboard);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    await refresh();
+    await view.findByText('sign on tpm2');
+    refuseFirst(refusal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.getByText('sign on tpm2')).toBeInTheDocument();
+    expect(view.queryByText('Audit log unavailable')).not.toBeInTheDocument();
   });
 });
