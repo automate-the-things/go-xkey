@@ -1,13 +1,19 @@
 <script context="module" lang="ts">
+  import { get, writable } from 'svelte/store';
+
   // The Escape action of each open dialog, the last opened one at the end.
-  const openDialogs: (() => void)[] = [];
+  const openDialogs = writable<(() => void)[]>([]);
+
+  // The z-index of the first open dialog. Each later one is one layer higher.
+  // Toasts start at 2000, so they stay above every dialog.
+  const BASE_LAYER = 1000;
 
   // Escape is for the dialog on top only. Each Modal listens on the window, so
   // one event arrives here more than once: the first call marks it as handled.
   // A control in the dialog that used Escape itself has marked it as well.
   function handleKeydown(e: KeyboardEvent): void {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
-    const escapeTop = openDialogs[openDialogs.length - 1];
+    const escapeTop = get(openDialogs).at(-1);
     if (!escapeTop) return;
     e.preventDefault();
     escapeTop();
@@ -42,12 +48,15 @@
   }
 
   function track(isOpen: boolean): void {
-    const index = openDialogs.indexOf(dismiss);
-    if (isOpen && index < 0) openDialogs.push(dismiss);
-    if (!isOpen && index >= 0) openDialogs.splice(index, 1);
+    const tracked = get(openDialogs).includes(dismiss);
+    if (isOpen && !tracked) openDialogs.update((dialogs) => [...dialogs, dismiss]);
+    if (!isOpen && tracked) openDialogs.update((dialogs) => dialogs.filter((d) => d !== dismiss));
   }
 
   $: track(open);
+  // The dialog that gets Escape is also the one painted on top, whatever the
+  // order of the dialogs in the document.
+  $: layer = BASE_LAYER + $openDialogs.indexOf(dismiss);
   onDestroy(() => track(false));
 </script>
 
@@ -55,7 +64,7 @@
 
 {#if open}
   <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-  <div class="modal-backdrop" on:click={dismiss} on:keydown role="presentation">
+  <div class="modal-backdrop" style="z-index: {layer}" on:click={dismiss} on:keydown role="presentation">
     <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
     <div
       class="modal-surface"
@@ -91,7 +100,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 1000;
     animation: fade-in 200ms ease;
     padding: 24px;
   }

@@ -75,7 +75,7 @@
   }
 </script>
 
-<Modal bind:open title="Install TPM" maxWidth="480px" persistent={true} busy={step === 'progress'}>
+<Modal bind:open title="Install TPM" maxWidth="480px" persistent={true} busy={step === 'progress'} on:close={handleFinish}>
   {#if step === 'input'}
     <div class="install-form">
       <div class="step-indicator">
