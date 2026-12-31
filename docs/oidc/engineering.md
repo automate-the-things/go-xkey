@@ -186,10 +186,23 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
 - **A hardware key is never replaced by a software key.** A login or a refresh
   whose key cannot be made, opened or used fails with
   `*aws.KeyUnavailableError`. The key is made before the authorization URL is
-  shown. When `--session-store` is not empty, the session store is opened before
-  the key is made. The session is stored after the login, and only when
+  shown. For a hardware key, when `--session-store` is not empty, the session
+  store is opened before the key is made. For a software key, the store is
+  opened after the login, and only when there is a session to store. For both
+  kinds, the session is stored after the login, and only when
   `--session-store` is not empty and AWS returned a refresh token. Otherwise
   no session is stored, and the login does not fail for that reason.
+- **An AWS login stores its session before it hands out credentials.** A login
+  that is refused because its session cannot be stored hands out nothing. When
+  the output step fails after that, the command fails and the stored session
+  stays. Output settings that cannot work (an unknown `--output`, or `exec`
+  without a command) are refused before the login starts, so the saved session
+  stays as it was.
+- **A failed save with a software key does not always fail the AWS login.**
+  When the store cannot be opened or the session cannot be saved, a login with
+  `--background` and `--auto-refresh` fails with `ErrAWSSessionNotStored`. In
+  any other login, a barrier that does not open is a refusal
+  (`ErrBarrierStoreOpenFailed`), and any other fault only prints a warning.
 - **Deleting the key of a failed login is best effort.** See
   [architecture.md](architecture.md#where-the-dpop-key-lives).
 
@@ -345,6 +358,7 @@ The DPoP key of the AWS login (`pkg/oidc/aws/errors.go`, `tpm_key.go`, and
 | `ErrAWSKeyHolderNotSupported` | No holder exists for this kind (`phone`) |
 | `ErrAWSSessionKeyMismatch` | The key that was found has another thumbprint than the session |
 | `ErrAWSHardwareSessionNotStored` | The session store of a login with a hardware key cannot be opened, or its session cannot be stored, so the login fails. It is not returned when `--session-store` is empty. When AWS returned no refresh token, no session is stored, so only the opening of the store can return it |
+| `ErrAWSSessionNotStored` | The session of a login with a software key, `--background` and `--auto-refresh` cannot be stored, or its store cannot be opened, so the login fails and no background worker starts; wraps the cause |
 | `ErrAWSTPMNoPlatformSRK` | The TPM has no Platform SRK |
 | `ErrAWSTPMBootStateChanged` | The boot state changed since the Platform SRK was enrolled |
 | `ErrAWSTPMKeyRefused` | The TPM works but did not use the session's key |
@@ -394,6 +408,7 @@ the files below.
 | `*TerminalInert*`, `TestTokenRequestError_RendersProviderTextInert`, `TestClient_Exchange_TokenEndpointErrorIsInert` | An OSC 52 + `ESC[2J` + 8-bit CSI + NUL payload sent through every call path listed under Invariants (CLI, GUI and AWS callback errors, the GUI log line, the OIDC and AWS token-endpoint errors, the GUI refresh error, printed claims and the AWS access key ID) comes out as plain text |
 | `oidc_barrier_test.go` | The barrier decision itself: no-barrier warning + plain-file fallback, barrier-encrypted round-trip across two independent `openOIDCTokenStore` calls (proving a fresh process can unseal and read), wrong-password and no-password typed refusals, `--token-store` bypassing barrier auto-detection, and `TestRunAutoRefresh_ReusesTheSameOpenBarrier_NotReopenedPerTick` — which invalidates the barrier password on the test's `cobra.Command` immediately after the store is opened, then proves three successful refresh ticks still complete, so any hypothetical re-resolution inside the loop would have failed |
 | `oidc_aws_barrier_test.go` | The identical barrier decision for the AWS DPoP session store: no-barrier warning + plain-file fallback under `<xkey data dir>/oidc/aws-session.json`, barrier-encrypted round-trip across two independent `openAWSSessionStore` calls proving neither the refresh token nor the DPoP private key PEM appears in the on-disk ciphertext, wrong-password and no-password typed refusals, and an explicit `--session-store` bypassing barrier auto-detection |
+| `cmd/xkey/cmd/oidc_aws_session_not_stored_test.go` | AWS logins whose session is not stored: a background refresh with an empty `--session-store` refused before the browser; a barrier that does not open failing the login in every mode; a refused login that writes no credentials, runs no `--exec` program and starts no worker; output settings that cannot work refused before any request, with the saved session unchanged; no store opened when there is nothing to store; the session kept when the output fails; any other store fault only a warning in the foreground |
 
 The GUI token store's barrier-first decision is covered by:
 
