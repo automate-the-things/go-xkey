@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -405,6 +406,53 @@ func TestImportData_ContainerInTheOldBackupStays(t *testing.T) {
 	assert.Equal(t, "backup_source", importErr.Operation)
 	assert.Equal(t, map[string]string{"xkey.luks": "existing container"}, filesBelow(t, old))
 	assert.Equal(t, plaintextFiles, filesBelow(t, root))
+}
+
+// TestImportData_RefusesALinkToADirectory names the link and ends before the
+// volume is unlocked: nothing is copied and the source stays as it is.
+func TestImportData_RefusesALinkToADirectory(t *testing.T) {
+	for _, link := range []string{"photos", "deep/er/photos"} {
+		t.Run(link, func(t *testing.T) {
+			root, host, files := mountingHome(t)
+			importDataPath = filepath.Join(t.TempDir(), "box")
+			writeTestFile(t, importDataPath, "existing container")
+			target := t.TempDir()
+			writeTestFile(t, filepath.Join(target, "a.jpg"), "photo")
+			require.NoError(t, os.Symlink(target, filepath.Join(root, link)))
+			before := filesBelow(t, root)
+			pipeStdin(t, "pw\n")
+
+			_, err := runLUKSCmd(t, runImportData)
+			var importErr *ImportDataError
+			require.ErrorAs(t, err, &importErr)
+			assert.Equal(t, "copy_data", importErr.Operation)
+			require.ErrorIs(t, err, errLinkToDirectory)
+			assert.ErrorContains(t, err, filepath.Join(root, link))
+			assert.Empty(t, host.calls, "the volume is not touched")
+			assert.Empty(t, filesBelow(t, files))
+			assert.Equal(t, before, filesBelow(t, root))
+			assert.Equal(t, map[string]string{"a.jpg": "photo"}, filesBelow(t, target))
+		})
+	}
+}
+
+// TestImportData_TakesOtherLinks has a source that is itself a link to a
+// directory, and in it a link to a file: the import copies both.
+func TestImportData_TakesOtherLinks(t *testing.T) {
+	root, _, files := mountingHome(t)
+	importDataPath = filepath.Join(t.TempDir(), "box")
+	writeTestFile(t, importDataPath, "existing container")
+	importDataSource = filepath.Join(t.TempDir(), "source")
+	importDataCleanup = false
+	require.NoError(t, os.Symlink(root, importDataSource))
+	require.NoError(t, os.Symlink("data.db", filepath.Join(root, "latest")))
+	pipeStdin(t, "pw\n")
+
+	_, err := runLUKSCmd(t, runImportData)
+	require.NoError(t, err)
+	want := maps.Clone(plaintextFiles)
+	want["latest"] = "data"
+	assert.Equal(t, want, filesBelow(t, files))
 }
 
 // TestRemoveTempMount_KeepsFilesOfAnUnseenMount has a mount check that is wrong:
