@@ -240,9 +240,11 @@ func TestGitSign_OtherCallsKeepTheirExitCode(t *testing.T) {
 	assert.Empty(t, stderr.String())
 
 	t.Setenv("PATH", t.TempDir())
+	home := t.TempDir()
+	t.Setenv(xhome.EnvHome, home) // a signature sets it for the process
 	for _, op := range []string{"verify", "sign"} {
 		stderr.Reset()
-		assert.Equal(t, 1, GitSign([]string{"/x/" + gitsigning.ProgramName, "-Y", op}, &stderr))
+		assert.Equal(t, 1, GitSign([]string{filepath.Join(home, gitsigning.ProgramName), "-Y", op}, &stderr))
 		assert.Contains(t, stderr.String(), "ssh-keygen")
 	}
 }
