@@ -4,7 +4,9 @@
 // testdata/rfc9180.json is cut from the published test vectors of RFC 9180
 // (its reference [TestVectors]); the file names its source. It holds the
 // base-mode vectors of the two suites that have some, with the messages the
-// appendix of the RFC prints: numbers 0, 1, 2, 4, 255 and 256.
+// appendix of the RFC prints: numbers 0, 1, 2, 4, 255 and 256. The fields that
+// no test reads are left out. The output of the KEM, kem_shared here and
+// kemShared below, is shared_secret in the published files.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,14 +25,17 @@ interface Encryption {
 }
 
 interface Vector {
+  mode: number;
   kem_id: number;
+  kdf_id: number;
+  aead_id: number;
   info: string;
   skRm: string;
   skEm: string;
   pkRm: string;
   pkEm: string;
   enc: string;
-  shared_secret: string;
+  kem_shared: string;
   encryptions: Encryption[];
 }
 
@@ -44,7 +49,7 @@ const P384_KEM = {
   skRm: '679172205e04663f40fda1018cd46c18ebaa876ede6998ba86b051614ca4d5e4bfbea34b720617a4b958cc80f6305244',
   pkRm: '04a5f53da8564364255bc36850df793672782a5c9e4a7fb5fb2e2146eb12e4d8477ab1f326a361dfd1e41212109510e813380547c68c0964c1908f16f67b902a061be27b2f8b43f1fab1bf0dbf89f5167ce80aca2c210b8fc0f040699db9ee1229',
   enc: '049f1da943827d165268869c842962c1feba1fb46402fd3fac50c002cf44bb103c1aa8fb15a848f9908554624b0eac4573ec258788335421dcbfa625bfc9136cfa0e335f0de018e4f9517ae0a8863f1b3631343c49c67fd240213f86af1b235ba4',
-  sharedSecret: 'f609b68f1e65f077d9cca41ad41d45dd66284adfb8341b9ebdd0ff39c90917a1af423d5b70d6a917ebf469e093023850',
+  kemShared: 'f609b68f1e65f077d9cca41ad41d45dd66284adfb8341b9ebdd0ff39c90917a1af423d5b70d6a917ebf469e093023850',
 };
 
 const bytes = (hex: string): Uint8Array<ArrayBuffer> => new Uint8Array(Buffer.from(hex, 'hex'));
@@ -137,7 +142,8 @@ function sealFirst(
 test('passes the RFC 9180 vectors of each DHKEM suite', async (t) => {
   for (const [suite, kemId] of [[X25519, 0x20], [P256, 0x10]] as const) {
     await t.test(suite, async () => {
-      const vector = vectors.find((candidate) => candidate.kem_id === kemId);
+      const vector = vectors.find(({ mode, kem_id, kdf_id, aead_id }) =>
+        mode === 0 && kem_id === kemId && kdf_id === 1 && aead_id === 2);
       assert.ok(vector);
       const ephemeral = await importPair(suite, vector.skEm, vector.pkEm);
       const wanted = suite === X25519 ? 'X25519' : 'P-256';
@@ -171,7 +177,7 @@ test('passes the RFC 9180 vectors of each DHKEM suite', async (t) => {
   await t.test(`${P384}, by the vector of its KEM`, async () => {
     const aad = text('aad');
     const plaintext = text('plaintext');
-    const sealed = sealFirst('001100020002', 'sha384', bytes(P384_KEM.sharedSecret), INFO, aad, plaintext);
+    const sealed = sealFirst('001100020002', 'sha384', bytes(P384_KEM.kemShared), INFO, aad, plaintext);
 
     const hpke = await Hpke.start();
     const pair = await recipientPair(P384, P384_KEM.skRm, P384_KEM.pkRm);
@@ -184,7 +190,7 @@ test('passes the RFC 9180 vectors of each DHKEM suite', async (t) => {
       const [first] = vector.encryptions;
       const suiteId = `00${vector.kem_id.toString(16)}00010002`;
       const sealed = sealFirst(
-        suiteId, 'sha256', bytes(vector.shared_secret), bytes(vector.info), bytes(first.aad), bytes(first.pt));
+        suiteId, 'sha256', bytes(vector.kem_shared), bytes(vector.info), bytes(first.aad), bytes(first.pt));
       assert.equal(hex(sealed), first.ct);
     }
   });
