@@ -1205,6 +1205,58 @@ Report whether the FIDO2 virtual device daemon is running
 
 Usage: `xkey fido2 status`
 
+## xkey git-signing
+
+Sign git commits and tags with an xkey SSH key
+
+Usage: `xkey git-signing`
+
+## xkey git-signing disable
+
+Put back the git configuration that stood before
+
+Usage: `xkey git-signing disable [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--global` | bool | false | the git configuration of the user |
+| `--local` | bool | false | the repository of the working directory |
+
+## xkey git-signing enable
+
+Set git to sign commits and tags with an xkey SSH key
+
+Usage: `xkey git-signing enable --key NAME [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--dry-run` | bool | false | show the changes and make none |
+| `--global` | bool | false | the git configuration of the user |
+| `--key` | string |  | name of the xkey SSH key (required) |
+| `--local` | bool | false | the repository of the working directory |
+| `--local-store` | bool | false | use the SSH store of this machine even when an xkmsd server is configured |
+| `--no-auto-sign` | bool | false | sign only on request (git commit -S, git tag -s) |
+| `--owner` | string |  | owner of the key (default: $USER) |
+| `--principal` | string |  | name of the signer in the list of allowed signers (default: user.email of git) |
+| `--scope` | string | user | scope of the key (tenant, user or service) |
+| `--server` | string |  | xkmsd server that holds the key |
+| `--tls-ca` | string |  | TLS CA certificate file used to verify the server |
+
+## xkey git-signing status
+
+Show where git signs with an xkey SSH key
+
+Usage: `xkey git-signing status [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--global` | bool | false | the git configuration of the user |
+| `--local` | bool | false | the repository of the working directory |
+
 ## xkey key
 
 Key operations on xkmsd
