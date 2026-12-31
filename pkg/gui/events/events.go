@@ -337,10 +337,12 @@ type TouchRequestPayload struct {
 }
 
 // TouchResolvedPayload carries data for the fido2:touch_resolved event. Request
-// is the name that fido2:touch_request carried: a newer prompt may be open when
-// the event arrives, and it must stay open.
+// and Order are the name and the number of the request, as in fido2:touch_request.
+// Each request with that number or a lower one is over; a prompt with a higher
+// number may be open when the event arrives, and it must stay open.
 type TouchResolvedPayload struct {
 	Request  string `json:"request"`
+	Order    uint64 `json:"order"`
 	Approved bool   `json:"approved"`
 }
 
