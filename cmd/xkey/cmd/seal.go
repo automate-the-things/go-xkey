@@ -310,8 +310,8 @@ var _ migrateVolume = (*luks.Volume)(nil)
 // data when the command started, so that the output reports when none is left.
 //
 // Without an error it returns the locked directory, and closing it ends the lock.
-// That is no longer the one at the path when the migration removed it, see
-// luks.RemoveDirExcept.
+// It is still the one at the path: the migration removes only what is in it, see
+// luks.EmptyDirExcept.
 func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, hadData bool, create func() error) (locked *os.File, err error) {
 	dataDir := vol.GetMountPoint()
 	if info, err := os.Stat(dataDir); err == nil && !info.IsDir() {
@@ -452,6 +452,7 @@ func trimSeparators(path string) string {
 //
 // The caller holds the exclusive lock of dataDir until the function returns:
 // from before the copy until the source is removed nothing may save to it. The
+// directory itself stays, so that the lock is still on the one at the path. The
 // password imports of the running app hold the shared lock for each write.
 func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase string) error {
 	_, _ = fmt.Fprintln(out, "Migrating existing data to encrypted volume...")
@@ -517,8 +518,9 @@ func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase
 	}
 
 	// Only now, with a verified copy safely sealed inside the locked
-	// volume, remove the plaintext source.
-	if err := luks.RemoveDirExcept(dataDir, container); err != nil {
+	// volume, remove the plaintext source. The directory stays, because the
+	// lock of the caller is on it.
+	if err := luks.EmptyDirExcept(dataDir, container); err != nil {
 		return failMigration("remove_original", err)
 	}
 
