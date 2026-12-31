@@ -1053,7 +1053,9 @@ func (s *PIVService) generateRemoteKey(client transport.Client, slot, algorithm 
 
 // getLocalSlots fetches slot status from the local PIV manager. Slots that
 // cannot be read are an error and never empty slots: a key can be in use there.
+// The connections are held, so that every slot is of the token that was chosen.
 func (s *PIVService) getLocalSlots() ([]PIVSlot, error) {
+	defer s.holdTokens()()
 	backend, name, err := s.chosenXKMSBackend()
 	if err != nil {
 		return nil, err
@@ -1126,19 +1128,25 @@ func (s *PIVService) readSlot(name, slot string) (transport.PIVSlotStatus, error
 }
 
 // slotKeyAlgorithm returns the algorithm of the key in a slot of the xkms
-// backend name, or "" if the slot has no key.
+// backend name, or "" if the slot has no key. "Key not found" alone does not
+// say so: the SDK reports other failures to reach a key that way too.
 func (s *PIVService) slotKeyAlgorithm(name, slot string) (string, error) {
-	signer, err := pivslot.Signer(s.ctx, name, xkms.PIVSlot(slot))
-	switch {
-	case errors.Is(err, pivslot.ErrKeyNotFound), errors.Is(err, xkms.ErrBackendKeyNotFound):
-		return "", nil
-	case errors.Is(err, pivslot.ErrKeyAmbiguous):
-		// Several keys fit: the slot is not free.
-		return publicKeyAlgorithmName(nil), nil
-	case err != nil:
+	backend, err := xkms.GetBackend(name)
+	if err != nil {
 		return "", &WrappedError{Msg: "piv_service: cannot read the key of slot " + slot, Err: err}
 	}
-	return publicKeyAlgorithmName(signer.Public()), nil
+	signer, err := pivslot.BackendSigner(s.ctx, backend, xkms.PIVSlot(slot))
+	switch {
+	case err == nil:
+		return publicKeyAlgorithmName(signer.Public()), nil
+	case errors.Is(err, pivslot.ErrKeyNotFound):
+		return "", nil
+	case errors.Is(err, pivslot.ErrKeyAmbiguous):
+		// Never an empty slot, also when "key not found" is joined to it.
+	case errors.Is(err, xkms.ErrBackendKeyNotFound) && pivslot.StatesNoKey(backend, xkms.PIVSlot(slot)):
+		return "", nil
+	}
+	return "", &WrappedError{Msg: "piv_service: cannot read the key of slot " + slot, Err: err}
 }
 
 // publicKeyAlgorithmName returns the name of the algorithm of a public key.
