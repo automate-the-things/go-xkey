@@ -38,7 +38,6 @@ func (c *observedWrites) Write(p []byte) (int, error) {
 	return c.deadlineAfterRead.Write(p)
 }
 
-// awaitedContext closes awaited once somebody waits for its end.
 // appliedDeadlines is a connection that tells when a write deadline is set, the
 // last thing the goroutine of a deadlineAfterRead does.
 type appliedDeadlines struct {
@@ -51,6 +50,7 @@ func (c *appliedDeadlines) SetWriteDeadline(deadline time.Time) error {
 	return c.Conn.SetWriteDeadline(deadline)
 }
 
+// awaitedContext closes awaited once somebody waits for its end.
 type awaitedContext struct {
 	context.Context
 	awaited chan struct{}

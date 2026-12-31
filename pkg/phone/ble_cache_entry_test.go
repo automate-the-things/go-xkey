@@ -138,13 +138,13 @@ func TestPhoneKeyBackend_ConnectBLE_PlainTransportKeepsTheSavedEntry(t *testing.
 	}
 }
 
-// unconfirmedBLETransport is a fakeBLETransport that counts the calls of
-// ConnectUnconfirmed.
 // ConnectUnconfirmed makes the fake an UnconfirmedConnector, as BLETransport is.
 func (f *fakeBLETransport) ConnectUnconfirmed(ctx context.Context, address string) error {
 	return f.ConnectWithBondedAddress(ctx, address, address)
 }
 
+// unconfirmedBLETransport is a fakeBLETransport that counts the calls of
+// ConnectUnconfirmed.
 type unconfirmedBLETransport struct {
 	*fakeBLETransport
 	unconfirmed atomic.Int32
