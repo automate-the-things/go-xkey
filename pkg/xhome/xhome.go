@@ -27,9 +27,12 @@ package xhome
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -166,9 +169,9 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 
 	// Strategy 1: XKEY_HOME environment variable.
 	if env := os.Getenv(EnvHome); env != "" {
-		abs, err := filepath.Abs(env)
+		abs, err := systemPath(env)
 		if err != nil {
-			return nil, &ResolveError{Strategy: "env", Path: env, Err: err}
+			return nil, &ResolveError{Strategy: "env", Path: env, Err: fmt.Errorf("%w: %w", ErrHomeNotResolved, err)}
 		}
 		if isDir(abs) {
 			return &Home{Root: abs}, nil
@@ -225,6 +228,40 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 	}
 
 	return nil, ErrHomeNotResolved
+}
+
+// systemPath returns the absolute path of the directory that the system finds
+// at path. filepath.Abs removes "link/.." as text, but the system follows the
+// link first, so a path with a ".." is resolved name by name. The names that do
+// not exist yet stay as they are. A path without a ".." is only made absolute.
+func systemPath(path string) (string, error) {
+	const separator = string(filepath.Separator)
+	if !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		return filepath.Abs(path)
+	}
+	if !filepath.IsAbs(path) {
+		workDir, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = workDir + separator + path
+	}
+	volume := filepath.VolumeName(path)
+	current := volume + separator
+	for name := range strings.SplitSeq(filepath.ToSlash(path[len(volume):]), "/") {
+		next := current + separator + name
+		resolved, err := filepath.EvalSymlinks(next)
+		if err != nil {
+			// Only a name that is not there can be created. A link without a
+			// target is there.
+			if _, statErr := os.Lstat(next); !errors.Is(statErr, fs.ErrNotExist) {
+				return "", err
+			}
+			resolved = filepath.Clean(next)
+		}
+		current = resolved
+	}
+	return current, nil
 }
 
 // ConfigPath returns the path to the configuration file.
