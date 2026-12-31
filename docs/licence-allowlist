@@ -67,8 +67,9 @@ MPL-2.0
 # glibc
 #   - Dependency: the GNU C library of the build image.
 #   - Licence: LGPL-2.1-or-later.
-#   - Linked: standard and fips, on amd64 and arm64: loaded when the program
-#     starts, with the start files that a linker adds to every program.
+#   - Linked: loaded when the program starts, in all four release variants, on
+#     amd64 and arm64, with the start files that a linker adds to every
+#     program (cli and cli-fips from #543 on).
 #   - Reason: the C library of the system the program runs on.
 #   - Condition: only while it is loaded at start and not built in. A binary
 #     that has it built in is not covered.
@@ -86,11 +87,11 @@ MPL-2.0
 # libusb
 #   - Dependency: libusb-1.0 of the build image.
 #   - Licence: LGPL-2.1-or-later.
-#   - Linked: built in, in standard and fips, on amd64 and arm64.
+#   - Linked: loaded when the program starts, in standard and fips, on amd64
+#     and arm64 (from #543 on).
 #   - Reason: xKey's USB devices.
-#   - Condition: a user can link xKey with another libusb: from xKey's
-#     published source, or, for a copy under the commercial licence, from the
-#     object files that come with it.
+#   - Condition: only while it is loaded at start and not built in, so that a
+#     user can put another libusb in its place.
 #   - Approval: owner ruling 2446 (2026-12-31).
 #
 #   Each of the three is named in the parts list (SBOM) of every binary that
