@@ -40,15 +40,17 @@ if [ -t 0 ]; then
     fail "no JSON payload on stdin"
 else
     PAYLOAD=$(cat)
-    jq -r 'to_entries[] | "  \(.key): \(if .key | endswith("_token") then "\(.value | length) chars" else .value end)"' \
+    jq -r 'to_entries[] | "  \(.key): \(if .key | endswith("_token") | not then .value
+            elif .value | type == "string" or . == null then "\(.value | length) chars"
+            else "not a string" end)"' \
         2>/dev/null <<< "$PAYLOAD" || fail "the payload is not a JSON object"
     jq -e '.issuer == env.OIDC_ISSUER and .client_id == env.OIDC_CLIENT_ID
         and (.access_token | length > 0) and (.id_token | length > 0)' \
         > /dev/null 2>&1 <<< "$PAYLOAD" || fail "the payload does not match the environment"
-    # A token that is missing from the payload equals an empty variable
+    # A token that is missing from the payload, or null, equals an empty variable
     for NAME in access_token id_token refresh_token; do
         jq -e --arg name "$NAME" \
-            '(.[$name] // "") == (env["OIDC_" + ($name | ascii_upcase)] // "")' \
+            '(.[$name] | if . == null then "" else . end) == (env["OIDC_" + ($name | ascii_upcase)] // "")' \
             > /dev/null 2>&1 <<< "$PAYLOAD" || fail "the $NAME of the payload does not match the environment"
     done
 fi
