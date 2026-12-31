@@ -573,6 +573,7 @@
   let folderToRename = '';
   let folderInitialValue = '';
   let deleteFolderPath: string | null = null;
+  let deletingFolder = false;
 
   function handleFolderSelect(e: CustomEvent<string | null>): void {
     selectedFolder = e.detail;
@@ -605,7 +606,9 @@
   async function confirmDeleteFolder(): Promise<void> {
     if (!deleteFolderPath) return;
     const path = deleteFolderPath;
+    deletingFolder = true;
     const ok = await SSHProfileService.deleteFolder(path);
+    deletingFolder = false;
     deleteFolderPath = null;
     if (ok) {
       addNotification('info', `Folder "${path}" deleted`);
@@ -1136,29 +1139,22 @@
   </Modal>
 
   <!-- Delete Folder Confirmation -->
-  {#if deleteFolderPath}
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div
-      class="confirm-overlay"
-      on:click|self={() => { deleteFolderPath = null; }}
-      on:keydown={(e) => { if (e.key === 'Escape') deleteFolderPath = null; }}
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-    >
-      <div class="confirm-dialog">
-        <h3 class="text-title-medium confirm-title">Delete Folder</h3>
-        <p class="text-body-medium confirm-message-inner">
-          Delete folder <strong>{deleteFolderPath}</strong> and all its profiles?
-          This action cannot be undone.
-        </p>
-        <div class="confirm-actions">
-          <Button variant="outline" on:click={() => { deleteFolderPath = null; }}>Cancel</Button>
-          <Button variant="danger" on:click={confirmDeleteFolder}>Delete</Button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <Modal
+    open={deleteFolderPath !== null}
+    title="Delete Folder"
+    maxWidth="400px"
+    busy={deletingFolder}
+    on:close={() => { deleteFolderPath = null; }}
+  >
+    <p class="confirm-message text-body-medium">
+      Delete folder <strong>{deleteFolderPath}</strong> and all its profiles?
+      This action cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="outline" disabled={deletingFolder} on:click={() => { deleteFolderPath = null; }}>Cancel</Button>
+      <Button variant="danger" loading={deletingFolder} on:click={confirmDeleteFolder}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
 
   <FolderManageDialog
     bind:open={showFolderDialog}
@@ -1690,41 +1686,5 @@
   .confirm-message {
     color: var(--color-on-surface);
     margin: 0;
-  }
-
-  .confirm-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .confirm-dialog {
-    background: var(--color-surface-container-high);
-    border-radius: var(--radius-xl);
-    padding: 24px;
-    width: 400px;
-    max-width: 90vw;
-    box-shadow: var(--shadow-xl);
-  }
-
-  .confirm-title {
-    color: var(--color-on-surface);
-    margin: 0 0 12px;
-  }
-
-  .confirm-message-inner {
-    color: var(--color-on-surface-variant);
-    margin: 0 0 20px;
-    line-height: 1.5;
-  }
-
-  .confirm-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 </style>

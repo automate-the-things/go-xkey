@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { notifications } from '$lib/stores/notifications';
+import Modal from '$lib/components/Modal.svelte';
 import SSH from './SSH.svelte';
 
 /** Terminal clients the view opened, so a test can end a session. */
@@ -179,6 +180,71 @@ describe('SSH view folders', () => {
     expect(await view.findByLabelText('Folder options for Office')).toBeInTheDocument();
     expect(backend.SSHProfileService.RenameFolder).toHaveBeenCalledWith('Work', 'Office');
     expect(view.queryByLabelText('Folder options for Work')).toBeNull();
+  });
+});
+
+describe('SSH view "Delete Folder" dialog', () => {
+  const renderSSH = () => render(SSH);
+  type View = ReturnType<typeof renderSSH>;
+
+  const isOpen = (view: View) => view.queryByRole('heading', { name: 'Delete Folder' }) !== null;
+
+  async function openMenuItem(view: View) {
+    await fireEvent.click(await view.findByLabelText('Folder options for Work'));
+    await fireEvent.click(view.getByRole('menuitem', { name: 'Delete' }));
+    await waitFor(() => expect(isOpen(view)).toBe(true));
+  }
+
+  async function openConfirmation() {
+    const backend = installMock();
+    backend.SSHProfileService.ListFolders.mockResolvedValue(['Work']);
+    const view = renderSSH();
+    await openMenuItem(view);
+    return { view, remove: backend.SSHProfileService.DeleteFolder };
+  }
+
+  it('gets Escape before a dialog that was opened earlier', async () => {
+    const earlierClose = vi.fn();
+    render(Modal, { props: { open: true, title: 'Earlier dialog' }, events: { close: earlierClose } });
+    const { view } = await openConfirmation();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(earlierClose).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(earlierClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: 'Escape', act: () => fireEvent.keyDown(window, { key: 'Escape' }) },
+    { name: 'the backdrop', act: () => fireEvent.click(document.querySelector('.modal-backdrop') as HTMLElement) },
+    { name: 'Cancel', act: (view: View) => fireEvent.click(view.getByRole('button', { name: 'Cancel' })) },
+  ])('is closed by $name, deletes nothing, and opens again', async ({ act }) => {
+    const { view, remove } = await openConfirmation();
+    await act(view);
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).not.toHaveBeenCalled();
+
+    await openMenuItem(view);
+  });
+
+  it('deletes once and stays open until that is done', async () => {
+    const { view, remove } = await openConfirmation();
+    const pending = deferred<undefined>();
+    remove.mockReturnValue(pending.promise);
+    const confirm = view.getByRole('button', { name: 'Delete' });
+
+    await fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(view.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(isOpen(view)).toBe(true);
+
+    pending.resolve(undefined);
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith('Work');
   });
 });
 
