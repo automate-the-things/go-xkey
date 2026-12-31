@@ -14,6 +14,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -40,6 +41,10 @@ const (
 // systemConfDir is the directory of the system-wide config. It is a
 // variable so that tests can point it at a temporary directory.
 var systemConfDir = "/etc/xkey"
+
+// readConfigBytes reads a config file. It is a variable so that tests can
+// serve the bytes and count the reads.
+var readConfigBytes = os.ReadFile
 
 // configDirOverride allows tests to redirect the config directory to a
 // temporary path. When non-empty, ConfigDir returns this value instead of
@@ -103,14 +108,14 @@ func LoadForEdit() (*Config, error) {
 // loadDefaultPaths reads the first config file found on the default paths
 // into v and returns the validated result.
 func loadDefaultPaths(v *viper.Viper) (*Config, error) {
-	v.SetConfigFile(ConfigPath())
-	if readErr := v.ReadInConfig(); readErr != nil {
+	data, readErr := readConfigFile(v, ConfigPath())
+	if readErr != nil {
 		if !isConfigFileAbsent(ConfigPath(), readErr) {
 			return nil, configReadError(ConfigPath(), readErr)
 		}
 		// User config not found; try system config.
-		v.SetConfigFile(SystemConfigPath())
-		if sysErr := v.ReadInConfig(); sysErr != nil {
+		var sysErr error
+		if data, sysErr = readConfigFile(v, SystemConfigPath()); sysErr != nil {
 			if !isConfigFileAbsent(SystemConfigPath(), sysErr) {
 				return nil, configReadError(SystemConfigPath(), sysErr)
 			}
@@ -121,7 +126,7 @@ func loadDefaultPaths(v *viper.Viper) (*Config, error) {
 		}
 	}
 
-	return unmarshalAndValidate(v)
+	return unmarshalFileAndValidate(v, data)
 }
 
 // LoadFromPath loads config from a specific file path.
@@ -139,15 +144,30 @@ func LoadFromPathForEdit(path string) (*Config, error) {
 // loadPath reads the config file at path into v and returns the validated
 // result.
 func loadPath(v *viper.Viper, path string) (*Config, error) {
-	v.SetConfigFile(path)
-	if err := v.ReadInConfig(); err != nil {
+	data, err := readConfigFile(v, path)
+	if err != nil {
 		if isConfigNotFoundError(err) {
 			return nil, errors.Join(ErrConfigNotFound, err)
 		}
 		return nil, errors.Join(ErrConfigLoadFailed, err)
 	}
 
-	return unmarshalAndValidate(v)
+	return unmarshalFileAndValidate(v, data)
+}
+
+// readConfigFile makes path the config file of v, reads it once and gives v
+// the bytes. It returns the same bytes, so that a check of the file as written
+// sees what v decoded, even when the file is replaced during the load.
+func readConfigFile(v *viper.Viper, path string) ([]byte, error) {
+	v.SetConfigFile(path)
+	data, err := readConfigBytes(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 // LoadFromHome loads config using the resolved xhome.Home directory.
@@ -190,8 +210,8 @@ func LoadFromHomeForEdit(h *xhome.Home) (*Config, error) {
 // returns the validated result. LoadFromHomeGuarded describes
 // beforeSystemFallback.
 func loadHome(v *viper.Viper, h *xhome.Home, beforeSystemFallback func() error) (*Config, error) {
-	v.SetConfigFile(h.ConfigPath())
-	if readErr := v.ReadInConfig(); readErr != nil {
+	data, readErr := readConfigFile(v, h.ConfigPath())
+	if readErr != nil {
 		if !isConfigFileAbsent(h.ConfigPath(), readErr) {
 			return nil, configReadError(h.ConfigPath(), readErr)
 		}
@@ -201,8 +221,8 @@ func loadHome(v *viper.Viper, h *xhome.Home, beforeSystemFallback func() error) 
 			}
 		}
 		// Home config not found; try system config.
-		v.SetConfigFile(SystemConfigPath())
-		if sysErr := v.ReadInConfig(); sysErr != nil {
+		var sysErr error
+		if data, sysErr = readConfigFile(v, SystemConfigPath()); sysErr != nil {
 			if !isConfigFileAbsent(SystemConfigPath(), sysErr) {
 				return nil, configReadError(SystemConfigPath(), sysErr)
 			}
@@ -212,7 +232,7 @@ func loadHome(v *viper.Viper, h *xhome.Home, beforeSystemFallback func() error) 
 		}
 	}
 
-	return unmarshalAndValidate(v)
+	return unmarshalFileAndValidate(v, data)
 }
 
 // newViperInstance creates a configured viper instance with defaults and
@@ -315,8 +335,15 @@ func configKeyName(field reflect.StructField) string {
 	return name
 }
 
-// unmarshalAndValidate decodes the viper state onto a DefaultConfig-initialised
-// Config and validates it.
+// unmarshalAndValidate returns the validated config of a v that read no config
+// file: the defaults and, where it is bound, the environment.
+func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
+	return unmarshalFileAndValidate(v, nil)
+}
+
+// unmarshalFileAndValidate decodes the viper state onto a DefaultConfig-initialised
+// Config and validates it. data is the config file as v read it, or nil when
+// there is no file.
 //
 // Decoding onto the defaults rather than a zero struct is what gives a partial
 // section leaf-key merge semantics. setViperDefaults registers each section as
@@ -326,13 +353,13 @@ func configKeyName(field reflect.StructField) string {
 // pin_max_attempts (#114). Decoding onto the defaults means an omitted key
 // keeps its default while an explicit value, including an explicit false or
 // zero, still wins.
-func unmarshalAndValidate(v *viper.Viper) (*Config, error) {
+func unmarshalFileAndValidate(v *viper.Viper, data []byte) (*Config, error) {
 	if err := checkTCPTransportEnabledType(v); err != nil {
 		return nil, err
 	}
 	warnIgnoredSimulatorKeys(v)
 	cfg := DefaultConfig()
-	allowList := readAllowList(v)
+	allowList := readAllowList(v, data)
 	if err := v.Unmarshal(cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
 		mapstructure.StringToTimeDurationHookFunc(),
 		allowList.hook,
@@ -431,22 +458,14 @@ type allowListDecode struct {
 }
 
 // readAllowList reads policy.pairing_allowed_applications, with its keys as
-// written, from the config file v loaded.
-func readAllowList(v *viper.Viper) *allowListDecode {
+// written, from data, the bytes of the config file v loaded. No data is the
+// first-run state; any list viper still holds is refused by hook, which finds
+// nothing written.
+func readAllowList(v *viper.Viper, data []byte) *allowListDecode {
 	d := &allowListDecode{}
-	path := v.ConfigFileUsed()
-	if path == "" {
-		return d
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		// No file is the first-run state; any list viper still holds is
-		// refused by hook, which finds nothing written.
-		return d
-	}
 	var doc any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		d.problems = append(d.problems, fmt.Errorf("reading %s: %w", path, err))
+		d.problems = append(d.problems, fmt.Errorf("reading %s: %w", v.ConfigFileUsed(), err))
 		return d
 	}
 	var lists []any

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
@@ -102,6 +103,30 @@ func TestLoadFromPath_FileNotFound(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrConfigNotFound),
 		"expected ErrConfigNotFound, got %v", err)
+}
+
+// TestLoadFromPath_ReadsTheConfigFileOnce proves that viper and the check of
+// the allow-list as written get the bytes of one read. No file exists at the
+// path, so a second way to read it would fail the load.
+func TestLoadFromPath_ReadsTheConfigFileOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	var paths []string
+	readConfigBytes = func(name string) ([]byte, error) {
+		paths = append(paths, name)
+		return []byte("log:\n  level: debug\npolicy:\n  pairing_allowed_applications:\n" +
+			"    - package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"), nil
+	}
+	t.Cleanup(func() { readConfigBytes = os.ReadFile })
+
+	cfg, err := LoadFromPath(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{path}, paths, "the config file must be read once")
+	assert.Equal(t, "debug", cfg.Log.Level)
+	assert.Equal(t, []pairing.AllowedApplication{
+		{PackageName: "com.example.app", SigningDigests: []string{allowListDigestA}},
+	}, cfg.Policy.PairingAllowedApplications)
+	_, err = PolicyCanonicalJSON(&cfg.Policy)
+	assert.NoError(t, err, "the allow-list must carry no fault")
 }
 
 func TestLoadFromPath_InvalidYAML(t *testing.T) {
