@@ -366,6 +366,9 @@ func (r *sshConnectRelease) all() {
 // reports false when the command runs on the local shared SSH store instead.
 func sshServerEndpoint(cmd *cobra.Command) (XKMSdEndpoint, bool, error) {
 	if server := strings.TrimSpace(commandFlagString(cmd, "server")); server != "" {
+		if err := refuseUSBURL(cmd, server); err != nil {
+			return XKMSdEndpoint{}, false, err
+		}
 		endpoint, err := withXKMSdToken(commandContext(cmd), XKMSdEndpoint{
 			URL:         server,
 			TLSCAFile:   resolveXKMSdTLSCAFile(cmd),

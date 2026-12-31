@@ -129,6 +129,9 @@ func registerTrustFetchFlags(cmd *cobra.Command) {
 // runTrustFetch executes the fetch subcommand.
 func runTrustFetch(cmd *cobra.Command, args []string) error {
 	target := args[0]
+	if err := refuseUSBURL(cmd, target); err != nil {
+		return err
+	}
 	return executeTrustFetch(cmd, target)
 }
 
@@ -137,6 +140,9 @@ func runTrustImportPlatform(cmd *cobra.Command, args []string) error {
 	hostPort := strings.TrimSpace(args[0])
 	if hostPort == "" {
 		return ErrTrustHostRequired
+	}
+	if err := refuseUSBURL(cmd, hostPort); err != nil {
+		return err
 	}
 	// Strip an accidental scheme so users can paste either form.
 	hostPort = strings.TrimPrefix(hostPort, "https://")
