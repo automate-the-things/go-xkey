@@ -732,3 +732,62 @@ func TestSeal_ContextEndedWithoutDirectory(t *testing.T) {
 		}
 	}
 }
+
+// TestSeal_DirectoryRemovedAtEachTry has another process remove the data
+// directory each time before the command has its lock: the command ends, and
+// leaves nothing that it created.
+func TestSeal_DirectoryRemovedAtEachTry(t *testing.T) {
+	const never = 100 // a removal that a command with a limit does not reach
+	for name, tc := range map[string]struct {
+		removed  string // below the parent of the home
+		cancelAt int    // the removal at which the context ends
+		stays    bool   // the last directory is not removed
+		want     error
+	}{
+		"directory":                             {"new/data", never, false, os.ErrNotExist},
+		"directory and its parent":              {"new", never, false, os.ErrNotExist},
+		"context ends":                          {"new/data", 2, false, context.Canceled},
+		"context ends, parent removed":          {"new", 2, false, context.Canceled},
+		"context ends with the directory there": {"new/data", 2, true, context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			parent := t.TempDir()
+			m.dataDir = filepath.Join(parent, "new", "data")
+			sealMountPoint = m.dataDir
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			removals := 0
+			hook := func() {
+				if _, err := os.Stat(m.dataDir); err != nil || ctx.Err() != nil {
+					return
+				}
+				removals++
+				if removals == tc.cancelAt {
+					cancel()
+					if tc.stays {
+						return
+					}
+				}
+				assert.NoError(t, os.RemoveAll(filepath.Join(parent, tc.removed)))
+			}
+
+			_, err := m.run(atEachWait{ctx, hook}, func() { t.Error("the command waits") })
+
+			var sealErr *SealError
+			require.ErrorAs(t, err, &sealErr)
+			assert.Equal(t, "lock_source", sealErr.Operation)
+			require.ErrorIs(t, err, tc.want)
+			assert.ErrorContains(t, err, m.dataDir)
+			assert.ErrorContains(t, err, "no volume was created and no data was moved")
+			assert.Greater(t, removals, 1, "the command must try again")
+			assert.Less(t, removals, never, "the command must end by itself")
+			assert.Empty(t, m.host.calls)
+			assert.NoFileExists(t, m.container)
+			left, err := os.ReadDir(parent)
+			require.NoError(t, err)
+			assert.Empty(t, left, "a directory that the command created is left")
+			m.requireNoStaging(t)
+		})
+	}
+}
