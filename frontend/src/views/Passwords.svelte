@@ -42,6 +42,8 @@
   let editingEntry: StaticPasswordEntry | null = null;
   let deleteConfirmEntry: StaticPasswordEntry | null = null;
   let deleteFolderPath: string | null = null;
+  // The user confirmed a delete and it runs: the dialog stays open until it is done.
+  let deleting = false;
 
   // Backup dialog state
   let showBackupDialog = false;
@@ -319,12 +321,14 @@
   async function confirmDelete(): Promise<void> {
     if (!deleteConfirmEntry) return;
     const entry = deleteConfirmEntry;
+    deleting = true;
     const { ok, error } = await callBackendVoidWithError(
       'StaticPasswordService',
       'DeletePassword',
       entry.id,
       entry.updated_at,
     );
+    deleting = false;
     deleteConfirmEntry = null;
     if (ok) {
       addNotification('info', `Password "${entry.title || entry.name}" deleted`);
@@ -790,21 +794,15 @@
     </svelte:fragment>
   </Modal>
 
-  {#if deleteConfirmEntry}
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div class="confirm-overlay" on:click|self={cancelDelete} on:keydown={(e) => e.key === 'Escape' && cancelDelete()} role="dialog" aria-modal="true" tabindex="-1">
-      <div class="confirm-dialog">
-        <h3 class="text-title-medium confirm-title">Delete Password</h3>
-        <p class="text-body-medium confirm-message">
-          Are you sure you want to delete "{deleteConfirmEntry.title || deleteConfirmEntry.name}"? This action cannot be undone.
-        </p>
-        <div class="confirm-actions">
-          <Button variant="text" on:click={cancelDelete}>Cancel</Button>
-          <Button variant="danger" on:click={confirmDelete}>Delete</Button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <Modal title="Delete Password" maxWidth="400px" open={deleteConfirmEntry !== null} busy={deleting} on:close={cancelDelete}>
+    <p class="text-body-medium confirm-message">
+      Are you sure you want to delete "{deleteConfirmEntry?.title || deleteConfirmEntry?.name}"? This action cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="text" disabled={deleting} on:click={cancelDelete}>Cancel</Button>
+      <Button variant="danger" loading={deleting} on:click={confirmDelete}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
 
   {#if deleteFolderPath}
     <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
