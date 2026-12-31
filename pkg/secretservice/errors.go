@@ -54,7 +54,7 @@ var (
 
 	// ErrChangeInProgress is returned by Stop when a change of the store is
 	// still in progress after the time Stop waits for it, and by Start for as
-	// long as that change goes on.
+	// long as that change goes on. The daemon keeps the bus name until then.
 	ErrChangeInProgress = errors.New("secretservice: a change of the store is still in progress")
 
 	// ErrSessionNotFound is returned when a session path does not exist.
