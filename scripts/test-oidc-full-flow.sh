@@ -33,15 +33,21 @@ await_login() {
     done
 }
 
+# Show the output of the login; return 1 when the log cannot be read
 show_login_output() {
+    local shown=0
     echo "---"
-    cat "$OUTPUT_FILE"
+    if ! cat -- "$OUTPUT_FILE"; then
+        echo "ERROR: The login log is not available"
+        shown=1
+    fi
     echo "---"
     echo ""
+    return "$shown"
 }
 
 # fail_login MESSAGE: end the test while the login may still run, with the
-# output and the exit code of the login
+# exit code of the login and then its output
 fail_login() {
     echo "ERROR: $1"
     await_login
@@ -52,9 +58,9 @@ fail_login() {
         kill -KILL -- "-$LOGIN_PID" 2>/dev/null || true
     fi
     wait "$LOGIN_PID" || LOGIN_EXIT=$?
-    echo "Login output:"
-    show_login_output
     echo "ERROR: Login process exited with code $LOGIN_EXIT"
+    echo "Login output:"
+    show_login_output || true
     exit 1
 }
 
@@ -137,12 +143,16 @@ echo ""
 echo "4. Waiting for login flow to complete..."
 wait "$LOGIN_PID" || LOGIN_EXIT=$?
 
+if [ "$LOGIN_EXIT" -ne 0 ]; then
+    echo "ERROR: Login process exited with code $LOGIN_EXIT"
+fi
+
 echo ""
 echo "5. Login output:"
-show_login_output
+LOG_EXIT=0
+show_login_output || LOG_EXIT=$?
 
-if [ $LOGIN_EXIT -ne 0 ]; then
-    echo "ERROR: Login process exited with code $LOGIN_EXIT"
+if [ "$LOGIN_EXIT" -ne 0 ] || [ "$LOG_EXIT" -ne 0 ]; then
     exit 1
 fi
 
