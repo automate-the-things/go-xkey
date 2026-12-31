@@ -14,6 +14,7 @@
 package secretservice
 
 import (
+	"errors"
 	"log/slog"
 	"net"
 	"sync"
@@ -199,6 +200,9 @@ func TestStop_EndsAtTheLimit(t *testing.T) {
 	_, found := d.getSession(session)
 	assert.False(t, found, "a session is left")
 
+	// A release that does not wait for the change needs a moment to be seen.
+	require.Never(t, func() bool { return len(names.names()) > 0 || !server.Connected() },
+		4*testStopLimit, time.Millisecond, "the bus name was released before the change was over")
 	requireRefused(t, d.SetAlias("mine", defaultPath))
 	requireStartRefused(t, d)
 	requireRefused(t, d.SetAlias("mine", defaultPath))
@@ -206,8 +210,6 @@ func TestStop_EndsAtTheLimit(t *testing.T) {
 	c.requireNoObject(t, defaultAlias)
 	require.Error(t, c.call(ServicePath, ServiceInterface+".OpenSession",
 		[]any{AlgorithmPlain, dbus.MakeVariant("")}))
-	assert.True(t, server.Connected(), "the connection ended before the change")
-	assert.Empty(t, names.names(), "the bus name was released before the change was over")
 
 	// From here on nothing has to run into the limit.
 	d.stopLimit = time.Minute
@@ -280,6 +282,58 @@ func TestStart_FailureEndsAtTheLimit(t *testing.T) {
 
 // TestChangeGate_Wait counts two changes at the same time, and a third one
 // after the gate was open again.
+// TestStart_FailureClosesTheConnection lets a Start fail at the export of the
+// service while no change is in progress. The connection is closed at once.
+func TestStart_FailureClosesTheConnection(t *testing.T) {
+	d, err := NewDaemon(newAliasStore(t), newTestBarrier(t), nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	local, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	conn, err := dbus.NewConn(local, dbus.WithHandler(noObjects{}))
+	require.NoError(t, err)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return conn, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+
+	err = d.Start()
+	require.ErrorContains(t, err, "failed to export Service")
+	require.NotErrorIs(t, err, ErrChangeInProgress)
+	assert.Nil(t, d.bus())
+	assert.False(t, conn.Connected())
+	startOnNewBus(t, d)
+}
+
+// closeErrConn is a transport whose Close fails.
+type closeErrConn struct{ net.Conn }
+
+func (c closeErrConn) Close() error { return errors.Join(errCloseRefused, c.Conn.Close()) }
+
+var errCloseRefused = errors.New("close refused")
+
+// TestStop_BrokenConnection stops the daemon without a connection, and with one
+// that takes no message and fails to close. Stop ends in both cases, and the
+// log has the reasons.
+func TestStop_BrokenConnection(t *testing.T) {
+	d, err := NewDaemon(newAliasStore(t), newTestBarrier(t), nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	d.running.Store(true)
+	require.NoError(t, d.Stop())
+	assert.False(t, d.IsRunning())
+
+	var out lockedBuffer
+	d.logger = captureLogger(&out)
+	local, peer := net.Pipe()
+	require.NoError(t, peer.Close())
+	conn, err := dbus.NewConn(closeErrConn{local})
+	require.NoError(t, err)
+	d.setBus(conn)
+	d.running.Store(true)
+	require.NoError(t, d.Stop())
+	requireReleased(t, d)
+	assert.Nil(t, d.bus())
+	assert.Contains(t, out.String(), "failed to release D-Bus name")
+	assert.Contains(t, out.String(), errCloseRefused.Error())
+}
+
 func TestChangeGate_Wait(t *testing.T) {
 	var gate changeGate
 	assert.True(t, gate.wait(0))
