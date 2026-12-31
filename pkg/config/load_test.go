@@ -545,6 +545,33 @@ func TestLoadFromPath_EnvOverride_CompositeLeafIsRejected(t *testing.T) {
 	}
 }
 
+// TestLoadFromPath_EnvOverride_AllowListBesideAFileListIsRejected proves that
+// the variable of the allow-list fails the load when the file gives the list
+// too, and that a load without the environment does not see the variable.
+func TestLoadFromPath_EnvOverride_AllowListBesideAFileListIsRejected(t *testing.T) {
+	entry := "package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"
+	for name, list := range map[string]string{
+		"list":           "    - " + entry,
+		"empty list":     "    []\n",
+		"single mapping": "      " + entry,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xkey.yaml")
+			require.NoError(t, os.WriteFile(path,
+				[]byte("policy:\n  pairing_allowed_applications:\n"+list), 0o600))
+			t.Setenv("XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS", "com.example.other")
+
+			cfg, err := LoadFromPath(path)
+			require.Error(t, err)
+			assert.Nil(t, cfg)
+			assert.ErrorIs(t, err, ErrConfigLoadFailed)
+
+			_, err = LoadFromPathForEdit(path)
+			assert.NoError(t, err)
+		})
+	}
+}
+
 // TestLoadFromPath_PIVEnvOverride proves the piv.* leaves registered by
 // registerConfigKeys are reachable through XKEY_PIV_* the same way every
 // other section is: the environment wins over the file, and a key the file

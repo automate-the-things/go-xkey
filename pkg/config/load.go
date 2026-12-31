@@ -275,7 +275,8 @@ func newFileViperInstance() *viper.Viper {
 // beside a nested key for the same section is resolved in map order.
 //
 // Every registered key reads XKEY_<KEY>. A map or a list of objects
-// (backends.local, backends.remote, backends.defaults, fido2.extensions)
+// (backends.local, backends.remote, backends.defaults, fido2.extensions,
+// policy.pairing_allowed_applications)
 // cannot be expressed by one variable, so a variable set for one of them
 // fails the load with ErrConfigLoadFailed instead of being ignored.
 func registerConfigKeys(v *viper.Viper, cfg *Config) {
@@ -452,9 +453,42 @@ var allowedApplicationKeys = map[string]string{
 // one field that differ only in case reach mapstructure as one key holding
 // one of the two values, and the conflict could not be seen.
 type allowListDecode struct {
-	written  bool // the config file gives the list
-	raw      any  // the list as written, keys in their original case
+	written  bool  // the config file gives the list
+	lists    []any // every value the file gives for the key
+	raw      any   // the list as written, keys in their original case
+	value    any   // the value viper resolves the key to
 	problems []error
+}
+
+// allowListKey is the viper key of the pairing allow-list.
+const allowListKey = "policy.pairing_allowed_applications"
+
+// allowListKind returns reflect.Slice for a decoded list, reflect.Map for a
+// mapping and reflect.Invalid for every other value, a default included.
+func allowListKind(value any) reflect.Kind {
+	if _, ok := value.([]any); ok {
+		return reflect.Slice
+	}
+	if reflect.ValueOf(value).Kind() == reflect.Map {
+		return reflect.Map
+	}
+	return reflect.Invalid
+}
+
+// overridden reports whether the file writes a list, or a mapping in place of
+// one, while viper resolves the key to a value that is neither a list nor what
+// the file wrote, such as the text of an environment variable.
+func (d *allowListDecode) overridden() bool {
+	kind := allowListKind(d.value)
+	if !d.written || kind == reflect.Slice {
+		return false
+	}
+	for _, list := range d.lists {
+		if allowListKind(list) == kind {
+			return false
+		}
+	}
+	return true
 }
 
 // readAllowList reads policy.pairing_allowed_applications, with its keys as
@@ -462,20 +496,19 @@ type allowListDecode struct {
 // first-run state; any list viper still holds is refused by hook, which finds
 // nothing written.
 func readAllowList(v *viper.Viper, data []byte) *allowListDecode {
-	d := &allowListDecode{}
+	d := &allowListDecode{value: v.Get(allowListKey)}
 	var doc any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		d.problems = append(d.problems, fmt.Errorf("reading %s: %w", v.ConfigFileUsed(), err))
 		return d
 	}
-	var lists []any
 	for _, section := range mapValuesFold(doc, "policy") {
-		lists = append(lists, mapValuesFold(section, "pairing_allowed_applications")...)
+		d.lists = append(d.lists, mapValuesFold(section, "pairing_allowed_applications")...)
 	}
-	switch len(lists) {
+	switch len(d.lists) {
 	case 0:
 	case 1:
-		d.written, d.raw = true, lists[0]
+		d.written, d.raw = true, d.lists[0]
 	default:
 		d.written = true
 		d.problems = append(d.problems, errors.New("the list is written more than once, under keys that differ only in case"))
@@ -501,34 +534,48 @@ func mapValuesFold(m any, key string) []any {
 
 // hook is the mapstructure decode hook. It replaces the list viper decoded
 // with the entries as the file wrote them, each rewritten onto the tagged key
-// names. An entry that cannot be rewritten faithfully is recorded, with its
+// names. A single mapping in place of the list is checked as a list of that one
+// entry. An entry that cannot be rewritten faithfully is recorded, with its
 // position, and decodes as an empty placeholder, so one bad entry neither
 // fails the load nor is applied; see normalizeAllowedApplication.
+//
+// It fails the load when another source, such as the environment, replaces the
+// list of the file with a value that is not a list; see registerConfigKeys.
+//
+// It judges d.value and not data: beside a mapping in the file viper registers
+// the key and the keys under it, and assembles data from them in map order.
 func (d *allowListDecode) hook(from reflect.Type, to reflect.Type, data any) (any, error) {
 	if to != reflect.TypeOf([]pairing.AllowedApplication(nil)) {
 		return data, nil
 	}
-	fromViper, isList := data.([]any)
-	if !d.written && !isList {
+	if d.overridden() {
+		return nil, fmt.Errorf("%s is a list in the config file, but %T replaces it: "+
+			"one environment variable cannot express the list", allowListKey, d.value)
+	}
+	fromViper, isList := d.value.([]any)
+	if !d.written && allowListKind(d.value) == reflect.Invalid {
 		return data, nil
 	}
 	written, writtenList := d.raw.([]any)
 	switch {
 	case len(d.problems) > 0:
-		d.raw = data
+		d.raw = d.value
 		return []any{}, nil
 	case !d.written:
-		d.raw = data
+		d.raw = d.value
 		d.problems = append(d.problems, errors.New("the list was not found as written in the config file"))
 		return []any{}, nil
-	case !writtenList && !isList:
-		// A scalar or null the list decoder handles as before.
-		return data, nil
-	case !writtenList:
-		d.raw = data
+	case !writtenList && isList:
 		d.problems = append(d.problems, fmt.Errorf("the list is written as %T, want a list", d.raw))
+		d.raw = d.value
 		return []any{}, nil
-	case isList && len(fromViper) != len(written):
+	case allowListKind(d.raw) == reflect.Map && reflect.ValueOf(d.raw).Len() > 0:
+		written = []any{d.raw}
+	case !writtenList:
+		// A scalar, a null or an empty mapping holds no entry to check; the
+		// list decoder handles it.
+		return data, nil
+	case len(fromViper) != len(written):
 		d.problems = append(d.problems, errors.New("the list changed while the config file was loaded"))
 		return []any{}, nil
 	}
@@ -549,11 +596,18 @@ func (d *allowListDecode) issue(decoded []pairing.AllowedApplication) *allowList
 	if len(d.problems) == 0 {
 		return nil
 	}
+	// A list of no digests stays one in the copy: nil would read as an edit.
+	kept := copyApplications(decoded)
+	for i := range decoded {
+		if decoded[i].SigningDigests != nil && kept[i].SigningDigests == nil {
+			kept[i].SigningDigests = []string{}
+		}
+	}
 	return &allowListIssue{
 		err: fmt.Errorf("%w: policy.pairing_allowed_applications: %w",
 			ErrConfigInvalid, errors.Join(d.problems...)),
 		raw:     d.raw,
-		decoded: append([]pairing.AllowedApplication(nil), decoded...),
+		decoded: kept,
 	}
 }
 
