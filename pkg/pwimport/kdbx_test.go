@@ -25,6 +25,10 @@ import (
 	"github.com/tobischo/gokeepasslib/v3/wrappers"
 )
 
+// kdbxTestTOTPURL is the account of the test database. Its algorithm and the
+// length of its public sample secret are allowed under GODEBUG=fips140=only.
+const kdbxTestTOTPURL = "otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&algorithm=SHA256"
+
 // kdbxValue builds a plain (unprotected) KeePass value.
 func kdbxValue(key, value string) gokeepasslib.ValueData {
 	return gokeepasslib.ValueData{Key: key, Value: gokeepasslib.V{Content: value}}
@@ -69,7 +73,7 @@ func writeTestKDBX(t *testing.T, password string) string {
 		kdbxProtectedValue("Password", "gh-s3cret"),
 		kdbxValue("URL", "https://github.com"),
 		kdbxValue("Notes", "work account"),
-		kdbxValue("otp", "otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP"),
+		kdbxValue("otp", kdbxTestTOTPURL),
 	}
 	rootEntry.Tags = "work, vcs "
 	rootEntry.Times = times(true)
@@ -146,7 +150,7 @@ func TestKDBXParser_Parse_RealDatabase(t *testing.T) {
 	assert.Equal(t, "Personal", github.FolderPath, "the Root group must not appear in the path")
 	assert.Equal(t, []string{"work", "vcs"}, github.Tags, "tags must be split and trimmed")
 	assert.True(t, github.HasTOTP)
-	assert.Equal(t, "otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP", github.TOTPURL)
+	assert.Equal(t, kdbxTestTOTPURL, github.TOTPURL)
 	assert.Equal(t, 2024, github.CreatedAt.UTC().Year())
 	assert.Equal(t, time.April, github.UpdatedAt.UTC().Month())
 	assert.Equal(t, 2030, github.ExpiresAt.UTC().Year())

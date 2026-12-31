@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -57,6 +58,15 @@ func TestOATHService_ReleasesItsCredentials(t *testing.T) {
 	defer func() { require.NoError(t, store.Close()) }()
 	svc := NewOATHService(store)
 
+	requireReleased := func(name string, want int) {
+		t.Helper()
+		require.Len(t, store.seen, want, name)
+		for _, cred := range store.seen {
+			_, err := cred.Secret()
+			assert.ErrorIs(t, err, oath.ErrInvalidSecret, "%s: the secret is not released", name)
+		}
+	}
+
 	var totp, hotp *OATHAccount
 	for _, step := range []struct {
 		name string
@@ -68,19 +78,21 @@ func TestOATHService_ReleasesItsCredentials(t *testing.T) {
 		{"list", 2, func() error { _, err := svc.ListAccounts(); return err }},
 		{"TOTP code", 1, func() error { _, err := svc.GenerateTOTP(totp.ID); return err }},
 		{"HOTP code", 1, func() error { _, err := svc.GenerateHOTP(hotp.ID); return err }},
-		{"add by hand", 1, func() error {
-			_, err := svc.AddAccountManual("user", "Other", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 6, 30, "")
-			return err
-		}},
 	} {
 		store.seen = nil
 		require.NoError(t, step.run(), step.name)
-		require.Len(t, store.seen, step.want, step.name)
-		for _, cred := range store.seen {
-			_, err := cred.Secret()
-			assert.ErrorIs(t, err, oath.ErrInvalidSecret, "%s: the secret is not released", step.name)
-		}
+		requireReleased(step.name, step.want)
 	}
+
+	// An account added by hand always uses SHA-1, which GODEBUG=fips140=only
+	// refuses. The secret must be released after the refusal too.
+	store.seen = nil
+	_, err := svc.AddAccountManual("user", "Other", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 6, 30, "")
+	requireReleased("add by hand", 1)
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, oath.ErrAlgorithmNotFIPSApproved) {
+		return
+	}
+	require.NoError(t, err)
 }
 
 // staleOATHStore lets another program use the counter right after Get.

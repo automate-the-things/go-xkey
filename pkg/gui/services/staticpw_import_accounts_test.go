@@ -183,7 +183,7 @@ func TestStaticPasswordService_ImportPasswords_TwoProcessesOnOneAccountFile(t *t
 	addByOther := func(name string) {
 		t.Helper()
 		cred, err := oath.ParseURI("otpauth://totp/" + name + ":carol@example.com?secret=" +
-			strings.Repeat("GEZDGNBVGY3TQOJQ", 2) + "&issuer=" + name)
+			strings.Repeat("GEZDGNBVGY3TQOJQ", 2) + "&algorithm=SHA256&issuer=" + name)
 		require.NoError(t, err)
 		require.NoError(t, other.Add(cred))
 	}
