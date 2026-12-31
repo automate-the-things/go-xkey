@@ -660,7 +660,7 @@ func (b *PhoneKeyBackend) connectLink(ctx context.Context) error {
 	defer releaseLink()
 
 	// Check if the transport supports BLE-specific operations.
-	bleTransport, isBLE := transport.(BLECapableTransport)
+	bleTransport, isBLE := asBLECapable(transport)
 	if isBLE {
 		return b.connectBLE(ctx, bleTransport)
 	}
@@ -797,7 +797,7 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// expected key nothing was proved and the transport's Close
 		// revokes the grant.
 		if len(b.cfg.ExpectedRemoteStatic) > 0 {
-			if keeper, ok := bleTransport.(interface{ KeepTrust() }); ok {
+			if keeper, ok := optionalBLE(bleTransport).(interface{ KeepTrust() }); ok {
 				keeper.KeepTrust()
 			}
 		}
@@ -842,12 +842,16 @@ func removeStaleEntry(bleTransport BLECapableTransport, address string) bool {
 }
 
 // connectDevice connects to address. Without a scan match (found is false) that
-// is the saved address, and a transport that can is told to keep its entry.
+// is the saved address, and only an UnconfirmedConnector connects to it: any
+// other transport may remove its entry, so the attempt ends with
+// ErrDeviceNotFound instead.
 func (b *PhoneKeyBackend) connectDevice(ctx context.Context, bleTransport BLECapableTransport, address string, found bool) error {
 	if !found {
-		if connector, ok := bleTransport.(UnconfirmedConnector); ok {
-			return connector.ConnectUnconfirmed(ctx, address)
+		connector, ok := optionalBLE(bleTransport).(UnconfirmedConnector)
+		if !ok {
+			return &WrappedError{Msg: "the transport cannot connect without a scan match", Err: ErrDeviceNotFound}
 		}
+		return connector.ConnectUnconfirmed(ctx, address)
 	}
 	return bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress)
 }
@@ -2067,7 +2071,7 @@ func (b *PhoneKeyBackend) IsConnected() bool {
 func (b *PhoneKeyBackend) ConnectedAddress() string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	if bleTransport, ok := b.transport.(BLECapableTransport); ok {
+	if bleTransport, ok := asBLECapable(b.transport); ok {
 		return bleTransport.ConnectedAddress()
 	}
 	return ""
