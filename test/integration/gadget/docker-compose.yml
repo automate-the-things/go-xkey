@@ -17,6 +17,7 @@ services:
       - /sys:/sys
       - /usr/src:/usr/src:ro
       - /dev:/dev
+      - ./modules:/opt/gadget-modules:ro
     command: >
       sh -c "
         set -e &&
@@ -32,6 +33,8 @@ services:
         if ! ls /sys/class/udc/ 2>/dev/null | grep -q .; then
           if modprobe dummy_hcd num=1 2>/dev/null; then
             echo '  dummy_hcd loaded via modprobe';
+          elif insmod /opt/gadget-modules/dummy_hcd.ko num=1 2>/dev/null; then
+            echo '  dummy_hcd loaded from pre-built signed module';
           else
             echo '  Building dummy_hcd from source...' &&
             build-dummy-hcd.sh all 2>&1 || {
