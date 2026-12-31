@@ -19,7 +19,9 @@ import (
 // those.
 const envProbeFile = "CMD_TEST_ENV_PROBE_FILE"
 
-// envProbe is what a test process sees after its TestMain.
+// envProbe is what a test process sees after its TestMain. Env holds only HOME
+// and the variables TestMain removes, so no other value gets into a file or a
+// test log.
 type envProbe struct {
 	Env       map[string]string
 	DataDir   string
@@ -40,7 +42,9 @@ func reportEnvProbe(t *testing.T) bool {
 	probe := envProbe{Env: map[string]string{}, DataDir: dataDir, ConfigDir: config.ConfigDir()}
 	for _, variable := range os.Environ() {
 		name, value, _ := strings.Cut(variable, "=")
-		probe.Env[name] = value
+		if name == "HOME" || isUserEnv(name) {
+			probe.Env[name] = value
+		}
 	}
 	data, err := json.Marshal(probe)
 	require.NoError(t, err)
@@ -86,7 +90,8 @@ func TestMain_VariablesOfTheUserDoNotApply(t *testing.T) {
 	probe := runEnvProbe(t, env)
 
 	for _, name := range removed {
-		assert.NotContains(t, probe.Env, name)
+		_, set := probe.Env[name]
+		assert.False(t, set, "%s is still set", name)
 	}
 	assert.NotEqual(t, marked, probe.Env["HOME"])
 	for _, dir := range []string{probe.DataDir, probe.ConfigDir} {
