@@ -8,6 +8,7 @@ import type { KeyEntry } from './keys';
 import { notificationsState } from './notifications';
 import { pairingState, setDisconnected } from './pairing';
 import { clearTouchPending, touchPending, touchRequest } from './touch';
+import type { TouchRequestInfo } from './touch';
 
 type Handler = (data: unknown) => unknown;
 
@@ -184,6 +185,36 @@ describe('event payloads', () => {
     handlers['fido2:touch_resolved']({ request: 'request-b', approved: true });
     expect(get(touchRequest)).toBeNull();
     expect(get(touchPending)).toBe(false);
+  });
+
+  describe('touch events out of order', () => {
+    // The numbers never start again in one page, so each test takes new ones.
+    let order = 100;
+    let a: TouchRequestInfo;
+    let b: TouchRequestInfo;
+
+    beforeEach(() => {
+      const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
+      a = { ...shown, request: `ordered-${++order}`, order };
+      b = { ...shown, rp_id: 'bank.test', request: `ordered-${++order}`, order };
+    });
+
+    it.each(['a, b', 'b, a'])('shows the newer request b after the events %s', (sequence) => {
+      for (const event of sequence === 'a, b' ? [a, b] : [b, a]) handlers['fido2:touch_request'](event);
+      expect(get(touchRequest)).toEqual(b);
+      expect(get(touchPending)).toBe(true);
+    });
+
+    it('opens no prompt for a request that was resolved before its event', () => {
+      handlers['fido2:touch_resolved']({ request: a.request, approved: false });
+      handlers['fido2:touch_request'](a);
+      expect(get(touchRequest)).toBeNull();
+      expect(get(touchPending)).toBe(false);
+
+      handlers['fido2:touch_request'](b);
+      expect(get(touchRequest)).toEqual(b);
+      expect(get(touchPending)).toBe(true);
+    });
   });
 
   it('a touch notice without a request opens no prompt', () => {

@@ -323,6 +323,19 @@ type TouchRequiredPayload struct {
 	UserName  string `json:"user_name"`
 }
 
+// TouchRequestPayload carries data for the fido2:touch_request event. Request is
+// the name that an answer sends back; it is empty if the request no longer waits.
+// Order grows with each request that became current. The events of two requests
+// can arrive in either order: the one with the higher number is the newer.
+type TouchRequestPayload struct {
+	Request   string `json:"request"`
+	Order     uint64 `json:"order"`
+	Operation string `json:"operation"`
+	RPID      string `json:"rp_id"`
+	RPName    string `json:"rp_name"`
+	UserName  string `json:"user_name"`
+}
+
 // TouchResolvedPayload carries data for the fido2:touch_resolved event. Request
 // is the name that fido2:touch_request carried: a newer prompt may be open when
 // the event arrives, and it must stay open.

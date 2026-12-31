@@ -192,6 +192,24 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
     await waitFor(() => expect(view.queryByTestId('touch-prompt')).toBeNull(), SLOW);
   });
 
+  // The numbers of the backend never start again while the page is open.
+  it.each([
+    { sequence: 'A, B', orderA: 1, orderB: 2 },
+    { sequence: 'B, A', orderA: 3, orderB: 4 },
+  ])('shows and answers the newer request B after the events $sequence', async ({ sequence, orderA, orderB }) => {
+    const approve = vi.fn().mockResolvedValue(true);
+    const a = { ...requestA, request: `request-a-${orderA}`, order: orderA };
+    const b = { ...requestB, request: `request-b-${orderB}`, order: orderB };
+    const { view, prompt } = await prompted(
+      { ApproveTouchRequestByName: approve }, ...(sequence === 'A, B' ? [a, b] : [b, a]),
+    );
+
+    expect(text(view)).toMatch(/login.*Bank \(bank\.test\).*bob/);
+    expect(text(view)).not.toMatch(/register|example|alice/i);
+    await fireEvent.click(prompt.getByRole('button', { name: 'Approve' }));
+    expect(approve.mock.calls).toEqual([[b.request]]);
+  });
+
   it.each([
     { name: 'Approve', method: 'ApproveTouchRequestByName', late: /Your approval came too late: .*Example/ },
     { name: 'Deny', method: 'DenyTouchRequestByName', late: /Your denial came too late: .*Example/ },
