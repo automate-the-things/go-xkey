@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/oath"
@@ -28,6 +30,9 @@ type awsLoginHarness struct {
 	// ctx is the context of every login of the harness; cancel ends them.
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	// endLimit bounds the wait for a command after its cancel.
+	endLimit time.Duration
 }
 
 // Errors of the runner of the login commands.
@@ -36,12 +41,18 @@ var (
 	errTestNoAuthURL = errors.New("login never produced an authorization URL")
 	// errTestLoginLimit says that a login hung after its authorization URL.
 	errTestLoginLimit = errors.New("login did not end within its limit")
+	// errTestLoginNotEnded says that a login command ignored its cancel.
+	errTestLoginNotEnded = errors.New("login command did not end after the cancel")
 )
 
 // awsLoginLimit bounds a whole login command, and in it the login's own wait
 // for the browser. It only ends a login that hangs: a sound login on a
 // loaded machine under the race detector can need more than ten seconds.
 const awsLoginLimit = 2 * time.Minute
+
+// awsLoginEndLimit bounds the wait for a login command after its cancel. Like
+// awsLoginLimit, it leaves a sound command ample time on a loaded machine.
+const awsLoginEndLimit = time.Minute
 
 // newAWSLoginHarness points awsLogin at a token endpoint served by
 // tokenHandler for the duration of the test.
@@ -63,6 +74,7 @@ func newAWSLoginHarness(t *testing.T, tokenHandler http.HandlerFunc) *awsLoginHa
 		authURLs: make(chan string, 1),
 		ctx:      ctx,
 		cancel:   cancel,
+		endLimit: awsLoginEndLimit,
 	}
 	original := awsLogin
 	awsLogin = h.loginAt(tokenServer.URL)
@@ -89,6 +101,7 @@ func (h *awsLoginHarness) loginAt(tokenEndpoint string) func(context.Context, aw
 
 // awsLoginRun is a login command that runs in its own goroutine.
 type awsLoginRun struct {
+	t       testing.TB
 	harness *awsLoginHarness
 	done    chan struct{} // closed when the command has ended
 	err     error         // the command's result; read it only after done
@@ -96,19 +109,20 @@ type awsLoginRun struct {
 
 // beginAWSLogin starts run, a command that logs in through h. A command that
 // still runs when the test ends is cancelled and waited for before the cleanups
-// registered earlier, which set back the flags the command reads.
+// registered earlier, which set back the flags the command reads. The wait has
+// the limit of the harness.
 //
 // The cancel ends a login, not the refresh loop that can follow it: a test that
 // keeps the loop running stops it in a cleanup registered after this call.
-func beginAWSLogin(t *testing.T, h *awsLoginHarness, run func() error) *awsLoginRun {
+func beginAWSLogin(t testing.TB, h *awsLoginHarness, run func() error) *awsLoginRun {
 	t.Helper()
 
-	r := &awsLoginRun{harness: h, done: make(chan struct{})}
+	r := &awsLoginRun{t: t, harness: h, done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
 		r.err = run()
 	}()
-	t.Cleanup(r.end)
+	t.Cleanup(func() { _ = r.end() }) // end itself fails the test
 	return r
 }
 
@@ -140,13 +154,27 @@ func (r *awsLoginRun) wait(ctx context.Context) error {
 }
 
 // end cancels the command unless it has ended, and returns when it has. The
-// harness serves no later login after a cancel.
-func (r *awsLoginRun) end() {
+// harness serves no later login after a cancel. A command that still runs at
+// the harness's endLimit fails the test, and end returns errTestLoginNotEnded:
+// r.err is then still the command's to write. Call end on the goroutine of the
+// test or in a cleanup.
+func (r *awsLoginRun) end() error {
+	r.t.Helper()
+
 	select {
 	case <-r.done:
+		return nil
 	default:
-		r.harness.cancel()
-		<-r.done
+	}
+	r.harness.cancel()
+	limit := time.NewTimer(r.harness.endLimit)
+	defer limit.Stop()
+	select {
+	case <-r.done:
+		return nil
+	case <-limit.C:
+		r.t.Error(errTestLoginNotEnded)
+		return errTestLoginNotEnded
 	}
 }
 
@@ -161,9 +189,10 @@ func completeAWSLogin(t *testing.T, h *awsLoginHarness, run func() error, query 
 }
 
 // completeAWSLoginBy is completeAWSLogin with the end of ctx as the one
-// deadline of the URL, the browser step and the command. The command has ended
-// when it returns: a failed browser step and the deadline cancel it.
-func completeAWSLoginBy(ctx context.Context, t *testing.T, h *awsLoginHarness, run func() error, query url.Values) error {
+// deadline of the URL, the browser step and the command. A failed browser step
+// and the deadline cancel the command. The command has ended when it returns,
+// unless the error is errTestLoginNotEnded, which also fails the test.
+func completeAWSLoginBy(ctx context.Context, t testing.TB, h *awsLoginHarness, run func() error, query url.Values) error {
 	t.Helper()
 
 	r := beginAWSLogin(t, h, run)
@@ -171,11 +200,79 @@ func completeAWSLoginBy(ctx context.Context, t *testing.T, h *awsLoginHarness, r
 	if err == nil {
 		err = r.wait(ctx)
 	}
-	r.end()
+	if endErr := r.end(); endErr != nil {
+		return errors.Join(err, endErr)
+	}
 	if err != nil && r.err != nil && !errors.Is(err, r.err) {
 		return errors.Join(err, r.err)
 	}
 	return err
+}
+
+// heldLoginTB stands for the test of a login that ignores its cancel. It keeps
+// the errors and the cleanups of the runner, and lets the login go at the first
+// error: what the runner does after it runs beside the end of the login.
+type heldLoginTB struct {
+	testing.TB
+	letGo    func()
+	errs     []any
+	cleanups []func()
+}
+
+func (tb *heldLoginTB) Error(args ...any) {
+	tb.errs = append(tb.errs, args...)
+	tb.letGo()
+}
+
+func (tb *heldLoginTB) Cleanup(cleanup func()) { tb.cleanups = append(tb.cleanups, cleanup) }
+
+func (tb *heldLoginTB) cleanUp() {
+	for _, cleanup := range tb.cleanups {
+		cleanup()
+	}
+}
+
+// TestAWSLoginRun_ReportsACommandThatIgnoresTheCancel covers both places that
+// end a command. There is no require before the command is let go and waited
+// for, so a failed check leaves no command behind.
+func TestAWSLoginRun_ReportsACommandThatIgnoresTheCancel(t *testing.T) {
+	errIgnored := errors.New("the login ended late")
+	tests := []struct {
+		name string
+		end  func(ctx context.Context, t *testing.T, tb *heldLoginTB, h *awsLoginHarness, run func() error)
+	}{
+		{name: "on the goroutine of the test", end: func(ctx context.Context, t *testing.T, tb *heldLoginTB, h *awsLoginHarness, run func() error) {
+			err := completeAWSLoginBy(ctx, tb, h, run, url.Values{})
+			assert.ErrorIs(t, err, errTestNoAuthURL)
+			assert.ErrorIs(t, err, errTestLoginNotEnded)
+			assert.NotErrorIs(t, err, errIgnored)
+		}},
+		{name: "in the cleanup", end: func(_ context.Context, _ *testing.T, tb *heldLoginTB, h *awsLoginHarness, run func() error) {
+			beginAWSLogin(tb, h, run)
+			tb.cleanUp()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newAWSLoginHarness(t, nil)
+			h.endLimit = 10 * time.Millisecond
+			ctx, expire := context.WithCancel(context.Background())
+			expire()
+			held := make(chan struct{})
+			tb := &heldLoginTB{TB: t, letGo: sync.OnceFunc(func() { close(held) })}
+
+			tt.end(ctx, t, tb, h, func() error {
+				<-held
+				return errIgnored
+			})
+			assert.Error(t, h.ctx.Err(), "the command was not cancelled")
+
+			tb.letGo()
+			h.endLimit = awsLoginEndLimit
+			tb.cleanUp() // waits for the end of the command, which is no error
+			assert.Equal(t, []any{errTestLoginNotEnded}, tb.errs)
+		})
+	}
 }
 
 // deliver plays the browser that was sent to authURL: it brings query to the
