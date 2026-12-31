@@ -4,7 +4,7 @@ export interface TouchRequestInfo {
   /** The name of the request; the answer to the prompt sends it back. */
   request: string;
   /** Grows with each request the backend makes, over the life of its process. */
-  order?: number;
+  order: number;
   operation: string;
   rp_id: string;
   rp_name: string;
@@ -24,11 +24,8 @@ let newestOrder = 0;
 
 /** Opens the prompt of a request, unless a newer one came first or it is over. */
 export function setTouchPending(info: TouchRequestInfo): void {
-  const { order } = info;
-  if (order !== undefined) {
-    if (order <= newestOrder) return;
-    newestOrder = order;
-  }
+  if (info.order <= newestOrder) return;
+  newestOrder = info.order;
   touchRequest.set(info);
   touchPending.set(true);
 }
@@ -39,12 +36,10 @@ export function setTouchPending(info: TouchRequestInfo): void {
  * events of a request can arrive in either order: a request whose number is
  * resolved here opens no prompt later.
  */
-export function resolveTouch(request: string | undefined, order = 0): void {
+export function resolveTouch(order: number): void {
   newestOrder = Math.max(newestOrder, order);
   const shown = get(touchRequest);
-  if (!shown) return;
-  const over = shown.order !== undefined && shown.order <= order;
-  if (over || shown.request === request) clearTouchPending();
+  if (shown && shown.order <= order) clearTouchPending();
 }
 
 export function clearTouchPending(): void {

@@ -10,11 +10,16 @@ const request = {
   request: 'request-a', operation: 'register', rp_id: 'example.com', rp_name: 'Example', user_name: 'alice',
 };
 
+// The numbers never start again in one page, so each prompt takes a new one.
+let order = 0;
+
 /** Shows the prompt of a request on a backend with the given answers. */
 function show(service: Record<string, unknown>, shown = request) {
   (window as any).go = { services: { FIDO2DeviceService: service } };
-  setTouchPending(shown);
-  return render(TouchPrompt, { request: shown });
+  const numbered = { ...shown, order: ++order };
+  setTouchPending(numbered);
+  expect(get(touchRequest)).toEqual(numbered);
+  return render(TouchPrompt, { request: numbered });
 }
 
 const notes = () => get(notifications).map(({ type, message }) => ({ type, message }));
@@ -52,6 +57,14 @@ describe('TouchPrompt', () => {
     expect(view.queryByRole('button', { name: /^Show/ })).toBeNull();
   });
 
+  it('says that the site chose its name', () => {
+    const view = show({});
+    const labels = [...view.container.querySelectorAll('dt')].map((d) => d.textContent?.trim());
+    expect(labels).toEqual(['Relying party ID', 'Operation', 'Name given by the site', 'User']);
+    expect(view.getByText('Name given by the site').nextElementSibling).toHaveTextContent(/^Example$/);
+    expect(view.getByText('Relying party ID').nextElementSibling).toHaveTextContent(/^example\.com$/);
+  });
+
   it('keeps the whole relying party ID and the buttons apart from long texts of the caller', async () => {
     // A layout in which each text needs more room than its lines give it.
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(200);
@@ -74,7 +87,7 @@ describe('TouchPrompt', () => {
     }
 
     for (const [label, text] of [
-      ['Operation', 'register'], ['Relying party', rp_name], ['User', user_name],
+      ['Operation', 'register'], ['Name given by the site', rp_name], ['User', user_name],
     ]) {
       const value = view.getByText(text);
       expect(value).toHaveClass('clamped');
