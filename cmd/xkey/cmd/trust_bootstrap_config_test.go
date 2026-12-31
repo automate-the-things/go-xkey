@@ -515,8 +515,11 @@ func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
 		storeDir := filepath.Join(t.TempDir(), "trust")
 		_, err := executeTrustBootstrap(t, fmt.Sprintf(config, storeDir, addr, fixedNoisePublicKey))
 		require.ErrorIs(t, err, ErrTrustBootstrapFailed)
-		require.ErrorIs(t, err, bootstrap.ErrNoiseFIPSUnsupported)
 		require.NotErrorIs(t, err, ErrTrustServerIdentity)
+		var failed *truststrap.AggregateError
+		require.ErrorAs(t, err, &failed)
+		require.Len(t, failed.Attempts, 1)
+		require.ErrorIs(t, failed.Attempts[0].Err, bootstrap.ErrNoiseFIPSUnsupported)
 		assert.Zero(t, connections.Load())
 		assert.NoDirExists(t, storeDir)
 	}
