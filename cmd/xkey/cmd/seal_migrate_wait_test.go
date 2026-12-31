@@ -618,6 +618,79 @@ func TestSeal_UnsealHoldsTheLockUntilTheMount(t *testing.T) {
 	}
 }
 
+// TestSeal_MigrationKeepsTheLockedDirectory migrates data with the container
+// outside the data directory. The directory at the path stays the locked one, so
+// nothing is saved to it before the volume is mounted over it.
+func TestSeal_MigrationKeepsTheLockedDirectory(t *testing.T) {
+	calls := []string{"create xkey.luks", "unlock xkey.luks", "copy xkey.luks", "lock xkey.luks"}
+	for _, unseal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unseal %t", unseal), func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			require.NoError(t, os.Mkdir(m.dataDir, 0o700))
+			writeTestFile(t, filepath.Join(m.dataDir, "data.db"), "data")
+			before, err := os.Stat(m.dataDir)
+			require.NoError(t, err)
+			requireSameAndEmpty := func(when string) {
+				now, err := os.Stat(m.dataDir)
+				if assert.NoError(t, err, when) {
+					assert.True(t, os.SameFile(before, now), "%s: another directory is at the path", when)
+					assert.Empty(t, filesBelow(t, m.dataDir), when)
+				}
+			}
+			sealUnseal = unseal
+			// This host mounts nothing over the directory, so the path stays
+			// the directory.
+			host := c704cLUKS(t)
+			host.before = func(call string) {
+				requireLocked(t, m.dataDir, call)
+				if len(host.calls) > len(calls) {
+					requireSameAndEmpty("before the mount")
+				}
+			}
+
+			out, err := m.run(t.Context(), func() { t.Error("the command waits") })
+			require.NoError(t, err)
+
+			want := calls
+			if unseal {
+				want = append(want[:len(want):len(want)], "unlock xkey.luks")
+			}
+			assert.Equal(t, want, host.calls)
+			assert.Contains(t, out, "Data migration complete.")
+			requireSameAndEmpty("after the command")
+			requireFree(t, m.dataDir)
+			m.requireNoStaging(t)
+		})
+	}
+}
+
+// TestSeal_DirectoryGoneBeforeTheRemoval has another process remove the data
+// directory after the copy: the lock is then not on the path, so the command
+// fails and keeps its staging copy.
+func TestSeal_DirectoryGoneBeforeTheRemoval(t *testing.T) {
+	m := newFreeSeal(t, time.Minute)
+	require.NoError(t, os.Mkdir(m.dataDir, 0o700))
+	writeTestFile(t, filepath.Join(m.dataDir, "data.db"), "data")
+	sealUnseal = true
+	host := c704cLUKS(t)
+	host.before = func(call string) {
+		if call == "lock xkey.luks" {
+			assert.NoError(t, os.RemoveAll(m.dataDir))
+		}
+	}
+
+	out, err := m.run(t.Context(), nil)
+
+	var sealErr *SealError
+	require.ErrorAs(t, err, &sealErr)
+	assert.Equal(t, "remove_original", sealErr.Operation)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Equal(t, []string{"create xkey.luks", "unlock xkey.luks", "copy xkey.luks", "lock xkey.luks"}, host.calls)
+	staged := extractStagingPath(t, out)
+	assert.Equal(t, m.staging, filepath.Dir(staged))
+	assert.Equal(t, map[string]string{"data.db": "data"}, filesBelow(t, staged))
+}
+
 // TestSeal_ContextEndedWithoutDirectory ends the command, or its wait, when there
 // is no data directory: that is not a home without data that gets a volume.
 func TestSeal_ContextEndedWithoutDirectory(t *testing.T) {
@@ -657,5 +730,64 @@ func TestSeal_ContextEndedWithoutDirectory(t *testing.T) {
 				m.requireNoStaging(t)
 			})
 		}
+	}
+}
+
+// TestSeal_DirectoryRemovedAtEachTry has another process remove the data
+// directory each time before the command has its lock: the command ends, and
+// leaves nothing that it created.
+func TestSeal_DirectoryRemovedAtEachTry(t *testing.T) {
+	const never = 100 // a removal that a command with a limit does not reach
+	for name, tc := range map[string]struct {
+		removed  string // below the parent of the home
+		cancelAt int    // the removal at which the context ends
+		stays    bool   // the last directory is not removed
+		want     error
+	}{
+		"directory":                             {"new/data", never, false, os.ErrNotExist},
+		"directory and its parent":              {"new", never, false, os.ErrNotExist},
+		"context ends":                          {"new/data", 2, false, context.Canceled},
+		"context ends, parent removed":          {"new", 2, false, context.Canceled},
+		"context ends with the directory there": {"new/data", 2, true, context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFreeSeal(t, time.Minute)
+			parent := t.TempDir()
+			m.dataDir = filepath.Join(parent, "new", "data")
+			sealMountPoint = m.dataDir
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			removals := 0
+			hook := func() {
+				if _, err := os.Stat(m.dataDir); err != nil || ctx.Err() != nil {
+					return
+				}
+				removals++
+				if removals == tc.cancelAt {
+					cancel()
+					if tc.stays {
+						return
+					}
+				}
+				assert.NoError(t, os.RemoveAll(filepath.Join(parent, tc.removed)))
+			}
+
+			_, err := m.run(atEachWait{ctx, hook}, func() { t.Error("the command waits") })
+
+			var sealErr *SealError
+			require.ErrorAs(t, err, &sealErr)
+			assert.Equal(t, "lock_source", sealErr.Operation)
+			require.ErrorIs(t, err, tc.want)
+			assert.ErrorContains(t, err, m.dataDir)
+			assert.ErrorContains(t, err, "no volume was created and no data was moved")
+			assert.Greater(t, removals, 1, "the command must try again")
+			assert.Less(t, removals, never, "the command must end by itself")
+			assert.Empty(t, m.host.calls)
+			assert.NoFileExists(t, m.container)
+			left, err := os.ReadDir(parent)
+			require.NoError(t, err)
+			assert.Empty(t, left, "a directory that the command created is left")
+			m.requireNoStaging(t)
+		})
 	}
 }

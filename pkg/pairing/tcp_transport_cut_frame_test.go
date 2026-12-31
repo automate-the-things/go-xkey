@@ -17,6 +17,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +36,18 @@ type observedWrites struct {
 func (c *observedWrites) Write(p []byte) (int, error) {
 	c.began <- struct{}{}
 	return c.deadlineAfterRead.Write(p)
+}
+
+// appliedDeadlines is a connection that tells when a write deadline is set, the
+// last thing the goroutine of a deadlineAfterRead does.
+type appliedDeadlines struct {
+	net.Conn
+	applied chan struct{}
+}
+
+func (c *appliedDeadlines) SetWriteDeadline(deadline time.Time) error {
+	defer func() { c.applied <- struct{}{} }()
+	return c.Conn.SetWriteDeadline(deadline)
 }
 
 // awaitedContext closes awaited once somebody waits for its end.
@@ -58,8 +71,9 @@ type hangingWrite struct {
 	transport *TCPTransport
 	conn      *observedWrites
 	peer      net.Conn
-	sent      chan error // the result of that Send
-	expire    func()     // lets the write deadline take effect
+	applied   <-chan struct{} // gets a value when a write deadline took effect
+	sent      chan error      // the result of that Send
+	expire    func()          // lets the write deadline take effect; the cleanup does too
 }
 
 func newHangingWrite(t *testing.T, operationTimeout time.Duration) *hangingWrite {
@@ -75,17 +89,20 @@ func newHangingWrite(t *testing.T, operationTimeout time.Duration) *hangingWrite
 	// A pipe has no buffer, so the peer decides how much is written.
 	conn, peer := net.Pipe()
 	stopped := make(chan struct{})
+	deadlines := &appliedDeadlines{Conn: conn, applied: make(chan struct{}, 4)}
 	h := &hangingWrite{
 		transport: transport,
 		conn: &observedWrites{
-			deadlineAfterRead: deadlineAfterRead{Conn: conn, stopped: stopped},
+			deadlineAfterRead: deadlineAfterRead{Conn: deadlines, stopped: stopped},
 			began:             make(chan struct{}, 4),
 		},
-		peer:   peer,
-		sent:   make(chan error, 1),
-		expire: func() { close(stopped) },
+		peer:    peer,
+		applied: deadlines.applied,
+		sent:    make(chan error, 1),
+		expire:  sync.OnceFunc(func() { close(stopped) }),
 	}
 	t.Cleanup(func() {
+		h.expire()
 		_ = peer.Close()
 		_ = conn.Close()
 		_ = transport.Close()
@@ -126,6 +143,27 @@ func within[T any](t *testing.T, ch <-chan T, what string) T {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("%s did not come", what)
 		panic("unreachable")
+	}
+}
+
+// TestHangingWrite_LeavesNothingBehind proves the cleanup of a hangingWrite
+// ends the wait for the write deadline, whether or not the test called expire.
+func TestHangingWrite_LeavesNothingBehind(t *testing.T) {
+	t.Parallel()
+
+	for name, calls := range map[string]int{"expire not called": 0, "expire called twice": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var h *hangingWrite
+			t.Run("write", func(t *testing.T) {
+				h = newHangingWrite(t, time.Minute)
+				for range calls {
+					h.expire()
+				}
+			})
+			// The cleanup of the subtest has run.
+			within(t, h.applied, "the write deadline")
+		})
 	}
 }
 

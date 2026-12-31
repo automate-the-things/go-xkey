@@ -269,7 +269,8 @@ export async function setupEventListeners(): Promise<void> {
     addNotification('warning', `Touch required: ${payload.rp_name || payload.rp_id} (${payload.operation})`);
   });
 
-  // The event of an old request can arrive after the prompt of a new one.
+  // The event of an old request can arrive after the prompt of a new one, and
+  // before its own fido2:touch_request; the touch store handles both.
   on('fido2:touch_resolved', (data) => {
     resolveTouch(eventPayload<{ request: string; approved: boolean }>(data).request);
   });

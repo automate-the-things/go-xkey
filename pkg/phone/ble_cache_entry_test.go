@@ -15,6 +15,7 @@ package phone
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,16 +27,32 @@ import (
 
 // plainBLETransport is a Bluetooth transport of a caller that implements only
 // the methods of BLECapableTransport. They are spelled out: when the interface
-// changes, this type does not meet it any more.
+// changes, this type does not meet it any more. Its recovery from a failed
+// connect removes the entry of the address inside that connect.
 type plainBLETransport struct {
 	pairingproto.Transport
 	fake *fakeBLETransport
+
+	mu      sync.Mutex
+	removed []string // the addresses whose entry a failed connect removed
+}
+
+func (p *plainBLETransport) removedEntries() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.removed...)
 }
 
 func (p *plainBLETransport) Scan(ctx context.Context) ([]ScanResult, error) { return p.fake.Scan(ctx) }
 
 func (p *plainBLETransport) ConnectWithBondedAddress(ctx context.Context, address, bondedAddress string) error {
-	return p.fake.ConnectWithBondedAddress(ctx, address, bondedAddress)
+	err := p.fake.ConnectWithBondedAddress(ctx, address, bondedAddress)
+	if err != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.removed = append(p.removed, address)
+	}
+	return err
 }
 
 func (p *plainBLETransport) Disconnect() error { return p.fake.Disconnect() }
@@ -82,8 +99,52 @@ func TestPhoneKeyBackend_ConnectBLE_PlainTransport(t *testing.T) {
 	assert.Equal(t, saved, backend.ConnectedAddress())
 }
 
-// unconfirmedBLETransport is a fakeBLETransport that also implements
-// UnconfirmedConnector and counts its calls.
+// TestPhoneKeyBackend_ConnectBLE_PlainTransportKeepsTheSavedEntry proves a
+// transport that removes entries while it connects is not asked to connect to
+// the saved address when no scan found the phone there.
+func TestPhoneKeyBackend_ConnectBLE_PlainTransportKeepsTheSavedEntry(t *testing.T) {
+	t.Parallel()
+
+	const saved = "11:22:33:44:55:66"
+	for _, tc := range []struct {
+		name    string
+		scanErr error
+	}{
+		{name: "nothing found"},
+		{name: "scan fails", scanErr: errFakeConnect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeBLETransport{
+				scanErr:     tc.scanErr,
+				connectErrs: []error{errFakeConnect, errFakeConnect, errFakeConnect},
+			}
+			plain := &plainBLETransport{Transport: fake, fake: fake}
+			backend := newBLEConnectFixtureOver(t, &PhoneKeyBackendConfig{
+				TrustNewDevices: true,
+				DeviceAddress:   saved,
+			}, plain, fake, 0)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			err := backend.Connect(ctx)
+			assert.Empty(t, plain.removedEntries(), "removed entries")
+			require.ErrorIs(t, err, ErrDeviceNotFound)
+			scans, attempts, _, removes := fake.snapshot()
+			assert.Equal(t, 3, scans, "scans")
+			assert.Empty(t, attempts, "connect attempts")
+			assert.Zero(t, removes, "removes")
+		})
+	}
+}
+
+// ConnectUnconfirmed makes the fake an UnconfirmedConnector, as BLETransport is.
+func (f *fakeBLETransport) ConnectUnconfirmed(ctx context.Context, address string) error {
+	return f.ConnectWithBondedAddress(ctx, address, address)
+}
+
+// unconfirmedBLETransport is a fakeBLETransport that counts the calls of
+// ConnectUnconfirmed.
 type unconfirmedBLETransport struct {
 	*fakeBLETransport
 	unconfirmed atomic.Int32
@@ -102,7 +163,8 @@ func (f *fakeBLETransport) disconnects() int {
 
 // TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan proves the entry of the
 // saved address is only disconnected when the scan of the attempt found no
-// phone, and that a phone the scan did find is recovered with a removal.
+// phone, and that a phone the scan did find is recovered with a removal. A
+// plain transport connects only to a phone the scan found.
 func TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan(t *testing.T) {
 	if !noiseOutsideFIPS(t) {
 		return
@@ -114,6 +176,11 @@ func TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan(t *testing.T) {
 		rotated = "66:55:44:33:22:11"
 	)
 	at := func(address string) []ScanResult { return []ScanResult{{Address: address}} }
+	type outcome struct {
+		err                            error
+		attempts, disconnects, removes int
+	}
+	notFound := &outcome{err: ErrDeviceNotFound, disconnects: 2}
 	tests := []struct {
 		name            string
 		scans           [][]ScanResult // the last one repeats
@@ -124,20 +191,22 @@ func TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan(t *testing.T) {
 		wantUnconfirmed int
 		wantDisconnects int
 		wantRemoves     int
+		wantPlain       *outcome // of the plain transport, when it differs
 	}{
-		{name: "nothing found, connect fails", scans: [][]ScanResult{nil}, failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1},
-		{name: "nothing found, handshake fails", scans: [][]ScanResult{nil}, failHandshake: true, wantUnconfirmed: 2, wantDisconnects: 1},
-		{name: "scan fails, connect fails", scanErr: errFakeConnect, failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1},
+		{name: "nothing found, connect fails", scans: [][]ScanResult{nil}, failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1, wantPlain: notFound},
+		{name: "nothing found, handshake fails", scans: [][]ScanResult{nil}, failHandshake: true, wantUnconfirmed: 2, wantDisconnects: 1, wantPlain: notFound},
+		{name: "scan fails, connect fails", scanErr: errFakeConnect, failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1, wantPlain: notFound},
 		{name: "found, connect fails", scans: [][]ScanResult{at(saved)}, failConnect: true, wantRemoves: 1},
 		{name: "found, handshake fails", scans: [][]ScanResult{at(saved)}, failHandshake: true, wantRemoves: 1},
 		{name: "found at another address, connect fails", scans: [][]ScanResult{at(rotated)}, failConnect: true, wantRemoves: 1},
 		{
 			name: "gone after the cleanup, connect fails", scans: [][]ScanResult{at(saved), nil}, staleEntry: true,
-			failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1,
+			failConnect: true, wantUnconfirmed: 2, wantDisconnects: 1, wantPlain: notFound,
 		},
 		{
 			name: "found again after a failure", scans: [][]ScanResult{nil, at(saved)},
 			failConnect: true, wantUnconfirmed: 1, wantDisconnects: 1,
+			wantPlain: &outcome{attempts: 2, disconnects: 1, removes: 1},
 		},
 	}
 	for _, tc := range tests {
@@ -170,11 +239,15 @@ func TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 
-				require.NoError(t, backend.Connect(ctx))
+				want := outcome{attempts: 2, disconnects: tc.wantDisconnects, removes: tc.wantRemoves}
+				if plain && tc.wantPlain != nil {
+					want = *tc.wantPlain
+				}
+				require.ErrorIs(t, backend.Connect(ctx), want.err)
 				_, attempts, _, removes := fake.snapshot()
-				assert.Len(t, attempts, 2, "connect attempts")
-				assert.Equal(t, tc.wantRemoves, removes, "removes")
-				assert.Equal(t, tc.wantDisconnects, fake.disconnects(), "disconnects")
+				assert.Len(t, attempts, want.attempts, "connect attempts")
+				assert.Equal(t, want.removes, removes, "removes")
+				assert.Equal(t, want.disconnects, fake.disconnects(), "disconnects")
 				if !plain {
 					assert.Equal(t, tc.wantUnconfirmed, int(transport.unconfirmed.Load()), "unconfirmed connects")
 				}

@@ -362,8 +362,11 @@ func TestNewAWSLoginKey_UnclearNoteKeepsTheKey(t *testing.T) {
 		"process ID too large": {content("4294967297"), "process ID"},
 	}
 	if runtime.GOOS == "linux" {
+		// Both cases also hold on a 32-bit kernel. Its own limit is lower, at
+		// most 32768, but isAWSTPMNoteDue compares with linuxPIDLimit, the limit
+		// of a 64-bit kernel, on every Linux and before it asks the system.
 		tests["first number that Linux gives to no process"] = unclearNote{content("4194304"), "no valid process ID"}
-		tests["largest number of 32 bits"] = unclearNote{content("2147483647"), "no valid process ID"}
+		tests["largest signed number of 32 bits"] = unclearNote{content("2147483647"), "no valid process ID"}
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

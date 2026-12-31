@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -790,7 +789,7 @@ func TestOIDCRefreshReplaced_Login(t *testing.T) {
 	for _, providerType := range []OIDCProviderType{OIDCProviderTypeStandard, OIDCProviderTypeAWS} {
 		for _, replaced := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/replaced=%t", providerType, replaced), func(t *testing.T) {
-				port := freePort(t)
+				port := reservedPort(t)
 				dir := t.TempDir()
 				marker, credentials := filepath.Join(dir, "marker"), filepath.Join(dir, "credentials")
 				svc := NewOIDCService(nil)
@@ -861,7 +860,7 @@ func TestOIDCRefreshReplaced_Login(t *testing.T) {
 // is open, and then gets its answer.
 func newLoginService(t *testing.T, providerType OIDCProviderType, whileOpen func(svc *OIDCService, entry *OIDCProviderEntry) error) (*OIDCService, *OIDCProviderEntry) {
 	t.Helper()
-	port := freePort(t)
+	port := reservedPort(t)
 	svc := NewOIDCService(nil)
 	svc.dataDir = t.TempDir()
 	svc.SetTokenStore(newTestOIDCTokenStore(t))
@@ -1191,15 +1190,6 @@ func awsAnswer() map[string]any {
 	}
 }
 
-// freePort returns a port of 127.0.0.1 that nothing listens on.
-func freePort(t *testing.T) int {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	require.NoError(t, listener.Close())
-	return listener.Addr().(*net.TCPAddr).Port
-}
-
 // answerSignIn is a browser that answers the sign-in at once.
 func answerSignIn(port int) BrowserOpenFunc {
 	return func(authURL string) error {
@@ -1324,7 +1314,7 @@ func TestOIDCRefreshSession_Ended(t *testing.T) {
 		for _, kind := range []string{"by hand", "automatic", "stopped"} {
 			t.Run(tt.name+"/"+kind, func(t *testing.T) {
 				provider := newHeldProvider(t)
-				port := freePort(t)
+				port := reservedPort(t)
 				svc, newEntry := newHeldService(t, provider, func(entry *OIDCProviderEntry) {
 					entry.AutoRefresh = 1
 					entry.RedirectURL = fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", port)
@@ -2101,7 +2091,7 @@ func TestOIDCSession_ScriptTokens(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			provider := newHeldProvider(t)
 			provider.letGo()
-			port := freePort(t)
+			port := reservedPort(t)
 			svc, _ := newHeldService(t, provider, func(entry *OIDCProviderEntry) {
 				entry.RedirectURL = fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", port)
 				entry.AutoRefresh = 0
