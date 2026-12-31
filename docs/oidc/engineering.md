@@ -103,6 +103,9 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
   display/transport boundaries** (an HTTP request body, an exec payload, a `--show-full`
   display line). Every other read goes through `AccessToken()`/
   `RefreshToken()`/`IDToken()` and is used immediately, not retained.
+  The one exception is `parseIDToken` (`cmd/xkey/cmd/oidc.go`), which reads
+  the claims: go-jose parses a token only from a string, so the ID token
+  becomes a Go string there.
 - **`Destroy()` is called on every `OIDCStoredToken` a command or the
   auto-refresh loop obtains**, on every return path — including the error
   paths, via `defer`. The auto-refresh loop's per-tick token is loaded and
@@ -238,12 +241,14 @@ such as `credential_process`, which AWS tooling executes. So:
     AWS CLI. Text after that `]` is ignored.
   - A line that is indented deeper than its key continues the value of that
     key, also when it looks like a header. Each white space character that
-    Python knows counts as one.
+    Python knows counts as one. Blank lines and whole-line comments (the first
+    character after the indentation is `#` or `;`) are the exception: they are
+    kept at any indentation, and they do not end the value.
   - An indented header directly after a profile that got added keys loses its
     indentation. Otherwise it would continue the last of them.
   - A managed key is replaced where it stands, as a whole line: a comment
     after the value, and indented lines that continue it, go with the old
-    value. A repeated or indented managed key is removed. Keys that are then
+    value. Blank lines and whole-line comments between those lines stay. A repeated or indented managed key is removed. Keys that are then
     missing are added after the last key of the profile, in the order above.
   - A profile that is not in the file is added at the end, after a line
     break when the last line has none.
