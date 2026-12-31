@@ -742,9 +742,14 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// Connect to device
 		// The saved address (from pairing config) goes along for the log: it
 		// differs when Android has rotated its RPA
-		if err := b.connectDevice(ctx, bleTransport, address, found); err != nil {
+		if tried, err := b.connectDevice(ctx, bleTransport, address, found); err != nil {
 			b.log.Warn("connection failed", "address", address, "error", err, "attempt", attempt)
 			lastErr = err
+			// No connection was tried, so there is nothing to recover from: a
+			// disconnect could only end a link that this connect did not make.
+			if !tried {
+				continue
+			}
 			if ctx.Err() != nil {
 				return b.abandonConnect(ctx, bleTransport, err)
 			}
@@ -844,16 +849,17 @@ func removeStaleEntry(bleTransport BLECapableTransport, address string) bool {
 // connectDevice connects to address. Without a scan match (found is false) that
 // is the saved address, and only an UnconfirmedConnector connects to it: any
 // other transport may remove its entry, so the attempt ends with
-// ErrDeviceNotFound instead.
-func (b *PhoneKeyBackend) connectDevice(ctx context.Context, bleTransport BLECapableTransport, address string, found bool) error {
+// ErrDeviceNotFound instead. tried reports whether the transport was asked to
+// connect.
+func (b *PhoneKeyBackend) connectDevice(ctx context.Context, bleTransport BLECapableTransport, address string, found bool) (tried bool, err error) {
 	if !found {
 		connector, ok := optionalBLE(bleTransport).(UnconfirmedConnector)
 		if !ok {
-			return &WrappedError{Msg: "the transport cannot connect without a scan match", Err: ErrDeviceNotFound}
+			return false, &WrappedError{Msg: "the transport cannot connect without a scan match", Err: ErrDeviceNotFound}
 		}
-		return connector.ConnectUnconfirmed(ctx, address)
+		return true, connector.ConnectUnconfirmed(ctx, address)
 	}
-	return bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress)
+	return true, bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress)
 }
 
 // recoverDevice clears what a failed connect or handshake left behind. The
