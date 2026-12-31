@@ -115,9 +115,13 @@ func (m *waitingSeal) requireNoStaging(t *testing.T) {
 }
 
 // migrateExistingData is migrateLockedData for a data directory that nothing
-// replaces: the locked directory is the one that is at the path now.
+// replaces: the locked directory is the one that is at the path now. Without one,
+// the migration itself reports that.
 func migrateExistingData(out io.Writer, vol migrateVolume, container, passphrase string) error {
 	locked, err := os.Open(vol.GetMountPoint())
+	if errors.Is(err, os.ErrNotExist) {
+		return migrateLockedData(out, vol, nil, container, passphrase)
+	}
 	if err != nil {
 		return err
 	}
