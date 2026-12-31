@@ -20,12 +20,15 @@ import (
 	"encoding/json"
 	"errors"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/backup"
+	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -1172,6 +1175,30 @@ func seedSSHKeyRecord(t *testing.T, name, place string) {
 	require.NoError(t, stores.Keys.Put(ctx, key))
 }
 
+// useKeyListConfig configures the PIV storage of a test. The key backend is a
+// TPM, which must not show up as the place of any key.
+func useKeyListConfig(t *testing.T, storage PIVStorageType) *xkeyconfig.Config {
+	t.Helper()
+	previous := loadedConfig
+	cfg := xkeyconfig.DefaultConfig()
+	cfg.PIV.Backend = string(PIVBackendTPM2)
+	cfg.PIV.Storage = string(storage)
+	cfg.PIV.StoragePath = filepath.Join(t.TempDir(), "piv")
+	cfg.TPM.Device = ""
+	loadedConfig = cfg
+	t.Cleanup(func() { loadedConfig = previous })
+	return cfg
+}
+
+// seedPIVCertificate stores a certificate in the authentication slot.
+func seedPIVCertificate(t *testing.T) {
+	t.Helper()
+	storage, err := createPIVStorage(mustBuildPIVConfig(t, nil), slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, storage.Store(xkms.PIVSlotAuthentication, pivTestCert(t, "backup-key-list")))
+	require.NoError(t, storage.Close())
+}
+
 // explicitBackupStores makes the three stores of a backup in a home of their
 // own and returns the flags that name them, so that no store needs a barrier.
 func explicitBackupStores(t *testing.T) map[string]string {
@@ -1193,11 +1220,14 @@ func TestBackupCreate_NamesHardwareKeysAsNotIncluded(t *testing.T) {
 	home := backupKeyListHome(t)
 	seedSSHKeyRecord(t, "in-tpm", "tpm2")
 	seedSSHKeyRecord(t, "no-place", "")
+	useKeyListConfig(t, PIVStorageTypeFile)
+	seedPIVCertificate(t)
 
 	file, created := createBackupForOutput(t, home)
 	want := []string{
 		"  SSH: user/alice/in-tpm  place: tpm2\n",
 		"  SSH: user/alice/no-place  place: unknown\n",
+		"  PIV: " + string(xkms.PIVSlotAuthentication) + " (" + xkms.PIVSlotName(xkms.PIVSlotAuthentication) + ")  place: unknown\n",
 	}
 	for _, line := range want {
 		assert.Contains(t, created, line)
@@ -1231,6 +1261,25 @@ func TestBackupCreate_SealedBarrierLeavesTheListIncomplete(t *testing.T) {
 
 // TestBackupCreate_DamagedStorageIsNotAnEmptyList: when it is not known
 // whether there is a barrier, the list is incomplete and not empty.
+// TestBackupCreate_TokenWithoutPINLeavesTheListIncomplete: a list in a token
+// asks for no PIN and tries none.
+func TestBackupCreate_TokenWithoutPINLeavesTheListIncomplete(t *testing.T) {
+	home := backupKeyListHome(t)
+	t.Setenv(pivPKCS11PINSource.envVar, "")
+	cfg := useKeyListConfig(t, PIVStorageTypePKCS11)
+	cfg.PIV.PKCS11Library = "/nonexistent/pkcs11.so"
+	cfg.PIV.PKCS11Token = "backup"
+	previous := newPKCS11PIVStorage
+	newPKCS11PIVStorage = func(*PIVConfig, *slog.Logger) (xkms.PIVCertificateStorage, error) {
+		t.Error("the token was opened without a PIN")
+		return nil, ErrBackupKeyListNoPIN
+	}
+	t.Cleanup(func() { newPKCS11PIVStorage = previous })
+
+	_, created := createBackupForOutput(t, home)
+	assert.Contains(t, created, "  PIV: the list is incomplete: "+ErrBackupKeyListNoPIN.Error()+"\n")
+}
+
 func TestBackupCreate_DamagedStorageIsNotAnEmptyList(t *testing.T) {
 	home := backupKeyListHome(t)
 	seedBackupStores(t, home)
@@ -1279,7 +1328,9 @@ func TestBackupCreate_MakesNoKeyStore(t *testing.T) {
 	home := backupKeyListHome(t)
 	_, created := createBackupForOutput(t, home)
 	assert.Contains(t, created, "Keys not in this backup: none found when it was made")
-	assert.NoDirExists(t, filepath.Join(backupTestDataDir(home), sshStoreFeature))
+	for _, feature := range []string{sshStoreFeature, pivStorageFeature} {
+		assert.NoDirExists(t, filepath.Join(backupTestDataDir(home), feature))
+	}
 }
 
 func TestBackupRestore_RepeatsTheList(t *testing.T) {

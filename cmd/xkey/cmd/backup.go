@@ -115,6 +115,9 @@ var (
 	// ErrBackupKeyListSealed means that a list of keys is in a barrier whose
 	// password was not given. The backup is made and names the list.
 	ErrBackupKeyListSealed = errors.New("the barrier is sealed and no barrier password was given")
+
+	// ErrBackupKeyListNoPIN is the same for a list that is in a token.
+	ErrBackupKeyListNoPIN = errors.New("the list is in a token and no PIN was given")
 )
 
 // The default store locations beneath the xkey data directory
@@ -932,6 +935,7 @@ type backupKeyList struct {
 // backupKeyLists are the lists of keys that a new backup names as not included.
 var backupKeyLists = []backupKeyList{
 	{kind: backup.KeyKindSSH, read: readSSHKeysForBackup},
+	{kind: backup.KeyKindPIV, read: readPIVKeysForBackup},
 }
 
 // keyListTimeout bounds the time that a list from a server can take.
@@ -1059,6 +1063,49 @@ func embeddedSSHClient(storage xkms.StorageBackend) (sshsdk.Client, error) {
 		return nil, err
 	}
 	return sshsdk.NewEmbedded(sshsdk.EmbeddedOptions{Stores: stores})
+}
+
+// readPIVKeysForBackup reads the list of "xkey piv list". The record of a slot
+// does not name the place of its key, so no place is reported: the configured
+// backend can be another one than the backend that made the key.
+func readPIVKeysForBackup(cmd *cobra.Command, _ *backupSources) (found []backup.KeyNotIncluded, err error) {
+	cfg, err := buildPIVConfig(cmd)
+	if err != nil {
+		return nil, err
+	}
+	switch cfg.StorageType {
+	case PIVStorageTypeFile:
+		path, err := resolvePIVStoragePath(cfg)
+		if err != nil {
+			return nil, err
+		}
+		exists, err := pathExists(path)
+		if err != nil || !exists {
+			return nil, err
+		}
+	case PIVStorageTypePKCS11:
+		if cfg.PKCS11PIN == "" {
+			return nil, ErrBackupKeyListNoPIN
+		}
+	}
+
+	storage, err := createPIVStorage(cfg, slog.Default())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, storage.Close()) }()
+
+	slots, err := storage.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, slot := range slots {
+		found = append(found, backup.KeyNotIncluded{
+			Kind: backup.KeyKindPIV,
+			Name: fmt.Sprintf("%s (%s)", slot.Slot, xkms.PIVSlotName(slot.Slot)),
+		})
+	}
+	return found, nil
 }
 
 // keysNotIncluded reads lists for the manifest of a new backup. A list that
