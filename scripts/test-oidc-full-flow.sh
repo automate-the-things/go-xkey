@@ -145,6 +145,8 @@ wait "$LOGIN_PID" || LOGIN_EXIT=$?
 
 if [ "$LOGIN_EXIT" -ne 0 ]; then
     echo "ERROR: Login process exited with code $LOGIN_EXIT"
+else
+    echo "   Login process exited with code 0"
 fi
 
 echo ""
