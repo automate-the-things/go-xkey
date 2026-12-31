@@ -123,6 +123,10 @@ var deviceEnrollCAFactory = func(profile string, validityDays int) (deviceEnroll
 // package-level variable so tests can substitute the network call.
 var deviceEnrollMasterProbe = probeMasterWithClientCert
 
+// deviceEnrollWriteFile writes one file of an enrollment. It is a
+// package-level variable so tests can pause an enrollment inside its writes.
+var deviceEnrollWriteFile = fsutil.WriteFileAtomic
+
 // deviceEnrollCmd enrolls this device with a master xKey instance.
 var deviceEnrollCmd = &cobra.Command{
 	Use:   "enroll",
@@ -384,7 +388,7 @@ func writeDeviceEnrollment(artifacts []deviceEnrollArtifact) error {
 	}
 
 	for i := range artifacts {
-		err := fsutil.WriteFileAtomic(artifacts[i].path, artifacts[i].data, artifacts[i].mode)
+		err := deviceEnrollWriteFile(artifacts[i].path, artifacts[i].data, artifacts[i].mode)
 		if err == nil {
 			continue
 		}
