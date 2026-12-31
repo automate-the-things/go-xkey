@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/backup"
@@ -30,6 +31,8 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1185,8 +1188,12 @@ func useKeyListConfig(t *testing.T, storage PIVStorageType) *xkeyconfig.Config {
 	cfg.PIV.Storage = string(storage)
 	cfg.PIV.StoragePath = filepath.Join(t.TempDir(), "piv")
 	cfg.TPM.Device = ""
+	cfg.FIDO2.Storage = string(FIDO2StorageTypeFile)
+	cfg.FIDO2.StoragePath = filepath.Join(t.TempDir(), "fido2")
 	loadedConfig = cfg
-	t.Cleanup(func() { loadedConfig = previous })
+	previousFile := cfgFile
+	cfgFile = "key-lists.yaml"
+	t.Cleanup(func() { loadedConfig, cfgFile = previous, previousFile })
 	return cfg
 }
 
@@ -1197,6 +1204,25 @@ func seedPIVCertificate(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, storage.Store(xkms.PIVSlotAuthentication, pivTestCert(t, "backup-key-list")))
 	require.NoError(t, storage.Close())
+}
+
+// seedFIDO2Credentials stores one credential for each place in backend and
+// closes it. The first credential names no user.
+func seedFIDO2Credentials(t *testing.T, backend xkms.StorageBackend, prefix string, places ...string) {
+	t.Helper()
+	storage, closeStorage, err := openFIDO2StorageForBackup(backend, prefix, backend.Close)
+	require.NoError(t, err)
+	for i, place := range places {
+		require.NoError(t, storage.Store(&authenticator.StoredCredential{
+			CredentialID:  []byte{0xca, 0xfe, byte(i)},
+			RPID:          "example.com",
+			UserName:      []string{"", "alice", "bob"}[i],
+			Algorithm:     keybackend.COSEAlgES256,
+			HMACSecretKey: bytes.Repeat([]byte{7}, 32),
+			BackendID:     xkms.BackendType(place),
+		}))
+	}
+	require.NoError(t, closeStorage())
 }
 
 // explicitBackupStores makes the three stores of a backup in a home of their
@@ -1220,14 +1246,20 @@ func TestBackupCreate_NamesHardwareKeysAsNotIncluded(t *testing.T) {
 	home := backupKeyListHome(t)
 	seedSSHKeyRecord(t, "in-tpm", "tpm2")
 	seedSSHKeyRecord(t, "no-place", "")
-	useKeyListConfig(t, PIVStorageTypeFile)
+	cfg := useKeyListConfig(t, PIVStorageTypeFile)
 	seedPIVCertificate(t)
+	credentials, err := xkms.NewFileStorageBackend(cfg.FIDO2.StoragePath)
+	require.NoError(t, err)
+	seedFIDO2Credentials(t, credentials, fido2FileKeyPrefix, "", "tpm2", "pkcs11")
 
 	file, created := createBackupForOutput(t, home)
 	want := []string{
 		"  SSH: user/alice/in-tpm  place: tpm2\n",
 		"  SSH: user/alice/no-place  place: unknown\n",
 		"  PIV: " + string(xkms.PIVSlotAuthentication) + " (" + xkms.PIVSlotName(xkms.PIVSlotAuthentication) + ")  place: unknown\n",
+		"  FIDO2: example.com (credential cafe00)  place: unknown\n",
+		"  FIDO2: example.com (alice)  place: tpm2\n",
+		"  FIDO2: example.com (bob)  place: pkcs11\n",
 	}
 	for _, line := range want {
 		assert.Contains(t, created, line)
@@ -1250,7 +1282,8 @@ func TestBackupCreate_SealedBarrierLeavesTheListIncomplete(t *testing.T) {
 	flags := explicitBackupStores(t)
 
 	created := runBackupForOutput(t, backupCreateCmd, runBackupCreate, flags)
-	want := "  SSH: the list is incomplete: " + ErrBackupKeyListSealed.Error() + "\n"
+	want := "  SSH: the list is incomplete: " + ErrBackupKeyListSealed.Error() + "\n" +
+		"  FIDO2: the list is incomplete: " + ErrBackupKeyListSealed.Error() + "\n"
 	assert.Contains(t, created, "Backup created: "+flags["output"])
 	assert.Contains(t, created, want)
 
@@ -1280,6 +1313,35 @@ func TestBackupCreate_TokenWithoutPINLeavesTheListIncomplete(t *testing.T) {
 	assert.Contains(t, created, "  PIV: the list is incomplete: "+ErrBackupKeyListNoPIN.Error()+"\n")
 }
 
+// TestBackupCreate_CredentialThatDoesNotLoad: the other credentials are still
+// named, and the list says that one is missing.
+func TestBackupCreate_CredentialThatDoesNotLoad(t *testing.T) {
+	home := backupKeyListHome(t)
+	cfg := useKeyListConfig(t, PIVStorageTypeFile)
+	credentials, err := xkms.NewFileStorageBackend(cfg.FIDO2.StoragePath)
+	require.NoError(t, err)
+	seedFIDO2Credentials(t, credentials, fido2FileKeyPrefix, "", "tpm2")
+
+	credentials, err = xkms.NewFileStorageBackend(cfg.FIDO2.StoragePath)
+	require.NoError(t, err)
+	ctx := context.Background()
+	records, err := credentials.List(ctx, fido2FileKeyPrefix)
+	require.NoError(t, err)
+	damaged := false
+	for _, record := range records {
+		if strings.Contains(record, "cafe00") {
+			damaged = true
+			require.NoError(t, credentials.Put(ctx, record, []byte("damaged")))
+		}
+	}
+	require.True(t, damaged, records)
+	require.NoError(t, credentials.Close())
+
+	_, created := createBackupForOutput(t, home)
+	assert.Contains(t, created, "  FIDO2: example.com (alice)  place: tpm2\n")
+	assert.Contains(t, created, "  FIDO2: the list is incomplete: "+ErrBackupCredentialUnread.Error()+": 1 of 2\n")
+}
+
 func TestBackupCreate_DamagedStorageIsNotAnEmptyList(t *testing.T) {
 	home := backupKeyListHome(t)
 	seedBackupStores(t, home)
@@ -1298,6 +1360,9 @@ func TestBackupCreate_ListsKeysInTheBarrier(t *testing.T) {
 	initTestOATHBarrier(t, home, testSSHBarrierPassword)
 	t.Setenv(barrierPasswordSource.envVar, testSSHBarrierPassword)
 	seedSSHKeyRecord(t, "in-tpm", "tpm2")
+	barrier, err := openFIDO2Barrier(&FIDO2Config{BarrierPassword: testSSHBarrierPassword})
+	require.NoError(t, err)
+	seedFIDO2Credentials(t, barrier, fido2BarrierKeyPrefix, "", "tpm2")
 	t.Setenv(barrierPasswordSource.envVar, "")
 
 	for name, oathInBarrier := range map[string]bool{"OATH store in the barrier": true, "OATH store elsewhere": false} {
@@ -1317,6 +1382,7 @@ func TestBackupCreate_ListsKeysInTheBarrier(t *testing.T) {
 
 			created := runBackupForOutput(t, backupCreateCmd, runBackupCreate, flags)
 			assert.Contains(t, created, "  SSH: user/alice/in-tpm  place: tpm2\n")
+			assert.Contains(t, created, "  FIDO2: example.com (alice)  place: tpm2\n")
 			assert.NotContains(t, created, "incomplete")
 			assert.Equal(t, 1, reads)
 		})
@@ -1328,7 +1394,7 @@ func TestBackupCreate_MakesNoKeyStore(t *testing.T) {
 	home := backupKeyListHome(t)
 	_, created := createBackupForOutput(t, home)
 	assert.Contains(t, created, "Keys not in this backup: none found when it was made")
-	for _, feature := range []string{sshStoreFeature, pivStorageFeature} {
+	for _, feature := range []string{sshStoreFeature, pivStorageFeature, "fido2"} {
 		assert.NoDirExists(t, filepath.Join(backupTestDataDir(home), feature))
 	}
 }

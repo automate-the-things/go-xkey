@@ -43,8 +43,10 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 // Backup errors.
@@ -118,6 +120,10 @@ var (
 
 	// ErrBackupKeyListNoPIN is the same for a list that is in a token.
 	ErrBackupKeyListNoPIN = errors.New("the list is in a token and no PIN was given")
+
+	// ErrBackupCredentialUnread means that a list names credentials whose
+	// records did not load.
+	ErrBackupCredentialUnread = errors.New("some credentials could not be read")
 )
 
 // The default store locations beneath the xkey data directory
@@ -936,6 +942,7 @@ type backupKeyList struct {
 var backupKeyLists = []backupKeyList{
 	{kind: backup.KeyKindSSH, read: readSSHKeysForBackup},
 	{kind: backup.KeyKindPIV, read: readPIVKeysForBackup},
+	{kind: backup.KeyKindFIDO2, read: readFIDO2KeysForBackup},
 }
 
 // keyListTimeout bounds the time that a list from a server can take.
@@ -1106,6 +1113,120 @@ func readPIVKeysForBackup(cmd *cobra.Command, _ *backupSources) (found []backup.
 		})
 	}
 	return found, nil
+}
+
+// readFIDO2KeysForBackup reads the credentials that "xkey fido2" and the GUI
+// keep. A record that names no key backend gives no place.
+func readFIDO2KeysForBackup(cmd *cobra.Command, sources *backupSources) (found []backup.KeyNotIncluded, err error) {
+	storage, closeStorage, err := fido2StorageForBackup(cmd, sources)
+	if err != nil || storage == nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, closeStorage()) }()
+
+	ids, err := storage.ListAll()
+	if err != nil {
+		return nil, err
+	}
+	unread := 0
+	for _, id := range ids {
+		credential, err := storage.Load(id)
+		if err != nil {
+			slog.Default().Warn("backup: failed to read a FIDO2 credential", "error", err)
+			unread++
+			continue
+		}
+		found = append(found, backup.KeyNotIncluded{
+			Kind:  backup.KeyKindFIDO2,
+			Name:  fido2CredentialName(credential),
+			Place: string(credential.BackendID),
+		})
+		clear(credential.HMACSecretKey)
+		releaseStoredKey(credential)
+	}
+	if unread > 0 {
+		return found, fmt.Errorf("%w: %d of %d", ErrBackupCredentialUnread, unread, len(ids))
+	}
+	return found, nil
+}
+
+// fido2CredentialName names a credential by its site and its user, or by the
+// start of its ID when the record names no user.
+func fido2CredentialName(credential *authenticator.StoredCredential) string {
+	id := credential.CredentialID
+	return fmt.Sprintf("%s (%s)", credential.RPID, firstNonEmpty(
+		credential.UserName, credential.UserDisplayName, "credential "+hex.EncodeToString(id[:min(len(id), 8)])))
+}
+
+// fido2StorageForBackup opens the FIDO2 credentials of this device. The
+// storage is nil when there are none, and is then not created.
+// fido2CredentialList is the part of a FIDO2 storage that a list needs.
+type fido2CredentialList interface {
+	authenticator.StatefulCredentialStorage
+	authenticator.ListableStorage
+	WaitForIndex()
+}
+
+func fido2StorageForBackup(cmd *cobra.Command, sources *backupSources) (fido2CredentialList, func() error, error) {
+	cfg, err := selectedConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+	stored := &FIDO2Config{
+		StorageType: FIDO2StorageType(fido2Setting("fido2.storage", cfg.FIDO2.Storage)),
+		StoragePath: fido2Setting("fido2.storage_path", cfg.FIDO2.StoragePath),
+	}
+
+	if stored.StorageType != FIDO2StorageTypeFile {
+		// Memory storage keeps nothing. The GUI keeps its credentials in the
+		// barrier whatever storage "xkey fido2" is set to.
+		dataDir, err := backupDataDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		barrier, err := sources.openBarrier(cmd, dataDir)
+		if err != nil || barrier == nil {
+			return nil, nil, err
+		}
+		return openFIDO2StorageForBackup(barrier, fido2BarrierKeyPrefix, func() error { return nil })
+	}
+
+	path, err := resolveFIDO2StoragePath(stored)
+	if err != nil {
+		return nil, nil, err
+	}
+	exists, err := pathExists(path)
+	if err != nil || !exists {
+		return nil, nil, err
+	}
+	backend, err := xkms.NewFileStorageBackend(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return openFIDO2StorageForBackup(backend, fido2FileKeyPrefix, backend.Close)
+}
+
+// openFIDO2StorageForBackup reads the credentials in backend, which
+// closeBackend closes after the storage.
+func openFIDO2StorageForBackup(backend xkms.StorageBackend, prefix string, closeBackend func() error) (fido2CredentialList, func() error, error) {
+	storage, err := authenticator.NewBackendStorage(backend, prefix)
+	if err != nil {
+		return nil, nil, errors.Join(err, closeBackend())
+	}
+	return storage, func() error {
+		// The storage reads backend in the background until its index is ready.
+		storage.WaitForIndex()
+		return errors.Join(storage.Close(), closeBackend())
+	}, nil
+}
+
+// fido2Setting is the value of a setting of "xkey fido2" in the order that
+// buildFIDO2Config reads it: flag or environment, configuration, default.
+func fido2Setting(key, configured string) string {
+	if configured != "" && !viper.IsSet(key) {
+		return configured
+	}
+	return viper.GetString(key)
 }
 
 // keysNotIncluded reads lists for the manifest of a new backup. A list that
