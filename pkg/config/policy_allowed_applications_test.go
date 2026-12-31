@@ -474,3 +474,79 @@ func TestPairingAllowedApplications_BadElementFailsOnlyItsEntry(t *testing.T) {
 		})
 	}
 }
+
+// TestPairingAllowedApplications_SingleMappingIsCheckedAsAnEntry proves that a
+// mapping written in place of the list is checked as a list of that entry is.
+func TestPairingAllowedApplications_SingleMappingIsCheckedAsAnEntry(t *testing.T) {
+	const want = `entry 1: entry has unknown key "signing_digest"`
+	misspelled := "package_name: com.example.app\n      signing_digest: [" + allowListDigestA + "]\n"
+	asList, _ := loadAllowList(t, "  pairing_allowed_applications:\n    - "+misspelled)
+	requireAllowListRefused(t, asList, want)
+
+	asMapping, _ := loadAllowList(t, "  pairing_allowed_applications:\n      "+misspelled)
+	requireAllowListRefused(t, asMapping, want)
+	assert.Equal(t, asList.Policy.PairingAllowedApplications, asMapping.Policy.PairingAllowedApplications)
+	requireAllowListRefused(t, saveAndReload(t, asMapping), want)
+
+	good, _ := loadAllowList(t, "  pairing_allowed_applications:\n"+
+		"    package_name: com.example.app\n    SigningDigests: ["+allowListDigestA+"]\n")
+	_, err := PolicyCanonicalJSON(&good.Policy)
+	require.NoError(t, err)
+	assert.Equal(t, []pairing.AllowedApplication{
+		{PackageName: "com.example.app", SigningDigests: []string{allowListDigestA}},
+	}, good.Policy.PairingAllowedApplications)
+}
+
+// TestPairingAllowedApplications_DigestEditedInPlaceIsRefusedOnSave proves that
+// a digest changed in place counts as an edit of a list with a refused entry.
+func TestPairingAllowedApplications_DigestEditedInPlaceIsRefusedOnSave(t *testing.T) {
+	loaded, path := loadAllowList(t, "  pairing_allowed_applications:\n"+
+		"    - package_name: com.example.good\n      signing_digests: ["+allowListDigestA+"]\n"+
+		"    - package_name: com.example.bad\n      note: kept\n")
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	loaded.Policy.PairingAllowedApplications[0].SigningDigests[0] = allowListDigestB
+	err = SaveToPath(loaded, path)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrConfigInvalid)
+	assert.Contains(t, err.Error(), "pairing_allowed_applications was edited")
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, string(written), string(after))
+}
+
+// TestPairingAllowedApplications_FaultWithNoDecodedEntrySavesBackAsWritten
+// proves that a refused list that decodes to no entry does not stop the save
+// of another setting, and is written back as it was.
+func TestPairingAllowedApplications_FaultWithNoDecodedEntrySavesBackAsWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("policy.pairing_allowed_applications:\n"+
+		"  - package_name: com.example.app\n    signing_digests: ["+allowListDigestA+"]\n"), 0o600))
+	loaded, err := LoadFromPath(path)
+	require.NoError(t, err)
+	require.Empty(t, loaded.Policy.PairingAllowedApplications)
+	requireAllowListRefused(t, loaded, "not found as written")
+
+	loaded.Log.Level = "debug"
+	require.NoError(t, SaveToPath(loaded, path))
+	again, err := LoadFromPath(path)
+	require.NoError(t, err)
+	assert.Equal(t, "debug", again.Log.Level)
+	assert.Equal(t, []pairing.AllowedApplication{
+		{PackageName: "com.example.app", SigningDigests: []string{allowListDigestA}},
+	}, again.Policy.PairingAllowedApplications)
+}
+
+// TestPairingAllowedApplications_EmptyDigestListIsNotAnEdit proves that an
+// entry with an empty digest list beside a refused entry is not taken for an
+// edit when another setting is saved.
+func TestPairingAllowedApplications_EmptyDigestListIsNotAnEdit(t *testing.T) {
+	loaded, _ := loadAllowList(t, "  pairing_allowed_applications:\n"+
+		"    - package_name: com.example.unpinned\n      signing_digests: []\n"+
+		"    - package_name: com.example.bad\n      note: kept\n")
+	loaded.Log.Level = "debug"
+	again := saveAndReload(t, loaded)
+	assert.Equal(t, "debug", again.Log.Level)
+	requireAllowListRefused(t, again, `entry 2: entry has unknown key "note"`)
+}
