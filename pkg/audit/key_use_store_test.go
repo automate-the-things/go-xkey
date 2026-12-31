@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"log/slog"
 	"strings"
 	"testing"
@@ -130,13 +131,67 @@ func TestQRDBStore_KeyUseSinkDropsTheOldestHeldDecision(t *testing.T) {
 	assert.Equal(t, fmt.Sprint(keyUseRingCapacity+1), got[len(got)-1])
 }
 
+// captureDefaultLog routes slog.Default into a buffer, as JSON, for the rest
+// of the test.
+//
+// slog.SetDefault also points package log at the new handler and clears its
+// flags, and setting the earlier logger again does not undo that. Without the
+// repair below, the message of a log.Fatal in any later test would go to the
+// buffer of this one, and the test program would end without a word.
+func captureDefaultLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs := &bytes.Buffer{}
+	previous := slog.Default()
+	writer, flags, prefix := log.Writer(), log.Flags(), log.Prefix()
+	t.Cleanup(func() {
+		// The logger first: slog.SetDefault may change package log again.
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	})
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	return logs
+}
+
+// TestCaptureDefaultLog_RestoresPackageLog verifies that package log and the default slog
+// logger write to their earlier writer again, with the earlier flags and
+// prefix, once the test that captured the log has ended.
+func TestCaptureDefaultLog_RestoresPackageLog(t *testing.T) {
+	writer, flags, prefix := log.Writer(), log.Flags(), log.Prefix()
+	t.Cleanup(func() {
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	})
+	earlier := &bytes.Buffer{}
+	log.SetOutput(earlier)
+	log.SetFlags(log.Lmsgprefix)
+	log.SetPrefix("earlier: ")
+
+	var captured *bytes.Buffer
+	t.Run("capture", func(t *testing.T) {
+		captured = captureDefaultLog(t)
+		log.SetPrefix("capture: ")
+		slog.Warn("during the capture")
+	})
+	log.Print("after the capture")
+	slog.Warn("slog after the capture")
+
+	assert.Contains(t, captured.String(), "during the capture")
+	assert.NotContains(t, earlier.String(), "during the capture")
+	assert.NotContains(t, captured.String(), "after the capture", "the buffer of an ended test must get nothing more")
+	assert.Contains(t, earlier.String(), "earlier: after the capture", "package log must write to its earlier writer")
+	assert.Contains(t, earlier.String(), "slog after the capture", "slog must write to its earlier writer")
+	assert.Same(t, earlier, log.Writer())
+	assert.Equal(t, log.Lmsgprefix, log.Flags())
+	assert.Equal(t, "earlier: ", log.Prefix())
+}
+
 // Each decision the full memory drops is logged with what it says and counted,
 // apart from the failed writes, which drop nothing until the memory is full.
 func TestQRDBStore_KeyUseSinkCountsEachDroppedDecision(t *testing.T) {
-	var log bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	logs := captureDefaultLog(t)
 	store, inner := newSwitchedStore(t)
 	sink := store.KeyUseSink()
 	inner.down = errSinkDown
@@ -150,17 +205,17 @@ func TestQRDBStore_KeyUseSinkCountsEachDroppedDecision(t *testing.T) {
 		emit(fmt.Sprint("key-", i))
 	}
 	assert.Zero(t, store.keyUseDropped)
-	assert.NotContains(t, log.String(), "event dropped")
+	assert.NotContains(t, logs.String(), "event dropped")
 
 	emit("one-more")
 	emit("two-more")
 
 	assert.EqualValues(t, 2, store.keyUseDropped)
-	assert.Equal(t, 2, strings.Count(log.String(), "event dropped"))
-	assert.Contains(t, log.String(), `"dropped_total":2`)
-	assert.Contains(t, log.String(), `"attributes":{"key_id":"key-0"}`)
-	assert.Contains(t, log.String(), `"attributes":{"key_id":"key-1"}`)
-	assert.NotContains(t, log.String(), `"attributes":{"key_id":"key-2"}`)
+	assert.Equal(t, 2, strings.Count(logs.String(), "event dropped"))
+	assert.Contains(t, logs.String(), `"dropped_total":2`)
+	assert.Contains(t, logs.String(), `"attributes":{"key_id":"key-0"}`)
+	assert.Contains(t, logs.String(), `"attributes":{"key_id":"key-1"}`)
+	assert.NotContains(t, logs.String(), `"attributes":{"key_id":"key-2"}`)
 }
 
 // closingSink records the events it held when it was closed.
