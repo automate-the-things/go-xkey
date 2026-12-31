@@ -150,6 +150,79 @@ func TestKeys_SecondRequestForANameIsRefused(t *testing.T) {
 	}
 }
 
+// caselessStorage takes keys that differ only in case for the same key, as a
+// file system can do.
+type caselessStorage struct{ xkms.StorageBackend }
+
+func (s caselessStorage) Get(ctx context.Context, key string) ([]byte, error) {
+	return s.StorageBackend.Get(ctx, strings.ToLower(key))
+}
+
+func (s caselessStorage) Exists(ctx context.Context, key string) (bool, error) {
+	return s.StorageBackend.Exists(ctx, strings.ToLower(key))
+}
+
+func (s caselessStorage) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.StorageBackend.PutIfAbsent(ctx, strings.ToLower(key), value)
+}
+
+func (s caselessStorage) Delete(ctx context.Context, key string) error {
+	return s.StorageBackend.Delete(ctx, strings.ToLower(key))
+}
+
+// TestKeys_NamesThatDifferInCaseKeepSeparateKeys verifies that neither name uses
+// or deletes the keys of the other. Storage that cannot keep two names apart
+// refuses the second one.
+func TestKeys_NamesThatDifferInCaseKeepSeparateKeys(t *testing.T) {
+	ctx := context.Background()
+	files, err := xkms.NewFileStorageBackend(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStorageBackend: %v", err)
+	}
+	for name, storage := range map[string]xkms.StorageBackend{
+		"memory":   xkms.NewStorageMemory(),
+		"files":    files,
+		"caseless": caselessStorage{xkms.NewStorageMemory()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newTestKeyStore(t, KeyStoreConfig{Storage: storage})
+			lower, err := store.Make(ctx, "ops", KeyBackendSoftware, "")
+			if err != nil {
+				t.Fatalf("Make(ops): %v", err)
+			}
+			upper, err := store.Make(ctx, "OPS", KeyBackendSoftware, "")
+			if err != nil {
+				t.Fatalf("Make(OPS): %v", err)
+			}
+			if bytes.Equal(lower.CertificateKey, upper.CertificateKey) || bytes.Equal(lower.EnvelopeKey, upper.EnvelopeKey) {
+				t.Fatal("the two names share a key")
+			}
+			if err := store.Delete(ctx, "OPS"); err != nil {
+				t.Fatalf("Delete(OPS): %v", err)
+			}
+			requireSigns(t, store, "ops")
+			requireOpens(t, store, lower)
+		})
+	}
+
+	// The stored keys of these two names differ in case alone.
+	store := newTestKeyStore(t, KeyStoreConfig{Storage: caselessStorage{xkms.NewStorageMemory()}})
+	first, err := store.Make(ctx, "opf", KeyBackendSoftware, "")
+	if err != nil {
+		t.Fatalf("Make(opf): %v", err)
+	}
+	if !strings.EqualFold(keysKey("opf"), keysKey("opL")) {
+		t.Fatal("the stored keys do not differ in case alone")
+	}
+	if _, err := store.Make(ctx, "opL", KeyBackendSoftware, ""); !errors.Is(err, ErrKeysExist) {
+		t.Fatalf("Make(opL) = %v, want ErrKeysExist", err)
+	}
+	if err := store.Delete(ctx, "opL"); !errors.Is(err, ErrKeysUnreadable) {
+		t.Fatalf("Delete(opL) = %v, want ErrKeysUnreadable", err)
+	}
+	requireOpens(t, store, first)
+}
+
 func TestKeys_NamedBackendThatIsNotThereIsRefused(t *testing.T) {
 	ctx := context.Background()
 	store := newTestKeyStore(t, KeyStoreConfig{})
