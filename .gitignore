@@ -16,8 +16,6 @@
 /build/bin/
 /build/coverage/
 /build/xkey-backends
-# written by the Wails CLI next to package.json
-/frontend/package.json.md5
 
 # page snapshots of a browser session (playwright-cli)
 /.playwright-cli/
