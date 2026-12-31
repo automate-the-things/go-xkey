@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"runtime/pprof"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +39,11 @@ type awsLoginHarness struct {
 
 	// endLimit bounds the wait for a command after its cancel.
 	endLimit time.Duration
+
+	// abandon ends the process, with report on standard error, when a command
+	// still runs at the limit of the cleanup. A test that replaces it lets the
+	// command go itself.
+	abandon func(report string)
 }
 
 // Errors of the runner of the login commands.
@@ -53,6 +64,21 @@ const awsLoginLimit = 2 * time.Minute
 // awsLoginEndLimit bounds the wait for a login command after its cancel. Like
 // awsLoginLimit, it leaves a sound command ample time on a loaded machine.
 const awsLoginEndLimit = time.Minute
+
+// abandonedExitCode is the exit status of a test process that a login command
+// did not let go on: the one of a panic, not the one of a failed test.
+const abandonedExitCode = 2
+
+// processStderr is the standard error of the process. It is read before any
+// test runs, because a test can put a file or a pipe in the place of os.Stderr.
+var processStderr = os.Stderr
+
+// abandonTestProcess writes report to standard error and ends the process. No
+// further cleanup runs, which a panic or a failed test does not ensure.
+func abandonTestProcess(report string) {
+	_, _ = fmt.Fprintln(processStderr, report)
+	os.Exit(abandonedExitCode)
+}
 
 // newAWSLoginHarness points awsLogin at a token endpoint served by
 // tokenHandler for the duration of the test.
@@ -75,6 +101,7 @@ func newAWSLoginHarness(t *testing.T, tokenHandler http.HandlerFunc) *awsLoginHa
 		ctx:      ctx,
 		cancel:   cancel,
 		endLimit: awsLoginEndLimit,
+		abandon:  abandonTestProcess,
 	}
 	original := awsLogin
 	awsLogin = h.loginAt(tokenServer.URL)
@@ -110,7 +137,8 @@ type awsLoginRun struct {
 // beginAWSLogin starts run, a command that logs in through h. A command that
 // still runs when the test ends is cancelled and waited for before the cleanups
 // registered earlier, which set back the flags the command reads. The wait has
-// the limit of the harness.
+// the limit of the harness. A command that still runs then ends the process:
+// nothing can stop its goroutine, and the earlier cleanups must not run under it.
 //
 // The cancel ends a login, not the refresh loop that can follow it: a test that
 // keeps the loop running stops it in a cleanup registered after this call.
@@ -122,8 +150,21 @@ func beginAWSLogin(t testing.TB, h *awsLoginHarness, run func() error) *awsLogin
 		defer close(r.done)
 		r.err = run()
 	}()
-	t.Cleanup(func() { _ = r.end() }) // end itself fails the test
+	t.Cleanup(func() {
+		if err := r.end(); err != nil {
+			h.abandon(r.report(err))
+		}
+	})
 	return r
+}
+
+// report names the test and err, and gives the stacks of all goroutines.
+func (r *awsLoginRun) report(err error) string {
+	var stacks strings.Builder
+	if stackErr := pprof.Lookup("goroutine").WriteTo(&stacks, 2); stackErr != nil {
+		err = errors.Join(err, stackErr)
+	}
+	return fmt.Sprintf("%s: %v\n\n%s", r.t.Name(), err, stacks.String())
 }
 
 // browse waits for the authorization URL and brings the redirect with query to
@@ -209,6 +250,10 @@ func completeAWSLoginBy(ctx context.Context, t testing.TB, h *awsLoginHarness, r
 	return err
 }
 
+// heldLoginLimit is when a held login is let go although the runner reported no
+// error. It is far above the endLimit of the test that holds the login.
+const heldLoginLimit = 10 * time.Second
+
 // heldLoginTB stands for the test of a login that ignores its cancel. It keeps
 // the errors and the cleanups of the runner, and lets the login go at the first
 // error: what the runner does after it runs beside the end of the login.
@@ -240,6 +285,8 @@ func TestAWSLoginRun_ReportsACommandThatIgnoresTheCancel(t *testing.T) {
 	tests := []struct {
 		name string
 		end  func(ctx context.Context, t *testing.T, tb *heldLoginTB, h *awsLoginHarness, run func() error)
+		// abandoned is how often the runner gives up the process.
+		abandoned int
 	}{
 		{name: "on the goroutine of the test", end: func(ctx context.Context, t *testing.T, tb *heldLoginTB, h *awsLoginHarness, run func() error) {
 			err := completeAWSLoginBy(ctx, tb, h, run, url.Values{})
@@ -247,7 +294,7 @@ func TestAWSLoginRun_ReportsACommandThatIgnoresTheCancel(t *testing.T) {
 			assert.ErrorIs(t, err, errTestLoginNotEnded)
 			assert.NotErrorIs(t, err, errIgnored)
 		}},
-		{name: "in the cleanup", end: func(_ context.Context, _ *testing.T, tb *heldLoginTB, h *awsLoginHarness, run func() error) {
+		{name: "in the cleanup", abandoned: 1, end: func(_ context.Context, _ *testing.T, tb *heldLoginTB, h *awsLoginHarness, run func() error) {
 			beginAWSLogin(tb, h, run)
 			tb.cleanUp()
 		}},
@@ -256,10 +303,16 @@ func TestAWSLoginRun_ReportsACommandThatIgnoresTheCancel(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newAWSLoginHarness(t, nil)
 			h.endLimit = 10 * time.Millisecond
+			var reports []string
+			h.abandon = func(report string) { reports = append(reports, report) }
 			ctx, expire := context.WithCancel(context.Background())
 			expire()
 			held := make(chan struct{})
 			tb := &heldLoginTB{TB: t, letGo: sync.OnceFunc(func() { close(held) })}
+			// Only a runner without its limit needs the watchdog. The test then
+			// fails because errTestLoginNotEnded is missing, and does not hang.
+			watchdog := time.AfterFunc(heldLoginLimit, tb.letGo)
+			defer watchdog.Stop()
 
 			tt.end(ctx, t, tb, h, func() error {
 				<-held
@@ -271,8 +324,73 @@ func TestAWSLoginRun_ReportsACommandThatIgnoresTheCancel(t *testing.T) {
 			h.endLimit = awsLoginEndLimit
 			tb.cleanUp() // waits for the end of the command, which is no error
 			assert.Equal(t, []any{errTestLoginNotEnded}, tb.errs)
+			assert.Len(t, reports, tt.abandoned)
+			for _, report := range reports {
+				assert.Contains(t, report, t.Name()+": "+errTestLoginNotEnded.Error())
+			}
 		})
 	}
+}
+
+// abandonedLoginChildEnv marks the subprocess of
+// TestBeginAWSLogin_EndsTheProcessBeforeAnEarlierCleanup.
+const abandonedLoginChildEnv = "XKEY_TEST_ABANDONED_LOGIN_CHILD"
+
+// TestBeginAWSLogin_EndsTheProcessBeforeAnEarlierCleanup leaves a command that
+// ignores its cancel to the cleanup, in a subprocess.
+func TestBeginAWSLogin_EndsTheProcessBeforeAnEarlierCleanup(t *testing.T) {
+	const earlierCleanup = "the earlier cleanup ran"
+	if os.Getenv(abandonedLoginChildEnv) != "" {
+		h := newAWSLoginHarness(t, nil)
+		h.endLimit = 10 * time.Millisecond
+		abandon := h.abandon
+		h.abandon = func(report string) {
+			_ = os.Remove(os.TempDir()) // the empty directory of TestMain, which does not return
+			abandon(report)
+		}
+		t.Cleanup(func() { fmt.Println(earlierCleanup) })
+		beginAWSLogin(t, h, func() error {
+			<-make(chan struct{})
+			return nil
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), awsLoginLimit)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	child.Env = append(os.Environ(), abandonedLoginChildEnv+"=1")
+	var stdout, stderr strings.Builder
+	child.Stdout, child.Stderr = &stdout, &stderr
+	err := child.Run()
+
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, "%s", &stdout)
+	assert.Equal(t, abandonedExitCode, exit.ExitCode(), "%v", err)
+	assert.Contains(t, stderr.String(), t.Name()+": "+errTestLoginNotEnded.Error())
+	assert.Contains(t, stderr.String(), "beginAWSLogin", "the stack of the command is missing")
+	assert.NotContains(t, stdout.String(), earlierCleanup)
+}
+
+// TestBeginAWSLogin_WaitsForTheCommandBeforeAnEarlierCleanup leaves a command
+// that ends some time after its cancel to the cleanup.
+func TestBeginAWSLogin_WaitsForTheCommandBeforeAnEarlierCleanup(t *testing.T) {
+	var ended, endedBeforeCleanup atomic.Bool
+	var reports []string
+	passed := t.Run("login", func(t *testing.T) {
+		h := newAWSLoginHarness(t, nil)
+		h.abandon = func(report string) { reports = append(reports, report) }
+		t.Cleanup(func() { endedBeforeCleanup.Store(ended.Load()) })
+		beginAWSLogin(t, h, func() error {
+			<-h.ctx.Done()
+			time.Sleep(50 * time.Millisecond) // shows a cleanup that does not wait
+			ended.Store(true)
+			return h.ctx.Err()
+		})
+	})
+	assert.True(t, passed)
+	assert.True(t, endedBeforeCleanup.Load(), "the earlier cleanup ran under the command")
+	assert.Empty(t, reports, "the runner gave up the process")
 }
 
 // deliver plays the browser that was sent to authURL: it brings query to the
