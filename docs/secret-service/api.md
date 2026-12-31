@@ -72,7 +72,7 @@ with pauses of up to 30 seconds, until it is stopped or the store is sealed.
 
 | Method | Signature | Notes |
 |---|---|---|
-| `Delete` | `() -> (o prompt)` | Deletes the aliases of the collection, the folder marker, and then every item directly in the folder; `prompt` is always `/` (immediate). If the call fails, the collection and its aliases still answer, also after a restart, so the client can call `Delete` again. Only if the store also refuses to take the aliases back are they gone after a restart. The root folder and the default collection only lose their items: they stay served, keep their aliases, and send `CollectionChanged`, not `CollectionDeleted`. An item that cannot be deleted (read-only) is logged and kept. Refuses `IsLocked` while sealed |
+| `Delete` | `() -> (o prompt)` | Deletes the aliases of the collection, the folder marker, and then every item directly in the folder; `prompt` is always `/` (immediate). If the call fails, the collection and its aliases still answer, so the client can call `Delete` again. A client that called through an alias path must check first: the alias can name another collection by then, and `Delete` would delete that one. It calls `ReadAlias` while the store is unlocked, and calls `Delete` again only if the answer is still the path of the same collection. After a restart, only stored aliases are there (engineering.md "Capability interfaces"), and not those that the store refused to take back after the failed call. The root folder and the default collection only lose their items: they stay served, keep their aliases, and send `CollectionChanged`, not `CollectionDeleted`. An item that cannot be deleted (read-only) is logged and kept. Refuses `IsLocked` while sealed |
 | `SearchItems` | `(a{ss} attributes) -> (ao results)` | Scoped to this folder only |
 | `CreateItem` | `(a{sv} properties, (oayays) secret, b replace) -> (o item, o prompt)` | `properties["org.freedesktop.Secret.Item.Label"]` (required) and `["...Attributes"]` (optional `a{ss}`); an item matches when its stored attributes equal the given ones (without attributes, the label must be the same too), and with `replace` true also when the attributes it reports do; with `replace` true a matching item is updated (secret, label, and attributes unless it already reports the given ones) and keeps its path; with `replace` false a matching item of the same label makes the call fail (`ErrNameConflict`); in every other case a new item is added, and when the folder already has an entry of that name the new entry's name gets a number (`<label> (2)`) while its label stays as given; refuses an empty secret (`ErrSecretValueEmpty`) or while sealed; if the collection is deleted, or the alias of the call moves, before the item is stored, the call fails with `NoSuchObject` and stores nothing |
 
@@ -110,8 +110,10 @@ stored its own).
 
 Signal: `Completed(b dismissed, v result)` — `result` is `ao` (the objects
 that were unlocked) on success; on dismissal or a failed unlock `dismissed`
-is `true` and `result` is empty. A resolved prompt has no object any more,
-so a second `Prompt` or `Dismiss` on it fails.
+is `true` and `result` is empty. A resolved prompt first becomes unusable:
+from then on, a new `Prompt` or `Dismiss` on it fails. Then the daemon sends
+`Completed`, and only after that it removes the object. So the object can
+still be there for a moment when the client gets the signal.
 
 ## Error names
 
