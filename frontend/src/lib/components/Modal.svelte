@@ -5,7 +5,8 @@
   const openDialogs = writable<(() => void)[]>([]);
 
   // The z-index of the first open dialog. Each later one is one layer higher.
-  // Toasts start at 2000, so they stay above every dialog.
+  // Toasts are at 2000 (Toast.svelte), so they stay above the first 1000 open
+  // dialogs. Nothing here enforces that limit.
   const BASE_LAYER = 1000;
 
   // Escape is for the dialog on top only. Each Modal listens on the window, so
