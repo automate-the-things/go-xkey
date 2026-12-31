@@ -29,9 +29,17 @@ alternative: auto-unlock".
 
 `Stop` refuses new changes of the store and waits for the ones in progress, for
 10 seconds at most. If one is still not over then, `Stop` logs an error,
-completes the shutdown and returns `ErrChangeInProgress`. `Start` returns the
-same error, before it connects to the bus, until that change is over. A `Start`
-that fails after it connected waits in the same way.
+withdraws every object from the bus and returns `ErrChangeInProgress`. The
+daemon then answers no new call, but it keeps the bus name and the connection until
+that change is over, so no other daemon can serve the store while the change
+still writes to it. If the process ends before, the change ends with it and the
+bus frees the name. `Start` returns the same error, before it connects to the
+bus, until that change is over, and works afterwards. A `Start` that fails after
+it connected waits, and keeps the name, in the same way.
+
+`Stop` does not depend on an answer of the bus. It waits 5 seconds at most for
+the reply to `ReleaseName` and then closes the connection, which frees the name
+as well. If even that blocks, `Stop` returns 10 seconds after the last change.
 
 `UnlockFunc` is supplied by the caller wiring the daemon (the CLI verb, or a
 future GUI toggle) so this package stays free of terminal/GUI dependencies.
@@ -115,7 +123,7 @@ was told, because a `Delete` through it would remove the wrong passwords.
   | Record | Meaning |
   |---|---|
   | `started`: `Success` false, `Error` empty | the delete began; this is not a failed delete |
-  | `finished`: `Success` true | the folder is removed; items can still be left, because step 5 comes later |
+  | `finished`: `Success` true | the folder is removed, except the root folder and the default folder, which stay and only lose their items; items can still be left, because step 5 comes later |
   | `finished`: `Success` false, `Error` set | the folder was not removed |
   | `started` without a `finished` of the same `delete_id` | the outcome is unknown |
 
@@ -125,7 +133,10 @@ was told, because a `Delete` through it would remove the wrong passwords.
   removal that failed, only the client gets the error of the write.
 - **The records last as long as the audit log the daemon was given.**
   `xkey secret-service` keeps its audit log in memory, so both records are gone
-  when that process ends, and none is left to tell of a delete it was in.
+  when that process ends, and none is left to tell of a delete it was in. That
+  log is a ring of 10000 records of all operations: when it is full, each new
+  record drops the oldest one. So a `started` record can be gone while its
+  `finished` record is still there, and later both are.
 - **The root folder and the default folder are permanent.** `Delete` removes
   their items; the objects and the aliases stay.
 
