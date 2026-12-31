@@ -15,6 +15,7 @@ package secretservice
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -104,8 +105,11 @@ func requireStartRefused(t *testing.T, d *Daemon) {
 // requireReleased returns once the connection of the last Stop is closed.
 func requireReleased(t *testing.T, d *Daemon) {
 	t.Helper()
+	d.mu.RLock()
+	released := d.released
+	d.mu.RUnlock()
 	select {
-	case <-d.released:
+	case <-released:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the bus connection is not closed")
 	}
@@ -280,15 +284,16 @@ func TestStart_FailureEndsAtTheLimit(t *testing.T) {
 	startOnNewBus(t, d)
 }
 
-// TestChangeGate_Wait counts two changes at the same time, and a third one
-// after the gate was open again.
 // TestStart_FailureClosesTheConnection lets a Start fail at the export of the
 // service while no change is in progress. The connection is closed at once.
 func TestStart_FailureClosesTheConnection(t *testing.T) {
 	d, err := NewDaemon(newAliasStore(t), newTestBarrier(t), nil, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
+	d.stopLimit = time.Second
 	local, peer := net.Pipe()
 	t.Cleanup(func() { _ = peer.Close() })
+	// This bus reads every message, but answers none.
+	go func() { _, _ = io.Copy(io.Discard, peer) }()
 	conn, err := dbus.NewConn(local, dbus.WithHandler(noObjects{}))
 	require.NoError(t, err)
 	swapDialBus(t, func(string) (*dbus.Conn, error) { return conn, nil })
@@ -300,6 +305,112 @@ func TestStart_FailureClosesTheConnection(t *testing.T) {
 	assert.Nil(t, d.bus())
 	assert.False(t, conn.Connected())
 	startOnNewBus(t, d)
+}
+
+// heldCloseConn is a transport whose Close does not end until release is
+// closed.
+type heldCloseConn struct {
+	net.Conn
+	release chan struct{}
+}
+
+func (c heldCloseConn) Close() error {
+	<-c.release
+	return c.Conn.Close()
+}
+
+// TestStart_FailureEndsWhileTheCloseBlocks lets a Start fail at the export of
+// the service on a connection whose close does not end. Start returns all the
+// same, with the cause.
+func TestStart_FailureEndsWhileTheCloseBlocks(t *testing.T) {
+	d, err := NewDaemon(newAliasStore(t), newTestBarrier(t), nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	d.stopLimit = testStopLimit
+	local, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	go func() { _, _ = io.Copy(io.Discard, peer) }()
+	held := heldCloseConn{Conn: local, release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(release)
+	conn, err := dbus.NewConn(held, dbus.WithHandler(noObjects{}))
+	require.NoError(t, err)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return conn, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+
+	started := make(chan error, 1)
+	go func() { started <- d.Start() }()
+	select {
+	case err := <-started:
+		require.ErrorContains(t, err, "failed to export Service")
+	case <-time.After(30 * time.Second):
+		release()
+		<-started
+		t.Fatal("Start waits for a close that does not end")
+	}
+	assert.Nil(t, d.bus())
+	assert.False(t, d.IsRunning())
+
+	release()
+	requireReleased(t, d)
+	startOnNewBus(t, d)
+}
+
+var errExportRefused = errors.New("export refused")
+
+// TestStart_FailureWithdrawsTheObjects lets a Start fail at its second export.
+// The object of the first one is withdrawn before the bus name is released, and
+// Start returns when the name is free.
+func TestStart_FailureWithdrawsTheObjects(t *testing.T) {
+	d, err := NewDaemon(newAliasStore(t), newTestBarrier(t), nil, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	d.stopLimit = time.Minute
+	server, client := newPeerBus(t)
+	c := &busClient{Daemon: d, client: client}
+	names := serveBusNames(t, c)
+	names.hold = make(chan struct{})
+	release := sync.OnceFunc(func() { close(names.hold) })
+	t.Cleanup(release)
+	swapDialBus(t, func(string) (*dbus.Conn, error) { return server, nil })
+	swapRequestBusName(t, func(*dbus.Conn) error { return nil })
+
+	exportNow := exportOnBus
+	t.Cleanup(func() { exportOnBus = exportNow })
+	refused := make(chan struct{})
+	exports := 0
+	exportOnBus = func(conn *dbus.Conn, obj any, path dbus.ObjectPath, iface string) error {
+		if exports++; exports == 2 {
+			close(refused)
+			return errExportRefused
+		}
+		return exportNow(conn, obj, path, iface)
+	}
+
+	started := make(chan error, 1)
+	go func() { started <- d.Start() }()
+	<-refused
+	// The bus has not answered yet, so the connection is still open.
+	require.Eventually(t, func() bool {
+		var dbusErr dbus.Error
+		err := c.call(ServicePath, ServiceInterface+".OpenSession", []any{AlgorithmPlain, dbus.MakeVariant("")})
+		return errors.As(err, &dbusErr) && dbusErr.Name == "org.freedesktop.DBus.Error.UnknownInterface"
+	}, 30*time.Second, time.Millisecond, "the service is still served")
+	assert.True(t, server.Connected())
+	assert.Empty(t, names.names())
+
+	release()
+	err = <-started
+	require.ErrorIs(t, err, errExportRefused)
+	require.ErrorContains(t, err, "failed to export introspection")
+	assert.Equal(t, []string{BusName}, names.names())
+	assert.False(t, server.Connected())
+	assert.False(t, d.IsRunning())
+
+	again := startOnNewBus(t, d)
+	var output dbus.Variant
+	var session dbus.ObjectPath
+	require.NoError(t, again.call(ServicePath, ServiceInterface+".OpenSession",
+		[]any{AlgorithmPlain, dbus.MakeVariant("")}, &output, &session))
+	assert.Equal(t, DefaultCollection, again.label(t, defaultPath))
 }
 
 // closeErrConn is a transport whose Close fails.
@@ -334,6 +445,8 @@ func TestStop_BrokenConnection(t *testing.T) {
 	assert.Contains(t, out.String(), errCloseRefused.Error())
 }
 
+// TestChangeGate_Wait counts two changes at the same time, and a third one
+// after the gate was open again.
 func TestChangeGate_Wait(t *testing.T) {
 	var gate changeGate
 	assert.True(t, gate.wait(0))
