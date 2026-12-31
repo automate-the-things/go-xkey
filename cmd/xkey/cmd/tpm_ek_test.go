@@ -15,17 +15,24 @@ package cmd
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -147,6 +154,131 @@ func generateEKTestLeaf(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.Pri
 	require.NoError(t, err)
 
 	return leafCert
+}
+
+// fakeEKRestoreTPM is the part of a TPM that `tpm ek restore` uses: a stored
+// EK certificate, or the error of reading it, and a count of the writes.
+type fakeEKRestoreTPM struct {
+	xkms.TrustedPlatformModule
+	stored  *x509.Certificate
+	readErr error
+	writes  int
+}
+
+func (f *fakeEKRestoreTPM) EKCertificateRSA() (*x509.Certificate, error) { return f.stored, f.readErr }
+
+func (f *fakeEKRestoreTPM) EKCertificateEC() (*x509.Certificate, error) { return f.stored, f.readErr }
+
+func (f *fakeEKRestoreTPM) ProvisionEKCert(_, _ []byte) error {
+	f.writes++
+	return nil
+}
+
+func (f *fakeEKRestoreTPM) Close() error { return nil }
+
+// ekRestoreTestCert issues a certificate for pub from a fresh test CA.
+func ekRestoreTestCert(t *testing.T, pub crypto.PublicKey) *x509.Certificate {
+	t.Helper()
+	caCert, caKey := generateEKTestCA(t)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(200),
+		Subject:      pkix.Name{CommonName: "Test Restore EK Certificate"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, pub, caKey)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// runEKRestoreWithFake runs `tpm ek restore` without --force for the
+// certificate file against tpm and returns what it printed.
+func runEKRestoreWithFake(t *testing.T, tpm *fakeEKRestoreTPM, file *x509.Certificate, useEC bool) (string, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cert.pem")
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: file.Raw})
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	setVar(t, &ekRestoreInput, path)
+	setVar(t, &ekRestoreForce, false)
+	setVar(t, &ekUseEC, useEC)
+	setVar(t, &openTPMForEKRestore, func(uint32) (xkms.TrustedPlatformModule, error) { return tpm, nil })
+
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := runEKRestore(cmd, nil)
+	return out.String(), err
+}
+
+const (
+	ekRestoreMatchLine   = "Certificate public key matches TPM EK"
+	ekRestoreMismatchErr = "certificate public key does not match TPM EK - use --force to override"
+)
+
+// TestRunEKRestore_ComparesKeys proves the restore reports a match only for
+// equal keys, and refuses a different key and a different key type before
+// anything is written.
+func TestRunEKRestore_ComparesKeys(t *testing.T) {
+	newRSA := func() crypto.PublicKey {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		return &key.PublicKey
+	}
+	newEC := func() crypto.PublicKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		return &key.PublicKey
+	}
+	newEd25519 := func() crypto.PublicKey {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		return pub
+	}
+	rsaKey, ecKey, edKey := newRSA(), newEC(), newEd25519()
+
+	tests := []struct {
+		name         string
+		stored, file crypto.PublicKey
+		useEC        bool
+		matches      bool
+	}{
+		{name: "equal RSA keys", stored: rsaKey, file: rsaKey, matches: true},
+		{name: "equal ECDSA keys", stored: ecKey, file: ecKey, useEC: true, matches: true},
+		{name: "different RSA keys", stored: rsaKey, file: newRSA()},
+		{name: "different ECDSA keys", stored: ecKey, file: newEC(), useEC: true},
+		{name: "stored RSA key and ECDSA file", stored: rsaKey, file: ecKey},
+		{name: "stored ECDSA key and RSA file", stored: ecKey, file: rsaKey, useEC: true},
+		{name: "key type the check does not know", stored: edKey, file: edKey},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpm := &fakeEKRestoreTPM{stored: ekRestoreTestCert(t, tt.stored)}
+			out, err := runEKRestoreWithFake(t, tpm, ekRestoreTestCert(t, tt.file), tt.useEC)
+			if tt.matches {
+				require.NoError(t, err)
+				assert.Contains(t, out, ekRestoreMatchLine)
+				assert.Equal(t, 1, tpm.writes)
+				return
+			}
+			assert.EqualError(t, err, ekRestoreMismatchErr)
+			assert.NotContains(t, out, ekRestoreMatchLine)
+			assert.Zero(t, tpm.writes, "a refused restore writes nothing")
+		})
+	}
+}
+
+// TestRunEKRestore_UnreadableStoredCertificate proves a stored certificate
+// that cannot be read skips the comparison, so no match is reported.
+func TestRunEKRestore_UnreadableStoredCertificate(t *testing.T) {
+	tpm := &fakeEKRestoreTPM{readErr: assert.AnError}
+	caCert, caKey := generateEKTestCA(t)
+	file := generateEKTestLeaf(t, caCert, caKey)
+	out, err := runEKRestoreWithFake(t, tpm, file, true)
+	require.NoError(t, err)
+	assert.NotContains(t, out, ekRestoreMatchLine)
+	assert.Equal(t, 1, tpm.writes)
 }
 
 // TestVerifyEKCertificateResult_Verified tests that verifyEKCertificateResult
