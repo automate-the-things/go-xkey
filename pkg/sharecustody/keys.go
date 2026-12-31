@@ -370,6 +370,17 @@ func (s *KeyStore) EnvelopeKey(ctx context.Context, name string) (hpke.PrivateKe
 	return suite.PrivateKey(raw)
 }
 
+// Keys returns the public form of the keys of the holding name.
+func (s *KeyStore) Keys(ctx context.Context, name string) (*HolderKeys, error) {
+	record, err := s.load(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	clear(record.CertificatePrivate)
+	clear(record.EnvelopePrivate)
+	return &record.HolderKeys, nil
+}
+
 // Delete removes both keys of the holding name.
 func (s *KeyStore) Delete(ctx context.Context, name string) error {
 	record, err := s.load(ctx, name)

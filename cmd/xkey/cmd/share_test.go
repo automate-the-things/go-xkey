@@ -16,6 +16,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -113,7 +114,7 @@ func TestShareCmd_Properties(t *testing.T) {
 	for _, cmd := range shareCmd.Commands() {
 		names = append(names, cmd.Name())
 	}
-	assert.ElementsMatch(t, []string{"list", "delete"}, names, "a verb is registered with the slice that brings it")
+	assert.ElementsMatch(t, []string{"request", "list", "delete"}, names, "a verb is registered with the slice that brings it")
 }
 
 func TestShareCmd_RegisteredOnRoot(t *testing.T) {
@@ -297,10 +298,16 @@ func TestShareDelete_AsksAndNamesTheHolder(t *testing.T) {
 // putUnreadableRecord stores a record of the given name that is no holding.
 func putUnreadableRecord(t *testing.T, dataDir, name string) {
 	t.Helper()
+	putBarrierRecord(t, dataDir, sharecustody.BarrierPrefix, name)
+}
+
+// putBarrierRecord stores a record that cannot be read for name under prefix.
+func putBarrierRecord(t *testing.T, dataDir, prefix, name string) {
+	t.Helper()
 	cmd, _ := newShareTestCmd(t, shareListCmd, "")
 	backend, err := openBarrier(barrierPasswordOf(cmd, resolveBarrierPassword), dataDir, "")
 	require.NoError(t, err)
-	key := sharecustody.BarrierPrefix + base64.RawURLEncoding.EncodeToString([]byte(name))
+	key := prefix + base64.RawURLEncoding.EncodeToString([]byte(name))
 	require.NoError(t, backend.Put(context.Background(), key, []byte("not-json")))
 	require.NoError(t, backend.Close())
 }
@@ -358,6 +365,146 @@ func TestShareDelete_AuditFailureIsReported(t *testing.T) {
 
 	cmd, _ := newShareTestCmd(t, shareDeleteCmd, "y\n")
 	require.ErrorIs(t, runShareDelete(cmd, []string{"ops"}), errAudit)
+}
+
+// TestShareDelete_HoldingWithKeys verifies that the question names the keys,
+// that a no keeps them, and that the name can be used again after a yes.
+func TestShareDelete_HoldingWithKeys(t *testing.T) {
+	for _, backend := range []sharecustody.KeyBackend{
+		sharecustody.KeyBackendTPM, sharecustody.KeyBackendPIV, sharecustody.KeyBackendPKCS11, sharecustody.KeyBackendSoftware,
+	} {
+		t.Run(string(backend), func(t *testing.T) {
+			initShareTestBarrier(t)
+			tpm, token := &shareTestKeys{}, &shareTestToken{}
+			useShareTPM(t, tpm, nil)
+			if backend == sharecustody.KeyBackendPKCS11 {
+				useShareToken(t, token)
+			}
+			require.NoError(t, requestShare(t, "ops", "key-backend", string(backend)).err)
+			saveTestHolding(t, "ops", "grpcs://server1:9090", "alice", 1)
+
+			refuse, out := newShareTestCmd(t, shareDeleteCmd, "n\n")
+			require.NoError(t, runShareDelete(refuse, []string{"ops"}))
+			assert.Contains(t, out.String(), "Its keys are deleted too")
+			requireHolding(t, "ops", true)
+			require.NotNil(t, storedShareKeys(t, "ops"))
+
+			agree, _ := newShareTestCmd(t, shareDeleteCmd, "y\n")
+			require.NoError(t, runShareDelete(agree, []string{"ops"}))
+			requireHolding(t, "ops", false)
+			assert.Nil(t, storedShareKeys(t, "ops"))
+			assert.Empty(t, tpm.keys)
+			assert.Empty(t, token.store.keys)
+			require.NoError(t, requestShare(t, "ops", "key-backend", string(backend)).err)
+		})
+	}
+}
+
+func TestShareDelete_KeysWithoutAHolding(t *testing.T) {
+	initShareTestBarrier(t)
+	noShareTPM(t)
+	require.NoError(t, requestShare(t, "ops").err)
+
+	log := captureShareAudit(t)
+	cmd, out := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.NoError(t, runShareDelete(cmd, []string{"ops"}))
+	assert.Contains(t, out.String(), `There is no share "ops" yet`)
+	assert.Contains(t, out.String(), "Delete the keys? [y/N]")
+	assert.Contains(t, out.String(), `Deleted the keys of share "ops"`)
+	assert.Contains(t, log.String(), "operation=key_deleted success=true")
+	assert.Contains(t, log.String(), "keyId=share-keys/ops")
+	assert.Nil(t, storedShareKeys(t, "ops"))
+
+	cmd, _ = newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.ErrorIs(t, runShareDelete(cmd, []string{"ops"}), sharecustody.ErrHoldingNotFound)
+}
+
+// TestShareDelete_KeysThatCannotBeRemoved verifies that the command fails and
+// keeps the record of the keys, and that it can be repeated for them.
+func TestShareDelete_KeysThatCannotBeRemoved(t *testing.T) {
+	initShareTestBarrier(t)
+	tpm := &shareTestKeys{}
+	useShareTPM(t, tpm, nil)
+	require.NoError(t, requestShare(t, "ops").err)
+	saveTestHolding(t, "ops", "grpcs://server1:9090", "alice", 1)
+
+	tpm.deleteErr = errors.New("the TPM does not answer")
+	cmd, out := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	err := runShareDelete(cmd, []string{"ops"})
+	require.ErrorIs(t, err, ErrShareKeysRemain)
+	require.ErrorIs(t, err, tpm.deleteErr)
+	assert.Contains(t, out.String(), `Deleted share "ops"`)
+	assert.NotContains(t, out.String(), "Deleted the keys")
+	requireHolding(t, "ops", false)
+	require.NotNil(t, storedShareKeys(t, "ops"))
+
+	useShareTPM(t, nil, errShareNoTPM)
+	cmd, _ = newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.ErrorIs(t, runShareDelete(cmd, []string{"ops"}), sharecustody.ErrKeyBackendUnavailable)
+	require.NotNil(t, storedShareKeys(t, "ops"))
+
+	tpm.deleteErr = nil
+	useShareTPM(t, tpm, nil)
+	cmd, _ = newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.NoError(t, runShareDelete(cmd, []string{"ops"}))
+	assert.Nil(t, storedShareKeys(t, "ops"))
+}
+
+// TestShareDelete_UnreadableKeysAreAnError verifies that the holding goes and
+// that the command says that the keys stay.
+func TestShareDelete_UnreadableKeysAreAnError(t *testing.T) {
+	dataDir := initShareTestBarrier(t)
+	saveTestHolding(t, "ops", "grpcs://server1:9090", "alice", 1)
+	putBarrierRecord(t, dataDir, sharecustody.KeysPrefix, "ops")
+
+	cmd, out := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.ErrorIs(t, runShareDelete(cmd, []string{"ops"}), ErrShareKeysRemain)
+	assert.Contains(t, out.String(), "Its keys cannot be read")
+	requireHolding(t, "ops", false)
+	cmd, out = newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.ErrorIs(t, runShareDelete(cmd, []string{"ops"}), ErrShareKeysRemain)
+	assert.Empty(t, out.String())
+}
+
+// TestShareDelete_KeepsAPIVKeyThatIsNotOfTheShare verifies that a slot whose key
+// was replaced since the request keeps the new key.
+func TestShareDelete_KeepsAPIVKeyThatIsNotOfTheShare(t *testing.T) {
+	initShareTestBarrier(t)
+	noShareTPM(t)
+	r := requestShare(t, "ops", "key-backend", "piv")
+	require.NoError(t, r.err)
+	var other crypto.Signer
+	withSharePIVSlots(t, func(keys sharecustody.CertificateKeys) {
+		require.NoError(t, keys.DeleteKey(t.Context(), "/9a", r.request(t).PublicKey))
+		var err error
+		_, other, err = keys.MakeKey(t.Context())
+		require.NoError(t, err)
+	})
+
+	cmd, _ := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.NoError(t, runShareDelete(cmd, []string{"ops"}))
+	assert.Nil(t, storedShareKeys(t, "ops"))
+	withSharePIVSlots(t, func(keys sharecustody.CertificateKeys) {
+		signer, err := keys.Signer(t.Context(), "/9a")
+		require.NoError(t, err)
+		assert.True(t, publicKeysEqual(other.Public(), signer.Public()))
+	})
+}
+
+// TestShareDelete_KeyOnAnotherTokenIsNotGone verifies that a token which is not
+// the one of the key does not count as a removed key.
+func TestShareDelete_KeyOnAnotherTokenIsNotGone(t *testing.T) {
+	initShareTestBarrier(t)
+	noShareTPM(t)
+	useShareToken(t, &shareTestToken{})
+	require.NoError(t, requestShare(t, "ops", "key-backend", "pkcs11").err)
+
+	loadedConfig.PIV.PKCS11Token = "another"
+	cmd, _ := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	err := runShareDelete(cmd, []string{"ops"})
+	require.ErrorIs(t, err, ErrShareKeysRemain)
+	assert.ErrorContains(t, err, `on the token "test/token"`)
+	require.NotNil(t, storedShareKeys(t, "ops"))
 }
 
 // --- resolveShareDataDir tests ---
