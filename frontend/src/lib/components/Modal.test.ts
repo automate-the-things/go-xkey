@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import Modal from './Modal.svelte';
 
 afterEach(cleanup);
@@ -159,6 +159,23 @@ describe('Sibling dialogs', () => {
     await first.view.rerender({ open: true });
     expect(layerOf(second.view)).toBe(1000);
     expect(layerOf(first.view)).toBeLessThan(2000);
+  });
+
+  it('names each dialog by its own title', async () => {
+    const { first, second } = renderSiblings();
+    await first.view.rerender({ open: true, title: 'First title' });
+    await second.view.rerender({ open: true, title: 'Second title' });
+
+    const firstDialog = screen.getByRole('dialog', { name: 'First title' });
+    const secondDialog = screen.getByRole('dialog', { name: 'Second title' });
+    expect(first.view.container).toContainElement(firstDialog);
+    expect(second.view.container).toContainElement(secondDialog);
+
+    const firstId = screen.getByRole('heading', { name: 'First title' }).id;
+    const secondId = screen.getByRole('heading', { name: 'Second title' }).id;
+    expect(firstId).not.toBe(secondId);
+    expect(firstDialog).toHaveAttribute('aria-labelledby', firstId);
+    expect(secondDialog).toHaveAttribute('aria-labelledby', secondId);
   });
 });
 
