@@ -115,7 +115,7 @@ func TestKeys_WithoutATPMAreUnderTheBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	if bytes.Contains(shown, bytes.Trim(encoded, `"`)) || strings.Contains(fmt.Sprintf("%+v", keys), fmt.Sprint(private)) {
+	if bytes.Contains(shown, bytes.Trim(encoded, `"`)) || strings.Contains(fmt.Sprintf("%+v", keys), fmt.Sprintf("%v", private)) {
 		t.Fatal("the shown form of the keys has the private envelope key")
 	}
 
