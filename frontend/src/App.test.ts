@@ -128,6 +128,18 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
   const send = (event: string, data: unknown) => (handlers[event] ?? []).forEach((h) => h(data));
   const shown = { operation: 'register', rp_id: 'example.com', rp_name: 'Example', user_name: 'alice' };
 
+  // The numbers of the backend never start again while the page is open.
+  let order = 0;
+  let requestA = { ...shown, request: 'request-a', order };
+  let requestB = {
+    operation: 'login', rp_id: 'bank.test', rp_name: 'Bank', user_name: 'bob', request: 'request-b', order,
+  };
+
+  beforeEach(() => {
+    requestA = { ...requestA, order: ++order };
+    requestB = { ...requestB, order: ++order };
+  });
+
   afterEach(() => clearTouchPending());
 
   it('answers with the name of the request that it shows', async () => {
@@ -141,25 +153,20 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
     await waitFor(() => expect(handlers['fido2:touch_request']).toBeDefined(), SLOW);
 
     // A request that was settled before its prompt has no name to answer with.
-    send('fido2:touch_request', { ...shown, request: '' });
+    send('fido2:touch_request', { ...requestA, request: '' });
     send('fido2:touch_required', shown);
     await tick();
     expect(button()).toBeDisabled();
 
-    send('fido2:touch_request', { ...shown, request: 'request-a' });
+    send('fido2:touch_request', requestA);
     send('fido2:touch_required', shown);
     await waitFor(() => expect(button()).toBeEnabled(), SLOW);
     await fireEvent.click(button());
     expect(approve.mock.calls).toEqual([['request-a']]);
 
-    send('fido2:touch_resolved', { request: 'request-a', approved: true });
+    send('fido2:touch_resolved', { request: 'request-a', order: requestA.order, approved: true });
     await waitFor(() => expect(button()).toBeDisabled(), SLOW);
   });
-
-  const requestA = { ...shown, request: 'request-a' };
-  const requestB = {
-    operation: 'login', rp_id: 'bank.test', rp_name: 'Bank', user_name: 'bob', request: 'request-b',
-  };
 
   /** Renders the app with a prompt for each of the requests, in turn. */
   async function prompted(services: Record<string, unknown>, ...requests: unknown[]) {
@@ -181,43 +188,38 @@ describe('App touch prompt', { timeout: TEST_TIMEOUT }, () => {
     const approve = vi.fn().mockResolvedValue(true);
     const { view } = await prompted({ ApproveTouchRequestByName: approve }, requestA, requestB);
 
-    send('fido2:touch_resolved', { request: 'request-a', approved: false });
+    send('fido2:touch_resolved', { request: 'request-a', order: requestA.order, approved: false });
     await tick();
     expect(text(view)).toMatch(/bank\.test.*login.*Bank.*bob/);
     expect(text(view)).not.toMatch(/register|example|alice/i);
     await fireEvent.click(within(view.getByTestId('touch-prompt')).getByRole('button', { name: 'Approve' }));
     expect(approve.mock.calls).toEqual([['request-b']]);
 
-    send('fido2:touch_resolved', { request: 'request-b', approved: true });
+    send('fido2:touch_resolved', { request: 'request-b', order: requestB.order, approved: true });
     await waitFor(() => expect(view.queryByTestId('touch-prompt')).toBeNull(), SLOW);
   });
 
   it('closes the prompt of A when only the end of the newer request B arrives', async () => {
-    const { view } = await prompted({}, { ...requestA, order: 1 });
+    const { view } = await prompted({}, requestA);
     // B was settled before its prompt could be shown: its event has no name and no number.
     send('fido2:touch_request', { ...requestB, request: '', order: 0 });
     await tick();
     expect(view.getByTestId('touch-prompt')).toBeInTheDocument();
-    send('fido2:touch_resolved', { request: 'request-b', order: 2, approved: true });
+    send('fido2:touch_resolved', { request: 'request-b', order: requestB.order, approved: true });
     await waitFor(() => expect(view.queryByTestId('touch-prompt')).toBeNull(), SLOW);
   });
 
-  // The numbers of the backend never start again while the page is open.
-  it.each([
-    { sequence: 'A, B', orderA: 3, orderB: 4 },
-    { sequence: 'B, A', orderA: 5, orderB: 6 },
-  ])('shows and answers the newer request B after the events $sequence', async ({ sequence, orderA, orderB }) => {
+  it.each(['A, B', 'B, A'])('shows and answers the newer request B after the events %s', async (sequence) => {
     const approve = vi.fn().mockResolvedValue(true);
-    const a = { ...requestA, request: `request-a-${orderA}`, order: orderA };
-    const b = { ...requestB, request: `request-b-${orderB}`, order: orderB };
     const { view, prompt } = await prompted(
-      { ApproveTouchRequestByName: approve }, ...(sequence === 'A, B' ? [a, b] : [b, a]),
+      { ApproveTouchRequestByName: approve },
+      ...(sequence === 'A, B' ? [requestA, requestB] : [requestB, requestA]),
     );
 
     expect(text(view)).toMatch(/bank\.test.*login.*Bank.*bob/);
     expect(text(view)).not.toMatch(/register|example|alice/i);
     await fireEvent.click(prompt.getByRole('button', { name: 'Approve' }));
-    expect(approve.mock.calls).toEqual([[b.request]]);
+    expect(approve.mock.calls).toEqual([['request-b']]);
   });
 
   it.each([

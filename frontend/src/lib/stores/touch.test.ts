@@ -21,7 +21,7 @@ describe('touch store', () => {
     touch.setTouchPending(numbered(1));
     expect(shown()).toBe('request-2');
 
-    touch.resolveTouch('request-2', 2);
+    touch.resolveTouch(2);
     touch.setTouchPending(numbered(2));
     touch.setTouchPending(numbered(1));
     expect(shown()).toBeUndefined();
@@ -32,7 +32,7 @@ describe('touch store', () => {
 
   it('closes a replaced prompt when only the end of the newer request arrives', () => {
     touch.setTouchPending(numbered(1));
-    touch.resolveTouch('request-2', 2);
+    touch.resolveTouch(2);
     expect(shown()).toBeUndefined();
     expect(get(touch.touchPending)).toBe(false);
 
@@ -45,14 +45,14 @@ describe('touch store', () => {
   it('leaves a newer prompt open when an older request ends', () => {
     touch.setTouchPending(numbered(1));
     touch.setTouchPending(numbered(2));
-    touch.resolveTouch('request-1', 1);
+    touch.resolveTouch(1);
     expect(shown()).toBe('request-2');
     expect(get(touch.touchPending)).toBe(true);
   });
 
   it('opens no prompt for a request that ended any number of requests ago', () => {
     const last = 100;
-    for (let i = 1; i <= last; i++) touch.resolveTouch(`request-${i}`, i);
+    for (let i = 1; i <= last; i++) touch.resolveTouch(i);
     for (let i = 1; i <= last; i++) {
       touch.setTouchPending(numbered(i));
       expect(shown()).toBeUndefined();
@@ -61,10 +61,11 @@ describe('touch store', () => {
     expect(shown()).toBe(`request-${last + 1}`);
   });
 
-  it('ignores a resolution without a name', () => {
+  it('ignores the number 0, which no request has', () => {
     touch.setTouchPending(numbered(1));
-    touch.resolveTouch(undefined);
-    touch.resolveTouch('');
+    touch.resolveTouch(0);
+    expect(shown()).toBe('request-1');
+    touch.setTouchPending(numbered(0));
     expect(shown()).toBe('request-1');
   });
 });
