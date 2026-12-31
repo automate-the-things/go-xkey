@@ -810,9 +810,8 @@ test.describe('Passwords View', () => {
       await deleteBtn.click();
       await page.waitForTimeout(200);
 
-      const confirmDialog = page.locator('.confirm-dialog');
-      const confirmVisible = await confirmDialog.isVisible({ timeout: 2_000 }).catch(() => false);
-      if (!confirmVisible) return;
+      const confirmDialog = page.getByRole('dialog', { name: 'Delete Password' });
+      await expect(confirmDialog).toBeVisible();
 
       await confirmDialog.getByRole('button', { name: 'Delete' }).click();
       await page.waitForTimeout(400);
@@ -1012,7 +1011,7 @@ test.describe('Passwords View', () => {
       await page.waitForTimeout(300);
 
       // The confirmation dialog should appear
-      const confirmDialog = page.locator('.confirm-dialog');
+      const confirmDialog = page.getByRole('dialog', { name: 'Delete Password' });
       await expect(confirmDialog).toBeVisible();
       await expect(
         confirmDialog.getByRole('heading', { name: 'Delete Password' }),
@@ -1069,7 +1068,7 @@ test.describe('Passwords View', () => {
       await page.locator('.panel-right').getByRole('button', { name: 'Delete' }).click();
       await page.waitForTimeout(300);
 
-      const confirmDialog = page.locator('.confirm-dialog');
+      const confirmDialog = page.getByRole('dialog', { name: 'Delete Password' });
       await expect(confirmDialog).toBeVisible();
 
       // Both Cancel and Delete buttons should be present
