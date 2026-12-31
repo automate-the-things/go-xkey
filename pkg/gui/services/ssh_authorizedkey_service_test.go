@@ -136,18 +136,18 @@ func TestSSHAuthorizedKeyService_EmptyNameRefused(t *testing.T) {
 	require.Empty(t, got)
 }
 
-// faultyAuthorizedKeyStore is a faultyHostKeyStore whose writes fail as well,
-// with the error that is set.
+// faultyAuthorizedKeyStore is a faultyHostKeyStore that also refuses new
+// entries, with the error that is set.
 type faultyAuthorizedKeyStore struct {
 	*faultyHostKeyStore
 	writeErr error
 }
 
-func (f *faultyAuthorizedKeyStore) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
+func (f *faultyAuthorizedKeyStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if f.writeErr != nil {
-		return false, nil, f.writeErr
+		return false, f.writeErr
 	}
-	return f.faultyHostKeyStore.CompareAndSwap(ctx, key, expected, value)
+	return f.faultyHostKeyStore.PutIfAbsent(ctx, key, value)
 }
 
 func TestSSHAuthorizedKeyService_BackendErrorIsReturned(t *testing.T) {
