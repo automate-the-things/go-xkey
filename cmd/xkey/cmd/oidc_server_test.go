@@ -20,12 +20,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -53,16 +53,18 @@ func startOIDCXKMSd(t *testing.T) {
 	xkmsdURL = address
 }
 
-// runOIDCCommand runs cmd's RunE with flags, restoring every flag to its
-// default afterwards so one call's flags never leak into the next.
+// runOIDCCommand runs cmd's RunE with flags, restoring each of them to its
+// default afterwards so one call's flags never leak into the next. The others
+// stay as they are: once cobra has executed cmd, its set also holds the root
+// command's flags, and resetting --xkmsd-url would drop the test's server.
 func runOIDCCommand(t *testing.T, cmd *cobra.Command, args []string, flags map[string]string) (string, error) {
 	t.Helper()
 	defer func() {
-		for _, set := range []*pflag.FlagSet{cmd.Flags(), cmd.PersistentFlags()} {
-			set.VisitAll(func(f *pflag.Flag) {
-				require.NoError(t, f.Value.Set(f.DefValue))
-				f.Changed = false
-			})
+		for name := range flags {
+			f := cmd.Flags().Lookup(name)
+			require.NotNil(t, f)
+			require.NoError(t, f.Value.Set(f.DefValue))
+			f.Changed = false
 		}
 	}()
 	for name, value := range flags {
@@ -292,14 +294,10 @@ func TestOIDCServerDeviceLogin_NoExpiry(t *testing.T) {
 
 func TestOIDCServerMode_ImportCodexAuth(t *testing.T) {
 	startOIDCXKMSd(t)
-	enc := base64.RawURLEncoding
-	jwt := func(claims string) string {
-		return enc.EncodeToString([]byte(`{"alg":"none"}`)) + "." + enc.EncodeToString([]byte(claims)) + ".sig"
-	}
 	data, err := json.Marshal(map[string]any{
 		"tokens": map[string]any{
-			"id_token":      jwt(`{"https://api.openai.com/auth":{"chatgpt_account_id":"acct"}}`),
-			"access_token":  jwt(`{"exp":4102444800}`),
+			"id_token":      unsignedJWT(`{"https://api.openai.com/auth":{"chatgpt_account_id":"acct"}}`),
+			"access_token":  unsignedJWT(`{"exp":4102444800}`),
 			"refresh_token": "rt-codex",
 		},
 	})
@@ -362,11 +360,44 @@ func (c *recordingOIDCClient) OIDCCredentialDeviceStart(_ context.Context, ref *
 	return nil, errOIDCRequestRecorded
 }
 
+// OIDCCredentialGetAccessToken answers with a token codex accepts, since the
+// flags of `oidc token` that are not in the request shape the output.
+func (c *recordingOIDCClient) OIDCCredentialGetAccessToken(_ context.Context, ref *transport.OIDCCredentialRef) (*transport.OIDCAccessToken, error) {
+	c.sent = *ref
+	return &transport.OIDCAccessToken{
+		AccessToken: unsignedJWT(`{"exp":4102444800}`),
+		IDToken:     unsignedJWT(`{"https://api.openai.com/auth":{"chatgpt_account_id":"acct"}}`),
+		TokenType:   "Bearer",
+	}, nil
+}
+
+func (c *recordingOIDCClient) OIDCCredentialRefresh(_ context.Context, ref *transport.OIDCCredentialRef) (*transport.OIDCCredential, error) {
+	c.sent = *ref
+	return nil, errOIDCRequestRecorded
+}
+
+func (c *recordingOIDCClient) OIDCCredentialDelete(_ context.Context, ref *transport.OIDCCredentialRef) error {
+	c.sent = *ref
+	return errOIDCRequestRecorded
+}
+
 func (c *recordingOIDCClient) Close() error { return nil }
 
-// recordOIDCRequest runs cmd in server mode and returns what it sent, nil
-// when it did not connect.
-func recordOIDCRequest(t *testing.T, cmd *cobra.Command, flags map[string]string) (any, error) {
+// unsignedJWT encodes claims as a JWT nobody signed.
+func unsignedJWT(claims string) string {
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString([]byte(`{"alg":"none"}`)) + "." + enc.EncodeToString([]byte(claims)) + ".sig"
+}
+
+// oidcServerEffect is what a server-mode command did: the request it sent,
+// nil when it did not connect, and what it printed.
+type oidcServerEffect struct {
+	sent any
+	out  string
+}
+
+// recordOIDCRequest runs cmd in server mode and returns what it did.
+func recordOIDCRequest(t *testing.T, cmd *cobra.Command, args []string, flags map[string]string) (oidcServerEffect, error) {
 	t.Helper()
 	isolateXKMSdEndpoint(t)
 	xkmsdURL = "unix:///nonexistent.sock"
@@ -378,19 +409,32 @@ func recordOIDCRequest(t *testing.T, cmd *cobra.Command, flags map[string]string
 		connected = true
 		return client, nil
 	}
-	_, err := runOIDCCommand(t, cmd, nil, flags)
-	if !connected {
-		return nil, err
+	out, err := runOIDCCommand(t, cmd, args, flags)
+	if connected {
+		require.NotNil(t, client.sent, "the command connected and sent no request")
 	}
-	require.NotNil(t, client.sent, "the command connected and sent no request")
-	return client.sent, err
+	return oidcServerEffect{sent: client.sent, out: out}, err
+}
+
+// requireOIDCRequestRecorded fails unless a command reached the recording
+// client and ended there, or succeeded with the client's answer.
+func requireOIDCRequestRecorded(t *testing.T, effect oidcServerEffect, err error) {
+	t.Helper()
+	if err != nil {
+		require.ErrorIs(t, err, errOIDCRequestRecorded)
+	}
+	require.NotNil(t, effect.sent, "the command sent no request")
 }
 
 // ownFlags lists the flags cmd registers itself, without those of its
-// parents, which cobra merges into the same set when a command is executed.
+// parents, which cobra merges into the same set when a command is executed,
+// and without those cobra adds itself then, such as --help.
 func ownFlags(cmd *cobra.Command) []*pflag.Flag {
 	var own []*pflag.Flag
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		if _, builtIn := f.Annotations[cobra.FlagSetByCobraAnnotation]; builtIn {
+			return
+		}
 		for parent := cmd.Parent(); parent != nil; parent = parent.Parent() {
 			if parent.PersistentFlags().Lookup(f.Name) == f {
 				return
@@ -402,49 +446,56 @@ func ownFlags(cmd *cobra.Command) []*pflag.Flag {
 }
 
 // TestOIDCServerMode_EveryFlagUsedOrRefused gives each registered flag to a
-// server-mode command: the flag changes the request, or it is refused by
-// name before the command connects.
+// server-mode command: the flag changes the request or the output, or it is
+// refused by name before the command connects.
 func TestOIDCServerMode_EveryFlagUsedOrRefused(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		cmd      *cobra.Command
-		nameFlag string
-		// notServer are flags that never reach the server path.
-		notServer []string
+		name  string
+		cmd   *cobra.Command
+		args  []string
+		flags map[string]string
 	}{
-		{name: "providers add", cmd: oidcProvidersAddCmd, nameFlag: "name"},
-		// --background-worker selects the local refresh worker first.
-		{name: "login", cmd: oidcLoginCmd, nameFlag: "provider", notServer: []string{"background-worker"}},
+		{name: "providers add", cmd: oidcProvidersAddCmd, flags: map[string]string{"name": "x"}},
+		{name: "providers remove", cmd: oidcProvidersRemoveCmd, args: []string{"x"}},
+		{name: "login", cmd: oidcLoginCmd, flags: map[string]string{"provider": "x"}},
+		{name: "token", cmd: oidcTokenCmd, flags: map[string]string{"provider": "x"}},
+		{name: "refresh", cmd: oidcRefreshCmd, flags: map[string]string{"provider": "x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			baseline, err := recordOIDCRequest(t, tc.cmd, map[string]string{tc.nameFlag: "x"})
-			require.ErrorIs(t, err, errOIDCRequestRecorded)
+			// As when an earlier test executed the shared command.
+			tc.cmd.InitDefaultHelpFlag()
+			baseline, err := recordOIDCRequest(t, tc.cmd, tc.args, tc.flags)
+			requireOIDCRequestRecorded(t, baseline, err)
 			flags := ownFlags(tc.cmd)
 			require.NotEmpty(t, flags)
 			for _, f := range flags {
-				if slices.Contains(tc.notServer, f.Name) {
-					continue
-				}
 				t.Run(f.Name, func(t *testing.T) {
 					value := "sample"
 					switch {
 					case f.Name == awsDPoPKeyFlag:
 						value = "tpm"
+					case f.Name == "codex-auth-out":
+						value = filepath.Join(t.TempDir(), "auth.json")
+					case f.Name == "background-worker":
+						// The true value selects the local worker:
+						// TestOIDCServerLogin_BackgroundWorker.
+						value = "false"
 					case f.Value.Type() == "bool":
 						value = "true"
 					case f.Value.Type() == "int":
 						value = "7"
 					}
-					given := map[string]string{tc.nameFlag: "x"}
+					given := map[string]string{}
+					maps.Copy(given, tc.flags)
 					given[f.Name] = value
-					sent, err := recordOIDCRequest(t, tc.cmd, given)
+					effect, err := recordOIDCRequest(t, tc.cmd, tc.args, given)
 					if errors.Is(err, ErrOIDCServerLocalOnly) {
 						assert.ErrorContains(t, err, "--"+f.Name)
-						assert.Nil(t, sent, "a refused flag sends nothing")
+						assert.Nil(t, effect.sent, "a refused flag sends nothing")
 						return
 					}
-					require.ErrorIs(t, err, errOIDCRequestRecorded)
-					assert.NotEqual(t, baseline, sent, "--%s is neither used nor refused", f.Name)
+					requireOIDCRequestRecorded(t, effect, err)
+					assert.NotEqual(t, baseline, effect, "--%s is neither used nor refused", f.Name)
 				})
 			}
 		})
@@ -454,10 +505,31 @@ func TestOIDCServerMode_EveryFlagUsedOrRefused(t *testing.T) {
 // TestOIDCServerProvidersAdd_RefusesDPoPKey refuses the key setting of a
 // local AWS provider instead of dropping it.
 func TestOIDCServerProvidersAdd_RefusesDPoPKey(t *testing.T) {
-	sent, err := recordOIDCRequest(t, oidcProvidersAddCmd, map[string]string{"name": "x", awsDPoPKeyFlag: "tpm"})
+	effect, err := recordOIDCRequest(t, oidcProvidersAddCmd, nil, map[string]string{"name": "x", awsDPoPKeyFlag: "tpm"})
 	require.ErrorIs(t, err, ErrOIDCServerLocalOnly)
 	assert.ErrorContains(t, err, "--"+awsDPoPKeyFlag)
-	assert.Nil(t, sent, "nothing is sent to the server")
+	assert.Nil(t, effect.sent, "nothing is sent to the server")
+}
+
+// TestOIDCServerLogin_BackgroundWorker covers both explicit values with a
+// server configured: true runs the local refresh worker, and false, which no
+// server login uses, is refused by name. Neither sends a request.
+func TestOIDCServerLogin_BackgroundWorker(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "worker.log")
+	effect, err := recordOIDCRequest(t, oidcLoginCmd, nil, map[string]string{
+		"provider": "x", "background-worker": "true", "token-store": filepath.Join(dir, "tokens"), "log-file": logFile,
+	})
+	require.ErrorIs(t, err, ErrOIDCConfigLoadFailed, "the worker looks for the provider in the local store")
+	assert.Nil(t, effect.sent, "the local worker sends nothing to the server")
+	written, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(written), "Background refresh started")
+
+	effect, err = recordOIDCRequest(t, oidcLoginCmd, nil, map[string]string{"provider": "x", "background-worker": "false"})
+	require.ErrorIs(t, err, ErrOIDCServerLocalOnly)
+	assert.ErrorContains(t, err, "--background-worker")
+	assert.Nil(t, effect.sent, "nothing is sent to the server")
 }
 
 func TestOIDCServerMode_Unreachable(t *testing.T) {
