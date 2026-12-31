@@ -15,14 +15,17 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -35,6 +38,8 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
 
@@ -59,6 +64,18 @@ var (
 	// ErrNilTrustStore indicates the trust store has not been initialized.
 	ErrNilTrustStore = errors.New("trust: store not initialized")
 
+	// ErrCertPurposeChanged indicates the purpose of a certificate is no
+	// longer the one the caller was shown.
+	ErrCertPurposeChanged = errors.New("trust: certificate purpose has changed")
+
+	// ErrCertPurposeNotApplied indicates that a recorded purpose change is not
+	// what the store holds.
+	ErrCertPurposeNotApplied = errors.New("trust: certificate purpose was not changed")
+
+	// ErrNoAuditLog indicates a change that has to be recorded, without an
+	// audit log to record it in.
+	ErrNoAuditLog = errors.New("trust: no audit log is set")
+
 	// ErrImportCancelled indicates the user cancelled the import file dialog.
 	ErrImportCancelled = errors.New("trust: import cancelled by user")
 
@@ -77,6 +94,10 @@ var (
 	// ErrTrustStrapEmptyBundle indicates the bootstrapper returned a
 	// successful response but the bundle was empty.
 	ErrTrustStrapEmptyBundle = errors.New("trust: truststrap returned empty bundle")
+
+	// ErrInvalidCertPurpose indicates the requested certificate purpose is
+	// not one the trust store recognizes.
+	ErrInvalidCertPurpose = errors.New("trust: invalid certificate purpose")
 )
 
 // TrustCertInfo is a JSON-friendly certificate representation for the frontend.
@@ -125,7 +146,7 @@ type TrustService struct {
 func NewTrustService(store truststore.TrustStore) *TrustService {
 	return &TrustService{
 		log:   slog.Default().With("component", "trust_service"),
-		store: store,
+		store: shareTrustStore(store),
 	}
 }
 
@@ -136,13 +157,22 @@ func (s *TrustService) SetContext(ctx context.Context) {
 }
 
 // SetStore replaces the trust store. This is used for deferred initialization
-// when the data directory is created after construction.
+// when the data directory is created after construction. A purpose change that
+// an earlier run left pending in the audit log is closed here; when that fails,
+// the next change tries again and is refused until it succeeds.
 func (s *TrustService) SetStore(store truststore.TrustStore) {
-	s.store = store
+	s.store = shareTrustStore(store)
+	if err := s.closeInterruptedPurposeChanges(); err != nil {
+		s.log.Warn("pending purpose changes stay open in the audit log", "error", err)
+	}
 }
 
 // SetAuditLogger sets the audit logger for security event logging.
 func (s *TrustService) SetAuditLogger(l audit.Logger) {
+	if l == nil {
+		s.auditLog.Store(nil)
+		return
+	}
 	s.auditLog.Store(&l)
 }
 
@@ -588,83 +618,253 @@ func (s *TrustService) SetBrowserExport(fingerprint string, enabled bool) error 
 		return ErrNilTrustStore
 	}
 
-	meta, err := s.store.Metadata(fingerprint)
+	return s.update(func(store truststore.TrustStore) error {
+		meta, err := store.Metadata(fingerprint)
+		if err != nil {
+			return err
+		}
+
+		// Build new tags list, filtering out any existing browser-export tag.
+		tags := make([]string, 0, len(meta.Tags)+1)
+		for _, t := range meta.Tags {
+			if t != TagBrowserExport {
+				tags = append(tags, t)
+			}
+		}
+		if enabled {
+			tags = append(tags, TagBrowserExport)
+		}
+
+		return store.SetTags(fingerprint, tags)
+	})
+}
+
+// SetCertificatePurpose changes the purpose a stored certificate is filed
+// under, as "xkey trust classify" does. An unknown purpose returns
+// ErrInvalidCertPurpose and an unknown fingerprint
+// truststore.ErrCertificateNotFound.
+//
+// expected is the purpose the caller was shown and decided on. When the store
+// holds another one, nothing changes and ErrCertPurposeChanged is returned.
+//
+// The change is recorded as pending before it is made, and then as committed or
+// failed. When either record cannot be written the old purpose stays and no
+// consumer is told; without an audit log ErrNoAuditLog is returned.
+func (s *TrustService) SetCertificatePurpose(fingerprint, expected, purpose string) error {
+	if err := s.requireManageTrustStore("set_certificate_purpose"); err != nil {
+		return err
+	}
+	if s.store == nil {
+		return ErrNilTrustStore
+	}
+
+	fingerprint = strings.ToLower(strings.TrimSpace(fingerprint))
+	newPurpose, err := truststore.ParsePurpose(purpose)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrInvalidCertPurpose, Cause: err}
+	}
+
+	log := s.auditLogger()
+	if log == nil {
+		return ErrNoAuditLog
+	}
+
+	changed := false
+	err = s.update(func(store truststore.TrustStore) (err error) {
+		changed, err = changePurpose(store, log, fingerprint, expected, newPurpose)
+		return err
+	})
+	if changed {
+		s.notifyMutate()
+	}
+	return err
+}
+
+// The states of a purpose change in the audit log. A pending entry and its
+// outcome carry the same change_id.
+const (
+	purposeChangePending   = "pending"
+	purposeChangeCommitted = "committed"
+	purposeChangeFailed    = "failed"
+)
+
+// changePurpose makes one recorded purpose change in store, whose lock the
+// caller holds. It reports whether the store now holds the new purpose.
+func changePurpose(store truststore.TrustStore, log audit.Logger, fingerprint, expected string, purpose truststore.CertPurpose) (bool, error) {
+	if err := closePurposeChanges(store, log); err != nil {
+		return false, err
+	}
+	meta, err := store.Metadata(fingerprint)
+	if err != nil {
+		return false, err
+	}
+	oldPurpose := meta.Purpose
+	if string(oldPurpose) != expected {
+		return false, ErrCertPurposeChanged
+	}
+	change := map[string]any{
+		"change_id":   rand.Text(),
+		"fingerprint": fingerprint,
+		"old_purpose": string(oldPurpose),
+		"new_purpose": string(purpose),
+	}
+	if err := auditPurposeChange(log, change, purposeChangePending, nil); err != nil {
+		return false, err
+	}
+	if err := store.SetPurpose(fingerprint, purpose); err != nil {
+		return false, errors.Join(err, auditPurposeChange(log, change, purposeChangeFailed, err))
+	}
+	if err := auditPurposeChange(log, change, purposeChangeCommitted, nil); err != nil {
+		if undoErr := store.SetPurpose(fingerprint, oldPurpose); undoErr != nil {
+			return true, errors.Join(err, undoErr)
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// auditPurposeChange records that change has reached state.
+func auditPurposeChange(log audit.Logger, change map[string]any, state string, cause error) error {
+	details := maps.Clone(change)
+	details["state"] = state
+	entry := audit.Entry{
+		Timestamp: time.Now(),
+		Operation: audit.OpTrustPurposeChanged,
+		Success:   state == purposeChangeCommitted,
+		Details:   details,
+	}
+	if cause != nil {
+		entry.Error = cause.Error()
+	}
+	return log.Log(entry)
+}
+
+// openPurposeChanges returns the details of the pending changes in log that
+// have no outcome, oldest first. A log that cannot be read back has none.
+func openPurposeChanges(log audit.Logger) ([]map[string]any, error) {
+	reader, ok := log.(audit.Store)
+	if !ok {
+		return nil, nil
+	}
+	entries, err := reader.Query(audit.QueryFilter{Operation: audit.OpTrustPurposeChanged})
+	if err != nil {
+		return nil, err
+	}
+	closed := make(map[any]bool)
+	for _, entry := range entries {
+		if entry.Details["state"] != purposeChangePending {
+			closed[entry.Details["change_id"]] = true
+		}
+	}
+	var open []map[string]any
+	for _, entry := range entries {
+		if entry.Details["state"] == purposeChangePending && !closed[entry.Details["change_id"]] {
+			open = append(open, entry.Details)
+		}
+	}
+	return open, nil
+}
+
+// closePurposeChanges records the outcome of every change that a stopped
+// process left pending, from the purpose store really holds. The caller holds
+// the store lock, so no such change is still running.
+func closePurposeChanges(store truststore.TrustStore, log audit.Logger) error {
+	open, err := openPurposeChanges(log)
 	if err != nil {
 		return err
 	}
-
-	// Build new tags list, filtering out any existing browser-export tag.
-	tags := make([]string, 0, len(meta.Tags)+1)
-	for _, t := range meta.Tags {
-		if t != TagBrowserExport {
-			tags = append(tags, t)
+	for _, change := range open {
+		fingerprint, _ := change["fingerprint"].(string)
+		state, cause := purposeChangeCommitted, error(nil)
+		meta, err := store.Metadata(fingerprint)
+		switch {
+		case errors.Is(err, truststore.ErrCertificateNotFound):
+			state, cause = purposeChangeFailed, err
+		case err != nil:
+			return err
+		case string(meta.Purpose) != change["new_purpose"]:
+			state, cause = purposeChangeFailed, fmt.Errorf("%w: the store holds %q", ErrCertPurposeNotApplied, meta.Purpose)
+		}
+		if err := auditPurposeChange(log, change, state, cause); err != nil {
+			return err
 		}
 	}
-	if enabled {
-		tags = append(tags, TagBrowserExport)
-	}
+	return nil
+}
 
-	return s.store.SetTags(fingerprint, tags)
+// closeInterruptedPurposeChanges closes what an earlier run left pending. It
+// waits for the store lock only when there is something to close.
+func (s *TrustService) closeInterruptedPurposeChanges() error {
+	log := s.auditLogger()
+	if s.store == nil || log == nil {
+		return nil
+	}
+	open, err := openPurposeChanges(log)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	return s.update(func(store truststore.TrustStore) error { return closePurposeChanges(store, log) })
+}
+
+// auditLogger returns the audit log, or nil when none is set.
+func (s *TrustService) auditLogger() audit.Logger {
+	if p := s.auditLog.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// shareTrustStore gives store the locked writes that the CLI uses too. The
+// directory of a plain store is looked up here, once, when the store is set: a
+// later change of the xkey home does not move the lock away from its files. A
+// store that was opened with xkeytrust.Open brings its own directory.
+func shareTrustStore(store truststore.TrustStore) truststore.TrustStore {
+	if store == nil {
+		return nil
+	}
+	var dir string
+	if home, err := xhome.Resolve(); err == nil {
+		dir = filepath.Join(home.DataDir(), "trust")
+	}
+	return xkeytrust.Share(store, dir)
+}
+
+// update runs fn on the reloaded store, apart from every other writer. fn
+// changes only the store it gets: a write through s.store would wait for ever.
+func (s *TrustService) update(fn func(store truststore.TrustStore) error) error {
+	return xkeytrust.Share(s.store, "").Update(fn)
 }
 
 // ExportBrowserTrustBundle writes all browser-exported certificates as a PEM
-// bundle to the given path. Certificates with the TagBrowserExport tag and
-// certificates with PurposeBootstrapCA are included automatically. Returns
-// the number of certificates written. If no certificates qualify, any
-// existing bundle file is removed.
+// bundle to the given path. Only a certificate that may anchor a TLS server
+// chain qualifies: every bootstrap CA, and any other one that has the
+// TagBrowserExport tag. Returns the number of certificates written. If no
+// certificates qualify, an existing bundle and its manifest are removed.
 func (s *TrustService) ExportBrowserTrustBundle(bundlePath string) (int, error) {
-	if s.store == nil {
-		return 0, ErrNilTrustStore
-	}
-
-	certs, err := s.store.Certificates()
+	certs, err := s.bundleCertificates()
 	if err != nil {
 		return 0, err
 	}
 
-	var pemData []byte
-	count := 0
-
-	for _, cert := range certs {
-		fp := truststore.Fingerprint(cert)
-		meta, metaErr := s.store.Metadata(fp)
-		if metaErr != nil {
-			continue
-		}
-
-		// Check for browser-export tag.
-		exported := false
-		for _, tag := range meta.Tags {
-			if tag == TagBrowserExport {
-				exported = true
-				break
-			}
-		}
-
-		// Also include bootstrap CA certificates by default.
-		if !exported && meta.Purpose == truststore.PurposeBootstrapCA {
-			exported = true
-		}
-
-		if exported {
-			block := &pem.Block{
-				Type:  "CERTIFICATE",
-				Bytes: cert.Raw,
-			}
-			pemData = append(pemData, pem.EncodeToMemory(block)...)
-			count++
-		}
-	}
+	count := len(certs)
+	dir := filepath.Dir(bundlePath)
+	manifestPath := filepath.Join(dir, browserBundleManifestFile)
 
 	if count == 0 {
-		// Remove stale bundle file if no certs are exported.
-		if err := os.Remove(bundlePath); err != nil && !os.IsNotExist(err) {
+		if err := removeIfExists(bundlePath); err != nil {
 			return 0, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleExport, Cause: err}
+		}
+		if err := removeIfExists(manifestPath); err != nil {
+			return 0, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleManifestWrite, Cause: err}
 		}
 		return 0, nil
 	}
 
-	dir := filepath.Dir(bundlePath)
+	var pemData []byte
+	for _, cert := range certs {
+		pemData = append(pemData, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+	}
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return 0, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleExport, Cause: err}
 	}
@@ -680,7 +880,7 @@ func (s *TrustService) ExportBrowserTrustBundle(bundlePath string) (int, error) 
 	// does not undo the export, so the count of exported certificates is
 	// still returned alongside the error.
 	manifest := bundleManifest{
-		Fingerprints: s.eligibleFingerprints(),
+		Fingerprints: sortedFingerprints(certs),
 		GeneratedAt:  time.Now().UTC(),
 		CertCount:    count,
 	}
@@ -688,7 +888,6 @@ func (s *TrustService) ExportBrowserTrustBundle(bundlePath string) (int, error) 
 	if marshalErr != nil {
 		return count, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleManifestWrite, Cause: marshalErr}
 	}
-	manifestPath := filepath.Join(dir, browserBundleManifestFile)
 	if err := fsutil.WriteFileAtomic(manifestPath, manifestData, 0o600); err != nil {
 		return count, &SentinelCauseError{Sentinel: ErrBrowserTrustBundleManifestWrite, Cause: err}
 	}
@@ -770,31 +969,26 @@ func (s *TrustService) SeedEmbeddedRoots(purpose string) (int, error) {
 	}
 
 	added := 0
-	for _, root := range roots {
-		fp := truststore.Fingerprint(root)
-
-		// Skip if already present.
-		exists, err := s.store.Contains(fp)
-		if err != nil {
-			return added, err
+	err := s.update(func(store truststore.TrustStore) error {
+		for _, root := range roots {
+			err := store.AddCertificateWithOptions(root, &truststore.AddCertificateOptions{
+				Purpose: truststore.CertPurpose(purpose),
+				Source:  "embedded",
+			})
+			if errors.Is(err, truststore.ErrCertificateExists) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			added++
 		}
-		if exists {
-			continue
-		}
-
-		// Add with purpose and source metadata.
-		if err := s.store.AddCertificateWithOptions(root, &truststore.AddCertificateOptions{
-			Purpose: truststore.CertPurpose(purpose),
-			Source:  "embedded",
-		}); err != nil {
-			return added, err
-		}
-		added++
-	}
+		return nil
+	})
 	if added > 0 {
 		s.notifyMutate()
 	}
-	return added, nil
+	return added, err
 }
 
 // InstallToSystem installs a certificate to the OS trust store using
@@ -901,45 +1095,81 @@ func (s *TrustService) AllCertificates() ([]*x509.Certificate, error) {
 	return s.store.Certificates()
 }
 
-// eligibleFingerprints returns the sorted fingerprints of all certificates
-// that qualify for browser trust bundle export (tagged browser-export or
-// purpose bootstrap-ca).
-func (s *TrustService) eligibleFingerprints() []string {
+// tlsAnchors returns the certificates whose purpose allows them to anchor a TLS
+// server chain. A synced certificate is absent until the operator reclassifies
+// it, and the attestation purposes are absent because they vouch for devices.
+//
+// The store is reloaded first, so a purpose another process changed counts.
+func (s *TrustService) tlsAnchors() ([]*x509.Certificate, error) {
 	if s.store == nil {
-		return nil
+		return nil, ErrNilTrustStore
 	}
+	if err := s.store.Reload(); err != nil {
+		return nil, err
+	}
+	var anchors []*x509.Certificate
+	for _, purpose := range []truststore.CertPurpose{
+		truststore.PurposeUserCA,
+		truststore.PurposeBootstrapCA,
+		truststore.PurposeGeneral,
+	} {
+		certs, err := s.store.CertificatesByPurpose(purpose)
+		if err != nil {
+			return nil, err
+		}
+		anchors = append(anchors, certs...)
+	}
+	return anchors, nil
+}
 
-	certs, err := s.store.Certificates()
+// bundleCertificates returns the certificates that belong in the browser trust
+// bundle: the bootstrap CAs, and the other TLS anchors tagged browser-export.
+// The tag alone does not qualify a certificate, because the bundle anchors TLS
+// server chains in the program that loads it.
+func (s *TrustService) bundleCertificates() ([]*x509.Certificate, error) {
+	anchors, err := s.tlsAnchors()
 	if err != nil {
-		return nil
+		return nil, err
 	}
-
-	var fps []string
-	for _, cert := range certs {
-		fp := truststore.Fingerprint(cert)
-		meta, metaErr := s.store.Metadata(fp)
+	var certs []*x509.Certificate
+	for _, cert := range anchors {
+		meta, metaErr := s.store.Metadata(truststore.Fingerprint(cert))
 		if metaErr != nil {
 			continue
 		}
-
-		eligible := false
-		for _, tag := range meta.Tags {
-			if tag == TagBrowserExport {
-				eligible = true
-				break
-			}
-		}
-		if !eligible && meta.Purpose == truststore.PurposeBootstrapCA {
-			eligible = true
-		}
-
-		if eligible {
-			fps = append(fps, fp)
+		if meta.Purpose == truststore.PurposeBootstrapCA || slices.Contains(meta.Tags, TagBrowserExport) {
+			certs = append(certs, cert)
 		}
 	}
+	return certs, nil
+}
 
+// eligibleFingerprints returns the sorted fingerprints of the certificates
+// that belong in the browser trust bundle, or nil if the store is unreadable.
+func (s *TrustService) eligibleFingerprints() []string {
+	certs, err := s.bundleCertificates()
+	if err != nil {
+		return nil
+	}
+	return sortedFingerprints(certs)
+}
+
+// sortedFingerprints returns the fingerprints of certs in sorted order.
+func sortedFingerprints(certs []*x509.Certificate) []string {
+	var fps []string
+	for _, cert := range certs {
+		fps = append(fps, truststore.Fingerprint(cert))
+	}
 	sort.Strings(fps)
 	return fps
+}
+
+// removeIfExists removes a file. A file that is not there is no error.
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 // findCertByFingerprint iterates the store's certificates to find the one

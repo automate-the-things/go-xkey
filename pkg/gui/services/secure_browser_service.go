@@ -32,6 +32,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
 	"github.com/automate-the-things/go-xkey/pkg/nssdb"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
 )
@@ -225,16 +226,16 @@ func (s *SecureBrowserService) LaunchBrowserWithOptions(
 		return nil, ErrSecureBrowserUnknownFamily
 	}
 
-	certs, err := s.trustService.AllCertificates()
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
-	}
-	if len(certs) == 0 {
-		return nil, ErrSecureBrowserNoCerts
-	}
-
 	// Synchronize certs if the trust store has changed.
-	certCount, err := s.syncForLaunch(family, certs)
+	certCount := 0
+	err := s.withTargetLock(func() error {
+		certs, err := s.trustService.tlsAnchors()
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
+		}
+		certCount, err = s.syncForLaunch(family, certs)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -329,11 +330,54 @@ func (s *SecureBrowserService) DetectBrowsers() []BrowserInfo {
 	return result
 }
 
+// withTargetLock runs fn while no other launch or rebuild, in this process or
+// another, works on the browser stores of baseDir. fn reads the anchors itself:
+// anchors read before the wait could bring back a certificate that the holder
+// of the lock has just removed. fn must not take the lock again.
+func (s *SecureBrowserService) withTargetLock(fn func() error) (err error) {
+	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
+		return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
+	}
+	unlock, err := xkeytrust.LockDir(s.baseDir)
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	return fn()
+}
+
 // Rebuild forces a rebuild of all browser certificate stores regardless
-// of the trust hash. This is called by TrustService when certificates
-// are mutated.
+// of the trust hash, and renews the trust bundle file. This is called by
+// TrustService when certificates are mutated.
 func (s *SecureBrowserService) Rebuild() error {
-	certs, err := s.trustService.AllCertificates()
+	return s.withTargetLock(func() error {
+		return errors.Join(s.renewTrustBundle(), s.rebuildStores())
+	})
+}
+
+// renewTrustBundle brings the trust bundle file, which child processes get in
+// SSL_CERT_FILE, in line with the trust store. Without the opt-in only a file
+// that is already there is renewed. A bundle that cannot be renewed is removed,
+// because it may hold a CA that the operator no longer trusts for TLS.
+func (s *SecureBrowserService) renewTrustBundle() error {
+	path := s.browserService.GetTrustBundlePath()
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) && !s.browserService.GetConfig().IncludeTrustBundle {
+		return nil
+	}
+	_, err := s.trustService.ExportBrowserTrustBundle(path)
+	if err == nil || errors.Is(err, ErrBrowserTrustBundleManifestWrite) {
+		return err
+	}
+	return errors.Join(err, removeIfExists(path))
+}
+
+// rebuildStores writes the TLS anchors to the stores of both families. The
+// caller holds the target lock.
+func (s *SecureBrowserService) rebuildStores() error {
+	certs, err := s.trustService.tlsAnchors()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserCertSync, Cause: err}
 	}
@@ -342,60 +386,43 @@ func (s *SecureBrowserService) Rebuild() error {
 	// store (family + current mode) only when that family's sync wrote
 	// every certificate, so a failed or partial sync does not falsely mark
 	// its store as up to date.
-	hash := computeTrustHash(certs)
-
-	for _, store := range []struct {
-		family nativemsg.Browser
-		sync   func([]*x509.Certificate) error
-	}{
-		{nativemsg.BrowserChrome, s.syncChrome},
-		{nativemsg.BrowserFirefox, s.syncFirefox},
-	} {
-		syncErr := s.recordSync(store.family, hash, store.sync(certs))
-		if errors.Is(syncErr, ErrSecureBrowserHashWrite) {
-			return syncErr
-		}
-		if syncErr != nil {
-			s.log.Warn(string(store.family)+" cert sync failed during rebuild", "error", syncErr)
+	for _, family := range []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox} {
+		if err := s.syncTarget(family, certs); errors.Is(err, ErrSecureBrowserHashWrite) {
+			return err
+		} else if err != nil {
+			s.log.Warn("cert sync failed during rebuild", "family", string(family), "error", err)
 		}
 	}
 
 	return nil
 }
 
-// syncForLaunch synchronizes the target store of the family and returns how
-// many certificates of the trust store it holds. A partial write does not
-// stop the launch: the lower number is returned, and the next launch writes
-// again. The number is 0 when the mode has no database to write to.
+// syncForLaunch brings the resolved target store of family in line with certs,
+// the current TLS anchors, and returns how many of them it holds. A partial
+// write does not stop the launch: the lower number is returned, and the next
+// launch writes again. The number is 0 when the mode has no database to write
+// to. Without an anchor it still empties a target that an earlier sync may have
+// filled, since a browser started without xkey can use it too, and then returns
+// ErrSecureBrowserNoCerts. The caller holds the target lock.
 func (s *SecureBrowserService) syncForLaunch(family nativemsg.Browser, certs []*x509.Certificate) (int, error) {
+	if len(certs) == 0 && !s.targetExists(family) {
+		return 0, ErrSecureBrowserNoCerts
+	}
 	err := s.syncIfChanged(family, certs)
 	var partial *partialSyncError
-	if errors.As(err, &partial) {
+	if errors.As(err, &partial) && !errors.Is(err, ErrSecureBrowserHashWrite) {
 		return partial.written, nil
 	}
 	if err != nil {
 		return 0, err
 	}
+	if len(certs) == 0 {
+		return 0, ErrSecureBrowserNoCerts
+	}
 	if _, ok := s.targetNSSDBDir(family); !ok {
 		return 0, nil
 	}
 	return len(certs), nil
-}
-
-// recordSync stores the trust hash after a complete sync. After a partial one
-// it removes the stored hash, which may be that of the same certificates from
-// an earlier sync. It returns syncErr, or the failure to update the hash.
-func (s *SecureBrowserService) recordSync(family nativemsg.Browser, hash string, syncErr error) error {
-	if syncErr == nil {
-		return s.writeTrustHash(family, hash)
-	}
-	var partial *partialSyncError
-	if errors.As(syncErr, &partial) {
-		if err := os.Remove(s.trustHashPath(family)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return &SentinelCauseError{Sentinel: ErrSecureBrowserHashWrite, Cause: err}
-		}
-	}
-	return syncErr
 }
 
 // syncIfChanged ensures the resolved target store for the launched
@@ -435,16 +462,30 @@ func (s *SecureBrowserService) syncIfChanged(family nativemsg.Browser, certs []*
 		return nil
 	}
 
-	var syncErr error
+	return s.syncTarget(family, certs)
+}
+
+// syncTarget writes certs to the resolved target store of family and records
+// their hash once the store holds all of them. The hash recorded before is
+// removed first: a sync that stops half-way must not leave the hash of an older
+// set, which a later launch with that set would take for up to date. Every sync
+// goes through here. When the removal fails too, both errors are returned.
+func (s *SecureBrowserService) syncTarget(family nativemsg.Browser, certs []*x509.Certificate) error {
+	var sync func([]*x509.Certificate) error
 	switch family {
 	case nativemsg.BrowserChrome:
-		syncErr = s.syncChrome(certs)
+		sync = s.syncChrome
 	case nativemsg.BrowserFirefox:
-		syncErr = s.syncFirefox(certs)
+		sync = s.syncFirefox
 	default:
 		return ErrSecureBrowserUnknownFamily
 	}
-	return s.recordSync(family, currentHash, syncErr)
+
+	clearErr := s.clearTrustHash(family)
+	if err := sync(certs); err != nil {
+		return errors.Join(err, clearErr)
+	}
+	return s.writeTrustHash(family, computeTrustHash(certs))
 }
 
 // syncChrome writes certificates to the NSS database for Chrome.
@@ -456,30 +497,35 @@ func (s *SecureBrowserService) syncChrome(certs []*x509.Certificate) error {
 		// Resolving the shared ~/.pki/nssdb path failed (no home dir).
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: ErrSecureBrowserHomeDir}
 	}
-	if err := nssdb.InitDir(nssdbDir); err != nil {
-		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
-	}
-
-	return s.writeCertificates(nssdbDir, certs)
+	return s.replaceNSSCerts(nssdbDir, certs)
 }
 
-// writeCertificates replaces the xkey-managed certificates in the NSS
-// database in nssdbDir with certs. A certificate that cannot be added is
-// logged and skipped; the sync then returns a *partialSyncError.
-func (s *SecureBrowserService) writeCertificates(nssdbDir string, certs []*x509.Certificate) error {
-	writer, err := s.openNSSDB(nssdbDir)
+// replaceNSSCerts replaces every xkey-managed certificate in the NSS database
+// in dir with certs, and creates the database when it is missing. A certificate
+// that cannot be added is logged and skipped; the sync then returns a
+// *partialSyncError. Any error means that the database may hold another set
+// than certs.
+func (s *SecureBrowserService) replaceNSSCerts(dir string, certs []*x509.Certificate) error {
+	// InitDir writes pkcs11.txt anew, which emptying a database does not need.
+	_, statErr := os.Stat(filepath.Join(dir, "cert9.db"))
+	if len(certs) > 0 || statErr != nil {
+		if err := nssdb.InitDir(dir); err != nil {
+			return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
+		}
+	}
+
+	writer, err := s.openNSSDB(dir)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
 	}
 	defer func() {
 		if closeErr := writer.Close(); closeErr != nil {
-			s.log.Warn("failed to close nssdb writer", "dir", nssdbDir, "error", closeErr)
+			s.log.Warn("failed to close nssdb writer", "dir", dir, "error", closeErr)
 		}
 	}()
 
-	// Remove all existing xkey-managed certs then re-add.
-	if removeErr := writer.RemoveByPrefix(nssdbCertLabelPrefix); removeErr != nil {
-		s.log.Warn("failed to remove existing certs from nssdb", "dir", nssdbDir, "error", removeErr)
+	if err := writer.RemoveByPrefix(nssdbCertLabelPrefix); err != nil {
+		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
 	}
 
 	written := 0
@@ -487,7 +533,7 @@ func (s *SecureBrowserService) writeCertificates(nssdbDir string, certs []*x509.
 		label := nssdbCertLabelPrefix + certFingerprint(cert)[:16]
 		if addErr := writer.AddTrustedCA(cert, label); addErr != nil {
 			s.log.Warn("failed to add cert to nssdb",
-				"dir", nssdbDir,
+				"dir", dir,
 				"label", label,
 				"error", addErr,
 			)
@@ -576,11 +622,7 @@ func (s *SecureBrowserService) injectFirefoxNSSDB(certs []*x509.Certificate) err
 	if err := os.MkdirAll(nssdbDir, 0o700); err != nil {
 		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
 	}
-	if err := nssdb.InitDir(nssdbDir); err != nil {
-		return &SentinelCauseError{Sentinel: ErrSecureBrowserNSSDB, Cause: err}
-	}
-
-	return s.writeCertificates(nssdbDir, certs)
+	return s.replaceNSSCerts(nssdbDir, certs)
 }
 
 // writeFirefoxPolicies generates and writes the Firefox enterprise policies
@@ -798,6 +840,16 @@ func (s *SecureBrowserService) browserStorePresent(family nativemsg.Browser) boo
 	return err == nil
 }
 
+// targetExists reports whether the resolved target store of family may hold
+// certificates of an earlier sync: it has an NSS DB, or a sync was recorded.
+func (s *SecureBrowserService) targetExists(family nativemsg.Browser) bool {
+	if _, err := os.Stat(s.trustHashPath(family)); err == nil {
+		return true
+	}
+	_, hasNSSDB := s.targetNSSDBDir(family)
+	return hasNSSDB && s.browserStorePresent(family)
+}
+
 // targetNSSDBDir returns the NSS database directory that a sync for the
 // given family writes to under the currently configured profile mode,
 // and whether such an NSS DB target exists for that combination.
@@ -863,6 +915,15 @@ func (s *SecureBrowserService) writeTrustHash(family nativemsg.Browser, hash str
 	return nil
 }
 
+// clearTrustHash removes the trust hash of the resolved target store of the
+// given family, so that the next launch writes the store again.
+func (s *SecureBrowserService) clearTrustHash(family nativemsg.Browser) error {
+	if err := removeIfExists(s.trustHashPath(family)); err != nil {
+		return &SentinelCauseError{Sentinel: ErrSecureBrowserHashWrite, Cause: err}
+	}
+	return nil
+}
+
 // classifyBrowser determines the browser family from a binary path by
 // matching the base name against known browser names.
 func classifyBrowser(browserPath string) nativemsg.Browser {
@@ -893,8 +954,9 @@ func classifyBrowser(browserPath string) nativemsg.Browser {
 // syncChrome/syncFirefox changes in a way that requires a rebuild for
 // previously-synced profiles. v2: Firefox now writes its NSS DB
 // directly (the policies.json env-var path was non-functional). v3: the
-// hash is stored only after every certificate was written.
-const trustHashImplVersion = "v3"
+// hash is stored only after every certificate was written. v4: earlier
+// versions recorded the hash of a set the NSS DB may not hold.
+const trustHashImplVersion = "v4"
 
 // computeTrustHash computes a deterministic SHA-256 hash over the
 // implementation version and all certificate fingerprints in sorted
