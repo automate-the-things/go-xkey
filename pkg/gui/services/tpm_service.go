@@ -30,10 +30,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -468,7 +471,11 @@ type TPMService struct {
 	dataDir      string
 	elevator     Elevator
 	elevatorFunc ElevatorFunc
-	mfgCACerts   []*x509.Certificate
+
+	// mfgCAMu guards mfgCACerts and mfgCAStored. It is not held while the
+	// trust store or the TPM is called.
+	mfgCAMu    sync.Mutex
+	mfgCACerts []*x509.Certificate
 
 	// mfgCAStored holds the fingerprints of the mfgCACerts that the trust
 	// store has taken: only the store says whether these are still trusted.
@@ -2785,7 +2792,9 @@ func (s *TPMService) ImportManufacturerCA(certPEM string) (retErr error) {
 		return ErrTPMInvalidCACert
 	}
 
+	s.mfgCAMu.Lock()
 	s.mfgCACerts = append(s.mfgCACerts, cert)
+	s.mfgCAMu.Unlock()
 
 	// Persist to trust store for long-term storage and visibility in trust store UI.
 	if s.trustStore != nil {
@@ -2798,23 +2807,40 @@ func (s *TPMService) ImportManufacturerCA(certPEM string) (retErr error) {
 			s.log.Warn("failed to persist manufacturer CA to trust store", "error", err)
 			return nil
 		}
-		if s.mfgCAStored == nil {
-			s.mfgCAStored = make(map[string]struct{})
-		}
-		s.mfgCAStored[truststore.Fingerprint(cert)] = struct{}{}
+		s.markManufacturerCAStored(truststore.Fingerprint(cert))
 	}
 	return nil
 }
 
+// markManufacturerCAStored records that the trust store has taken the
+// manufacturer CA with this fingerprint.
+func (s *TPMService) markManufacturerCAStored(fingerprint string) {
+	s.mfgCAMu.Lock()
+	defer s.mfgCAMu.Unlock()
+	if s.mfgCAStored == nil {
+		s.mfgCAStored = make(map[string]struct{})
+	}
+	s.mfgCAStored[fingerprint] = struct{}{}
+}
+
+// importedManufacturerCAs returns a copy of the manufacturer CAs that this
+// session imported, and of the fingerprints that the trust store has taken.
+func (s *TPMService) importedManufacturerCAs() ([]*x509.Certificate, map[string]struct{}) {
+	s.mfgCAMu.Lock()
+	defer s.mfgCAMu.Unlock()
+	return slices.Clone(s.mfgCACerts), maps.Clone(s.mfgCAStored)
+}
+
 // storeDecides reports whether the trust store, not this session's import,
-// says if ca is a manufacturer CA: it holds ca, or held it once. A store that
-// cannot tell decides too, so that ca is not trusted on a guess.
-func (s *TPMService) storeDecides(ca *x509.Certificate) bool {
+// says if ca is a manufacturer CA: it holds ca, or held it once, which taken
+// tells. A store that cannot tell decides too, so that ca is not trusted on a
+// guess.
+func (s *TPMService) storeDecides(ca *x509.Certificate, taken map[string]struct{}) bool {
 	if s.trustStore == nil {
 		return false
 	}
 	fingerprint := truststore.Fingerprint(ca)
-	if _, stored := s.mfgCAStored[fingerprint]; stored {
+	if _, stored := taken[fingerprint]; stored {
 		return true
 	}
 	held, err := s.trustStore.Contains(fingerprint)
@@ -2851,8 +2877,9 @@ func (s *TPMService) VerifyTPM() (retVal *VerificationStatus, retErr error) {
 
 	roots := x509.NewCertPool()
 	certsLoaded := 0
-	for _, ca := range s.mfgCACerts {
-		if s.storeDecides(ca) {
+	imported, taken := s.importedManufacturerCAs()
+	for _, ca := range imported {
+		if s.storeDecides(ca, taken) {
 			continue
 		}
 		roots.AddCert(ca)
