@@ -60,12 +60,15 @@ func ParseKeyBackend(name string) (KeyBackend, error) {
 // key never leaves the device.
 type CertificateKeys interface {
 	// MakeKey makes a new key and returns the reference that opens it again.
-	// A key that is there already is never replaced.
+	// A key that is there already is never replaced, and a failed call leaves
+	// no key.
 	MakeKey(ctx context.Context) (ref string, signer crypto.Signer, err error)
 	// Signer opens the key of the given reference.
 	Signer(ctx context.Context, ref string) (crypto.Signer, error)
-	// DeleteKey removes the key of the given reference.
-	DeleteKey(ctx context.Context, ref string) error
+	// DeleteKey removes the key of the given reference if it is the private
+	// half of public. It returns nil when that key is there no longer, and
+	// never removes another one that took its place.
+	DeleteKey(ctx context.Context, ref string, public crypto.PublicKey) error
 }
 
 // Sealer seals a small secret so that only this machine opens it again, and
@@ -111,6 +114,8 @@ type HolderKeys struct {
 	// KeyRef names the certificate key in that place. It is empty for a key
 	// under the barrier.
 	KeyRef string `json:"key_ref,omitempty"`
+	// CertificateKey is the public certificate key in its PKIX form.
+	CertificateKey []byte `json:"certificate_key"`
 	// Suite names the suite of the envelope key.
 	Suite string `json:"suite"`
 	// EnvelopeKey is the public envelope key in the encoding of its suite.
@@ -257,11 +262,21 @@ func (s *KeyStore) makeCertificateKey(ctx context.Context, record *keysRecord) e
 		if err != nil {
 			return err
 		}
-		record.KeyRef, _, err = device.MakeKey(ctx)
-		return err
+		ref, signer, err := device.MakeKey(ctx)
+		if err != nil {
+			return err
+		}
+		record.KeyRef = ref
+		if record.CertificateKey, err = x509.MarshalPKIXPublicKey(signer.Public()); err != nil {
+			return errors.Join(err, device.DeleteKey(context.WithoutCancel(ctx), ref, signer.Public()))
+		}
+		return nil
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
+		return err
+	}
+	if record.CertificateKey, err = x509.MarshalPKIXPublicKey(key.Public()); err != nil {
 		return err
 	}
 	record.CertificatePrivate, err = x509.MarshalPKCS8PrivateKey(key)
@@ -283,7 +298,11 @@ func (s *KeyStore) deleteDeviceKey(ctx context.Context, keys *HolderKeys) error 
 	if err != nil {
 		return err
 	}
-	return device.DeleteKey(ctx, keys.KeyRef)
+	public, err := x509.ParsePKIXPublicKey(keys.CertificateKey)
+	if err != nil {
+		return &HoldingError{Name: keys.Name, Err: ErrKeysUnreadable}
+	}
+	return device.DeleteKey(ctx, keys.KeyRef, public)
 }
 
 func (s *KeyStore) load(ctx context.Context, name string) (*keysRecord, error) {

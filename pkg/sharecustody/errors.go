@@ -64,6 +64,17 @@ var (
 	// xkey that cannot reach the TPM.
 	ErrSealerRequired = errors.New("sharecustody: the envelope key is sealed by the TPM, which is not available")
 
+	// ErrTPMNoPlatformSRK reports a TPM without the key that holder keys are
+	// made under.
+	ErrTPMNoPlatformSRK = errors.New("sharecustody: the TPM has no Platform SRK; run 'xkey tpm install' and then 'xkey tpm srk enroll'")
+
+	// ErrTPMBootStateChanged reports that the machine no longer boots as it did
+	// when the Platform SRK was enrolled. The TPM then uses no key under it.
+	ErrTPMBootStateChanged = errors.New("sharecustody: the firmware, the Secure Boot state or the kernel changed since the Platform SRK was enrolled, so the TPM refuses its keys")
+
+	// ErrTPMKeyRefused reports a key in the TPM that is not a certificate key.
+	ErrTPMKeyRefused = errors.New("sharecustody: the key in the TPM is not an ECDSA P-256 key")
+
 	// ErrNilStorage refuses a store without a storage backend.
 	ErrNilStorage = errors.New("sharecustody: storage backend must not be nil")
 )
