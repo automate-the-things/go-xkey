@@ -15,6 +15,7 @@ package phone
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -264,12 +265,16 @@ func TestPhoneKeyBackend_Connect_CancelEndsTheWaitForTheLink(t *testing.T) {
 			backend.mu.Lock()
 			backend.transport = link
 			backend.mu.Unlock()
+			// Registered after Close, so it runs before it: Close waits for a
+			// router that still sits in its receive.
+			wake := sync.OnceFunc(func() { phoneSide.sendCh <- []byte("wakes the receive") })
+			t.Cleanup(wake)
 			require.NoError(t, backend.EnableBidirectional(nopRequestHandler{}))
 			// A router that is stopped before its first receive ends at
 			// once, and the link is free.
 			waitFor(t, link.entered, "the router's receive")
 			backend.connected.Store(false)
-			return backend, phoneSide, func() { phoneSide.sendCh <- []byte("wakes the receive") }
+			return backend, phoneSide, wake
 		}},
 		{name: "direct exchange", busy: func(t *testing.T) (*PhoneKeyBackend, *mockPipeTransport, func()) {
 			backend, _, phoneSide, _ := newDroppableBackend(t, 5*time.Second, nil)

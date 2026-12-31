@@ -132,7 +132,9 @@ func (f *fakeBLETransport) ConnectedAddress() string {
 	return f.connectedAddr
 }
 
-func (f *fakeBLETransport) CleanStaleBlueZEntry(address string) bool {
+func (f *fakeBLETransport) CleanStaleBlueZEntry(address string) { f.RemoveStaleBlueZEntry(address) }
+
+func (f *fakeBLETransport) RemoveStaleBlueZEntry(address string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cleanCalls = append(f.cleanCalls, address)
@@ -245,6 +247,13 @@ func runRetryResponder(t *testing.T, transport *mockPipeTransport, failFirst int
 // a responder that fails the first failFirst handshakes.
 func newBLEConnectFixture(t *testing.T, cfg *PhoneKeyBackendConfig, fake *fakeBLETransport, failFirst int) *PhoneKeyBackend {
 	t.Helper()
+	return newBLEConnectFixtureOver(t, cfg, fake, fake, failFirst)
+}
+
+// newBLEConnectFixtureOver is newBLEConnectFixture for a backend that gets
+// transport, a wrapper around fake.
+func newBLEConnectFixtureOver(t *testing.T, cfg *PhoneKeyBackendConfig, transport pairingproto.Transport, fake *fakeBLETransport, failFirst int) *PhoneKeyBackend {
+	t.Helper()
 
 	initiator, responder := newPipeTransports()
 	fake.inner = initiator
@@ -253,7 +262,7 @@ func newBLEConnectFixture(t *testing.T, cfg *PhoneKeyBackendConfig, fake *fakeBL
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 
-	backend, err := NewPhoneKeyBackendWithTransport(cfg, fake)
+	backend, err := NewPhoneKeyBackendWithTransport(cfg, transport)
 	require.NoError(t, err)
 
 	stop := make(chan struct{})

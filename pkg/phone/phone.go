@@ -725,8 +725,8 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// advertises another one. The removal takes the scan result with it.
 		if found && !savedEntryChecked && ctx.Err() == nil && strings.EqualFold(address, b.cfg.DeviceAddress) {
 			savedEntryChecked = true
-			if bleTransport.CleanStaleBlueZEntry(address) {
-				address, _, err = b.scanForDevice(ctx, bleTransport)
+			if removeStaleEntry(bleTransport, address) {
+				address, found, err = b.scanForDevice(ctx, bleTransport)
 			}
 		}
 		// The scan does not report an ended context, and nothing after it
@@ -742,7 +742,7 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// Connect to device
 		// The saved address (from pairing config) goes along for the log: it
 		// differs when Android has rotated its RPA
-		if err := bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress); err != nil {
+		if err := b.connectDevice(ctx, bleTransport, address, found); err != nil {
 			b.log.Warn("connection failed", "address", address, "error", err, "attempt", attempt)
 			lastErr = err
 			if ctx.Err() != nil {
@@ -763,9 +763,7 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 			// Other errors: clear stale D-Bus state from the failed
 			// connection and retry with a fresh scan
 			if attempt < maxRetries {
-				if disconnectErr := bleTransport.DisconnectAndRemove(); disconnectErr != nil {
-					b.log.Warn("failed to disconnect and remove BLE device", "address", address, "error", disconnectErr)
-				}
+				b.recoverDevice(bleTransport, address, found)
 				b.log.Info("will retry with fresh scan after disconnect")
 				continue
 			}
@@ -781,11 +779,10 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 
 			// A timed-out BLE write goroutine can leave a pending D-Bus
 			// operation that blocks all future writes with "In Progress".
-			// DisconnectAndRemove drops the device from BlueZ, with its cached
-			// GATT handles and stale D-Bus state, unless it may hold a bond.
-			if disconnectErr := bleTransport.DisconnectAndRemove(); disconnectErr != nil {
-				b.log.Warn("failed to disconnect and remove BLE device", "address", address, "error", disconnectErr)
-			}
+			// The recovery drops a device the scan found from BlueZ, with its
+			// cached GATT handles and stale D-Bus state, unless it may hold a
+			// bond.
+			b.recoverDevice(bleTransport, address, found)
 			lastErr = err
 
 			if attempt < maxRetries {
@@ -831,6 +828,44 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		return lastErr
 	}
 	return ErrConnectionFailed
+}
+
+// removeStaleEntry cleans the BlueZ entry of address and reports whether the
+// device has to be scanned again. A transport that does not tell whether it
+// removed the entry may have done so.
+func removeStaleEntry(bleTransport BLECapableTransport, address string) bool {
+	if remover, ok := bleTransport.(StaleEntryRemover); ok {
+		return remover.RemoveStaleBlueZEntry(address)
+	}
+	bleTransport.CleanStaleBlueZEntry(address)
+	return true
+}
+
+// connectDevice connects to address. Without a scan match (found is false) that
+// is the saved address, and a transport that can is told to keep its entry.
+func (b *PhoneKeyBackend) connectDevice(ctx context.Context, bleTransport BLECapableTransport, address string, found bool) error {
+	if !found {
+		if connector, ok := bleTransport.(UnconfirmedConnector); ok {
+			return connector.ConnectUnconfirmed(ctx, address)
+		}
+	}
+	return bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress)
+}
+
+// recoverDevice clears what a failed connect or handshake left behind. The
+// BlueZ entry of address is removed only when the scan of the attempt found
+// the phone there. Otherwise the phone may just be out of range, and the entry
+// is disconnected and kept.
+func (b *PhoneKeyBackend) recoverDevice(bleTransport BLECapableTransport, address string, found bool) {
+	if !found {
+		if err := bleTransport.Disconnect(); err != nil {
+			b.log.Warn("failed to disconnect BLE device", "address", address, "error", err)
+		}
+		return
+	}
+	if err := bleTransport.DisconnectAndRemove(); err != nil {
+		b.log.Warn("failed to disconnect and remove BLE device", "address", address, "error", err)
+	}
 }
 
 // abandonConnect ends a connect whose context is over, cancelled or past its
