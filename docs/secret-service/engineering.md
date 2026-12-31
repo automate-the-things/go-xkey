@@ -40,6 +40,8 @@ it connected waits, and keeps the name, in the same way.
 `Stop` does not depend on an answer of the bus. It waits 5 seconds at most for
 the reply to `ReleaseName` and then closes the connection, which frees the name
 as well. If even that blocks, `Stop` returns 10 seconds after the last change.
+The next `Start` then waits for the close again, for 10 seconds at most, before
+it connects to the bus.
 
 `UnlockFunc` is supplied by the caller wiring the daemon (the CLI verb, or a
 future GUI toggle) so this package stays free of terminal/GUI dependencies.
@@ -110,9 +112,14 @@ was told, because a `Delete` through it would remove the wrong passwords.
 
   If step 1 fails, nothing is changed. If step 2 or 3 fails, the aliases are
   written back, the outcome is recorded with the error, and the call fails:
-  every path still serves the same folder with its items, and a second `Delete`
-  completes the work. Only when the store also refuses to take the aliases back
-  are they gone after a restart. Nothing after step 3 fails the call. An item
+  every path still serves the same folder with its items. Only if the bus also
+  refuses to export the `default` alias again does that alias path have no
+  object. A second `Delete` on the collection's own path completes the work. A
+  client that called through an alias path and does not know the collection's
+  own path must first check with `ReadAlias` which collection the alias names
+  (api.md, `Delete`). Only when the store also refuses to take the aliases back
+  are they gone after a restart. Without a stored `default` alias,
+  `aliases/default` then serves the default collection. Nothing after step 3 fails the call. An item
   that cannot be deleted is logged and kept.
 - **The two audit records of one `Delete` carry the same `delete_id`**, a random
   value made for that call, and the same `folder` and `item_count`. A reader
