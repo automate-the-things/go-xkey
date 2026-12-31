@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,7 +96,7 @@ func TestLockFile_Errors(t *testing.T) {
 		path := filepath.Join(dir, lockName)
 		var owner unix.Stat_t
 		require.NoError(t, unix.Stat(dir, &owner))
-		hint := fmt.Sprintf("chown -h %d:%d %q", owner.Uid, owner.Gid, path)
+		hint := fmt.Sprintf("chown -h %d:%d '%s'", owner.Uid, owner.Gid, path)
 		for _, euid := range []int{0, 1000} {
 			calls := 0
 			_, err := lockFileAs(path, euid, func(_ int, name string, _ int, _ uint32) (int, error) {
@@ -110,4 +112,31 @@ func TestLockFile_Errors(t *testing.T) {
 			assert.Equal(t, 1, calls)
 		}
 	})
+}
+
+// TestLockFile_HintIsReadByAShell gives the arguments of the hint to a shell,
+// which must read the path of the lock and nothing else.
+func TestLockFile_HintIsReadByAShell(t *testing.T) {
+	for _, name := range []string{"plain", "it's $HOME", "a  b", `"$(id)" \ *`, "new\nline"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), name)
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			path := filepath.Join(dir, lockName)
+			_, err := lockFileAs(path, 1000, func(int, string, int, uint32) (int, error) {
+				return -1, unix.EACCES
+			}, func(int, int, int) error { return nil })
+			require.ErrorIs(t, err, fs.ErrPermission)
+
+			_, args, found := strings.Cut(err.Error(), "run as root: chown ")
+			require.True(t, found, "the error holds the hint")
+			cmd := exec.Command("sh")
+			cmd.Stdin = strings.NewReader(`printf '%s\0' ` + args + "\n")
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			words := strings.Split(string(out), "\x00")
+			require.Len(t, words, 4, "the option, the owner, the path and the end")
+			assert.Equal(t, "-h", words[0])
+			assert.Equal(t, path, words[2])
+		})
+	}
 }
