@@ -16,8 +16,10 @@ package services
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -177,8 +179,16 @@ func auditSSHEntryChange(l audit.Logger, op audit.OperationType, backend, name, 
 	if l == nil {
 		return err
 	}
-	// A key line that was given as the name must not reach the audit log.
-	if fp := sshLineFingerprint(name); fp != "" {
+	reason := ""
+	if err != nil {
+		reason = err.Error()
+	}
+	// A key line that was given as the name must not reach the audit log, and
+	// the errors of the stores repeat the name.
+	if key, _, _, _, perr := ssh.ParseAuthorizedKey([]byte(name)); perr == nil {
+		fp := ssh.FingerprintSHA256(key)
+		blob := base64.StdEncoding.EncodeToString(key.Marshal())
+		reason = strings.ReplaceAll(strings.ReplaceAll(reason, name, fp), blob, fp)
 		name = fp
 	}
 	entry := audit.Entry{
@@ -187,10 +197,8 @@ func auditSSHEntryChange(l audit.Logger, op audit.OperationType, backend, name, 
 		Backend:    backend,
 		KeyID:      name,
 		Success:    err == nil,
+		Error:      reason,
 		DurationMs: time.Since(start).Milliseconds(),
-	}
-	if err != nil {
-		entry.Error = err.Error()
 	}
 	if fingerprint != "" {
 		entry.Details = map[string]any{"fingerprint": fingerprint}

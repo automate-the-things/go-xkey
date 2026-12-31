@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,6 +246,21 @@ func TestSSHHostKeyService_RemoveIsAudited(t *testing.T) {
 	backend.listErr = errStore
 	require.NoError(t, svc.RemoveHostKey(host))
 	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, host, "", nil)
+	backend.listErr = nil
+
+	// A key line is given as the host.
+	line, lineFingerprint := newKeyLineName(t)
+	pinned := pinTestHost(t, client, sshConnectOwner, line)
+	require.NoError(t, svc.RemoveHostKey(line))
+	requireNoKeyLine(t, log, line)
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, lineFingerprint, pinned, nil)
+
+	err = svc.RemoveHostKey(line)
+	require.ErrorContains(t, err, "not found")
+	require.ErrorContains(t, err, line)
+	requireNoKeyLine(t, log, line)
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, lineFingerprint, "",
+		errors.New(strings.ReplaceAll(err.Error(), line, lineFingerprint)))
 }
 
 // TestSSHHostKeyE2E_RemovedPinIsAskedAgain accepts a host key in the console,

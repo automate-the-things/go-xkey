@@ -55,6 +55,30 @@ func newAuthorizedLine(t *testing.T, comment string) (line, fingerprint string) 
 	return line, ssh.FingerprintSHA256(key)
 }
 
+// newKeyLineName returns a public key line that the stores accept as the name
+// of an entry, which holds no "/", with its fingerprint.
+func newKeyLineName(t *testing.T) (line, fingerprint string) {
+	t.Helper()
+	for {
+		line, fingerprint = newAuthorizedLine(t, "swapped")
+		if !strings.Contains(line, "/") {
+			return line, fingerprint
+		}
+	}
+}
+
+// requireNoKeyLine checks that no field of the recorded entries holds the key
+// line or its base64 part.
+func requireNoKeyLine(t *testing.T, log *recordingAuditLogger, line string) {
+	t.Helper()
+	require.NotEmpty(t, log.entries)
+	for _, e := range log.entries {
+		text := fmt.Sprintf("%+v", e)
+		require.NotContains(t, text, line)
+		require.NotContains(t, text, strings.Fields(line)[1])
+	}
+}
+
 func TestSSHAuthorizedKeyService_ListAddRemove(t *testing.T) {
 	svc, client := setupAuthorizedKeys(t, storage.New())
 
@@ -235,6 +259,40 @@ func TestSSHAuthorizedKeyService_ChangesAreAudited(t *testing.T) {
 	_, err = svc.ListAuthorizedKeys()
 	require.NoError(t, err)
 	require.Empty(t, log.entries)
+
+	// A key line is given as the name. The caller gets the error of the store,
+	// and the entry gives the same reason with the fingerprint for the line.
+	name, nameFingerprint := newKeyLineName(t)
+	checkFailure := func(t *testing.T, log *recordingAuditLogger, op audit.OperationType, fingerprint, reason string, failure error) {
+		t.Helper()
+		require.ErrorContains(t, failure, reason)
+		require.ErrorContains(t, failure, name)
+		requireNoKeyLine(t, log, name)
+		requireSSHAudit(t, log, op, sshAuditAuthorizedKeys, nameFingerprint, fingerprint,
+			errors.New(strings.ReplaceAll(failure.Error(), name, nameFingerprint)))
+	}
+
+	t.Run("failed remove of a key line", func(t *testing.T) {
+		svc, _ := setupAuthorizedKeys(t, storage.New())
+		log := &recordingAuditLogger{}
+		svc.SetAuditLogger(log)
+		checkFailure(t, log, audit.OpKeyDeleted, "", "not found", svc.RemoveAuthorizedKey(name))
+	})
+
+	t.Run("repeated add of a key line", func(t *testing.T) {
+		svc, _ := setupAuthorizedKeys(t, storage.New())
+		log := &recordingAuditLogger{}
+		svc.SetAuditLogger(log)
+		require.NoError(t, svc.AddAuthorizedKey(name, name))
+		requireNoKeyLine(t, log, name)
+		requireSSHAudit(t, log, audit.OpKeyCreated, sshAuditAuthorizedKeys, nameFingerprint, nameFingerprint, nil)
+
+		checkFailure(t, log, audit.OpKeyCreated, nameFingerprint, "already exists", svc.AddAuthorizedKey(name, name))
+
+		require.NoError(t, svc.RemoveAuthorizedKey(name))
+		requireNoKeyLine(t, log, name)
+		requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditAuthorizedKeys, nameFingerprint, nameFingerprint, nil)
+	})
 }
 
 // failingLogAuditLogger is an audit logger whose Log fails with err.
