@@ -1,5 +1,7 @@
 <script context="module" lang="ts">
   import { get, writable } from 'svelte/store';
+  import { setupComplete } from '$lib/stores/app';
+  import { appLocked } from '$lib/stores/events';
 
   // The Escape action of each open dialog, the last opened one at the end.
   const openDialogs = writable<(() => void)[]>([]);
@@ -17,6 +19,8 @@
   // A control in the dialog that used Escape itself has marked it as well.
   function handleKeydown(e: KeyboardEvent): void {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
+    // The lock screen (AppLockOverlay.svelte) covers every dialog: the key is not for them.
+    if (get(appLocked) && get(setupComplete)) return;
     const escapeTop = get(openDialogs).at(-1);
     if (!escapeTop) return;
     e.preventDefault();
