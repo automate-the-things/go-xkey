@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -35,11 +36,13 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
 	"github.com/automate-the-things/go-xkey/pkg/backup"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
+	"github.com/automate-the-things/go-xkey/pkg/sshstore"
 	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
 	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-enclave"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/spf13/cobra"
 )
@@ -108,6 +111,10 @@ var (
 	ErrBackupBarrierEncrypted = errors.New(
 		"backup: xkey data directory is barrier-encrypted; unseal it in the xkey GUI, " +
 			"or pass explicit --trust-store/--password-store paths")
+
+	// ErrBackupKeyListSealed means that a list of keys is in a barrier whose
+	// password was not given. The backup is made and names the list.
+	ErrBackupKeyListSealed = errors.New("the barrier is sealed and no barrier password was given")
 )
 
 // The default store locations beneath the xkey data directory
@@ -618,6 +625,25 @@ type backupSources struct {
 	oath      *oathStoreAdapter
 	passwords *passwordStoreAdapter
 	skipped   []backupSkippedSource
+
+	// barriers are the barriers that are open for the lists of keys, by data
+	// directory. One is opened once only: its password can come from stdin.
+	barriers map[string]*backupBarrier
+}
+
+// backupBarrier is the barrier of one data directory, or why it did not open.
+type backupBarrier struct {
+	backend xkms.StorageBackend
+	err     error
+
+	// shared is set when the OATH store owns backend and closes it.
+	shared bool
+}
+
+// barrierOATHStore is an OATH store with the barrier that holds it.
+type barrierOATHStore struct {
+	oath.Store
+	barrier xkms.StorageBackend
 }
 
 // resolveBackupSources opens every data store reachable from the CLI. A store
@@ -702,6 +728,9 @@ func resolveBackupSources(cmd *cobra.Command, paths backupStorePaths, strict boo
 		})
 	} else {
 		sources.oath = &oathStoreAdapter{store: oathStore, path: oathDisplayPath}
+		if held, ok := oathStore.(*barrierOATHStore); ok {
+			sources.barriers = map[string]*backupBarrier{dataDir: {backend: held.barrier, shared: true}}
+		}
 	}
 
 	passwordPath := paths.passwords
@@ -856,6 +885,14 @@ func (s *backupSources) Close() {
 	if s == nil {
 		return
 	}
+	for dir, barrier := range s.barriers {
+		if barrier.shared || barrier.backend == nil {
+			continue
+		}
+		if err := barrier.backend.Close(); err != nil {
+			slog.Default().Warn("backup: failed to close barrier", "dir", dir, "error", err)
+		}
+	}
 	if s.trust != nil {
 		if err := s.trust.Close(); err != nil {
 			slog.Default().Warn("backup: failed to close trust store", "error", err)
@@ -893,7 +930,136 @@ type backupKeyList struct {
 }
 
 // backupKeyLists are the lists of keys that a new backup names as not included.
-var backupKeyLists []backupKeyList
+var backupKeyLists = []backupKeyList{
+	{kind: backup.KeyKindSSH, read: readSSHKeysForBackup},
+}
+
+// keyListTimeout bounds the time that a list from a server can take.
+const keyListTimeout = 15 * time.Second
+
+// openBarrier opens the barrier of dataDir for reading a list of keys. It is
+// (nil, nil) without a barrier there. It asks for no password: a barrier that
+// needs one which was not given stays sealed.
+func (s *backupSources) openBarrier(cmd *cobra.Command, dataDir string) (xkms.StorageBackend, error) {
+	if opened, ok := s.barriers[dataDir]; ok {
+		return opened.backend, opened.err
+	}
+	opened := &backupBarrier{}
+	// A directory of plain files, without the marker of the storage engine,
+	// holds no barrier, and the engine refuses to open it.
+	exists, err := pathExists(filepath.Join(dataDir, storageEngineMarker))
+	if err == nil && exists {
+		exists, err = probeBarrierRootKey(dataDir)
+	}
+	switch {
+	case err != nil:
+		opened.err = err
+	case exists:
+		opened.backend, opened.err = openBarrier(barrierPasswordOf(cmd, givenBarrierPassword), dataDir, "")
+	}
+	if s.barriers == nil {
+		s.barriers = make(map[string]*backupBarrier)
+	}
+	s.barriers[dataDir] = opened
+	return opened.backend, opened.err
+}
+
+// givenBarrierPassword is resolveBarrierPassword without its last step, the
+// question on the terminal.
+func givenBarrierPassword(cmd *cobra.Command) (string, error) {
+	fromStdin, err := commandFlagBool(cmd, barrierPasswordSource.stdinFlag)
+	if err != nil {
+		return "", err
+	}
+	if !fromStdin && commandFlagString(cmd, "barrier-password-file") == "" && os.Getenv(barrierPasswordSource.envVar) == "" {
+		return "", ErrBackupKeyListSealed
+	}
+	return resolveBarrierPassword(cmd)
+}
+
+// readSSHKeysForBackup reads the list of "xkey ssh keys list".
+func readSSHKeysForBackup(cmd *cobra.Command, sources *backupSources) (found []backup.KeyNotIncluded, err error) {
+	client, closeClient, err := sshClientForBackup(cmd, sources)
+	if err != nil || client == nil {
+		return nil, err
+	}
+	defer closeClient()
+
+	ctx, cancel := context.WithTimeout(commandContext(cmd), keyListTimeout)
+	defer cancel()
+	keys, err := client.Keys().List(ctx, sshsdk.ListKeysRequest{})
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		found = append(found, backup.KeyNotIncluded{
+			Kind:  backup.KeyKindSSH,
+			Name:  key.Scope + "/" + key.Owner + "/" + key.Name,
+			Place: key.Backend,
+		})
+	}
+	return found, nil
+}
+
+// sshClientForBackup opens the SSH keys where sshClient does, on the server
+// that is in use or in the store of this device. The client is nil when this
+// device has no SSH store, which is then not created.
+func sshClientForBackup(cmd *cobra.Command, sources *backupSources) (sshsdk.Client, func(), error) {
+	remote, err := sshUseServer(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if remote {
+		return sshClient(cmd)
+	}
+
+	dataDir, err := resolveXKeySSHDataDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	barrier, err := sources.openBarrier(cmd, dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if barrier == nil {
+		exists, err := pathExists(filepath.Join(dataDir, sshStoreFeature))
+		if err != nil || !exists {
+			return nil, nil, err
+		}
+	}
+	storage, err := sshstore.ResolveBackend(dataDir, xkeySSHStorageEngineKind(), barrier)
+	if err != nil {
+		return nil, nil, err
+	}
+	closeStorage := func() {}
+	if barrier == nil {
+		closeStorage = closeSSHQuiet(storage)
+	}
+
+	client, err := embeddedSSHClient(storage)
+	if err != nil {
+		closeStorage()
+		return nil, nil, err
+	}
+	return client, func() {
+		closeSSHQuiet(client)()
+		closeStorage()
+	}, nil
+}
+
+// embeddedSSHClient returns a client that reads the SSH keys in storage. The
+// caller keeps storage.
+func embeddedSSHClient(storage xkms.StorageBackend) (sshsdk.Client, error) {
+	kv, err := xkms.NewKVStoreAdapter(storage)
+	if err != nil {
+		return nil, err
+	}
+	stores, err := sshsdk.NewStores(xkms.NewStoreDAOFactory(kv))
+	if err != nil {
+		return nil, err
+	}
+	return sshsdk.NewEmbedded(sshsdk.EmbeddedOptions{Stores: stores})
+}
 
 // keysNotIncluded reads lists for the manifest of a new backup. A list that
 // cannot be read is recorded as incomplete and does not fail the backup.
@@ -1001,7 +1167,7 @@ func resolveOATHBackupStore(cmd *cobra.Command, dataDir, oathPath string, strict
 		if err != nil {
 			return nil, "barrier:oath/", false, backupStoreError(backup.ItemOATH, "barrier:oath/", err)
 		}
-		return store, "barrier:oath/", false, nil
+		return &barrierOATHStore{Store: store, barrier: backend}, "barrier:oath/", false, nil
 	}
 
 	oathMissing, err := oathPartitionsMissing(strict, defaultPath)
@@ -1504,6 +1670,9 @@ func classifyBackupDecryptError(err error) error {
 
 // backupsDirName is the backup directory under the xKey home.
 const backupsDirName = "backups"
+
+// sshStoreFeature is the directory of the SSH keys in the data directory.
+const sshStoreFeature = "ssh"
 
 // getBackupDir returns the default backup directory, backups/ under the
 // resolved xKey home, so a backup lands inside the home that XKEY_HOME or

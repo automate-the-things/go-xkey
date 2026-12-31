@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,8 @@ import (
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/backup"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1132,6 +1135,151 @@ func restoreAndContents(t *testing.T, file string) map[string]string {
 		"restore":  runBackupForOutput(t, backupRestoreCmd, runBackupRestore, nil, file),
 		"contents": runBackupForOutput(t, backupContentsCmd, runBackupContents, nil, file),
 	}
+}
+
+// backupKeyListHome is a home with an empty data directory, where every
+// command that a list of keys follows keeps its keys.
+func backupKeyListHome(t *testing.T) string {
+	t.Helper()
+	withEmbeddedSSHStore(t)
+	t.Setenv(barrierPasswordSource.envVar, "")
+	t.Setenv("XKEY_DATA_DIR", "")
+	home := isolatedBackupHome(t)
+	resolvedHome = &xhome.Home{Root: filepath.Join(home, ".xkey")}
+	return home
+}
+
+// seedSSHKeyRecord stores the SSH key user/alice/name. A place is written to
+// its record as the backend that holds the key.
+func seedSSHKeyRecord(t *testing.T, name, place string) {
+	t.Helper()
+	cmd, _ := sshTestCmd(t)
+	client, stores, closeClient, err := openLocalSSHClient(cmd)
+	require.NoError(t, err)
+	defer closeClient()
+
+	ctx := context.Background()
+	_, err = client.Keys().Generate(ctx, sshsdk.GenerateRequest{Scope: "user", Owner: "alice", Name: name, Algorithm: "ed25519"})
+	require.NoError(t, err)
+	key, err := stores.Keys.Get(ctx, "user", "alice", name)
+	require.NoError(t, err)
+	defer key.Destroy()
+	key.BackendID = place
+	if place != "" {
+		key.Material = nil
+		key.BackendKeyID = "ssh-user-alice-" + name
+	}
+	require.NoError(t, stores.Keys.Put(ctx, key))
+}
+
+// explicitBackupStores makes the three stores of a backup in a home of their
+// own and returns the flags that name them, so that no store needs a barrier.
+func explicitBackupStores(t *testing.T) map[string]string {
+	t.Helper()
+	elsewhere := t.TempDir()
+	seedBackupStores(t, elsewhere)
+	dataDir := backupTestDataDir(elsewhere)
+	return map[string]string{
+		"output":         filepath.Join(t.TempDir(), "keys.xkb"),
+		"trust-store":    filepath.Join(dataDir, trustDataSubdir),
+		"oath-store":     filepath.Join(dataDir, oathStoreFilename),
+		"password-store": filepath.Join(dataDir, passwordStoreFeature),
+	}
+}
+
+// TestBackupCreate_NamesHardwareKeysAsNotIncluded: a key in hardware is named
+// with the place that its own record names, and "unknown" stands for none.
+func TestBackupCreate_NamesHardwareKeysAsNotIncluded(t *testing.T) {
+	home := backupKeyListHome(t)
+	seedSSHKeyRecord(t, "in-tpm", "tpm2")
+	seedSSHKeyRecord(t, "no-place", "")
+
+	file, created := createBackupForOutput(t, home)
+	want := []string{
+		"  SSH: user/alice/in-tpm  place: tpm2\n",
+		"  SSH: user/alice/no-place  place: unknown\n",
+	}
+	for _, line := range want {
+		assert.Contains(t, created, line)
+	}
+	assert.NotContains(t, created, "incomplete")
+
+	for command, output := range restoreAndContents(t, file) {
+		for _, line := range want {
+			assert.Contains(t, output, line, command)
+		}
+	}
+}
+
+// TestBackupCreate_SealedBarrierLeavesTheListIncomplete: a backup of stores
+// outside the barrier is made without the barrier password, and says which
+// list it could not read.
+func TestBackupCreate_SealedBarrierLeavesTheListIncomplete(t *testing.T) {
+	home := backupKeyListHome(t)
+	initTestOATHBarrier(t, home, testSSHBarrierPassword)
+	flags := explicitBackupStores(t)
+
+	created := runBackupForOutput(t, backupCreateCmd, runBackupCreate, flags)
+	want := "  SSH: the list is incomplete: " + ErrBackupKeyListSealed.Error() + "\n"
+	assert.Contains(t, created, "Backup created: "+flags["output"])
+	assert.Contains(t, created, want)
+
+	for command, output := range restoreAndContents(t, flags["output"]) {
+		assert.Contains(t, output, want, command)
+	}
+}
+
+// TestBackupCreate_DamagedStorageIsNotAnEmptyList: when it is not known
+// whether there is a barrier, the list is incomplete and not empty.
+func TestBackupCreate_DamagedStorageIsNotAnEmptyList(t *testing.T) {
+	home := backupKeyListHome(t)
+	seedBackupStores(t, home)
+	require.NoError(t, os.WriteFile(filepath.Join(backupTestDataDir(home), storageEngineMarker), []byte("damaged"), 0o600))
+	flags := map[string]string{"output": filepath.Join(t.TempDir(), "keys.xkb")}
+
+	created := runBackupForOutput(t, backupCreateCmd, runBackupCreate, flags)
+	assert.Contains(t, created, "  SSH: the list is incomplete: ")
+}
+
+// TestBackupCreate_ListsKeysInTheBarrier: the lists read a barrier that the
+// given password opens. The password can come from stdin, which is read once,
+// also when the OATH store is in the same barrier.
+func TestBackupCreate_ListsKeysInTheBarrier(t *testing.T) {
+	home := backupKeyListHome(t)
+	initTestOATHBarrier(t, home, testSSHBarrierPassword)
+	t.Setenv(barrierPasswordSource.envVar, testSSHBarrierPassword)
+	seedSSHKeyRecord(t, "in-tpm", "tpm2")
+	t.Setenv(barrierPasswordSource.envVar, "")
+
+	for name, oathInBarrier := range map[string]bool{"OATH store in the barrier": true, "OATH store elsewhere": false} {
+		t.Run(name, func(t *testing.T) {
+			flags := explicitBackupStores(t)
+			if oathInBarrier {
+				delete(flags, "oath-store")
+			}
+			flags["barrier-password-stdin"] = "true"
+			reads := 0
+			previous := stdinReader
+			stdinReader = func() ([]byte, error) {
+				reads++
+				return []byte(testSSHBarrierPassword + "\n"), nil
+			}
+			t.Cleanup(func() { stdinReader = previous })
+
+			created := runBackupForOutput(t, backupCreateCmd, runBackupCreate, flags)
+			assert.Contains(t, created, "  SSH: user/alice/in-tpm  place: tpm2\n")
+			assert.NotContains(t, created, "incomplete")
+			assert.Equal(t, 1, reads)
+		})
+	}
+}
+
+// TestBackupCreate_MakesNoKeyStore: reading a list creates no store.
+func TestBackupCreate_MakesNoKeyStore(t *testing.T) {
+	home := backupKeyListHome(t)
+	_, created := createBackupForOutput(t, home)
+	assert.Contains(t, created, "Keys not in this backup: none found when it was made")
+	assert.NoDirExists(t, filepath.Join(backupTestDataDir(home), sshStoreFeature))
 }
 
 func TestBackupRestore_RepeatsTheList(t *testing.T) {
