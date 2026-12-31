@@ -80,7 +80,8 @@ var shareListCmd = &cobra.Command{
 	Short:   "List the shares you hold",
 	Long: `List the shares you hold: the name of each, its server, scope, domain, holder and
 index, and the suite its envelope is sealed with. The share and its envelope are
-never shown.
+never shown. A share that cannot be read is named in the error, after the others:
+"xkey share delete" removes it.
 
 Examples:
   # List the shares you hold
@@ -167,14 +168,17 @@ func runShareList(cmd *cobra.Command, _ []string) (err error) {
 		}
 	}()
 
-	holdings, err := store.List(commandContext(cmd))
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrShareStoreList, Cause: err}
+	holdings, listErr := store.List(commandContext(cmd))
+	if listErr != nil {
+		listErr = &SentinelCauseError{Sentinel: ErrShareStoreList, Cause: listErr}
 	}
 
 	out := cmd.OutOrStdout()
 
 	if len(holdings) == 0 {
+		if listErr != nil {
+			return listErr
+		}
 		_, _ = fmt.Fprintln(out, "No shares stored locally.")
 		return nil
 	}
@@ -198,7 +202,8 @@ func runShareList(cmd *cobra.Command, _ []string) (err error) {
 		)
 	}
 
-	return w.Flush()
+	// The error names the holdings that cannot be read.
+	return errors.Join(w.Flush(), listErr)
 }
 
 // runShareDelete deletes a share from the local store, after it has named the
@@ -232,32 +237,41 @@ func runShareDelete(cmd *cobra.Command, args []string) (err error) {
 
 	ctx := commandContext(cmd)
 	holding, err := store.Load(ctx, name)
-	if err != nil {
+	unreadable := errors.Is(err, sharecustody.ErrHoldingUnreadable)
+	if err != nil && !unreadable {
 		return &SentinelCauseError{Sentinel: ErrShareDeleteFailed, Cause: err}
 	}
 
 	out := cmd.OutOrStdout()
 	if !force {
-		_, _ = fmt.Fprintf(out, "Share %q: index %d of holder %q, server %s, scope %s, domain %s.\n",
-			holding.Name, holding.ShareIndex, holding.Username, holding.Server, holding.Scope, holding.Domain)
+		if unreadable {
+			_, _ = fmt.Fprintf(out, "Share %q cannot be read: its server and its holder are not known.\n", name)
+		} else {
+			_, _ = fmt.Fprintf(out, "Share %q: index %d of holder %q, server %s, scope %s, domain %s.\n",
+				holding.Name, holding.ShareIndex, holding.Username, holding.Server, holding.Scope, holding.Domain)
+		}
 		_, _ = fmt.Fprint(out, "The same share cannot be claimed again. Delete it? [y/N]: ")
 		confirmed, err := readRemoveAnswer(bufio.NewReader(cmd.InOrStdin()))
 		if err != nil {
 			return &SentinelCauseError{Sentinel: ErrShareDeleteFailed, Cause: err}
 		}
 		if !confirmed {
-			_, _ = fmt.Fprintf(out, "Kept share %q\n", holding.Name)
+			_, _ = fmt.Fprintf(out, "Kept share %q\n", name)
 			return nil
 		}
 	}
 
 	// Delete the share.
-	deleteErr := store.Delete(ctx, holding.Name)
-	auditErr := newShareAuditLogger().LogKeyOperation(audit.OpKeyDeleted, shareAuditBackend, holding.Name, deleteErr == nil, deleteErr, 0)
+	deleteErr := store.Delete(ctx, name)
+	auditErr := newShareAuditLogger().LogKeyOperation(audit.OpKeyDeleted, shareAuditBackend, name, deleteErr == nil, deleteErr, 0)
 	if deleteErr != nil {
 		return errors.Join(&SentinelCauseError{Sentinel: ErrShareDeleteFailed, Cause: deleteErr}, auditErr)
 	}
 
+	if unreadable {
+		_, _ = fmt.Fprintf(out, "Deleted share %q\n", name)
+		return auditErr
+	}
 	_, _ = fmt.Fprintf(out, "Deleted share %q: server=%s holder=%s index=%d\n",
 		holding.Name, holding.Server, holding.Username, holding.ShareIndex)
 	return auditErr

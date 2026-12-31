@@ -294,6 +294,51 @@ func TestShareDelete_AsksAndNamesTheHolder(t *testing.T) {
 	}
 }
 
+// putUnreadableRecord stores a record of the given name that is no holding.
+func putUnreadableRecord(t *testing.T, dataDir, name string) {
+	t.Helper()
+	cmd, _ := newShareTestCmd(t, shareListCmd, "")
+	backend, err := openBarrier(barrierPasswordOf(cmd, resolveBarrierPassword), dataDir, "")
+	require.NoError(t, err)
+	key := sharecustody.BarrierPrefix + base64.RawURLEncoding.EncodeToString([]byte(name))
+	require.NoError(t, backend.Put(context.Background(), key, []byte("not-json")))
+	require.NoError(t, backend.Close())
+}
+
+func TestShare_UnreadableRecordIsListedAndDeleted(t *testing.T) {
+	dataDir := initShareTestBarrier(t)
+	saveTestHolding(t, "ops", "grpcs://server1:9090", "alice", 1)
+	putUnreadableRecord(t, dataDir, "broken")
+
+	list, out := newShareTestCmd(t, shareListCmd, "")
+	err := runShareList(list, nil)
+	require.ErrorIs(t, err, ErrShareStoreList)
+	require.ErrorIs(t, err, sharecustody.ErrHoldingUnreadable)
+	assert.ErrorContains(t, err, `"broken"`)
+	assert.Contains(t, out.String(), "grpcs://server1:9090")
+
+	refuse, out := newShareTestCmd(t, shareDeleteCmd, "n\n")
+	require.NoError(t, runShareDelete(refuse, []string{"broken"}))
+	assert.Contains(t, out.String(), `Share "broken" cannot be read`)
+	assert.Contains(t, out.String(), "[y/N]")
+	list, _ = newShareTestCmd(t, shareListCmd, "")
+	require.ErrorIs(t, runShareList(list, nil), sharecustody.ErrHoldingUnreadable)
+
+	agree, out := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.NoError(t, runShareDelete(agree, []string{"broken"}))
+	assert.Contains(t, out.String(), `Deleted share "broken"`)
+	list, _ = newShareTestCmd(t, shareListCmd, "")
+	require.NoError(t, runShareList(list, nil))
+	requireHolding(t, "ops", true)
+}
+
+func TestShareList_OnlyAnUnreadableRecordIsNotAnEmptyList(t *testing.T) {
+	putUnreadableRecord(t, initShareTestBarrier(t), "broken")
+	list, out := newShareTestCmd(t, shareListCmd, "")
+	require.ErrorIs(t, runShareList(list, nil), sharecustody.ErrHoldingUnreadable)
+	assert.NotContains(t, out.String(), "No shares stored")
+}
+
 // TestShareDelete_PasswordOnStdinNeedsForce verifies that the answer is not
 // read from the input that has the barrier password.
 func TestShareDelete_PasswordOnStdinNeedsForce(t *testing.T) {
