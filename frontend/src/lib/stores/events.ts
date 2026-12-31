@@ -272,7 +272,8 @@ export async function setupEventListeners(): Promise<void> {
   // The event of an old request can arrive after the prompt of a new one, and
   // before its own fido2:touch_request; the touch store handles both.
   on('fido2:touch_resolved', (data) => {
-    resolveTouch(eventPayload<{ request: string; approved: boolean }>(data).request);
+    const { request, order } = eventPayload<{ request: string; order: number; approved: boolean }>(data);
+    resolveTouch(request, order);
   });
 
   on('setup:progress', (data) => {

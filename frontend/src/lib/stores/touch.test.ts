@@ -21,7 +21,7 @@ describe('touch store', () => {
     touch.setTouchPending(numbered(1));
     expect(shown()).toBe('request-2');
 
-    touch.resolveTouch('request-2');
+    touch.resolveTouch('request-2', 2);
     touch.setTouchPending(numbered(2));
     touch.setTouchPending(numbered(1));
     expect(shown()).toBeUndefined();
@@ -30,26 +30,35 @@ describe('touch store', () => {
     expect(shown()).toBe('request-3');
   });
 
-  it('closes a replaced prompt also when the newer request is over already', () => {
+  it('closes a replaced prompt when only the end of the newer request arrives', () => {
     touch.setTouchPending(numbered(1));
-    touch.resolveTouch('request-2');
-    expect(shown()).toBe('request-1');
+    touch.resolveTouch('request-2', 2);
+    expect(shown()).toBeUndefined();
+    expect(get(touch.touchPending)).toBe(false);
+
+    // The event of the newer request comes last: it is over already.
     touch.setTouchPending(numbered(2));
     expect(shown()).toBeUndefined();
     expect(get(touch.touchPending)).toBe(false);
   });
 
-  it('remembers a bounded number of early resolutions, the newest ones', () => {
-    const max = touch.MAX_REMEMBERED;
-    for (let i = 1; i <= max + 1; i++) touch.resolveTouch(`request-${i}`);
-
-    // The oldest name was dropped to make room, the next one was not.
+  it('leaves a newer prompt open when an older request ends', () => {
     touch.setTouchPending(numbered(1));
-    expect(shown()).toBe('request-1');
-    for (let i = 2; i <= max + 1; i++) {
+    touch.setTouchPending(numbered(2));
+    touch.resolveTouch('request-1', 1);
+    expect(shown()).toBe('request-2');
+    expect(get(touch.touchPending)).toBe(true);
+  });
+
+  it('opens no prompt for a request that ended any number of requests ago', () => {
+    const last = 100;
+    for (let i = 1; i <= last; i++) touch.resolveTouch(`request-${i}`, i);
+    for (let i = 1; i <= last; i++) {
       touch.setTouchPending(numbered(i));
       expect(shown()).toBeUndefined();
     }
+    touch.setTouchPending(numbered(last + 1));
+    expect(shown()).toBe(`request-${last + 1}`);
   });
 
   it('ignores a resolution without a name', () => {

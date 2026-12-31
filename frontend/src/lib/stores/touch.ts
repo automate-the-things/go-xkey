@@ -15,51 +15,36 @@ export const touchPending = writable(false);
 export const touchRequest = writable<TouchRequestInfo | null>(null);
 
 /**
- * The highest number of a request seen so far; an older request is ignored. It
- * never goes down: the backend numbers the requests of its whole process in one
- * row, also over a new authenticator, and a new process loads this page anew.
+ * The highest number of a request seen or resolved so far. The backend holds one
+ * request, so each request up to this number is over or was replaced. It never
+ * goes down: the backend numbers the requests of its whole process in one row,
+ * also over a new authenticator, and a new process loads this page anew.
  */
 let newestOrder = 0;
 
-/**
- * Each request has two events, its request and its resolution, in either order.
- * These sets hold the names of which only one event has arrived. A resolution
- * without its request keeps that request from opening a prompt. Both are bounded:
- * once newer requests have arrived, the number refuses an old one just as well.
- */
-const awaitingResolution = new Set<string>();
-const resolvedEarly = new Set<string>();
-export const MAX_REMEMBERED = 32;
-
-function remember(names: Set<string>, name: string): void {
-  names.add(name);
-  if (names.size > MAX_REMEMBERED) {
-    const [oldest] = names;
-    names.delete(oldest);
-  }
-}
-
 /** Opens the prompt of a request, unless a newer one came first or it is over. */
 export function setTouchPending(info: TouchRequestInfo): void {
-  const { request, order } = info;
-  const over = resolvedEarly.delete(request);
-  if (!over) remember(awaitingResolution, request);
+  const { order } = info;
   if (order !== undefined) {
     if (order <= newestOrder) return;
     newestOrder = order;
-    // The backend holds one request: a newer one has replaced what is shown.
-    clearTouchPending();
   }
-  if (over) return;
   touchRequest.set(info);
   touchPending.set(true);
 }
 
-/** Closes the prompt of the named request; the prompt of another one stays. */
-export function resolveTouch(request: string | undefined): void {
-  if (!request) return;
-  if (!awaitingResolution.delete(request)) remember(resolvedEarly, request);
-  if (get(touchRequest)?.request === request) clearTouchPending();
+/**
+ * Closes the prompt of the resolved request, and that of each older one, which
+ * the resolved request had replaced. The prompt of a newer request stays. The
+ * events of a request can arrive in either order: a request whose number is
+ * resolved here opens no prompt later.
+ */
+export function resolveTouch(request: string | undefined, order = 0): void {
+  newestOrder = Math.max(newestOrder, order);
+  const shown = get(touchRequest);
+  if (!shown) return;
+  const over = shown.order !== undefined && shown.order <= order;
+  if (over || shown.request === request) clearTouchPending();
 }
 
 export function clearTouchPending(): void {

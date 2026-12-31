@@ -205,8 +205,18 @@ describe('event payloads', () => {
       expect(get(touchPending)).toBe(true);
     });
 
+    it('closes the prompt of a when only the resolution of the newer b arrives', () => {
+      handlers['fido2:touch_request'](a);
+      handlers['fido2:touch_request']({ ...b, request: '', order: 0 });
+      expect(get(touchRequest)).toEqual(a);
+
+      handlers['fido2:touch_resolved']({ request: b.request, order: b.order, approved: true });
+      expect(get(touchRequest)).toBeNull();
+      expect(get(touchPending)).toBe(false);
+    });
+
     it('opens no prompt for a request that was resolved before its event', () => {
-      handlers['fido2:touch_resolved']({ request: a.request, approved: false });
+      handlers['fido2:touch_resolved']({ request: a.request, order: a.order, approved: false });
       handlers['fido2:touch_request'](a);
       expect(get(touchRequest)).toBeNull();
       expect(get(touchPending)).toBe(false);
