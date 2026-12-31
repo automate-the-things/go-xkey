@@ -448,12 +448,18 @@ func (e XKMSdEndpoint) TLSConfig() (*tls.Config, error) {
 
 // Client constructs an SDK transport client for the endpoint. The URL scheme
 // selects the transport (http(s) → REST, grpc(s) → gRPC, unix → gRPC over
-// TLS on a Unix socket, quic → HTTP/3, mcp(s) → JSON-RPC). The client is not connected;
-// callers own Close.
+// TLS on a Unix socket, quic → HTTP/3, mcp(s) → JSON-RPC). A malformed usb URL
+// is ErrXKMSdURLInvalid; a well-formed one has no SDK transport and is
+// ErrXKMSdUnsupportedScheme. The client is not connected; callers own Close.
 func (e XKMSdEndpoint) Client() (transport.Client, error) {
 	rawURL := strings.TrimSpace(e.URL)
 	if rawURL == "" {
 		return nil, ErrXKMSdURLRequired
+	}
+	if isUSBURL(rawURL) {
+		if _, err := parseUSBURL(rawURL); err != nil {
+			return nil, err
+		}
 	}
 
 	parsed, err := url.Parse(rawURL)
