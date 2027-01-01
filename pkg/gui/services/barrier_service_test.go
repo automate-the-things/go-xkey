@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -1031,6 +1032,181 @@ func TestBarrierService_ChangePassword_RoundTrip(t *testing.T) {
 	err := svc2.Unseal("newpass", "passphrase")
 	require.NoError(t, err)
 	assert.True(t, svc2.IsUnsealed())
+}
+
+// recordFaultBackend is a barrier storage on which the next faults writes of
+// the binding record fail. With stores set, a failing write still keeps its
+// value, as a file engine does when the directory sync after the rename fails.
+type recordFaultBackend struct {
+	failingBackend
+	faults int
+	stores bool
+}
+
+func (b *recordFaultBackend) Put(ctx context.Context, key string, value []byte) error {
+	if b.faults == 0 || !strings.HasSuffix(key, barrierPINBindingKey) {
+		return b.StorageBackend.Put(ctx, key, value)
+	}
+	b.faults--
+	if b.stores {
+		return errors.Join(errTestStorage, b.StorageBackend.Put(ctx, key, value))
+	}
+	return errTestStorage
+}
+
+// newRecordFaultBarrier returns an open barrier with binding recorded, unless
+// it is absent, over a storage that does not fail yet.
+func newRecordFaultBarrier(t *testing.T, password string, binding BarrierPINBinding) (*BarrierService, *recordFaultBackend) {
+	t.Helper()
+	storage := &recordFaultBackend{}
+	svc := newTestBarrierService(t)
+	svc.SetBaseBackendFactory(func(path string) (xkms.StorageBackend, error) {
+		base, err := xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: xkms.StorageEngineFile, Path: path})
+		storage.StorageBackend = base
+		return storage, err
+	})
+	require.NoError(t, svc.Initialize(password, "passphrase"))
+	if binding != BarrierPINBindingAbsent {
+		require.NoError(t, svc.writePINBinding(binding))
+	}
+	return svc, storage
+}
+
+func requirePINBinding(t *testing.T, svc *BarrierService, want BarrierPINBinding) {
+	t.Helper()
+	got, err := svc.pinBinding()
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+// requireOnlyOpensWith seals the barrier and checks that a fresh service over
+// the same directory opens it with password and not with refused.
+func requireOnlyOpensWith(t *testing.T, svc *BarrierService, password, refused string) {
+	t.Helper()
+	require.NoError(t, svc.Seal())
+	fresh := NewBarrierService(svc.configDir, slog.Default())
+	require.NoError(t, fresh.Unseal(password, "passphrase"))
+	require.NoError(t, fresh.Seal())
+	require.Error(t, NewBarrierService(svc.configDir, slog.Default()).Unseal(refused, "passphrase"))
+}
+
+// On a barrier bound to the user PIN, a current password that does not open
+// it stops the change; the barrier and the record stay as they were.
+func TestBarrierService_ChangePassword_BoundBarrier_CurrentNotVerifying_Stops(t *testing.T) {
+	for name, current := range map[string]string{"wrong": "wrongpass", "empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			svc := newTestBarrierService(t)
+			require.NoError(t, svc.Initialize("oldpass", "passphrase"))
+			require.NoError(t, svc.writePINBinding(BarrierPINBindingUserPIN))
+
+			require.ErrorIs(t, svc.ChangePassword(current, "newpass"), ErrBarrierCredentialNotVerified)
+			requirePINBinding(t, svc, BarrierPINBindingUserPIN)
+			requireOnlyOpensWith(t, svc, "oldpass", "newpass")
+		})
+	}
+}
+
+// A record that cannot be read stops the change, also with the right current
+// password.
+func TestBarrierService_ChangePassword_UnreadableRecord_Stops(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("oldpass", "passphrase"))
+	require.NoError(t, svc.GetBackend().Put(context.Background(), barrierPINBindingKey, []byte("{}")))
+
+	require.ErrorIs(t, svc.ChangePassword("oldpass", "newpass"), ErrBarrierBindingUnreadable)
+	value, err := svc.GetBackend().Get(context.Background(), barrierPINBindingKey)
+	require.NoError(t, err)
+	assert.Equal(t, "{}", string(value), "the record must stay as it was")
+	requireOnlyOpensWith(t, svc, "oldpass", "newpass")
+}
+
+// A barrier with a password of its own changes it, and a wrong current
+// password is refused without the error of a bound barrier.
+func TestBarrierService_ChangePassword_IndependentRecord_Changes(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("oldpass", "passphrase"))
+	require.NoError(t, svc.writePINBinding(BarrierPINBindingOwnPassword))
+
+	err := svc.ChangePassword("wrongpass", "newpass")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrBarrierCredentialNotVerified)
+	require.NoError(t, svc.ChangePassword("oldpass", "newpass"))
+	requirePINBinding(t, svc, BarrierPINBindingOwnPassword)
+	requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+}
+
+// A bound barrier that gets another password is no longer bound.
+func TestBarrierService_ChangePassword_BoundBarrier_Success_Record(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("oldpass", "passphrase"))
+	require.NoError(t, svc.writePINBinding(BarrierPINBindingUserPIN))
+
+	require.NoError(t, svc.ChangePassword("oldpass", "newpass"))
+	requirePINBinding(t, svc, BarrierPINBindingOwnPassword)
+	requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+}
+
+// Without a record only a change that succeeds writes one.
+func TestBarrierService_ChangePassword_AbsentRecord_Success_Record(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("oldpass", "passphrase"))
+
+	err := svc.ChangePassword("wrongpass", "newpass")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrBarrierCredentialNotVerified)
+	requirePINBinding(t, svc, BarrierPINBindingAbsent)
+
+	require.NoError(t, svc.ChangePassword("oldpass", "newpass"))
+	requirePINBinding(t, svc, BarrierPINBindingOwnPassword)
+	requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+}
+
+// A change whose record cannot be written fails and leaves the password and
+// the record as they were, also when the failed write kept its value.
+func TestBarrierService_ChangePassword_RecordWriteFails_Undone(t *testing.T) {
+	for name, binding := range map[string]BarrierPINBinding{
+		"bound":     BarrierPINBindingUserPIN,
+		"no record": BarrierPINBindingAbsent,
+	} {
+		for fault, stores := range map[string]bool{"value lost": false, "value kept": true} {
+			t.Run(name+", "+fault, func(t *testing.T) {
+				svc, storage := newRecordFaultBarrier(t, "oldpass", binding)
+				storage.faults, storage.stores = 1, stores
+
+				require.ErrorIs(t, svc.ChangePassword("oldpass", "newpass"), errTestStorage)
+				require.Zero(t, storage.faults, "the record write must have been tried")
+				requirePINBinding(t, svc, binding)
+				requireOnlyOpensWith(t, svc, "oldpass", "newpass")
+			})
+		}
+	}
+}
+
+// When the undo fails too, the error says so and the barrier stays on the new
+// password.
+func TestBarrierService_ChangePassword_RecordWriteFails_UndoFails(t *testing.T) {
+	svc, storage := newRecordFaultBarrier(t, "oldpass", BarrierPINBindingUserPIN)
+	storage.faults = 1
+	storage.failOn(opUpdate, 2, 2)
+
+	err := svc.ChangePassword("oldpass", "newpass")
+	require.ErrorIs(t, err, errTestStorage)
+	require.ErrorIs(t, err, ErrBarrierResealFailed)
+	requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+}
+
+// A barrier that no password wraps refuses the change and gets no record.
+func TestBarrierService_ChangePassword_HardwareBarrier_Refused(t *testing.T) {
+	sealer := &passwordSealer{mockSealer: mockSealer{canSeal: true}}
+	svc := newTestBarrierService(t)
+	svc.SetTPMSealerFunc(func() xkms.Sealer { return sealer })
+	require.NoError(t, svc.Initialize("", string(xkms.StrategyTPM2)))
+
+	require.Error(t, svc.ChangePassword("", ""))
+	require.Error(t, svc.ChangePassword("oldpass", "newpass"))
+	requirePINBinding(t, svc, BarrierPINBindingAbsent)
+	require.NoError(t, svc.Seal())
+	require.NoError(t, svc.Unseal("", string(xkms.StrategyTPM2)))
 }
 
 // A new barrier has no binding record, and "no record" cannot be written as
