@@ -17,13 +17,16 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
+	"maps"
 	"net"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gossh "golang.org/x/crypto/ssh"
 
@@ -57,6 +60,107 @@ func mustResolveSSHConsole(t *testing.T, cmd *cobra.Command, target string) sshC
 func TestRunSSHConsole_EmptyTarget(t *testing.T) {
 	err := runSSHConsole(sshConsoleTestCmd(), []string{"   "})
 	require.ErrorIs(t, err, ErrSSHConnectTarget)
+}
+
+// withSSHConfig gives the test its own home with config as the user's ssh
+// configuration.
+func withSSHConfig(t *testing.T, config string) {
+	t.Helper()
+	dir := filepath.Join(withEmbeddedSSHStore(t), ".ssh")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config"), []byte(config), 0o600))
+}
+
+const bastionSSHConfig = "Host bastion\n  HostName bastion.example.com\n  Port 2222\n  User deploy\n"
+
+func TestResolveSSHConsole_AliasOnlyProfileReadsTheSSHConfig(t *testing.T) {
+	withSSHConfig(t, bastionSSHConfig)
+	_, err := runSSHTestCmd(t, runSSHProfileAdd, map[string]string{"name": "p", "ssh-config-alias": "bastion"})
+	require.NoError(t, err)
+
+	r := mustResolveSSHConsole(t, sshConsoleTestCmd(), "p")
+	assert.Equal(t, "bastion.example.com", r.host)
+	assert.Equal(t, 2222, r.port)
+	assert.Equal(t, "deploy", r.user)
+	assert.Equal(t, "bastion", r.alias)
+}
+
+func TestResolveSSHConsole_AliasWithoutConfigEntryIsRefused(t *testing.T) {
+	withSSHConfig(t, bastionSSHConfig)
+	_, err := runSSHTestCmd(t, runSSHProfileAdd, map[string]string{"name": "p", "ssh-config-alias": "nowhere"})
+	require.NoError(t, err)
+
+	r, err := resolveSSHConsole(sshConsoleTestCmd(), "p")
+	var missing *sshsdk.LocalHostNotConfiguredError
+	require.ErrorAs(t, err, &missing)
+	assert.Equal(t, "nowhere", missing.Alias)
+	assert.Empty(t, r.host)
+}
+
+func TestResolveSSHConsole_ProfileAliasAndHost(t *testing.T) {
+	type target struct {
+		host, user, alias string
+		port              int
+	}
+	aliasOnly := map[string]string{"ssh-config-alias": "bastion"}
+	ownHost := map[string]string{
+		"ssh-config-alias": "bastion", "host": "other.example.com", "port": "2022", "user": "alice",
+	}
+	for _, tc := range []struct {
+		name      string
+		profile   map[string]string
+		emptyHost bool
+		flags     map[string]string
+		want      target
+	}{
+		{
+			name: "empty host", emptyHost: true,
+			want: target{host: "bastion.example.com", port: 2222, user: "deploy", alias: "bastion"},
+		},
+		{
+			name: "empty host with flags", emptyHost: true,
+			flags: map[string]string{"port": "2200", "user": "root"},
+			want:  target{host: "bastion.example.com", port: 2200, user: "root", alias: "bastion"},
+		},
+		{
+			name: "host differs from alias", profile: ownHost,
+			want: target{host: "other.example.com", port: 2022, user: "alice"},
+		},
+		{
+			name: "host differs from alias with flags", profile: ownHost,
+			flags: map[string]string{"port": "2200", "user": "root"},
+			want:  target{host: "other.example.com", port: 2200, user: "root"},
+		},
+		{
+			name: "alias only with port", profile: aliasOnly,
+			flags: map[string]string{"port": "2200"},
+			want:  target{host: "bastion.example.com", port: 2200, user: "deploy", alias: "bastion"},
+		},
+		{
+			name: "alias only with user", profile: aliasOnly,
+			flags: map[string]string{"user": "root"},
+			want:  target{host: "bastion.example.com", port: 2222, user: "root", alias: "bastion"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSSHConfig(t, bastionSSHConfig)
+			if tc.emptyHost {
+				storeAliasOnlyProfile(t, "p", "bastion")
+			} else {
+				flags := maps.Clone(tc.profile)
+				flags["name"] = "p"
+				_, err := runSSHTestCmd(t, runSSHProfileAdd, flags)
+				require.NoError(t, err)
+			}
+			cmd := sshConsoleTestCmd()
+			for flag, value := range tc.flags {
+				require.NoError(t, cmd.Flags().Set(flag, value))
+			}
+
+			r := mustResolveSSHConsole(t, cmd, "p")
+			assert.Equal(t, tc.want, target{host: r.host, port: r.port, user: r.user, alias: r.alias})
+		})
+	}
 }
 
 // TestSSHConsoleLocal_ReleasesStore proves a console on the caller's own keys

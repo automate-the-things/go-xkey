@@ -106,6 +106,9 @@ func deliverToPeripheral(t *testing.T, p *BLEPeripheral, mtu int, message []byte
 // XX handshake as responder, and one encrypted request/response -- all
 // through the same channel and notifier a real connection uses.
 func TestBLEPeripheral_AcceptConnection_HandshakeThenRequest(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	handler := &echoHandler{}
 	writer := newFragmentChannelWriter()
 	p := newTestPeripheral(t, handler, writer)
@@ -198,6 +201,9 @@ func TestBLEPeripheral_AcceptConnection_HandshakeThenRequest(t *testing.T) {
 // concurrent AcceptConnection must wait rather than corrupt the first
 // connection's session state.
 func TestBLEPeripheral_AcceptConnection_RefusesASecondCallerWhileOneIsActive(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	writer := newFragmentChannelWriter()
 	p := newTestPeripheral(t, &echoHandler{}, writer)
 

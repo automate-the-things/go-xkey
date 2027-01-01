@@ -522,26 +522,26 @@ func TestRunSSHProfileAdd_LocalIdentityImpliesLocalKeySource(t *testing.T) {
 	assert.Equal(t, "~/.ssh/id_ed25519", p.LocalIdentity)
 }
 
-// TestRunSSHProfileAdd_SSHConfigAliasWithoutHostIsRejectedByTheStore records
-// a contract mismatch: the CLI accepts --ssh-config-alias in place of --host,
-// but the profile store still requires a host and rejects the profile with
-// its own error. See the reported finding.
-func TestRunSSHProfileAdd_SSHConfigAliasWithoutHostIsRejectedByTheStore(t *testing.T) {
+// TestSSHProfileAdd_AliasOnlyStoresTheAliasAsHost adds a profile with only an
+// ssh_config alias. The profile store needs a host, so the alias is stored as
+// the host too, and the printed line names it.
+func TestSSHProfileAdd_AliasOnlyStoresTheAliasAsHost(t *testing.T) {
 	withCLIHome(t)
 
-	add, _ := newSSHProfileTestCmd(t)
+	add, out := newSSHProfileTestCmd(t)
 	require.NoError(t, setFlagForTest(t, add.Flags(), "name", "legacy"))
 	require.NoError(t, setFlagForTest(t, add.Flags(), "ssh-config-alias", "legacy-host"))
-
-	err := runSSHProfileAdd(add, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "host is required")
+	require.NoError(t, runSSHProfileAdd(add, nil))
+	assert.Equal(t, "Added SSH profile \"legacy\" (legacy-host)\n", out.String())
 
 	store, closeStore, err := xkeyProfileStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
-	_, err = store.Get("legacy")
-	assert.Error(t, err, "a rejected add must not leave a partial profile behind")
+	p, err := store.Get("legacy")
+	require.NoError(t, err)
+	assert.Equal(t, "legacy-host", p.Host)
+	assert.Equal(t, "legacy-host", p.SSHConfigAlias)
+	assert.Equal(t, "local", p.KeySource)
 }
 
 func TestRunSSHProfileGet_UnknownProfile(t *testing.T) {

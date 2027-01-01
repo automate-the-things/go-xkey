@@ -92,14 +92,12 @@ func DefaultSocketPath() string {
 // instanceSocketPath returns the per-instance socket derived from an xkey
 // home directory. It prefers the direct <home>/run/xkey.sock path and falls
 // back to runtimeInstanceSocketPath when that path would not fit AF_UNIX's
-// sun_path buffer.
+// sun_path buffer. It returns the empty string when home cannot be resolved:
+// the socket of another path could be the one of another instance.
 func instanceSocketPath(home string) string {
-	abs, err := filepath.Abs(home)
+	abs, err := xhome.SystemPath(home)
 	if err != nil {
-		// filepath.Abs only fails if os.Getwd fails; home is still usable
-		// as given, so fall through with it rather than losing the caller's
-		// intent.
-		abs = home
+		return ""
 	}
 	direct := filepath.Join(abs, instanceSubdir, socketName)
 	if len(direct) <= maxUnixSocketPathLen {

@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -663,6 +664,117 @@ func TestCreateDecryptRoundTrip(t *testing.T) {
 	// Verify CA round-trip.
 	require.NotNil(t, archive.CAData)
 	assert.Contains(t, archive.CAData.CACertPEM, "TESTCA")
+}
+
+// testKeysNotIncluded has a key with a place, one without, and a list that
+// could not be read.
+func testKeysNotIncluded() *KeysNotIncluded {
+	return &KeysNotIncluded{
+		Keys: []KeyNotIncluded{
+			{Kind: KeyKindSSH, Name: "user/alice/laptop", Place: "tpm2"},
+			{Kind: KeyKindPIV, Name: "9a (PIV Authentication)"},
+		},
+		Incomplete: []IncompleteKeyList{{Kind: KeyKindFIDO2, Reason: "the barrier is sealed"}},
+	}
+}
+
+// sealWithKeyList seals a backup of testPasswords that records list, and
+// returns it with its plaintext.
+func sealWithKeyList(t *testing.T, list *KeysNotIncluded, key *Key) (*EncryptedBackup, []byte) {
+	t.Helper()
+	svc, err := NewService(testConfig(),
+		WithPasswords(&mockPasswordReader{passwords: testPasswords()}),
+		WithKeysNotIncluded(list),
+	)
+	require.NoError(t, err)
+	eb, err := svc.CreateBackup(key)
+	require.NoError(t, err)
+
+	aad, err := eb.headerAAD()
+	require.NoError(t, err)
+	plaintext, err := decrypt(eb.Ciphertext, eb.Nonce, key.Bytes(), aad)
+	require.NoError(t, err)
+	return eb, plaintext
+}
+
+func TestCreateBackup_ManifestListsKeysNotIncluded(t *testing.T) {
+	_, plaintext := sealWithKeyList(t, testKeysNotIncluded(), testKey())
+
+	var stored struct {
+		Manifest struct {
+			Version         int             `json:"version"`
+			KeysNotIncluded json.RawMessage `json:"keys_not_included"`
+		} `json:"manifest"`
+	}
+	require.NoError(t, json.Unmarshal(plaintext, &stored))
+	assert.Equal(t, 3, stored.Manifest.Version, "the format version does not change")
+	assert.JSONEq(t, `{
+		"keys": [
+			{"kind": "SSH", "name": "user/alice/laptop", "place": "tpm2"},
+			{"kind": "PIV", "name": "9a (PIV Authentication)"}
+		],
+		"incomplete": [{"kind": "FIDO2", "reason": "the barrier is sealed"}]
+	}`, string(stored.Manifest.KeysNotIncluded))
+}
+
+func TestDecryptBackup_ReturnsTheListOfKeysNotIncluded(t *testing.T) {
+	for name, list := range map[string]*KeysNotIncluded{
+		"keys and an incomplete list": testKeysNotIncluded(),
+		"a list without keys":         {Keys: []KeyNotIncluded{}},
+		"no list recorded":            nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := testKey()
+			eb, plaintext := sealWithKeyList(t, list, key)
+			assert.Equal(t, list != nil, strings.Contains(string(plaintext), "keys_not_included"))
+
+			reader, err := NewService(testConfig())
+			require.NoError(t, err)
+			archive, err := reader.DecryptBackup(eb, key)
+			require.NoError(t, err)
+			defer archive.Destroy()
+			assert.Equal(t, list, archive.Manifest.KeysNotIncluded)
+
+			manifest, err := reader.GetManifest(eb, key)
+			require.NoError(t, err)
+			assert.Equal(t, list, manifest.KeysNotIncluded)
+		})
+	}
+}
+
+// TestCreateBackup_OlderReaderAcceptsTheChecksum checks a new backup the way an
+// xkey without KeysNotIncluded does: it drops the field that it does not know,
+// and must still get the checksum of the manifest.
+func TestCreateBackup_OlderReaderAcceptsTheChecksum(t *testing.T) {
+	type olderManifest struct {
+		Version    int            `json:"version"`
+		Created    time.Time      `json:"created"`
+		DeviceName string         `json:"device_name"`
+		Contents   []ManifestItem `json:"contents"`
+		Checksum   string         `json:"checksum"`
+	}
+	type olderArchive struct {
+		Manifest   olderManifest    `json:"manifest"`
+		TrustStore *TrustStoreData  `json:"trust_store,omitempty"`
+		CAData     *CABackupData    `json:"ca_data,omitempty"`
+		OATHCreds  []OATHCredential `json:"oath_credentials,omitempty"`
+		Passwords  []PasswordEntry  `json:"passwords,omitempty"`
+		Config     []byte           `json:"config,omitempty"`
+	}
+
+	_, plaintext := sealWithKeyList(t, testKeysNotIncluded(), testKey())
+	require.Contains(t, string(plaintext), "keys_not_included")
+
+	var archive olderArchive
+	require.NoError(t, json.Unmarshal(plaintext, &archive))
+	saved := archive.Manifest.Checksum
+	require.NotEmpty(t, saved)
+
+	archive.Manifest.Checksum = ""
+	raw, err := json.Marshal(&archive)
+	require.NoError(t, err)
+	hash := sha256.Sum256(raw)
+	assert.Equal(t, saved, hex.EncodeToString(hash[:]))
 }
 
 func TestGetManifest(t *testing.T) {

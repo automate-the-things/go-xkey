@@ -239,6 +239,12 @@ func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile strin
 	if credentialsFile == "" {
 		credentialsFile = handlers.DefaultAWSCredentialsPath
 	}
+	// The login replaces the saved session before it hands out credentials, so
+	// output settings that cannot work are refused before it starts. The
+	// handler made here is not used: making one writes and starts nothing.
+	if _, err := handlers.NewForMode(output, profile, credentialsFile, execCmd); err != nil {
+		return err
+	}
 
 	onAuthURL := func(authURL string) {
 		if noBrowser || crossDevice {

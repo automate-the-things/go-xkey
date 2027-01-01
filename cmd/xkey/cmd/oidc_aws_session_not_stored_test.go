@@ -15,11 +15,14 @@ package cmd
 
 import (
 	"bytes"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -156,9 +159,6 @@ func TestAWSLogin_UnopenedBarrierFails(t *testing.T) {
 	}
 }
 
-// TestRunOIDCAWS_OtherStoreFaultOnlyWarns pins that a foreground login whose
-// session store cannot be opened for a reason other than the barrier still
-// succeeds.
 // blockedAWSSessionStore returns a session store that holds an older session
 // and fails every save.
 func blockedAWSSessionStore(t *testing.T) string {
@@ -172,10 +172,31 @@ func blockedAWSSessionStore(t *testing.T) string {
 	return sessionStore
 }
 
+// withProcessStdout sends the standard output of the process to a file until
+// the test ends, and returns a function that reads what was written so far. A
+// test that uses it must not run in parallel.
+func withProcessStdout(t *testing.T) (read func() string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	require.NoError(t, err)
+	previous := os.Stdout
+	os.Stdout = file
+	t.Cleanup(func() {
+		os.Stdout = previous
+		assert.NoError(t, file.Close())
+	})
+	return func() string {
+		written, err := os.ReadFile(file.Name())
+		require.NoError(t, err)
+		return string(written)
+	}
+}
+
 // TestAWSLogin_RefusedSessionHandsOutNothing covers a login that is refused
 // because its session is not stored: the credentials file stays as it was, no
-// --exec program runs, no success is printed and no worker starts, run
-// directly or through a saved provider.
+// --exec program runs, no credential reaches the standard output of the
+// process, no success is printed and no worker starts, run directly or through
+// a saved provider.
 func TestAWSLogin_RefusedSessionHandsOutNothing(t *testing.T) {
 	background := map[string]string{"background": "true", "auto-refresh": "60"}
 	tests := []struct {
@@ -197,7 +218,7 @@ func TestAWSLogin_RefusedSessionHandsOutNothing(t *testing.T) {
 	const oldCredentials = "[other]\naws_access_key_id = OLDACCESSKEY\n"
 
 	for _, tt := range tests {
-		for _, output := range []string{handlers.ModeAWSCredentials, handlers.ModeExec} {
+		for _, output := range []string{handlers.ModeAWSCredentials, handlers.ModeExec, handlers.ModeJSON} {
 			for _, route := range []string{"direct", "provider"} {
 				t.Run(tt.name+"/"+output+"/"+route, func(t *testing.T) {
 					t.Setenv("XKEY_BARRIER_PASSWORD", tt.password)
@@ -220,6 +241,7 @@ func TestAWSLogin_RefusedSessionHandsOutNothing(t *testing.T) {
 						flags[name] = value
 					}
 
+					stdout := withProcessStdout(t)
 					var printed string
 					var err error
 					if route == "provider" {
@@ -247,8 +269,87 @@ func TestAWSLogin_RefusedSessionHandsOutNothing(t *testing.T) {
 					assert.Equal(t, oldCredentials, string(credentials))
 					assert.NoFileExists(t, marker, "the --exec program does not run")
 					assert.NotContains(t, printed, "AWS login successful!")
-					assert.NotContains(t, printed, "EXAMPLEACCESSKEY")
+					// The JSON handler writes to the standard output of the
+					// process, not to the output of the command.
+					for _, written := range []string{printed, stdout()} {
+						assert.NotContains(t, written, "EXAMPLEACCESSKEY")
+						assert.NotContains(t, written, "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY")
+						assert.NotContains(t, written, "FwoGZXIvYXdzLoginSessionToken")
+					}
 					assert.Empty(t, *workerArgs, "no worker starts")
+				})
+			}
+		}
+	}
+}
+
+// TestAWSLogin_RefusedOutputStartsNothing covers output settings that cannot
+// work: the login is refused before it makes a request, so the saved session
+// stays as it was, and the TPM that holds the key of a hardware session is not
+// opened. It runs directly and through a saved provider.
+func TestAWSLogin_RefusedOutputStartsNothing(t *testing.T) {
+	outputs := []struct {
+		name    string
+		output  string
+		wantErr error
+		wantMsg string
+	}{
+		{name: "unknown output", output: "jsno", wantErr: handlers.ErrUnknownOutputMode, wantMsg: handlers.ErrUnknownOutputMode.Error() + ": jsno"},
+		{name: "exec without a command", output: handlers.ModeExec, wantErr: handlers.ErrExecModeRequiresCommand, wantMsg: handlers.ErrExecModeRequiresCommand.Error()},
+	}
+	sessions := []struct {
+		name    string
+		session AWSStoredSession
+	}{
+		{name: "software key", session: AWSStoredSession{Region: "us-east-1", Profile: "dev", RefreshToken: "refresh-old"}},
+		{name: "tpm key", session: AWSStoredSession{
+			Region:       "us-east-1",
+			Profile:      "dev",
+			RefreshToken: "refresh-old",
+			DPoPKeyKind:  string(aws.KeyKindTPM),
+			DPoPKeyRef:   testAWSTPMKeyName,
+		}},
+	}
+
+	for _, tt := range outputs {
+		for _, saved := range sessions {
+			for _, route := range []string{"direct", "provider"} {
+				t.Run(tt.name+"/"+saved.name+"/"+route, func(t *testing.T) {
+					isolatedBackupHome(t)
+					t.Chdir(t.TempDir())
+					openings := countAWSTPMOpenings(t)
+					launched := withLaunchBrowser(t, nil)
+					var requests atomic.Int32
+					answer := awsTokenHandler("EXAMPLEACCESSKEY", "refresh-new")
+					h := newAWSLoginHarness(t, func(w http.ResponseWriter, r *http.Request) {
+						requests.Add(1)
+						answer(w, r)
+					})
+					sessionStore := putRawAWSSession(t, saved.session)
+					requireAWSSession(t, saved.session, sessionStore)
+					credentialsFile := filepath.Join(t.TempDir(), "credentials")
+
+					var err error
+					if route == "provider" {
+						provider := awsDevProvider(t)
+						provider.AWSCredentialsFile = credentialsFile
+						provider.AWSOutput = tt.output
+						provider.AWSSessionStore = sessionStore
+						_, err = awsProviderLogin(t, h, provider, nil)
+					} else {
+						err = finishAWSLogin(t, h, awsFlagCmd(t, h, credentialsFile, map[string]string{
+							"output":        tt.output,
+							"session-store": sessionStore,
+						}))
+					}
+
+					assert.ErrorIs(t, err, tt.wantErr)
+					assert.EqualError(t, err, tt.wantMsg)
+					assert.Empty(t, launched, "no browser opens")
+					assert.Zero(t, requests.Load(), "no login request is made")
+					assert.Zero(t, openings.Load(), "the TPM with the key of the session is not opened")
+					requireAWSSession(t, saved.session, sessionStore)
+					assert.NoFileExists(t, credentialsFile)
 				})
 			}
 		}
@@ -312,6 +413,9 @@ func TestRunOIDCAWS_FailedOutputKeepsSession(t *testing.T) {
 	assert.Equal(t, "refresh-new", session.RefreshToken)
 }
 
+// TestRunOIDCAWS_OtherStoreFaultOnlyWarns pins that a foreground login whose
+// session store cannot be opened for a reason other than the barrier still
+// succeeds.
 func TestRunOIDCAWS_OtherStoreFaultOnlyWarns(t *testing.T) {
 	isolatedBackupHome(t)
 	withLaunchBrowser(t, nil)

@@ -60,6 +60,9 @@ describe('event payloads', () => {
     await setupEventListeners();
   });
 
+  // The numbers never start again in one page, so each touch request takes a new one.
+  let order = 100;
+
   it('server events unwrap the payload', () => {
     emit('server:connected', { protocol: 'grpc', address: 'kms.example.com:443', version: '1' });
     emit('server:error', { message: 'refused', operation: 'health' });
@@ -164,7 +167,7 @@ describe('event payloads', () => {
 
   it('FIDO2 device events carry their fields at the top level', async () => {
     const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
-    const request = { ...shown, request: 'request-a' };
+    const request = { ...shown, request: 'request-a', order: ++order };
     handlers['fido2:touch_request'](request);
     expect(get(touchRequest)).toEqual(request);
     handlers['fido2:touch_required'](shown);
@@ -175,21 +178,21 @@ describe('event payloads', () => {
 
   it('a resolved touch request closes only its own prompt', () => {
     const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
-    handlers['fido2:touch_request']({ ...shown, request: 'request-a' });
-    handlers['fido2:touch_request']({ ...shown, request: 'request-b' });
+    const a = { request: 'request-a', order: ++order };
+    const b = { request: 'request-b', order: ++order };
+    handlers['fido2:touch_request']({ ...shown, ...a });
+    handlers['fido2:touch_request']({ ...shown, ...b });
 
-    handlers['fido2:touch_resolved']({ request: 'request-a', approved: false });
+    handlers['fido2:touch_resolved']({ ...a, approved: false });
     expect(get(touchRequest)?.request).toBe('request-b');
     expect(get(touchPending)).toBe(true);
 
-    handlers['fido2:touch_resolved']({ request: 'request-b', approved: true });
+    handlers['fido2:touch_resolved']({ ...b, approved: true });
     expect(get(touchRequest)).toBeNull();
     expect(get(touchPending)).toBe(false);
   });
 
   describe('touch events out of order', () => {
-    // The numbers never start again in one page, so each test takes new ones.
-    let order = 100;
     let a: TouchRequestInfo;
     let b: TouchRequestInfo;
 
@@ -205,14 +208,65 @@ describe('event payloads', () => {
       expect(get(touchPending)).toBe(true);
     });
 
+    it('closes the prompt of a when only the resolution of the newer b arrives', () => {
+      handlers['fido2:touch_request'](a);
+      handlers['fido2:touch_request']({ ...b, request: '', order: 0 });
+      expect(get(touchRequest)).toEqual(a);
+
+      handlers['fido2:touch_resolved']({ request: b.request, order: b.order, approved: true });
+      expect(get(touchRequest)).toBeNull();
+      expect(get(touchPending)).toBe(false);
+    });
+
     it('opens no prompt for a request that was resolved before its event', () => {
-      handlers['fido2:touch_resolved']({ request: a.request, approved: false });
+      handlers['fido2:touch_resolved']({ request: a.request, order: a.order, approved: false });
       handlers['fido2:touch_request'](a);
       expect(get(touchRequest)).toBeNull();
       expect(get(touchPending)).toBe(false);
 
       handlers['fido2:touch_request'](b);
       expect(get(touchRequest)).toEqual(b);
+      expect(get(touchPending)).toBe(true);
+    });
+
+    const incomplete: [string, (event: { request: string; order: number }) => object][] = [
+      ['without a number', () => ({ order: undefined })],
+      ['with a text as its number', (event) => ({ order: String(event.order) })],
+      ['with a number that is none', () => ({ order: NaN })],
+      ['without a name', () => ({ request: undefined })],
+      ['with an empty name', () => ({ request: '' })],
+      ['with a name that is no text', () => ({ request: 7 })],
+    ];
+
+    it.each(incomplete)('a request event %s changes nothing', (_, change) => {
+      handlers['fido2:touch_request']({ ...b, ...change(b) });
+      expect(get(touchRequest)).toBeNull();
+      expect(get(touchPending)).toBe(false);
+
+      // The number of b does not count as seen: the older a still opens.
+      handlers['fido2:touch_request'](a);
+      expect(get(touchRequest)).toEqual(a);
+    });
+
+    it.each(incomplete)('an end event %s changes nothing', (_, change) => {
+      handlers['fido2:touch_request'](a);
+      for (const { request, order: number } of [a, b]) {
+        const end = { request, order: number, approved: true };
+        handlers['fido2:touch_resolved']({ ...end, ...change(end) });
+        expect(get(touchRequest)).toEqual(a);
+        expect(get(touchPending)).toBe(true);
+      }
+
+      // The number of b does not count as resolved: b still opens.
+      handlers['fido2:touch_request'](b);
+      expect(get(touchRequest)).toEqual(b);
+    });
+
+    it.each([null, undefined, { type: 'x', payload: null }])('touch events without fields change nothing (%o)', (data) => {
+      handlers['fido2:touch_request'](a);
+      handlers['fido2:touch_request'](data);
+      handlers['fido2:touch_resolved'](data);
+      expect(get(touchRequest)).toEqual(a);
       expect(get(touchPending)).toBe(true);
     });
   });

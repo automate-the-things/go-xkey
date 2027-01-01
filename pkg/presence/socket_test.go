@@ -769,7 +769,7 @@ func TestSocketHandler_OnResolved_Approved(t *testing.T) {
 	h := NewSocketHandler(&mockNotifier{}, newTestLogger())
 	var called atomic.Bool
 	var gotApproved atomic.Bool
-	h.SetOnResolved(func(_ string, approved bool) {
+	h.SetOnResolved(func(_ string, _ uint64, approved bool) {
 		gotApproved.Store(approved)
 		called.Store(true)
 	})
@@ -808,7 +808,7 @@ func TestSocketHandler_OnResolved_Timeout(t *testing.T) {
 	var called atomic.Bool
 	var gotApproved atomic.Bool
 	gotApproved.Store(true) // set true so we can verify it changes to false
-	h.SetOnResolved(func(_ string, approved bool) {
+	h.SetOnResolved(func(_ string, _ uint64, approved bool) {
 		gotApproved.Store(approved)
 		called.Store(true)
 	})
@@ -839,7 +839,7 @@ func TestSocketHandler_OnResolved_Denied(t *testing.T) {
 	var called atomic.Bool
 	var gotApproved atomic.Bool
 	gotApproved.Store(true) // set true so we can verify it changes to false
-	h.SetOnResolved(func(_ string, approved bool) {
+	h.SetOnResolved(func(_ string, _ uint64, approved bool) {
 		gotApproved.Store(approved)
 		called.Store(true)
 	})

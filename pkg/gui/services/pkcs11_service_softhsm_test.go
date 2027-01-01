@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/backendregistry"
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -123,7 +124,8 @@ func TestPKCS11Service_RegisterModule_RegistersSlotBackend(t *testing.T) {
 
 	assert.Equal(t, backendregistry.CategoryPKCS11, rb.Category)
 	assert.Equal(t, backendregistry.LocationLocal, rb.Location)
-	assert.Equal(t, backendregistry.StateReady, rb.State())
+	assert.Equal(t, backendregistry.StateOffline, rb.State(),
+		"a slot nobody has connected must not show as connected")
 	assert.True(t, rb.HasCapability(backendregistry.CapSigning))
 	assert.True(t, rb.HasCapability(backendregistry.CapEncryption))
 	assert.True(t, rb.HasCapability(backendregistry.CapPIV))
@@ -134,6 +136,67 @@ func TestPKCS11Service_RegisterModule_RegistersSlotBackend(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf("%d", slotID), rb.Metadata["slot_id"])
 	assert.Contains(t, rb.Metadata["token_manufacturer"], "SoftHSM")
 	assert.NotEmpty(t, rb.Metadata["firmware_version"])
+}
+
+// TestPKCS11Service_UnregisterModule_ConfiguredModuleNotLoaded removes a
+// configured module that the real manager does not know. It pins the text by
+// which the service recognizes the manager's "module not found" error: the
+// go-xkms SDK does not export that error value.
+func TestPKCS11Service_UnregisterModule_ConfiguredModuleNotLoaded(t *testing.T) {
+	isolateHome(t)
+	svc, registry, moduleID, _ := newIsolatedPKCS11Service(t)
+
+	const libraryPath = "/nonexistent/libpkcs11-vendor.so"
+	require.NoError(t, svc.persistModule("not-loaded", libraryPath, "Not loaded"))
+	_, err := svc.RegisterModuleFromConfig("not-loaded", libraryPath, "Not loaded")
+	require.Error(t, err, "the library must not load")
+
+	require.NoError(t, svc.UnregisterModule("not-loaded"))
+
+	ucfg, err := config.Load()
+	require.NoError(t, err)
+	for _, lb := range ucfg.Backends.Local {
+		assert.NotEqual(t, "not-loaded", lb.ID)
+	}
+	_, err = svc.GetModule(moduleID)
+	require.NoError(t, err, "the loaded module must stay")
+	assert.NotEmpty(t, registry.List())
+
+	require.ErrorContains(t, svc.UnregisterModule("nobody-knows-this"), moduleNotFoundText)
+}
+
+// TestPKCS11Service_SlotBackend_ReadyOnlyWhileConnected follows a real slot
+// through connect, refresh and disconnect.
+func TestPKCS11Service_SlotBackend_ReadyOnlyWhileConnected(t *testing.T) {
+	svc, registry, moduleID, slotID := newIsolatedPKCS11Service(t)
+	require.NoError(t, svc.InitializeToken(moduleID, slotID, "xkey-unit-token", softHSMTestSOPIN, softHSMTestUserPIN))
+
+	// SoftHSM moves an initialized token to a new slot ID on the next load,
+	// so look the slot up by its label.
+	slots, err := svc.RefreshSlots(moduleID)
+	require.NoError(t, err)
+	for _, slot := range slots {
+		if slot.Label == "xkey-unit-token" {
+			slotID = slot.SlotID
+		}
+	}
+	state := func() backendregistry.BackendState {
+		t.Helper()
+		rb, getErr := registry.Get(slotBackendID(moduleID, slotID))
+		require.NoError(t, getErr)
+		return rb.State()
+	}
+
+	require.Equal(t, backendregistry.StateOffline, state())
+	require.NoError(t, svc.Connect(moduleID, slotID, softHSMTestUserPIN, ""))
+	assert.Equal(t, backendregistry.StateReady, state())
+
+	_, err = svc.RefreshSlots(moduleID)
+	require.NoError(t, err)
+	assert.Equal(t, backendregistry.StateReady, state(), "a refresh must keep a connected slot connected")
+
+	require.NoError(t, svc.Disconnect(moduleID, slotID))
+	assert.Equal(t, backendregistry.StateOffline, state())
 }
 
 // TestPKCS11Service_InitializeToken_UpdatesSlotBackendMetadata verifies

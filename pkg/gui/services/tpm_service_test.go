@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2042,8 +2043,15 @@ func (m *mockTrustStore) Certificates() ([]*x509.Certificate, error) {
 func (m *mockTrustStore) CertPool() (*x509.CertPool, error) {
 	panic("mockTrustStore: CertPool not expected")
 }
-func (m *mockTrustStore) Contains(_ string) (bool, error) {
-	panic("mockTrustStore: Contains not expected")
+func (m *mockTrustStore) Contains(fingerprint string) (bool, error) {
+	for _, certs := range m.purposeCerts {
+		for _, cert := range certs {
+			if truststore.Fingerprint(cert) == fingerprint {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 func (m *mockTrustStore) Count() (int, error) {
 	panic("mockTrustStore: Count not expected")
@@ -2275,6 +2283,88 @@ func TestVerifyTPM_NoCertsAnywhere_ReturnsError(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, status.Verified)
 	assert.Equal(t, "no manufacturer CA certificates loaded", status.ErrorMessage)
+}
+
+// newVerifyService returns a service whose TPM has an EK certificate, the
+// manufacturer CA that signed it, and a file store in a temporary directory.
+func newVerifyService(t *testing.T) (*TPMService, string, *x509.Certificate, truststore.TrustStore) {
+	t.Helper()
+	caPEM, caCert, ekCert := testCASignedCert(t)
+	mock := defaultMockTPM()
+	mock.ekCert = ekCert
+	mock.ekCertErr = nil
+	svc := newServiceWithMock(mock)
+	store := newTestFileStore(t)
+	t.Cleanup(func() { _ = store.Close() })
+	return svc, caPEM, caCert, store
+}
+
+func requireVerified(t *testing.T, svc *TPMService, want bool) {
+	t.Helper()
+	status, err := svc.VerifyTPM()
+	require.NoError(t, err)
+	require.Equal(t, want, status.Verified, status.ErrorMessage)
+}
+
+// The purpose in the store decides for an imported manufacturer CA, however
+// often it changes, and removing the CA from the store ends its use.
+func TestVerifyTPM_ImportedCAFollowsItsStoredPurpose(t *testing.T) {
+	svc, caPEM, caCert, store := newVerifyService(t)
+	svc.SetTrustStore(store)
+	require.NoError(t, svc.ImportManufacturerCA(caPEM))
+	requireVerified(t, svc, true)
+
+	fp := truststore.Fingerprint(caCert)
+	require.NoError(t, store.SetPurpose(fp, truststore.PurposeGeneral))
+	requireVerified(t, svc, false)
+	require.NoError(t, store.SetPurpose(fp, truststore.PurposeTPMManufacturer))
+	requireVerified(t, svc, true)
+	require.NoError(t, store.RemoveCertificate(fp))
+	requireVerified(t, svc, false)
+}
+
+// TestVerifyTPM_WhileManufacturerCAIsImported verifies while another goroutine
+// imports, as two calls of the frontend do. The race detector judges it.
+func TestVerifyTPM_WhileManufacturerCAIsImported(t *testing.T) {
+	svc, caPEM, _, store := newVerifyService(t)
+	svc.SetTrustStore(store)
+
+	const rounds = 20
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range rounds {
+			assert.NoError(t, svc.ImportManufacturerCA(caPEM))
+		}
+	})
+	wg.Go(func() {
+		for range rounds {
+			_, err := svc.VerifyTPM()
+			assert.NoError(t, err)
+		}
+	})
+	wg.Wait()
+	requireVerified(t, svc, true)
+}
+
+// A CA imported before the store was there is trusted until the store holds
+// it with another purpose.
+func TestVerifyTPM_StoreDecidesForCAImportedBeforeIt(t *testing.T) {
+	svc, caPEM, caCert, store := newVerifyService(t)
+	require.NoError(t, svc.ImportManufacturerCA(caPEM))
+	requireVerified(t, svc, true)
+	svc.SetTrustStore(store)
+	requireVerified(t, svc, true)
+
+	require.NoError(t, store.AddCertificateWithOptions(caCert, &truststore.AddCertificateOptions{Purpose: truststore.PurposeGeneral}))
+	requireVerified(t, svc, false)
+}
+
+func TestVerifyTPM_UnreadableStoreIsNotVerified(t *testing.T) {
+	svc, caPEM, _, store := newVerifyService(t)
+	require.NoError(t, svc.ImportManufacturerCA(caPEM))
+	svc.SetTrustStore(store)
+	require.NoError(t, store.Close())
+	requireVerified(t, svc, false)
 }
 
 // ---------------------------------------------------------------------------

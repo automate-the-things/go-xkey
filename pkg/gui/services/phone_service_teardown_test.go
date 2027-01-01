@@ -129,7 +129,7 @@ func TestTeardownLeavesAConnectionPublishedDuringItsDrainReportedConnected(t *te
 	svc := NewPhoneService()
 	oldKey := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -329,7 +329,7 @@ func TestUnpairReportsTheRecordRemovalAndSurfacesRetentionInServiceState(t *test
 	key := publishGeneration(t, svc, "Pixel 9")
 
 	// A lease nobody releases: the drain times out and the key is retained.
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -426,7 +426,7 @@ func TestUnpairMarksTheDeviceForTheWholeOfItsTeardown(t *testing.T) {
 	svc := NewPhoneService()
 	key := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -547,7 +547,7 @@ func TestPublishConnectionRefusesAnUnpairThatBeganDuringItsDrain(t *testing.T) {
 
 	previous := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -834,7 +834,7 @@ func TestATimedOutDrainOverAnEmptySlotRecordsNoRetainedKey(t *testing.T) {
 	svc := NewPhoneService()
 	key := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -886,7 +886,7 @@ func TestAutoAttestPropagatesTheTeardownItForces(t *testing.T) {
 
 	// A lease nobody releases, so the teardown the violation forces cannot
 	// confirm its drain.
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
