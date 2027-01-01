@@ -116,7 +116,7 @@ func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, devi
 	// the bridge, it is carried through so the phone is told the difference
 	// between "no TPM here" and "a TPM I could not open".
 	enroller, enrollerCloser, enrollerErr := resolveListenEnroller(
-		cfg.TPMEnrollment, nil, cfg.TPMDevice, cfg.TPMPCRBank, logger)
+		cfg.TPMEnrollment, nil, nil, cfg.TPMDevice, cfg.TPMPCRBank, logger)
 
 	// Build the Bridge configuration through the exact same collaborator
 	// wiring "xkey device listen" uses (buildListenBridgeConfig,

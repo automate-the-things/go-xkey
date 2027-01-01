@@ -186,8 +186,9 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 
 	// Initialize TPM2 if mode is not software-only
 	var tpmModule xkms.TrustedPlatformModule
+	var tpmStoreErr error
 	if attestMode != pairing.AttestationModeSoftware {
-		tpmModule, err = initTPMForAttestation(tpmDevice, tpmPCRBank, logger)
+		tpmModule, tpmStoreErr, err = initTPMForAttestation(tpmDevice, tpmPCRBank, tpmEnrollment, logger)
 		if err != nil {
 			if attestMode == pairing.AttestationModeTPM2 {
 				return &SentinelCauseError{Sentinel: ErrTPM2InitFailed, Cause: err}
@@ -209,7 +210,7 @@ func runDeviceListen(cmd *cobra.Command, args []string) (runErr error) {
 	// Resolve the TPM the bridge answers TCG enrollment from. When the
 	// attestor already holds this host's TPM open, that same handle is used —
 	// the device is opened once per process, not once per feature.
-	enroller, ownedEnroller, enrollerErr := resolveListenEnroller(tpmEnrollment, tpmModule, tpmDevice, tpmPCRBank, logger)
+	enroller, ownedEnroller, enrollerErr := resolveListenEnroller(tpmEnrollment, tpmModule, tpmStoreErr, tpmDevice, tpmPCRBank, logger)
 	if ownedEnroller != nil {
 		defer func() {
 			if closeErr := ownedEnroller.Close(); closeErr != nil {

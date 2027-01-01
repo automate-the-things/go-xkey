@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/internal/tpmparams"
 	"github.com/automate-the-things/go-xkey/pkg/agent"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -216,9 +217,10 @@ func TestInitTPMForAttestation_OpensTheConfiguredDevice(t *testing.T) {
 			tpm := &c704dClosingTPM{}
 			opened := c704dStubAttestationTPM(t, tpm, nil)
 
-			got, err := initTPMForAttestation(tt.device, tt.pcrBank, discardLogger())
+			got, storeErr, err := initTPMForAttestation(tt.device, tt.pcrBank, true, discardLogger())
 
 			require.NoError(t, err)
+			require.NoError(t, storeErr)
 			require.NotNil(t, got)
 			t.Cleanup(func() { _ = got.Close() })
 			require.NotNil(t, *opened)
@@ -253,10 +255,102 @@ func TestInitTPMForAttestation_ReturnsTheOpenError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c704dStubAttestationTPM(t, nil, tt.err)
 
-			got, err := initTPMForAttestation("", "", discardLogger())
+			got, storeErr, err := initTPMForAttestation("", "", true, discardLogger())
 
 			require.ErrorIs(t, err, tt.err)
+			assert.NoError(t, storeErr)
 			assert.Nil(t, got)
 		})
 	}
+}
+
+// TestInitTPMForAttestation_WithoutEnrollmentOpensNoStore proves the default
+// listen/relay (no --tpm-enrollment) never touches the persistent store.
+func TestInitTPMForAttestation_WithoutEnrollmentOpensNoStore(t *testing.T) {
+	tpm := &c704dClosingTPM{}
+	opened := c704dStubAttestationTPM(t, tpm, nil)
+	// A data directory that could not hold a store must not matter.
+	t.Setenv("XKEY_DATA_DIR", c704dFileBlocker(t))
+
+	got, storeErr, err := initTPMForAttestation("", "", false, discardLogger())
+
+	require.NoError(t, err)
+	require.NoError(t, storeErr)
+	require.NotNil(t, got)
+	assert.Nil(t, (*opened).Backend, "no store without enrollment")
+	require.NoError(t, got.Close())
+}
+
+// TestInitTPMForAttestation_StoreFailureLeavesAttestation proves a store
+// that cannot open, or has no data directory, costs enrollment only: the
+// TPM still opens for attestation and the store's error comes back apart.
+func TestInitTPMForAttestation_StoreFailureLeavesAttestation(t *testing.T) {
+	errNoDataDir := errors.New("c704d: no data directory")
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T)
+		wantErr error
+	}{
+		{
+			name:    "store will not open",
+			setup:   func(t *testing.T) { t.Setenv("XKEY_DATA_DIR", c704dFileBlocker(t)) },
+			wantErr: tpmparams.ErrStoreOpen,
+		},
+		{
+			name: "no data directory",
+			setup: func(t *testing.T) {
+				original := enrollmentDataDir
+				enrollmentDataDir = func(string) (string, error) { return "", errNoDataDir }
+				t.Cleanup(func() { enrollmentDataDir = original })
+			},
+			wantErr: errNoDataDir,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tpm := &c704dClosingTPM{}
+			opened := c704dStubAttestationTPM(t, tpm, nil)
+			tt.setup(t)
+
+			got, storeErr, err := initTPMForAttestation("", "", true, discardLogger())
+
+			require.NoError(t, err, "attestation does not depend on the store")
+			require.NotNil(t, got)
+			require.ErrorIs(t, storeErr, tt.wantErr)
+			assert.Nil(t, (*opened).Backend, "the TPM opened without the store")
+			require.NoError(t, got.Close())
+			assert.True(t, tpm.closed)
+
+			// Enrollment, sharing that handle, reports the store's error.
+			enroller, closer, enrollErr := resolveListenEnroller(true, got, storeErr, "", "", discardLogger())
+			assert.Nil(t, enroller)
+			assert.Nil(t, closer)
+			require.ErrorIs(t, enrollErr, tt.wantErr)
+		})
+	}
+}
+
+// TestResolveListenEnroller_NoDataDirIsReported proves a data directory
+// that cannot be resolved is not an empty StoreDir: it is the error the
+// bridge reports on the first enrollment request.
+func TestResolveListenEnroller_NoDataDirIsReported(t *testing.T) {
+	errNoDataDir := errors.New("c704d: no data directory")
+	original := enrollmentDataDir
+	enrollmentDataDir = func(string) (string, error) { return "", errNoDataDir }
+	t.Cleanup(func() { enrollmentDataDir = original })
+
+	enroller, closer, err := resolveListenEnroller(true, nil, nil, filepath.Join(t.TempDir(), "no-tpm"), "", discardLogger())
+
+	assert.Nil(t, enroller)
+	assert.Nil(t, closer)
+	require.ErrorIs(t, err, errNoDataDir)
+}
+
+// c704dFileBlocker returns a path that is a regular file, so a store under
+// it cannot be created.
+func c704dFileBlocker(t *testing.T) string {
+	t.Helper()
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	return blocker
 }

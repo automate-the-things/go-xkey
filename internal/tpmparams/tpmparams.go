@@ -22,6 +22,7 @@ package tpmparams
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 
@@ -56,6 +57,12 @@ func Host(device, hash, pcrBank string, logger *slog.Logger) *xkms.TPMParams {
 	}
 }
 
+// ErrStoreOpen marks an OpenStored failure to open the persistent TPM store
+// itself, before the TPM was opened at all. A caller that can use the TPM
+// without the store (attestation) tells it apart from a TPM that would not
+// open.
+var ErrStoreOpen = errors.New("tpmparams: open the persistent TPM store")
+
 // OpenStored opens the TPM params describes with open, over the host's
 // persistent TPM store under storeDir (<dataDir>/tpm, the store the GUI and
 // "xkey acme enroll" open the same TPM over): its key backend and the
@@ -81,7 +88,7 @@ func OpenStored(
 	}
 	factory, err := xkms.NewTPMStorageFactory(logger, storeDir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w %s: %w", ErrStoreOpen, storeDir, err)
 	}
 	keys := factory.KeyBackend()
 	params.Backend = keys
