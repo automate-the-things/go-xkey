@@ -21,8 +21,8 @@ who ran `sudo`. There is no other authentication. Message types relevant here (`
 | Message | Client method | Used by |
 |---|---|---|
 | `touch` | `Client.Touch()` | `xkey touch` |
-| `type_password` | `Client.TypePassword(name)` | `xkey touch --password` |
-| `status` | `Client.Status()` | `xkey fido2 status`, `xkey unlock`'s post-unlock confirmation |
+| `type_password` | `Client.TypePassword(name)` | `xkey touch --password`, `xkey password type` |
+| `status` | `Client.Status()` | `xkey fido2 status`, `xkey unlock`'s post-unlock confirmation, and the running-daemon check of `xkey fido2 provision-attestation`, `init-token`, `change-so-pin` and `xkey provision` |
 | `unlock` | `Client.Unlock(pin)` | `xkey unlock` |
 
 `autofill`, `pkcs11`, `pairing`, `state` and `vault` share the same socket
