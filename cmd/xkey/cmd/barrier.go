@@ -279,6 +279,9 @@ func makeBarrierStorage(dataDir string) error {
 // openBarrierStorage opens the file storage of a barrier. Tests replace it.
 var openBarrierStorage = xkms.NewFileStorageBackend
 
+// newBarrier builds a barrier over its storage. Tests replace it.
+var newBarrier = xkms.NewBarrier
+
 // createBarrier creates a Barrier instance from the resolved data directory
 // and strategy preference. The dataDir is used directly as the storage root,
 // matching the GUI and extension serve barrier layout.
@@ -317,7 +320,7 @@ func createBarrier(dataDir string) (_ *xkms.Barrier, _ io.Closer, err error) {
 		PreferenceOrder: []xkms.StrategyID{stratID},
 	}
 
-	barrier, err := xkms.NewBarrier(
+	barrier, err := newBarrier(
 		slog.Default(),
 		backend,
 		config,

@@ -14,12 +14,16 @@
 package cmd
 
 import (
+	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -86,5 +90,49 @@ func TestCreateBarrier_BarrierOwnsTheBackend(t *testing.T) {
 	assert.Zero(t, storage.closes, "a built barrier keeps its storage open")
 
 	require.NoError(t, barrier.Close())
+	assert.Equal(t, 1, storage.closes)
+}
+
+// failingCloser counts the calls of Close and returns err from each.
+type failingCloser struct {
+	closes int
+	err    error
+}
+
+func (c *failingCloser) Close() error {
+	c.closes++
+	return c.err
+}
+
+// TestCreateBarrier_RefusedStrategyIsReleased requires a strategy that was
+// assembled, but that the barrier refuses, to be closed together with the
+// storage.
+func TestCreateBarrier_RefusedStrategyIsReleased(t *testing.T) {
+	dir := isolateBarrier(t)
+	setBarrierFlagForTest(t, &loadedConfig, &config.Config{})
+	storage := countBarrierStorage(t)
+	storage.closeErr = errors.New("storage close failed")
+	strategyCloser := &failingCloser{err: errors.New("strategy close failed")}
+	withCloudKMSBuilder(t, xkms.StrategyVault, func(context.Context, string) (xkms.SealingStrategy, io.Closer, error) {
+		return relabelledStrategy{SealingStrategy: xkms.NewSoftwareSealStrategy(), id: xkms.StrategyVault}, strategyCloser, nil
+	})
+	barrierStrategy = "vault"
+	refusal := errors.New("strategy refused")
+	setBarrierFlagForTest(t, &newBarrier, func(_ *slog.Logger, _ xkms.StorageBackend, _ xkms.BarrierConfig, strategies ...xkms.SealingStrategy) (*xkms.Barrier, error) {
+		require.Len(t, strategies, 1)
+		assert.Equal(t, xkms.StrategyVault, strategies[0].ID())
+		return nil, refusal
+	})
+
+	barrier, closer, err := createBarrier(dir)
+	var barrierErr *BarrierError
+	require.ErrorAs(t, err, &barrierErr)
+	assert.Equal(t, "create_barrier", barrierErr.Operation)
+	require.ErrorIs(t, err, refusal)
+	require.ErrorIs(t, err, strategyCloser.err)
+	require.ErrorIs(t, err, storage.closeErr)
+	assert.Nil(t, barrier)
+	assert.Nil(t, closer)
+	assert.Equal(t, 1, strategyCloser.closes)
 	assert.Equal(t, 1, storage.closes)
 }
