@@ -66,10 +66,16 @@ func storeHolding(t *testing.T, session oidcSession) *oidcCLITokenStore {
 
 func startOIDCRefresh(t *testing.T, tokenStore, logFile string) (string, error) {
 	t.Helper()
+	return startNamedOIDCRefresh(t, "corp", tokenStore, logFile)
+}
+
+// startNamedOIDCRefresh starts the worker of a login with the provider name.
+func startNamedOIDCRefresh(t *testing.T, name, tokenStore, logFile string) (string, error) {
+	t.Helper()
 	session := oidcSession{issuer: "https://idp.example.com", clientID: "client"}
 	var out bytes.Buffer
 	err := startBackgroundRefresh(&out, oidcBackgroundRefresh{
-		name:          "corp",
+		name:          name,
 		session:       session,
 		store:         storeHolding(t, session),
 		tokenEndpoint: "https://idp.example.com/token",
@@ -158,21 +164,12 @@ func startWorkerProcess(t *testing.T, shell, pidFile, setup string, args ...stri
 // the test ends, and returns the PID of the last one started.
 func longStandInWorker(t *testing.T) func() int {
 	t.Helper()
-	var started *exec.Cmd
-	withWorkerCommand(t, func(...string) (*exec.Cmd, error) {
-		started = exec.Command("sleep", "60")
-		return started, nil
-	})
-	t.Cleanup(func() {
-		if started != nil && started.Process != nil {
-			if err := started.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				t.Errorf("kill the new worker: %v", err)
-			}
-		}
-	})
+	workers := runningWorkers(t)
 	return func() int {
-		require.NotNil(t, started, "a new worker must start")
-		return started.Process.Pid
+		t.Helper()
+		started := workers()
+		require.NotEmpty(t, started, "a new worker must start")
+		return started[len(started)-1].Process.Pid
 	}
 }
 
@@ -254,7 +251,7 @@ func TestStartBackgroundRefresh_LeavesAnotherProcessAlone(t *testing.T) {
 // runningWorkers makes each background login start a process that carries the
 // worker's whole command line, as `<shell> oidc login ...`, and runs until it
 // is stopped. started returns those that were started, in order, once the
-// system shows their arguments.
+// system has shown their arguments.
 func runningWorkers(t *testing.T) (started func() []*exec.Cmd) {
 	t.Helper()
 	shell := withShellAsWorker(t)
@@ -282,11 +279,12 @@ func runningWorkers(t *testing.T) (started func() []*exec.Cmd) {
 			}
 		}
 	})
+	shown := 0
 	return func() []*exec.Cmd {
 		t.Helper()
 		workers := running()
-		for _, worker := range workers {
-			waitForArguments(t, worker)
+		for ; shown < len(workers); shown++ {
+			waitForArguments(t, workers[shown])
 		}
 		return workers
 	}
@@ -533,8 +531,6 @@ func TestOIDCStop_LeavesAJustStartedWorkerOfAnotherStore(t *testing.T) {
 	}
 }
 
-// TestReadLoginWorker_GivesUpOnAnEmptyCommandLine proves that the wait for the
-// arguments of a process ends: one that never shows any is not a worker.
 // TestOIDCStop_ALoginMeanwhileDoesNotSwapTheWorker proves that a stop ends the
 // worker it chose: while it looks at the worker, a login of the default store
 // wants to move that worker to its own PID file and to write its own PID into
@@ -577,6 +573,8 @@ func TestOIDCStop_ALoginMeanwhileDoesNotSwapTheWorker(t *testing.T) {
 	assert.Contains(t, statusOfStore(t, stores[0]), pidLine(workers()[0].Process.Pid), "the login's worker runs on")
 }
 
+// TestReadLoginWorker_GivesUpOnAnEmptyCommandLine proves that the wait for the
+// arguments of a process ends: one that never shows any is not a worker.
 func TestReadLoginWorker_GivesUpOnAnEmptyCommandLine(t *testing.T) {
 	dir := t.TempDir()
 	tokenStore := filepath.Join(dir, "tokens")
@@ -713,6 +711,171 @@ func TestBackgroundWorkers_OfAnOlderVersionAreFound(t *testing.T) {
 		assert.Contains(t, statusOfStore(t, stores[0]), pidLine(newPID()))
 		assert.Contains(t, statusOfStore(t, stores[1]), pidLine(pid))
 	})
+}
+
+// assertStillRuns fails the test if the process whose exit goes to exited has
+// ended.
+func assertStillRuns(t *testing.T, exited <-chan error) {
+	t.Helper()
+	select {
+	case err := <-exited:
+		t.Errorf("the process was stopped: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// assertEnds fails the test unless the process whose exit goes to exited ends.
+func assertEnds(t *testing.T, exited <-chan error) {
+	t.Helper()
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Error("the process still runs")
+	}
+}
+
+// TestBackgroundWorkers_AnUnknownProcessIsLeftAlone proves that no command
+// signals a process it cannot identify as the worker, or takes its PID file:
+// it names both instead. A login still gets a worker that can be found.
+func TestBackgroundWorkers_AnUnknownProcessIsLeftAlone(t *testing.T) {
+	workerArgs := []string{"oidc", "login", "--background-worker", "--provider-name", "corp"}
+	kinds := []struct {
+		name  string
+		args  []string
+		other bool // the process runs another program
+	}{
+		{name: "another program", args: workerArgs, other: true},
+		{name: "another command", args: []string{"serve", "oidc"}},
+	}
+	places := []struct {
+		name   string
+		store  int // index in storesInOneDirectory
+		shared bool
+	}{
+		{name: "default store", store: 0, shared: true},
+		{name: "own file", store: 1},
+		{name: "shared file", store: 1, shared: true},
+	}
+	for _, kind := range kinds {
+		for _, place := range places {
+			t.Run(kind.name+" in the "+place.name, func(t *testing.T) {
+				newPID := longStandInWorker(t)
+				shell := withShellAsWorker(t)
+				if kind.other {
+					shell = copyOfShell(t, shell)
+				}
+				store := storesInOneDirectory(t)[place.store]
+				pidFile := getPIDFile(store, "corp")
+				if place.shared {
+					pidFile = filepath.Join(getPIDDir(store), "corp.pid")
+				}
+				pid, exited := startWorkerProcess(t, shell, pidFile, "", kind.args...)
+				names := func(text string) {
+					t.Helper()
+					assert.Contains(t, text, "process "+strconv.Itoa(pid)+", which "+pidFile+" names, cannot be identified")
+				}
+				leftAlone := func() {
+					t.Helper()
+					assertStillRuns(t, exited)
+					recorded, err := os.ReadFile(pidFile)
+					require.NoError(t, err)
+					assert.Equal(t, strconv.Itoa(pid), string(recorded))
+				}
+
+				status := statusOfStore(t, store)
+				names(status)
+				assert.Contains(t, status, "No background refresh processes running.")
+				cmd, _ := storeCommand(t, store)
+				err := runOIDCStop(cmd, []string{"corp"})
+				require.ErrorContains(t, err, "no running process for 'corp'")
+				names(err.Error())
+				cmd, out := storeCommand(t, store)
+				require.NoError(t, cmd.Flags().Set("all", "true"))
+				require.NoError(t, runOIDCStop(cmd, nil))
+				assert.Contains(t, out.String(), "No background refresh processes were running.")
+				leftAlone()
+
+				login, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+				require.NoError(t, err)
+				names(login)
+				leftAlone()
+				status = statusOfStore(t, store)
+				assert.Contains(t, status, "Background Refresh Processes (1):")
+				assert.Contains(t, status, pidLine(newPID()))
+				cmd, out = storeCommand(t, store)
+				require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+				assert.Contains(t, out.String(), "(PID "+strconv.Itoa(newPID())+")")
+				leftAlone()
+			})
+		}
+	}
+}
+
+// TestBackgroundWorkers_OfAnotherProviderAreLeftAlone proves that a PID file
+// whose PID now belongs to the worker of another provider stops nothing.
+func TestBackgroundWorkers_OfAnotherProviderAreLeftAlone(t *testing.T) {
+	store := storesInOneDirectory(t)[0]
+	for name, args := range map[string][]string{
+		"login": {"oidc", "login", "--background-worker", "--provider-name", "another"},
+		"aws":   {"oidc", "aws", "--background-worker", "--region", "us-east-1", "--provider-name", "another"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pid, exited := startWorkerProcess(t, withShellAsWorker(t), getPIDFile(store, "corp"), "", args...)
+			assert.NotContains(t, statusOfStore(t, store), pidLine(pid))
+			cmd, _ := storeCommand(t, store)
+			assert.ErrorContains(t, runOIDCStop(cmd, []string{"corp"}), "no running process for 'corp'")
+			assertStillRuns(t, exited)
+		})
+	}
+}
+
+// TestBackgroundWorkers_OfAnotherInstallationAreFound proves that a worker
+// that an older version started from another directory is still listed,
+// replaced and stopped.
+func TestBackgroundWorkers_OfAnotherInstallationAreFound(t *testing.T) {
+	longStandInWorker(t)
+	shell := withShellAsWorker(t)
+	older, current := copyOfShell(t, shell), copyOfShell(t, shell)
+	workerExecutable = func() (string, error) { return current, nil }
+	store := storesInOneDirectory(t)[1]
+	start := func(t *testing.T) (pid int, exited <-chan error) {
+		t.Helper()
+		return startWorkerProcess(t, older, getPIDFile(store, "corp"), "",
+			"oidc", "login", "--background-worker", "--provider-name", "corp", "--token-store", store)
+	}
+
+	pid, exited := start(t)
+	assert.Contains(t, statusOfStore(t, store), pidLine(pid))
+	cmd, _ := storeCommand(t, store)
+	require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+	assertEnds(t, exited)
+
+	pid, exited = start(t)
+	out, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+	require.NoError(t, err)
+	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(pid)+")")
+	assertEnds(t, exited)
+}
+
+// TestBackgroundWorkers_OfAWSAreFound proves that status and stop know a
+// worker of `oidc aws` by its own arguments.
+func TestBackgroundWorkers_OfAWSAreFound(t *testing.T) {
+	storesInOneDirectory(t)
+	for name, provider := range map[string]string{"aws-us-east-1": "", "work": "work"} {
+		t.Run(name, func(t *testing.T) {
+			pidFile := getAWSPIDFile("~/.xkey/aws-session", "us-east-1", provider)
+			args := []string{"oidc", "aws", "--background-worker", "--region", "us-east-1"}
+			if provider != "" {
+				args = append(args, "--provider-name", provider)
+			}
+			pid, exited := startWorkerProcess(t, withShellAsWorker(t), pidFile, "", args...)
+			assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), pidLine(pid))
+			cmd, _ := storeCommand(t, defaultOIDCTokenStorePath)
+			require.NoError(t, runOIDCStop(cmd, []string{name}))
+			assertEnds(t, exited)
+			assert.NoFileExists(t, pidFile)
+		})
+	}
 }
 
 // linkedStore returns a token store and a symbolic link to it that is in

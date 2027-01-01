@@ -228,8 +228,7 @@ func TestRunOIDCStatus_ReportsLiveProcessWithStatus(t *testing.T) {
 	cmd, buf, store := oidcTestCmd(t)
 
 	pidFile := getPIDFile(store, "okta")
-	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
-	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600))
+	pid, _ := startOldWorker(t, pidFile, store, "okta", "")
 
 	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-5 * time.Minute),
@@ -243,7 +242,7 @@ func TestRunOIDCStatus_ReportsLiveProcessWithStatus(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "Background Refresh Processes (1):")
 	assert.Contains(t, out, "Provider:     okta")
-	assert.Contains(t, out, "PID:          "+strconv.Itoa(os.Getpid()))
+	assert.Contains(t, out, "PID:          "+strconv.Itoa(pid))
 	assert.Contains(t, out, "Refreshes:    4 successful")
 	assert.Contains(t, out, "Next Refresh: in")
 	assert.Contains(t, out, "Log file:     "+getDefaultLogFile(store, "okta"))
@@ -253,8 +252,7 @@ func TestRunOIDCStatus_ShowsLastErrorFromStatusFile(t *testing.T) {
 	cmd, buf, store := oidcTestCmd(t)
 
 	pidFile := getPIDFile(store, "okta")
-	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
-	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600))
+	startOldWorker(t, pidFile, store, "okta", "")
 
 	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-time.Minute),
