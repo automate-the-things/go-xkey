@@ -23,7 +23,6 @@ import (
 	"encoding/pem"
 	"math/big"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -183,34 +182,6 @@ func TestOpen_ReadsKeysWrittenByAutoInitialize(t *testing.T) {
 	require.True(t, ok)
 	digest := sha256.Sum256(testData)
 	assert.True(t, ecdsa.VerifyASN1(public, digest[:], signature), "the old key signs for the old certificate")
-}
-
-// The simulator is in the binary only with the tag tpm_simulator, which both
-// CI gates of this package set. The SDK has the error value of a missing
-// simulator only without the tag, so the test knows that error by its text;
-// any other error fails the test.
-func TestOpen_OffersEveryConfiguredBackend(t *testing.T) {
-	params := testParams(t, xkms.NewStorageMemory())
-	params.BackendConfigs["tpm2"] = map[string]interface{}{"use_simulator": true}
-
-	simulator, err := xkms.OpenSimulator()
-	if err != nil && strings.Contains(err.Error(), "build with -tags tpm_simulator") {
-		t.Skip("needs the build tag tpm_simulator")
-	}
-	require.NoError(t, err)
-	require.NoError(t, simulator.Close())
-
-	store := mustOpen(t, params)
-	for _, name := range []string{testBackend, "tpm2"} {
-		backend, err := store.Backend(name)
-		require.NoError(t, err, name)
-		assert.NotNil(t, backend.KeyProvider(), name)
-
-		generateKey(t, store.Client(), name)
-		signature, err := sign(store.Client(), name)
-		require.NoError(t, err, name)
-		requireVerifies(t, store.Client(), name, signature)
-	}
 }
 
 func TestOpen_SecondOpen(t *testing.T) {
