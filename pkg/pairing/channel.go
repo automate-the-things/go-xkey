@@ -83,6 +83,10 @@ func (e *SealError) Unwrap() error { return e.Err }
 // open. The transport under the channel still works. It reads as its cause.
 type OpenError struct {
 	Err error
+
+	// Message is the message as it arrived, still protected, for a log. It
+	// is nil when the channel does not see it.
+	Message []byte
 }
 
 func (e *OpenError) Error() string { return e.Err.Error() }

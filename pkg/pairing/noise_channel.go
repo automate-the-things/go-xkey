@@ -134,7 +134,7 @@ func (c *NoiseChannel) seal(message []byte) ([]byte, error) {
 func (c *NoiseChannel) open(ciphertext []byte) ([]byte, error) {
 	message, err := c.session.Decrypt(ciphertext)
 	if err != nil {
-		return nil, &OpenError{Err: err}
+		return nil, &OpenError{Err: err, Message: ciphertext}
 	}
 	return message, nil
 }
