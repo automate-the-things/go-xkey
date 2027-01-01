@@ -34,6 +34,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -256,7 +257,11 @@ func TestUSBRefusal_EveryRefusedVerb(t *testing.T) {
 			isolateUSBRefusal(t)
 			t.Setenv(envXKMSdURL, "usb://")
 
-			err := executeRoot(t, append(strings.Fields(verb), argumentsFor(t, cmd)...)...)
+			args := argumentsFor(t, cmd)
+			if verb == "ssh connect" || verb == "ssh console" {
+				args = []string{"127.0.0.1", "--key", "k"} // Without a key they use no server.
+			}
+			err := executeRoot(t, append(strings.Fields(verb), args...)...)
 			requireUSBRefusal(t, err, verb, usbRouteOf(verb))
 		})
 	}
@@ -417,6 +422,62 @@ func TestUSBRefusal_SSHServerFlag(t *testing.T) {
 
 		assert.NoError(t, executeRoot(t, "ssh", "keys", "list", "--local"))
 	})
+}
+
+// TestUSBRefusal_SSHSessionKeySource has the ways to a local identity, which
+// needs no server, and the ways to a key of the server. A stored login makes
+// the token step contact the server.
+func TestUSBRefusal_SSHSessionKeySource(t *testing.T) {
+	setup := func(t *testing.T) {
+		isolateUSBRefusal(t)
+		storeServerLogin(t)
+		t.Setenv("SSH_AUTH_SOCK", "")
+		add := []string{"ssh", "profile", "add", "--host", "127.0.0.1", "--key", "k", "--name"}
+		require.NoError(t, executeRoot(t, slices.Concat(add, []string{"server-profile"})...))
+		require.NoError(t, executeRoot(t, slices.Concat(add, []string{"local-profile", "--key-source", "local"})...))
+	}
+	tests := []struct {
+		name    string
+		shared  string
+		args    []string
+		refused bool
+	}{
+		{name: "--identity", shared: "usb://", args: []string{"127.0.0.1", "--key", "k", "--identity", "/no/such/key"}},
+		{name: "--local", shared: "usb://", args: []string{"127.0.0.1", "--key", "k", "--local"}},
+		{name: "profile with a local key", shared: "usb://", args: []string{"local-profile"}},
+		{name: "no key", shared: "usb://", args: []string{"127.0.0.1"}},
+		{name: "--key", shared: "usb://", args: []string{"127.0.0.1", "--key", "k"}, refused: true},
+		{name: "profile with a server key", shared: "usb://", args: []string{"server-profile"}, refused: true},
+		{name: "--server", args: []string{"127.0.0.1", "--key", "k", "--server", "usb://"}, refused: true},
+	}
+	for _, tt := range tests {
+		t.Run("ssh connect/"+tt.name, func(t *testing.T) {
+			setup(t)
+			t.Setenv(envXKMSdURL, tt.shared)
+			runs := recordSSHClientRuns(t)
+
+			err := executeRoot(t, append([]string{"ssh", "connect"}, tt.args...)...)
+			if tt.refused {
+				requireUSBRefusal(t, err, "ssh connect", usbTCPRoute)
+				assert.Empty(t, *runs)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, *runs, 1)
+		})
+		t.Run("ssh console/"+tt.name, func(t *testing.T) {
+			setup(t)
+			t.Setenv(envXKMSdURL, tt.shared)
+
+			err := executeRoot(t, append([]string{"ssh", "console"}, tt.args...)...)
+			if tt.refused {
+				requireUSBRefusal(t, err, "ssh console", usbTCPRoute)
+				return
+			}
+			var noIdentity *sshsdk.NoUsableLocalIdentityError
+			require.ErrorAs(t, err, &noIdentity, "the command looks for a local identity")
+		})
+	}
 }
 
 // TestUSBRefusal_GitSigningEnable has the flags of git-signing enable that

@@ -147,6 +147,14 @@ var usbRefusedSharedVerbs = map[string]bool{
 	"trust uninstall":       true,
 }
 
+// usbLateSharedVerbs are the refused commands that read the shared address only
+// for a key of the server, which a saved profile can decide. sshServerEndpoint
+// refuses for them, before the token step.
+var usbLateSharedVerbs = map[string]bool{
+	"ssh connect": true,
+	"ssh console": true,
+}
+
 // usbPhoneVerbs are the refused commands whose target is the phone.
 var usbPhoneVerbs = map[string]bool{
 	"device enroll-phone": true,
@@ -213,7 +221,7 @@ func refuseUSBHostPort(cmd *cobra.Command, address string) error {
 // command runs. A command that will not read the address does not refuse.
 func refuseSharedUSBURL(cmd *cobra.Command) error {
 	verb := usbVerb(cmd)
-	if !usbRefusedSharedVerbs[verb] {
+	if !usbRefusedSharedVerbs[verb] || usbLateSharedVerbs[verb] {
 		return nil
 	}
 	localFlag, serverWins := "local", strings.HasPrefix(verb, "ssh ")
