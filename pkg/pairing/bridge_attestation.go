@@ -129,8 +129,15 @@ func (b *Bridge) enroller() (TPMEnroller, error) {
 // policy that denies tpm2 but permits another backend reach the TPM. A
 // request that names any backend other than tpm2 conflicts with the device
 // that would serve it and is refused before the TPM is touched. An empty name
-// means tpm2. The returned name is the backend the request is served by.
+// means tpm2. The policy is checked first, so a denial of the host TPM is
+// audited even when the request is refused for its backend name, and a denial
+// that cannot be audited fails the request with the audit error. The returned
+// name is the backend the request is served by.
 func (b *Bridge) authorizeHostTPM(requested string) (string, error) {
+	accessErr := b.checkBackendAccess(BackendTPM2)
+	if accessErr != nil && !errors.Is(accessErr, pairingproto.ErrBridgeBackendDenied) {
+		return "", accessErr
+	}
 	if requested != "" && requested != BackendTPM2 {
 		b.logger.Warn("enrollment request names a backend other than the host TPM", "backend", requested)
 		return "", &pairingproto.SentinelCauseError{
@@ -138,8 +145,8 @@ func (b *Bridge) authorizeHostTPM(requested string) (string, error) {
 			Cause:    fmt.Errorf("enrollment is served by the %q backend, not %q", BackendTPM2, requested),
 		}
 	}
-	if err := b.checkBackendAccess(BackendTPM2); err != nil {
-		return "", err
+	if accessErr != nil {
+		return "", accessErr
 	}
 	return BackendTPM2, nil
 }

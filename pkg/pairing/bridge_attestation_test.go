@@ -270,6 +270,56 @@ func TestEnrollmentOperations_PolicyDenyingTPM2RefusesEveryBackendName(t *testin
 	}
 }
 
+// policyDenialAudit records the policy denials the bridge audits and fails to
+// write them with cryptoErr.
+type policyDenialAudit struct {
+	mockTPMAuditLogger
+	cryptoErr error
+	denials   []string
+}
+
+func (m *policyDenialAudit) LogCryptoOperation(op audit.OperationType, backend, _, _, _ string, success bool, err error, _ int64) error {
+	if op == audit.OpPolicyDenied && !success && errors.Is(err, pairingproto.ErrBridgeBackendDenied) {
+		m.denials = append(m.denials, backend)
+	}
+	return m.cryptoErr
+}
+
+// A policy that denies the host TPM is audited once for every enrollment
+// request, whichever backend name the request carries: a conflicting name
+// changes the answer, not the audit trail. A denial that cannot be audited
+// fails the request with the audit error.
+func TestEnrollmentOperations_HostTPMDenialIsAuditedForEveryBackendName(t *testing.T) {
+	errAuditWrite := errors.New("audit store unavailable")
+	for _, requested := range []string{"", BackendTPM2, "pkcs11"} {
+		for name, op := range enrollmentOperations(t, requested) {
+			for _, cryptoErr := range []error{nil, errAuditWrite} {
+				t.Run(fmt.Sprintf("%s/backend=%s/auditErr=%v", name, requested, cryptoErr), func(t *testing.T) {
+					auditLog := &policyDenialAudit{cryptoErr: cryptoErr}
+					b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{
+						Logger:         testLogger(),
+						TPM:            untouchableTPM{t: t},
+						DeniedBackends: []string{BackendTPM2},
+						AuditLogger:    auditLog,
+					})
+					require.NoError(t, err)
+
+					err = op(b)
+					switch {
+					case cryptoErr != nil:
+						require.ErrorIs(t, err, cryptoErr)
+					case requested == "pkcs11":
+						require.ErrorIs(t, err, pairingproto.ErrBridgeInvalidParams)
+					default:
+						require.ErrorIs(t, err, pairingproto.ErrBridgeBackendDenied)
+					}
+					assert.Equal(t, []string{BackendTPM2}, auditLog.denials)
+				})
+			}
+		}
+	}
+}
+
 // A request naming a backend other than tpm2 conflicts with the host TPM that
 // would serve it and is refused before any TPM call, even under a policy that
 // permits both backends.
