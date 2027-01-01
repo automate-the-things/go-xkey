@@ -19,7 +19,6 @@ None open.
 - **fido2** — the `xkey fido2` daemon, its IPC verbs and the GUI device host — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **xkey-luks** — the fail-closed LUKS2 lock gate shared by CLI and GUI — [#1479](https://github.com/automate-the-things/go-xkms/issues/1479), [#272](https://github.com/automate-the-things/go-xkey/issues/272) — done
 - **oath** — TOTP/HOTP credentials, QR scanning and barrier-backed storage — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
-- **password** — static passwords, folders, autofill metadata and session access modes — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **piv** — the `xkey piv` CLI and GUI — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11** — GUI token management, `PKCS11Transport` and `--backend pkcs11` — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11-manager** — the PKCS#11 module/token manager and per-slot registry sync — [v0.25.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.25.0-alpha) — done
@@ -48,6 +47,7 @@ None open.
 - **headless-webauthn** — refresh and logout without a registry entry — [#105](https://github.com/automate-the-things/go-xkey/issues/105), [SPEC](docs/SPEC.md#features) — open
 - **virtual-authenticator** — the daemon's PIN is the installation's user PIN — [#98](https://github.com/automate-the-things/go-xkey/issues/98), [SPEC](docs/SPEC.md#features) — open
 - **gui** — the Playwright run of the app is in CI — [#227](https://github.com/automate-the-things/go-xkey/issues/227), [SPEC](docs/SPEC.md#features) — open
+- **password** — one password store for the app and the CLI, folders and import in the CLI, sharing with a server's groups — [#97](https://github.com/automate-the-things/go-xkey/issues/97), [SPEC](docs/SPEC.md#features) — open; the one store comes with xkey-sdk-only, sharing with go-xkms `password-group-sharing` ([go-xkms#4128](https://github.com/automate-the-things/go-xkms/issues/4128))
 - **e2eprobe-usb** — `cmd/e2eprobe` over USB — [#226](https://github.com/automate-the-things/go-xkey/issues/226), [SPEC](docs/SPEC.md#features) — open; the USB transport waits for device choice and timeouts in go-xkms's USB transport (go-xkms#1775, go-xkms#3731)
 - **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open; the licence allowlist and `make licence-inventory` exist, the SBOM and the pull request check remain
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
