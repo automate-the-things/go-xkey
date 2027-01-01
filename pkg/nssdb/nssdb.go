@@ -16,7 +16,6 @@ package nssdb
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/des" //nolint:gosec // NSS encrypted the password check of older databases with 3DES
 	"crypto/fips140"
 	"crypto/hmac"
 	"crypto/md5" //nolint:gosec // NSS requires MD5 hash for cert fingerprint
@@ -67,6 +66,8 @@ const (
 
 // Well-known ASN.1 OIDs used in PBES2/PBMAC1 structures.
 var (
+	// oidPBESHA1TripleDES marks a password entry in the form NSS wrote before
+	// it used AES. The writer recognizes it only to refuse it.
 	oidPBESHA1TripleDES = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 5, 1, 3}
 
 	oidPBES2          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
@@ -468,18 +469,23 @@ func InitDir(nssdbDir string) error {
 		return &DetailError{Err: ErrInitDir, Detail: fmt.Sprintf(": %s", err)}
 	}
 
+	// Open and close a Writer to create the schema and password entry. This
+	// comes first: a database refused for its password entry keeps its
+	// pkcs11.txt.
+	w, dbErr := NewWriter(nssdbDir)
+	if dbErr == nil {
+		dbErr = w.Close()
+	}
+	if errors.Is(dbErr, ErrPasswordInit) || errors.Is(dbErr, ErrPasswordNotEmpty) {
+		return dbErr
+	}
+
 	// Write pkcs11.txt.
 	p11Path := filepath.Join(nssdbDir, pkcs11TxtFile)
 	if err := os.WriteFile(p11Path, []byte(pkcs11TxtContent), filePerm); err != nil {
 		return &DetailError{Err: ErrWritePKCS11Txt, Detail: fmt.Sprintf(": %s", err)}
 	}
-
-	// Open and close a Writer to create the schema and password entry.
-	w, err := NewWriter(nssdbDir)
-	if err != nil {
-		return err
-	}
-	return w.Close()
+	return dbErr
 }
 
 // ---- internal helpers ----
@@ -760,7 +766,7 @@ func checkPasswordEntry(intermediateKey, entry []byte) error {
 	case p.AlgorithmID.OID.Equal(oidPBES2):
 		block, iv, err = pbes2Cipher(intermediateKey, p.AlgorithmID.Params.FullBytes)
 	case p.AlgorithmID.OID.Equal(oidPBESHA1TripleDES):
-		block, iv, err = tripleDESCipher(intermediateKey, p.AlgorithmID.Params.FullBytes)
+		err = &MessageError{Msg: "it uses the old 3DES form, and a database with such an entry is not supported; nothing was changed"}
 	default:
 		err = &MessageError{Msg: fmt.Sprintf("unknown algorithm %s", p.AlgorithmID.OID)}
 	}
@@ -801,36 +807,6 @@ func pbes2Cipher(intermediateKey, params []byte) (cipher.Block, []byte, error) {
 
 	block, err := aes.NewCipher(pbkdf2.Key(intermediateKey, kdf.Salt, kdf.Iterations, kdf.KeyLength, sha256.New))
 	return block, iv, err
-}
-
-// tripleDESCipher returns the cipher and IV for the parameters that NSS wrote
-// before it used AES: pbeWithSha1AndTripleDES-CBC with the NSS key derivation,
-// which does not iterate.
-func tripleDESCipher(intermediateKey, params []byte) (cipher.Block, []byte, error) {
-	var p tripleDESParams
-	if _, err := asn1.Unmarshal(params, &p); err != nil {
-		return nil, nil, err
-	}
-
-	padded := make([]byte, max(sha1.Size, len(p.Salt)))
-	copy(padded, p.Salt)
-
-	h := sha1.New() //nolint:gosec // algorithm-mandated by the NSS format, not a security choice
-	h.Write(intermediateKey)
-	h.Write(p.Salt)
-	chainKey := h.Sum(nil)
-
-	prf := func(parts ...[]byte) []byte {
-		mac := hmac.New(sha1.New, chainKey)
-		for _, part := range parts {
-			mac.Write(part)
-		}
-		return mac.Sum(nil)
-	}
-	derived := append(prf(padded, p.Salt), prf(prf(padded), p.Salt)...)
-
-	block, err := des.NewTripleDESCipher(derived[:24]) //nolint:gosec // algorithm-mandated by the NSS format, not a security choice
-	return block, derived[len(derived)-des.BlockSize:], err
 }
 
 // writeTrustSignatures writes a PBMAC1 signature into key4.db metaData for
@@ -978,12 +954,6 @@ type passwordEntry struct {
 		Params asn1.RawValue
 	}
 	Encrypted []byte
-}
-
-// tripleDESParams are the parameters of pbeWithSha1AndTripleDES-CBC.
-type tripleDESParams struct {
-	Salt       []byte
-	Iterations int
 }
 
 // pbes2Params represents the full PBES2 ASN.1 wrapper.

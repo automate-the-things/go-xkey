@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/des" //nolint:gosec // the form NSS wrote before it used AES; matches nssdb.go
 	"crypto/sha256"
 	"database/sql"
 	"encoding/asn1"
@@ -410,6 +409,20 @@ func seedPassword(t *testing.T, dir string, salt, entry []byte) {
 		fmt.Sprintf("INSERT INTO metaData (id, item1, item2) VALUES ('password', x'%x', x'%x')", salt, entry))
 }
 
+// readFiles returns the content of every file in dir.
+func readFiles(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	content := make(map[string][]byte)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		require.NoError(t, err)
+		content[file.Name()] = data
+	}
+	return content
+}
+
 // TestNewWriter_NonEmptyPassword verifies that a database protected by a
 // password is refused with an error that says so, and that neither database
 // file is changed.
@@ -423,12 +436,7 @@ func TestNewWriter_NonEmptyPassword(t *testing.T) {
 	seedPassword(t, dir, salt, entry)
 	seedDB(t, filepath.Join(dir, cert9DBFile), "CREATE TABLE other (id)")
 
-	var before [][]byte
-	for _, name := range []string{cert9DBFile, key4DBFile} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		require.NoError(t, err)
-		before = append(before, data)
-	}
+	before := readFiles(t, dir)
 
 	w, err := NewWriter(dir)
 	if w != nil {
@@ -437,11 +445,10 @@ func TestNewWriter_NonEmptyPassword(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrPasswordNotEmpty)
 
-	for i, name := range []string{cert9DBFile, key4DBFile} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		require.NoError(t, err)
-		assert.True(t, bytes.Equal(before[i], data), "%s was changed", name)
-	}
+	assert.Equal(t, before, readFiles(t, dir), "NewWriter changed a file")
+
+	assert.ErrorIs(t, InitDir(dir), ErrPasswordNotEmpty)
+	assert.Equal(t, before, readFiles(t, dir), "InitDir changed a file")
 }
 
 // TestNewWriter_PasswordEntryCannotBeCreated verifies that a key4.db that
@@ -458,33 +465,74 @@ func TestNewWriter_PasswordEntryCannotBeCreated(t *testing.T) {
 	assert.ErrorIs(t, err, ErrPasswordInit)
 }
 
-// tripleDESEntry builds a password entry in the form NSS wrote before it used
-// AES.
-func tripleDESEntry(t *testing.T, intermediateKey, plaintext []byte) []byte {
+// tripleDESEntry builds a password entry with the object identifier of the form
+// NSS wrote before it used AES. The check value is not a real one: the writer
+// must refuse the entry without decrypting it.
+func tripleDESEntry(t *testing.T, params asn1.RawValue) []byte {
 	t.Helper()
-	params, err := asn1.Marshal(tripleDESParams{Salt: []byte("entry-salt"), Iterations: 1})
-	require.NoError(t, err)
-	block, iv, err := tripleDESCipher(intermediateKey, params)
-	require.NoError(t, err)
-
 	var p passwordEntry
 	p.AlgorithmID.OID = oidPBESHA1TripleDES
-	p.AlgorithmID.Params = asn1.RawValue{FullBytes: params}
-	p.Encrypted = make([]byte, len(plaintext))
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(p.Encrypted, plaintext)
+	p.AlgorithmID.Params = params
+	p.Encrypted = make([]byte, 16)
 	entry, err := asn1.Marshal(p)
 	require.NoError(t, err)
 	return entry
 }
 
+// tripleDESParams returns the parameters NSS wrote with a 3DES entry: a salt
+// and an iteration count.
+func tripleDESParams(t *testing.T) asn1.RawValue {
+	t.Helper()
+	params, err := asn1.Marshal(struct {
+		Salt       []byte
+		Iterations int
+	}{[]byte("entry-salt"), 1})
+	require.NoError(t, err)
+	return asn1.RawValue{FullBytes: params}
+}
+
+// TestNewWriter_TripleDESPasswordEntry verifies that a database whose password
+// entry has the old 3DES form is refused with an error that says so, and that
+// no file in its directory is changed or added.
+func TestNewWriter_TripleDESPasswordEntry(t *testing.T) {
+	t.Parallel()
+
+	for name, entry := range map[string][]byte{
+		"with parameters":    tripleDESEntry(t, tripleDESParams(t)),
+		"without parameters": tripleDESEntry(t, asn1.NullRawValue),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			seedPassword(t, dir, []byte("0123456789abcdefghij"), entry)
+			seedDB(t, filepath.Join(dir, cert9DBFile), "CREATE TABLE other (id)")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, pkcs11TxtFile), []byte("name=module of the user\n"), 0600))
+			before := readFiles(t, dir)
+
+			w, err := NewWriter(dir)
+			if w != nil {
+				require.NoError(t, w.Close())
+			}
+			require.ErrorIs(t, err, ErrPasswordInit)
+			assert.NotErrorIs(t, err, ErrPasswordNotEmpty)
+			assert.ErrorContains(t, err, "old 3DES form")
+			assert.ErrorContains(t, err, "not supported")
+			assert.Equal(t, before, readFiles(t, dir), "NewWriter changed a file")
+
+			require.ErrorIs(t, InitDir(dir), ErrPasswordInit)
+			assert.Equal(t, before, readFiles(t, dir), "InitDir changed a file")
+		})
+	}
+}
+
 // TestCheckPasswordEntry verifies which password entries the writer accepts:
-// both forms NSS writes, for the empty password only.
+// the AES form, for the empty password only.
 func TestCheckPasswordEntry(t *testing.T) {
 	t.Parallel()
 
 	key := deriveIntermediateKey([]byte("global-salt"))
 	otherKey := deriveIntermediateKey([]byte("global-salt" + "secret"))
-	check := pkcs7Pad([]byte("password-check"), des.BlockSize)
 
 	// NSS stores a 14-byte IV and uses its DER encoding, 16 bytes, as the IV.
 	shortIV := []byte("fourteen bytes")
@@ -497,6 +545,8 @@ func TestCheckPasswordEntry(t *testing.T) {
 	nssEntry, err := marshalPBES2(salt, shortIV, encrypted)
 	require.NoError(t, err)
 
+	otherEntry, err := buildPBES2PasswordEntry(otherKey)
+	require.NoError(t, err)
 	wrongIV, err := marshalPBES2(salt, []byte("short"), encrypted)
 	require.NoError(t, err)
 	wrongLength, err := marshalPBES2(salt, shortIV, encrypted[:5])
@@ -516,12 +566,12 @@ func TestCheckPasswordEntry(t *testing.T) {
 		want  error
 	}{
 		"AES, empty password":           {nssEntry, nil},
-		"3DES, empty password":          {tripleDESEntry(t, key, check), nil},
-		"3DES, other password":          {tripleDESEntry(t, otherKey, check), ErrPasswordNotEmpty},
+		"AES, other password":           {otherEntry, ErrPasswordNotEmpty},
+		"3DES with parameters":          {tripleDESEntry(t, tripleDESParams(t)), ErrPasswordInit},
 		"no entry":                      {nil, ErrPasswordInit},
 		"unknown algorithm":             {withParams(oidPBMAC1), ErrPasswordInit},
 		"PBES2 without parameters":      {withParams(oidPBES2), ErrPasswordInit},
-		"3DES without parameters":       {withParams(oidPBESHA1TripleDES), ErrPasswordInit},
+		"3DES without parameters":       {tripleDESEntry(t, asn1.NullRawValue), ErrPasswordInit},
 		"PBES2 with a wrong IV":         {wrongIV, ErrPasswordInit},
 		"check value of a wrong length": {wrongLength, ErrPasswordInit},
 	} {
