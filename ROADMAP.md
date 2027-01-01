@@ -49,11 +49,12 @@ None open.
 - **virtual-authenticator** — the daemon's PIN is the installation's user PIN — [#98](https://github.com/automate-the-things/go-xkey/issues/98), [SPEC](docs/SPEC.md#features) — open
 - **gui** — the Playwright run of the app is in CI — [#227](https://github.com/automate-the-things/go-xkey/issues/227), [SPEC](docs/SPEC.md#features) — open
 - **e2eprobe-usb** — `cmd/e2eprobe` over USB — [#226](https://github.com/automate-the-things/go-xkey/issues/226), [SPEC](docs/SPEC.md#features) — open; the USB transport waits for device choice and timeouts in go-xkms's USB transport (go-xkms#1775, go-xkms#3731)
+- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open; the licence allowlist and `make licence-inventory` exist, the SBOM and the pull request check remain
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 - **release** — `main` is published as an `-alpha` after a green CI run, in four Linux variants; a run replaced by a newer one has no release of its own; left: every binary loads glibc, and the desktop binaries libusb, at start, with neither built in — [#543](https://github.com/automate-the-things/go-xkey/issues/543), [SPEC](docs/SPEC.md#features) — open
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — open; the desktop departs from xkey-android's pinned no-EK-certificate fixture until that fixture changes
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — open; the phone key waits for xkey-android #453
-- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with its own generator
+- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with go-xkms's generator, repairs remain
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open; the device path form of swtpm has no recorded pass
 - **phone-hsm** — the phone-as-HSM backend and its pairing protocol ship; a TLS 1.3 link with pinned keys over BLE, USB and TCP in place of Noise remains — [#261](https://github.com/automate-the-things/go-xkey/issues/261), [docs/plans/261.md](docs/plans/261.md), [SPEC](docs/SPEC.md#features) — open
 - **ble** — the GATT link carries the TLS device session — [#261](https://github.com/automate-the-things/go-xkey/issues/261), [SPEC](docs/SPEC.md#features) — blocked: with phone-hsm
@@ -68,7 +69,6 @@ None open.
 
 ## Later
 
-- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
 - **phone-boot-key-list** — a phone with its own, self-signed system is accepted when its boot key is on a kept list — [#566](https://github.com/automate-the-things/go-xkey/issues/566), [SPEC](docs/SPEC.md#features) — open
 - **continual-attestation** — a device is verified at a connection and at an operation that needs it, within an accepted age — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — with a server: go-xkms `identity-standing` and `attestation-verdict-api`
@@ -96,5 +96,5 @@ None open.
 
 ## Dependencies
 
-- Up: go-xkms `sdk/go` v0.67.0-alpha (and go-xkms v0.67.0-alpha through it).
+- Up: go-xkms `sdk/go` v0.70.25-alpha (and go-xkms v0.70.25-alpha through it).
 - Down: none.
