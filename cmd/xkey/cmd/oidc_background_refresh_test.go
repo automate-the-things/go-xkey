@@ -16,11 +16,13 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -102,6 +104,26 @@ func withShellAsWorker(t *testing.T) string {
 	return shell
 }
 
+// waitForArguments waits until the system shows the arguments of the started
+// process cmd. For a moment after the start its command line is empty, and a
+// login cannot tell then that the process is a worker.
+func waitForArguments(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	path := "/proc/" + strconv.Itoa(cmd.Process.Pid) + "/cmdline"
+	want := strings.Join(cmd.Args, "\x00") + "\x00"
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil && string(data) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s does not show the arguments of the process: got %q, want %q, error %v", path, data, want, err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // startWorkerProcess runs shell with exactly args, the first of which names
 // the script it runs in a directory of its own, records the process in
 // pidFile and returns the channel its exit goes to.
@@ -120,8 +142,13 @@ func startWorkerProcess(t *testing.T, shell, pidFile, setup string, args ...stri
 		if err := old.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			t.Errorf("kill the old worker: %v", err)
 		}
-		<-done
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("the old worker (PID %d) still runs after it was killed", old.Process.Pid)
+		}
 	})
+	waitForArguments(t, old)
 	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
 	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(old.Process.Pid)), 0600))
 	return old.Process.Pid, ended
@@ -226,7 +253,8 @@ func TestStartBackgroundRefresh_LeavesAnotherProcessAlone(t *testing.T) {
 
 // runningWorkers makes each background login start a process that carries the
 // worker's whole command line, as `<shell> oidc login ...`, and runs until it
-// is stopped. started returns those that were started, in order.
+// is stopped. started returns those that were started, in order, once the
+// system shows their arguments.
 func runningWorkers(t *testing.T) (started func() []*exec.Cmd) {
 	t.Helper()
 	shell := withShellAsWorker(t)
@@ -242,19 +270,26 @@ func runningWorkers(t *testing.T) (started func() []*exec.Cmd) {
 		workers = append(workers, worker)
 		return worker, nil
 	})
-	started = func() []*exec.Cmd {
+	running := func() []*exec.Cmd {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.DeleteFunc(slices.Clone(workers), func(worker *exec.Cmd) bool { return worker.Process == nil })
 	}
 	t.Cleanup(func() {
-		for _, worker := range started() {
+		for _, worker := range running() {
 			if err := worker.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 				t.Errorf("kill a worker: %v", err)
 			}
 		}
 	})
-	return started
+	return func() []*exec.Cmd {
+		t.Helper()
+		workers := running()
+		for _, worker := range workers {
+			waitForArguments(t, worker)
+		}
+		return workers
+	}
 }
 
 // waitForFile waits until path exists.
@@ -445,6 +480,71 @@ func TestStartBackgroundRefresh_StopsAWorkerWithARelativeStore(t *testing.T) {
 	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
 	require.NoError(t, err)
 	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+}
+
+// commandLineEmptyFor makes the first reads of a process's command line find
+// it empty, as Linux shows it for a moment after the process has started.
+func commandLineEmptyFor(t *testing.T, reads int) {
+	t.Helper()
+	previous := readCommandLine
+	readCommandLine = func(proc string) ([]byte, error) {
+		if reads > 0 {
+			reads--
+			return nil, nil
+		}
+		return previous(proc)
+	}
+	t.Cleanup(func() { readCommandLine = previous })
+}
+
+// TestStartBackgroundRefresh_StopsAWorkerThatJustStarted proves that a login
+// right after another one stops the worker of that login, although the system
+// does not show the worker's arguments yet.
+func TestStartBackgroundRefresh_StopsAWorkerThatJustStarted(t *testing.T) {
+	newPID := longStandInWorker(t)
+	dir := t.TempDir()
+	tokenStore := filepath.Join(dir, "tokens")
+	pidFile := getPIDFile(tokenStore, "corp")
+	oldPID, _ := startOldWorker(t, pidFile, tokenStore, "corp", "")
+	commandLineEmptyFor(t, 3)
+
+	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
+	require.NoError(t, err)
+	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+	pid, running := isProcessRunning(pidFile)
+	assert.True(t, running)
+	assert.Equal(t, newPID(), pid)
+}
+
+// TestOIDCStop_LeavesAJustStartedWorkerOfAnotherStore proves that a stop does
+// not take the worker of another store for its own while the system does not
+// show the worker's arguments yet.
+func TestOIDCStop_LeavesAJustStartedWorkerOfAnotherStore(t *testing.T) {
+	stores := storesInOneDirectory(t)
+	_, exited := startOldWorker(t, filepath.Join(getPIDDir(stores[1]), "corp.pid"), stores[1], "corp", "")
+	commandLineEmptyFor(t, 3)
+
+	cmd, _ := storeCommand(t, stores[2])
+	assert.ErrorContains(t, runOIDCStop(cmd, []string{"corp"}), "no running process for 'corp'")
+	select {
+	case err := <-exited:
+		t.Errorf("the worker was stopped: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// TestReadLoginWorker_GivesUpOnAnEmptyCommandLine proves that the wait for the
+// arguments of a process ends: one that never shows any is not a worker.
+func TestReadLoginWorker_GivesUpOnAnEmptyCommandLine(t *testing.T) {
+	dir := t.TempDir()
+	tokenStore := filepath.Join(dir, "tokens")
+	pid, _ := startOldWorker(t, filepath.Join(dir, "corp.pid"), tokenStore, "corp", "")
+	_, ok := readLoginWorker(pid)
+	require.True(t, ok)
+	commandLineEmptyFor(t, math.MaxInt)
+
+	_, ok = readLoginWorker(pid)
+	assert.False(t, ok)
 }
 
 // storeCommand returns a command whose --token-store is tokenStore, not set

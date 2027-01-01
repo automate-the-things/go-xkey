@@ -2818,6 +2818,14 @@ func stopPreviousWorker(out io.Writer, pidFile string, worker oidcLoginWorker) e
 // replace it, as their stand-ins run another one.
 var workerExecutable = os.Executable
 
+// commandLineTimeout bounds the wait for the arguments of a process that has
+// just started. They take less than a millisecond unless the system is busy.
+const commandLineTimeout = 2 * time.Second
+
+// readCommandLine reads the arguments of the process at proc, its directory
+// in /proc. Tests replace it to show a process that has just started.
+var readCommandLine = func(proc string) ([]byte, error) { return os.ReadFile(proc + "/cmdline") }
+
 // isBackgroundWorker reports whether process pid is the background worker of
 // the login that want describes.
 func isBackgroundWorker(pid int, want oidcLoginWorker) bool {
@@ -2864,15 +2872,26 @@ func readLoginWorker(pid int) (worker oidcLoginWorker, ok bool) {
 	if err != nil {
 		return oidcLoginWorker{}, false
 	}
-	// An upgrade replaces the file under a running worker, and Linux then
-	// marks its path.
-	program, err := os.Readlink(proc + "/exe")
-	if err != nil || strings.TrimSuffix(program, " (deleted)") != want {
-		return oidcLoginWorker{}, false
-	}
-	data, err := os.ReadFile(proc + "/cmdline")
-	if err != nil {
-		return oidcLoginWorker{}, false
+	// For a moment after its start a process already shows its program, but
+	// still an empty command line. The program is read again each time, as it
+	// is gone once the process has ended.
+	var data []byte
+	for deadline := time.Now().Add(commandLineTimeout); ; time.Sleep(time.Millisecond) {
+		// An upgrade replaces the file under a running worker, and Linux
+		// then marks its path.
+		program, err := os.Readlink(proc + "/exe")
+		if err != nil || strings.TrimSuffix(program, " (deleted)") != want {
+			return oidcLoginWorker{}, false
+		}
+		if data, err = readCommandLine(proc); err != nil {
+			return oidcLoginWorker{}, false
+		}
+		if len(data) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			return oidcLoginWorker{}, false
+		}
 	}
 	args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
 	if len(args) < 3 || args[1] != "oidc" || args[2] != "login" {
