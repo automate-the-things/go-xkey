@@ -39,7 +39,7 @@
   const rows = shown
     ? [
         { label: 'Operation', value: shown.operation },
-        { label: 'Relying party', value: shown.rp_name },
+        { label: 'Name given by the site', value: shown.rp_name },
         { label: 'User', value: shown.user_name },
       ].filter(({ value }) => value)
     : [];
@@ -63,7 +63,7 @@
     if (result === false) {
       addNotification('warning',
         `Your ${noun} came too late: the request of ${relyingParty(shown)} (${shown.operation}) is no longer open`);
-      resolveTouch(shown.request, shown.order);
+      resolveTouch(shown.order);
     } else {
       addNotification('error', `Touch ${noun} failed: ${error || 'is the authenticator running?'}`);
     }

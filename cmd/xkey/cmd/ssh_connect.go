@@ -490,6 +490,11 @@ func runSSHProfileAdd(cmd *cobra.Command, _ []string) error {
 	if name == "" || (host == "" && sshConfigAlias == "") {
 		return ErrSSHProfileAddRequired
 	}
+	// The profile store needs a host, and the system's ssh takes an alias in
+	// that place.
+	if host == "" {
+		host = sshConfigAlias
+	}
 	folder, _ := cmd.Flags().GetString("folder")
 	port, _ := cmd.Flags().GetInt("port")
 	user, _ := cmd.Flags().GetString("user")

@@ -209,7 +209,7 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 	if err != nil {
 		// "Key not found" is not ErrKeyNotFound and does not suffice for the
 		// named key: the SDK reports other failures to reach a key that way too.
-		if keys.named != nil && errors.Is(err, xkms.ErrBackendKeyNotFound) && statesNoKey(backend, slot) {
+		if keys.named != nil && errors.Is(err, xkms.ErrBackendKeyNotFound) && StatesNoKey(backend, slot) {
 			return backend.Signer(ctx, keys.named)
 		}
 		return nil, err
@@ -244,9 +244,10 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 	return signer, nil
 }
 
-// statesNoKey reports whether the token positively says that it has no slots
-// or that the slot holds no private key. Any doubt is false.
-func statesNoKey(backend xkms.ServiceBackend, slot xkms.PIVSlot) bool {
+// StatesNoKey reports whether the token of backend positively says that it has
+// no slots or that the slot holds no private key. Any doubt is false. A caller
+// that got "key not found" for a slot needs it to call the slot empty.
+func StatesNoKey(backend xkms.ServiceBackend, slot xkms.PIVSlot) bool {
 	info, noSlots, _ := occupancy(backend, slot)
 	return noSlots || info != nil && !info.Occupied
 }

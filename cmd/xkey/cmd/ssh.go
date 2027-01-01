@@ -871,11 +871,21 @@ func runSSHKeysList(cmd *cobra.Command, _ []string) error {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No SSH keys found.")
 		return nil
 	}
-	for _, k := range list {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s/%s/%s  %s  %s\n",
-			k.Scope, k.Owner, k.Name, k.Algorithm, k.Fingerprint)
-	}
+	printSSHKeyList(cmd.OutOrStdout(), list)
 	return nil
+}
+
+// unknownKeyPlace is what a key list shows for a key whose record does not name
+// the place of the key. The configured default is not used instead: it says
+// where the next key is made, not where this one is.
+const unknownKeyPlace = "unknown"
+
+// printSSHKeyList prints one line for each key, with the place its record names.
+func printSSHKeyList(out io.Writer, list []*sshsdk.Key) {
+	for _, k := range list {
+		_, _ = fmt.Fprintf(out, "  %s/%s/%s  %s  %s  place: %s\n",
+			k.Scope, k.Owner, k.Name, k.Algorithm, k.Fingerprint, firstNonEmpty(k.Backend, unknownKeyPlace))
+	}
 }
 
 func runSSHKeysGet(cmd *cobra.Command, _ []string) error {

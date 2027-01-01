@@ -416,6 +416,11 @@ var requestBusName = func(conn *dbus.Conn) error {
 	return classifyRequestNameReply(reply)
 }
 
+// exportOnBus serves an object on conn. It is a seam for the same reason as
+// dialBus: godbus refuses no export that Start makes on a working connection,
+// so only a test can let one fail after others have worked.
+var exportOnBus = (*dbus.Conn).Export
+
 // classifyRequestNameReply turns a raw RequestName reply into the daemon's
 // startup outcome: nil when this process became the primary owner of
 // BusName, ErrServiceAlreadyRunning for every other reply (already owned,
@@ -481,12 +486,14 @@ func (d *Daemon) Start() error {
 
 	// Export the service object
 	if err := d.exportObjects(); err != nil {
-		if changesErr := d.endChanges(); changesErr != nil {
-			d.disconnect()
-			return errors.Join(err, changesErr)
+		// The connection goes back as in Stop: a bus that reads nothing blocks
+		// the close, and must not block Start.
+		changesErr := d.endChanges()
+		d.disconnect()
+		if changesErr == nil {
+			d.waitReleased()
 		}
-		d.setBus(nil)
-		return errors.Join(err, conn.Close())
+		return errors.Join(err, changesErr)
 	}
 
 	// The default collection is always addressable, even while sealed (its
@@ -653,7 +660,7 @@ func (d *Daemon) export(obj any, path dbus.ObjectPath, iface string) error {
 	if d.conn == nil {
 		return nil
 	}
-	if err := d.conn.Export(obj, path, iface); err != nil {
+	if err := exportOnBus(d.conn, obj, path, iface); err != nil {
 		return err
 	}
 	if obj == nil {

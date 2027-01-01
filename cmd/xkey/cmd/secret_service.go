@@ -65,10 +65,16 @@ entry; there is exactly one lock behind all of them, the barrier itself
 (see 'xkey barrier'). While the barrier is sealed, every collection reports
 Locked=true and no method that would touch a secret succeeds -- they fail
 with org.freedesktop.Secret.Error.IsLocked instead. A client's Service.Unlock
-opens a Prompt that this command resolves the same way 'xkey barrier unseal'
-does: --barrier-password-stdin, then --barrier-password-file, then
-XKEY_BARRIER_PASSWORD, then (only on an interactive terminal) an
-interactive password prompt.
+opens a Prompt, for which this command takes the barrier password from the
+first of these that is given: --barrier-password-stdin,
+--barrier-password-file, XKEY_BARRIER_PASSWORD. Without any of them it asks
+for the password on the terminal, or, when standard input is not a terminal,
+reads the next line of standard input.
+
+A password given by a flag or the environment also unseals the barrier at
+startup. --barrier-password-stdin reads standard input to its end then, so
+nothing is left for a later Unlock, which fails: use --barrier-password-file
+or XKEY_BARRIER_PASSWORD when clients lock and unlock the store.
 
 FIPS 140 enforcement (GODEBUG=fips140=only or a GOFIPS140 build) narrows the
 session encryption algorithms OpenSession offers to "plain" only: the
@@ -210,10 +216,10 @@ type secretServiceBusHost interface {
 var secretServiceOnBus = func(daemon *secretservice.Daemon) secretServiceBusHost { return daemon }
 
 // secretServiceUnlockFunc returns the secretservice.UnlockFunc this command
-// registers on the daemon: it resolves a password the same way `xkey
-// barrier unseal` does (flags, then XKEY_BARRIER_PASSWORD, then an
-// interactive terminal prompt via readBarrierPassword) each time a client's
-// Unlock drives a Prompt.
+// registers on the daemon. Each time a client's Unlock drives a Prompt, it
+// takes the password from resolveSecretServicePassword (flags, then
+// XKEY_BARRIER_PASSWORD), and when that has none from readBarrierPassword: a
+// prompt on a terminal, else the next line of the piped standard input.
 func secretServiceUnlockFunc(cmd *cobra.Command) secretservice.UnlockFunc {
 	out := cmd.OutOrStdout()
 	return func(ctx context.Context) (xkms.SealCredentials, error) {
@@ -231,13 +237,15 @@ func secretServiceUnlockFunc(cmd *cobra.Command) secretservice.UnlockFunc {
 	}
 }
 
-// resolveSecretServicePassword resolves the barrier password the same way
-// `xkey barrier unseal` and the device commands do: --barrier-password-stdin,
-// then --barrier-password-file, then XKEY_BARRIER_PASSWORD. There is no
+// resolveSecretServicePassword resolves the barrier password in the same order
+// as the device commands: --barrier-password-stdin (all of standard input),
+// then --barrier-password-file (its first line), then XKEY_BARRIER_PASSWORD.
+// `xkey barrier unseal` has none of these sources. There is no
 // "--barrier-password" value flag (go-xkms#1209): a value on the command
 // line is visible to every other process on the host via 'ps'. An empty
 // result with a nil error means "no password configured", not a failure: the
-// caller falls back to an interactive prompt.
+// unlock function falls back to readBarrierPassword, and the startup starts
+// sealed.
 func resolveSecretServicePassword(cmd *cobra.Command) (string, error) {
 	fromStdin, err := cmd.Flags().GetBool(barrierPasswordSource.stdinFlag)
 	if err != nil {

@@ -455,13 +455,16 @@ var allowedApplicationKeys = map[string]string{
 type allowListDecode struct {
 	written  bool  // the config file gives the list
 	lists    []any // every value the file gives for the key
-	raw      any   // the list as written, keys in their original case
+	raw      any   // the list as written, keys in their original case; nil when not known, which refuses a save
 	value    any   // the value viper resolves the key to
 	problems []error
 }
 
 // allowListKey is the viper key of the pairing allow-list.
 const allowListKey = "policy.pairing_allowed_applications"
+
+// allowListEnv is the environment variable viper reads for allowListKey.
+const allowListEnv = envPrefix + "_POLICY_PAIRING_ALLOWED_APPLICATIONS"
 
 // allowListKind returns reflect.Slice for a decoded list, reflect.Map for a
 // mapping and reflect.Invalid for every other value, a default included.
@@ -477,7 +480,9 @@ func allowListKind(value any) reflect.Kind {
 
 // overridden reports whether the file writes a list, or a mapping in place of
 // one, while viper resolves the key to a value that is neither a list nor what
-// the file wrote, such as the text of an environment variable.
+// the file wrote: the text of an environment variable, the value of a key
+// written with dots, or the default, when a second policy section that differs
+// only in case and has no list takes the place of the first.
 func (d *allowListDecode) overridden() bool {
 	kind := allowListKind(d.value)
 	if !d.written || kind == reflect.Slice {
@@ -540,7 +545,8 @@ func mapValuesFold(m any, key string) []any {
 // fails the load nor is applied; see normalizeAllowedApplication.
 //
 // It fails the load when another source, such as the environment, replaces the
-// list of the file with a value that is not a list; see registerConfigKeys.
+// list of the file with a value that is not a list; see overridden and
+// registerConfigKeys.
 //
 // It judges d.value and not data: beside a mapping in the file viper registers
 // the key and the keys under it, and assembles data from them in map order.
@@ -549,8 +555,10 @@ func (d *allowListDecode) hook(from reflect.Type, to reflect.Type, data any) (an
 		return data, nil
 	}
 	if d.overridden() {
-		return nil, fmt.Errorf("%s is a list in the config file, but %T replaces it: "+
-			"one environment variable cannot express the list", allowListKey, d.value)
+		return nil, fmt.Errorf("%s is written in the config file, but a %T is used in its place: "+
+			"the environment variable %s cannot express the list, and a second key in the file, "+
+			"which differs only in case or is written with dots, must not replace it",
+			allowListKey, d.value, allowListEnv)
 	}
 	fromViper, isList := d.value.([]any)
 	if !d.written && allowListKind(d.value) == reflect.Invalid {
@@ -559,15 +567,13 @@ func (d *allowListDecode) hook(from reflect.Type, to reflect.Type, data any) (an
 	written, writtenList := d.raw.([]any)
 	switch {
 	case len(d.problems) > 0:
-		d.raw = d.value
 		return []any{}, nil
 	case !d.written:
-		d.raw = d.value
 		d.problems = append(d.problems, errors.New("the list was not found as written in the config file"))
 		return []any{}, nil
 	case !writtenList && isList:
 		d.problems = append(d.problems, fmt.Errorf("the list is written as %T, want a list", d.raw))
-		d.raw = d.value
+		d.raw = nil // viper took the list from another key
 		return []any{}, nil
 	case allowListKind(d.raw) == reflect.Map && reflect.ValueOf(d.raw).Len() > 0:
 		written = []any{d.raw}
