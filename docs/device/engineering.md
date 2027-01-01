@@ -4,11 +4,12 @@
 > Conflicts with this document are defects. Fix them here first.
 
 For the phone-pairing verbs (`pair`, `scan`, `listen`, `relay`, `attest*`,
-`*-sync`, `share*`) see [phone-hsm/engineering.md](../phone-hsm/engineering.md);
+`device-info`, `enroll-phone`, `sync*`, `share*`, `import`) see [phone-hsm/engineering.md](../phone-hsm/engineering.md);
 this page covers only the client-side agent-enrollment flow, the
 devices.yaml config surface, and the `pkg/qrgen`/`pkg/qrscan`
-library surface, which has no CLI caller — see
-[architecture.md](architecture.md#device-relay-serves-a-paired-device-only).
+library surface. `pkg/qrgen` has no CLI caller — see
+[architecture.md](architecture.md#device-relay-serves-a-paired-device-only);
+`xkey oath scan` uses `pkg/qrscan`.
 
 ## Exported surface — `cmd/xkey/cmd` (device group)
 
@@ -55,7 +56,7 @@ Sentinel errors (`cmd/xkey/cmd/device.go`): `ErrDeviceBLEUnavailable`,
 `ErrDeviceConfigSaveFailed`, `ErrDeviceConfigLoadFailed`,
 `ErrDeviceNotFound`, `ErrDeviceNotConnected`, `ErrDeviceAlreadyPaired`,
 `ErrDeviceAttestationRequired`, `ErrBootHashMismatch`,
-`ErrSecurityLevelInsufficient`. Errors returned with additional context wrap
+`ErrSecurityLevelInsufficient`, `ErrDeviceNameAmbiguous`. Errors returned with additional context wrap
 one of these through `SentinelCauseError` or `DetailError` rather than being
 constructed inline.
 
@@ -78,14 +79,18 @@ Agent-enrollment surface (`cmd/xkey/cmd/device_enroll.go`):
   `agentCertDir()` (shared with `agent/`).
 
 Relay surface (`cmd/xkey/cmd/device_relay.go`): `ErrDeviceRelayStartFailed`,
-`ErrDeviceRelayStopFailed`, and `startTCPPairingServer`, a package-level `var`
-over `(*phone.TCPPairingServer).Start` that tests replace to observe binds.
+`ErrDeviceRelayStopFailed`, and two package-level `var`s that tests replace:
+`newTCPPairingServer`, over `phone.NewTCPPairingServer`, and
+`startTCPPairingServer`, over `(*phone.TCPPairingServer).Start`, to observe binds.
 The TCP opt-in (`cmd/xkey/cmd/device_tcp_optin.go`): `addEnableTCPFlag`
-registers `--enable-tcp` (`enableTCPFlag`), and `phoneTCPTransportEnabled`
-is true when either the flag or `phone.tcp_transport_enabled` is set; `runDeviceRelay` passes the
-answer to `pairing.CheckTCPTransportEnabled` before it reads the SO PIN, the
-barrier or `devices.yaml`, or binds anything. The listen address resolves
-through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go`): `--listen`,
+registers `--enable-tcp` (`enableTCPFlag`), and `phoneTCPTransportOptIn`
+reads the flag and `phone.tcp_transport_enabled`. With neither,
+`runDeviceRelay` refuses through `pairing.CheckTCPTransportEnabled` before it
+reads the SO PIN, the barrier or `devices.yaml`, or binds anything. Otherwise
+`config.ResolveTCPTransport` applies the enterprise policy (a sealed policy
+that the SO PIN does not verify refuses the start), and once the
+listener is bound `auditTCPTransportEnabled` records the start. The listen
+address resolves through `relayListenAddress` (`cmd/xkey/cmd/listen_config.go`): `--listen`,
 then `phone.relay_listen_address`, then `127.0.0.1:8444`. `device relay` itself -- its pinning to a
 specific paired device, its `LiveAttest` gate, and its loopback-default
 bind -- is documented in [phone-hsm/engineering.md](../phone-hsm/engineering.md#live-attestation-on-a-phone-initiated-connection),
@@ -107,9 +112,12 @@ No CLI verb uses this package — see
 - `ToURI(*PairingPayload) (string, error)` / `FromURI(string)
   (*PairingPayload, error)` — the `xkey-pair://<base64url-json>` scheme.
 - `GenerateTerminalQR` — ASCII-terminal QR rendering (`pkg/qrgen/qrgen.go`).
+- `GenerateQR(*PairingPayload) (image.Image, error)` and
+  `GenerateQRFromString(content string, size int) (image.Image, error)` — QR
+  code as an image (`pkg/qrgen/qrgen.go`).
 - Errors: `ErrInvalidPayload`, `ErrUnsupportedVersion`, `ErrInvalidURI`,
   `ErrInvalidTransport`, `ErrInvalidNoisePub`, `ErrInvalidAddr`,
-  `ErrNameTooLong`.
+  `ErrNameTooLong`, `ErrQRGenerationFailed`.
 
 ## Exported surface — `pkg/qrscan`
 
@@ -125,8 +133,9 @@ for the only mode with a shipped CLI verb today (`xkey oath scan`).
   `resolveInvokingUserHome` reads `SUDO_USER` and calls
   `xhome.ResolveForUser` against that account's home directory so `sudo xkey
   device pair` and the same user's own unprivileged session (GUI or a plain
-  CLI invocation) read the same `devices.yaml`. An unresolvable home is an
-  error, never a silent fallback to root's home.
+  CLI invocation) read the same `devices.yaml`. When the account lookup
+  gives no home directory, the process's own resolution (`xhome.Resolve`)
+  applies.
 - **The barrier custody of the Noise static private key** applies to
   every phone-backed device command, including `device relay` (TCP, no
   `ble` tag required). `openDeviceBarrier`/`openDeviceBarrierWithPassword`
@@ -164,13 +173,14 @@ still overrides a config file that turned the setting on
 `device.scan_timeout` of zero or less, from any source, before `GetConfig()`
 can ever return it (`pkg/config/config.go`).
 
-Three other `device.*` settings are per-invocation choices with no
+Four other `device.*` settings are per-invocation choices with no
 config-file meaning and are read directly off the flag, with no viper
 binding of any kind: `device pair --device`/`--force`
-(`cmd/xkey/cmd/device_pair.go:runDevicePair`), and `device status --device`
+(`cmd/xkey/cmd/device_pair.go:runDevicePair`), `device unpair --force`
+(`cmd/xkey/cmd/device.go:runDeviceUnpair`), and `device status --device`
 (`cmd/xkey/cmd/device.go:runDeviceStatus`). A config file or
-`XKEY_DEVICE_PAIR_*`/`XKEY_DEVICE_STATUS_*` variable naming one of these
-three settings is not read by anything and has no effect.
+`XKEY_DEVICE_PAIR_*`/`XKEY_DEVICE_UNPAIR_*`/`XKEY_DEVICE_STATUS_*` variable
+naming one of these four settings is not read by anything and has no effect.
 
 `devicesConfigFileName = "devices.yaml"` is the on-disk file name, resolved
 under the xkey home directory (`pkg/xhome`); see
@@ -190,7 +200,7 @@ configuration key. `sync`'s `--trust-store`/`--oath`/`--passwords`/`--all`/
   round-tripping.
 - `cmd/xkey/cmd/device_config_test.go` — the config-file/environment
   precedence table above: `deviceConfig`, `GetTrustNewDevices`,
-  `resolveDeviceScanTimeout`, and that the three per-invocation flags
+  `resolveDeviceScanTimeout`, and that three of the per-invocation flags
   (`device pair --device`/`--force`, `device status --device`) do not mirror
   into the package-level `viper` singleton. Companion generic
   tests for `commandFlagBool`/`commandFlagDuration`/`commandFlagChanged` live

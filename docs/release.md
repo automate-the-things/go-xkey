@@ -1,15 +1,17 @@
 # Releases
 
 > **Status: REFERENCE** · Last verified: 2026-12-25
-> How `main` is released: `.github/workflows/release-on-push.yml` tags `main`'s head as an `-alpha` after each green CI run, and `.github/workflows/release.yml` builds and publishes it. Cross-cutting, no SPEC feature.
+> How `main` is released: `.github/workflows/release-on-push.yml` tags `main`'s head as an `-alpha` after a green CI run (a waiting run that a newer one replaces, and a commit older than the highest tag, get none), and `.github/workflows/release.yml` builds and publishes it. SPEC row `release`.
 
 ## Release on push
 
 Each CI run that succeeds for a push to `main` publishes the commit it tested
-as an `-alpha` release (`.github/workflows/release-on-push.yml`): one alpha
-per green CI run of `main`'s head, not one per commit. A commit that was not
-the head of its push, or whose CI did not pass, gets no alpha of its own; the
-next green push contains it. Older commits are never tagged afterwards.
+as an `-alpha` release (`.github/workflows/release-on-push.yml`): at most one
+alpha per green CI run of `main`'s head, not one per commit. A commit that was
+not the head of its push, or whose CI did not pass, gets no alpha of its own; the
+next green push contains it. Release runs wait for each other, and one that
+waits is replaced by the next that arrives, so a green run may get no alpha.
+That is normal and no failed release. Older commits are never tagged afterwards.
 
 The version is the highest `v*` tag with its pre-release dropped and PATCH
 incremented (`v0.67.1-alpha` gives `v0.67.2-alpha`). The workflow publishes

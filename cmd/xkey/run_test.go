@@ -650,13 +650,19 @@ func TestPrintGUIBuildHelp(t *testing.T) {
 	for _, want := range []string{
 		"xkey: this binary was built without GUI support.",
 		"'production', 'dev', or 'bindings'",
-		"make -C xkey build-local",
-		"make -C xkey build",
-		"go build -tags 'ble production codec_json' -o xkey ./cmd/xkey",
+		"  make build-local ",
+		"  make build ",
+		"  go build -tags 'ble production codec_json' -o xkey ./cmd/xkey",
 		"--no-gui",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("guidance is missing %q\ngot:\n%s", want, out)
+		}
+	}
+	// The repository has no xkey directory to change into.
+	for _, bad := range []string{"-C xkey", "cd xkey"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("guidance names a directory that does not exist: %q\ngot:\n%s", bad, out)
 		}
 	}
 }

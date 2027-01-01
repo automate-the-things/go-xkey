@@ -25,7 +25,7 @@ die() {
 }
 
 # The packages that run in parts, by their directory in the module.
-SPLIT='pkg/gui/services cmd/xkey/cmd'
+SPLIT='pkg/gui/services pkg/gui cmd/xkey/cmd'
 
 # patterns PACKAGE sets PATTERNS to the package's patterns on the top-level
 # test name, or to none for a package that has no parts. Part i runs the i-th
@@ -37,6 +37,7 @@ patterns() {
   PATTERNS=()
   case /$1 in
     */pkg/gui/services) PATTERNS=('^Test[A-E]' '^Test[F-O]' '^TestSe') ;;
+    */pkg/gui) PATTERNS=('^TestApp_Startup_' '^TestApp_(F|StartupR)' '^TestApp_[A-EG-RU-Z]') ;;
     */cmd/xkey/cmd) PATTERNS=('^Test[A-FP]' '^Test[G-MS-Z]' '^Test(N|Run[PT])') ;;
   esac
 }

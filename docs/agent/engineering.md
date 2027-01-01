@@ -1,6 +1,6 @@
 # Network Agent — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -24,13 +24,14 @@ Package `pkg/agent`:
   `NewXKMSdCA(client, profile, validityDays)` takes the certificate profile
   (`CertProfileDefault`, `"client"`) and validity (0 = the CA's default);
   each call is bounded by `CAOperationTimeout`. `SignCSR` returns the leaf
-  certificate followed by its chain, and a CA refusal surfaces as
-  `*CARefusalError`.
+  certificate followed by its chain. A revocation that the CA refuses
+  surfaces as `ErrCARevokeFailed` with a `*CARefusalError` cause.
 - `EnrollmentStore` — persistence for enrolled agent records, one-time
   enrollment codes, and pending admin-approval requests.
   `FileStore` (JSON files under `agents/`, `codes/`, `pending/`
   subdirectories, `0600`), `MemoryStore` (tests), `DAOStore`
-  (go-qrdb-backed, matching DAO namespaces).
+  (go-qrdb-backed, matching DAO namespaces). Nothing outside the tests
+  constructs a `DAOStore`.
 - `AgentInfo` — the enrolled-agent domain type.
 - `Config` / `ClientConfig` — server- and client-side configuration.
 
@@ -181,7 +182,8 @@ once deleted, the two cases are indistinguishable.
 Sentinels in `pkg/agent/errors.go`. `VerifyAgentCertificate` and `RemoveAgent`
 always wrap them in `*AgentError` (`Operation`, `Err`, optional `Cause`); other
 functions return some of them bare. Match with `errors.Is`, which works for
-both:
+both. The table lists the sentinels of removal and of the connection check;
+`errors.go` has the rest:
 
 | Sentinel | Meaning |
 |---|---|
@@ -190,16 +192,17 @@ both:
 | `ErrAgentRevocationFailed` | The CA refused or failed to revoke a certificate during `RemoveAgent`. |
 | `ErrAgentNotFound` | Returned by `VerifyAgentCertificate` and `RemoveAgent` when the store has no matching record. |
 | `ErrCertificateRevoked` | `VerifyAgentCertificate` when the CA reports the certificate revoked. |
-| `ErrCertificateInvalid` | Malformed certificate, or an empty verified chain reaching `Server.verifyConnection`. |
+| `ErrCertificateInvalid` | Malformed certificate, an empty verified chain reaching `Server.verifyConnection`, or a CA file with no usable certificate. |
 
 `pkg/agent/xkmsd_ca.go` defines `ErrCARevocationCheckFailed` for the
 `XKMSdCA.IsRevoked` transport call, wrapped in an `AgentError` like
 `ErrCARevokeFailed`.
 
-`pkg/gui/services/agent_service.go` defines no sentinels of its own for
-removal: `RemoveAgent` maps `agent.ErrAgentNotFound` to the service's
-`ErrAgentNotFound` and any other failure (including a revocation failure)
-to `ErrAgentEnrollmentFailed`.
+`pkg/gui/services/agent_service.go` has its own sentinels: `RemoveAgent`
+returns `ErrAgentEmptyID` for an empty ID, maps `agent.ErrAgentNotFound` to
+the service's `ErrAgentNotFound` and any other failure of
+`EnrollmentService.RemoveAgent` (including a revocation failure) to
+`ErrAgentEnrollmentFailed`.
 
 There is no "rejected" sentinel: `RejectEnrollment` deletes the pending
 record instead of marking it `"rejected"`, so a subsequent
@@ -210,9 +213,12 @@ returns `ErrRequestNotFound`.
 
 `RemoveAgent(agentID string) error` calls
 `EnrollmentService.RemoveAgent`, so the certificate is revoked before the
-store record is deleted. It requires both `SetEnrollmentService` and
-`SetEnrollmentStore` to have been called (`ErrAgentServiceNotReady` /
-`ErrAgentNilStore` otherwise), matching every other method on this type.
+store record is deleted. It requires an enrollment store
+(`SetEnrollmentStore`, else `ErrAgentNilStore`) and an enrollment service
+(else `ErrAgentServiceNotReady`). The CLI sets the service with
+`SetEnrollmentService`; in the GUI `SetClient` builds it over the store. `ListAgents` needs only the store.
+`StartServer` and the code, pending, approve and reject methods need only the
+enrollment service.
 
 Two methods support certificate delivery and configurable code validity,
 both used by the `xkey agent` verbs and available to the GUI:
@@ -263,6 +269,8 @@ are tabled in [user.md](user.md#server-configuration).
 
 `Server.ConnectedAgents()` (`pkg/agent/server.go`) returns copies
 of the tracked entries, so later activity never changes a returned value.
+Only an RPC creates an entry. The server registers no gRPC services, so today
+the table stays empty.
 
 Invariants:
 

@@ -259,11 +259,16 @@ export function removeDevice(ref: DeviceRef): void {
   }));
 }
 
-export function updateDeviceConnection(name: string, connected: boolean): void {
+/**
+ * Records whether a device is connected. A name alone means a phone: the
+ * phone events carry no more, and a device of another type can have the
+ * same name.
+ */
+export function updateDeviceConnection(target: DeviceRef | string, connected: boolean): void {
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.map((d) =>
-      d.name === name
+      (typeof target === 'string' ? d.type === 'phone' && d.name === target : sameDevice(d, target))
         ? { ...d, attestationStatus: connected ? 'connected' : 'disconnected' }
         : d
     ),
@@ -290,11 +295,11 @@ export function updateDevicePolicy(ref: DeviceRef, policy: AttestationPolicy | n
   }));
 }
 
-export function updateDeviceBackend(name: string, isBackend: boolean): void {
+export function updateDeviceBackend(ref: DeviceRef, isBackend: boolean): void {
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.map((d) =>
-      d.name === name ? { ...d, isBackend } : d
+      sameDevice(d, ref) ? { ...d, isBackend } : d
     ),
   }));
 }

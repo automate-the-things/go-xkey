@@ -1,6 +1,6 @@
 # xkey Platform Store
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `xkey platform-store` CLI over xkmsd's named-secret store; the [seal](../seal/) feature folder is normative for sealing.
 
 The Platform Store provides a named-secret API for storing and retrieving sealed credentials on the local machine. Secrets are encrypted at rest by the storage backend the store is built on, typically a sealed backend using the configured sealing strategy (TPM2, PKCS#11, cloud KMS, or passphrase).
@@ -12,7 +12,7 @@ The Platform Store operates through the xkmsd service. The xkey CLI delegates to
 ```
 xkey CLI
       |
-      | SDK transport (Unix socket, gRPC, REST, QUIC)
+      | SDK transport (Unix socket, gRPC, REST, QUIC, MCP)
       v
    xkmsd
       |
@@ -186,9 +186,9 @@ const (
 ## Sealing Strategy Selection
 
 There is no implicit preference order. `PlatformSealer.BestStrategy()`
-(`go-xkms/pkg/seal/platform_sealer.go:157`) returns `ErrNoStrategySpecified` unless the
+(`go-xkms/pkg/seal/platform_sealer.go:158`) returns `ErrNoStrategySpecified` unless the
 config sets an explicit `PreferenceOrder`. Strategy IDs are `tpm2`, `pkcs11`,
-`awskms`, `gcpkms`, `azurekv` and `vault` (`go-xkms/pkg/seal/strategy.go:109-124`),
+`awskms`, `gcpkms`, `azurekv` and `vault` (`go-xkms/pkg/seal/strategy.go:123-141`),
 plus `none` and `passphrase` (owned by go-quicraft) and `shamir` (owned by
 go-qrdb), aliased into the same `StrategyID` type.
 

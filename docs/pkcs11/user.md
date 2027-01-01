@@ -1,6 +1,6 @@
 # PKCS#11 — User Guide
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this is
@@ -8,9 +8,10 @@
 xkey can use a PKCS#11-compatible hardware token — a YubiKey, a SoftHSM2
 software token for testing, or any HSM that ships a PKCS#11 shared
 library — as the crypto backend for PIV certificates, SSH keys, and the
-barrier's sealing strategy. There is no dedicated `xkey pkcs11` command:
-you register and connect to a token through the desktop app, then select
-`pkcs11` as the `--backend` on whichever CLI command you're using.
+barrier's sealing strategy. There is no dedicated `xkey pkcs11` command.
+In the desktop app you register and connect a token. On the command line you
+select `pkcs11` as the backend and name the library, token label and PIN; no
+registration in the app is needed.
 
 ## Register and connect a token (GUI)
 
@@ -21,10 +22,13 @@ Available in personal mode. In enterprise mode the Admin view is hidden.
    `libykcs11.so` on common install paths automatically and probes its
    slots; for **PKCS#11 / HSM** you enter the library path and its slots
    are probed. A SoftHSM2 library (`libsofthsm2.so`) gets its token
-   directory auto-configured if `SOFTHSM2_CONF` is not already set.
+   directory auto-configured if `SOFTHSM2_CONF` is not already set and no
+   SoftHSM2 config exists in `/etc` or `~/.config/softhsm2`.
 3. **Test Connection** validates the library and PIN against the chosen
    slot before you commit to it. A **PKCS#11 / HSM** slot can instead be
-   initialized here (**Initialize token**, with an SO PIN and a user PIN).
+   initialized (**Initialize token**, with a token label, an SO PIN and a user
+   PIN). That happens when you click **Add Backend**, not on **Test
+   Connection**, and it erases what is on the token.
 4. **Add Backend** registers the module and connects an authenticated
    session to the slot. Registering persists the module to the xkey config
    file, so it is available again after a restart without re-entering the
@@ -34,11 +38,10 @@ Available in personal mode. In enterprise mode the Admin view is hidden.
 5. The backend's **Connect** and **Disconnect** buttons in the Admin view
    reopen or close that session later.
 
-## Use the connected token
+## Use a token on the command line
 
-Once connected, `pkcs11` becomes a usable `--backend` value on the
-commands below, in a binary built with `-tags pkcs11` (`make build`
-includes it unless you pass `WITH_PKCS11=0`):
+`pkcs11` is a backend value on the commands below, in a binary built with
+`-tags pkcs11` (`make build` includes it unless you pass `WITH_PKCS11=0`):
 
 For PIV certificates and key generation, type the token PIN; the `read -rs`
 line waits for typed input, so paste it on its own:
@@ -53,7 +56,8 @@ printf '%s\n' "$PKCS11_PIN" | xkey piv --backend pkcs11 \
   --pkcs11-library /usr/lib/libykcs11.so --pkcs11-token "YubiKey PIV" \
   --pkcs11-pin-stdin status
 
-# PIV-over-mTLS login
+# PIV-over-mTLS login (library and token label from piv.pkcs11_library and
+# piv.pkcs11_token in the config file, PIN from XKEY_PIV_PKCS11_PIN)
 xkey auth login --server https://xkms.example.com:8443 --piv --slot 9c --backend pkcs11
 
 # SSH keys (on an xkmsd's token; without a server, on this machine's token)
@@ -129,7 +133,7 @@ scripted or headless PIV/SSH/barrier operations.
 
 ## See also
 
-- [CLI](cli.md) — every command that accepts `--backend pkcs11`
+- [CLI](cli.md) — the commands that can use a PKCS#11 token
 - [Architecture](architecture.md) — why the surface is split this way
 - Root PKCS#11 module (for embedding xkey behind a system PKCS#11
   library): [`go-xkms/docs/pkcs11-provider-module/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md)

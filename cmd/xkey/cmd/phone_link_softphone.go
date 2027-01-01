@@ -140,9 +140,8 @@ func openPhoneTransport(cfg *phone.BLETransportConfig) (pairingTransport, error)
 }
 
 // openPhoneKeyBackend builds the phone key backend over a software-phone link
-// that is opened -- address checked, banner printed, socket dialled -- on the
-// backend's first send, which is its Connect handshake: as with Bluetooth, a
-// phone that cannot be reached fails at Connect, not at construction. The
+// that is opened -- address checked, banner printed, socket dialled -- by the
+// backend's Connect: as with Bluetooth, a phone that cannot be reached fails at Connect, not at construction. The
 // config, and with it cfg.OwnsStaticKey, goes to
 // phone.NewPhoneKeyBackendWithTransport unchanged, so its rules alone decide
 // who releases the key.
@@ -157,9 +156,9 @@ func openPhoneKeyBackend(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBacke
 	}})
 }
 
-// softphoneBackendLink is the backend's link: a TCP transport dialled on the
-// first send and kept until Close. A dropped socket is not redialled; the
-// backend sees the send or receive error.
+// softphoneBackendLink is the backend's link: a TCP transport that Connect
+// dials. A send never dials: on a dropped socket the backend sees the send or
+// receive error, so nothing of one session reaches the socket of the next.
 type softphoneBackendLink struct {
 	cfg    pairing.TCPTransportConfig
 	mu     sync.Mutex
@@ -169,25 +168,34 @@ type softphoneBackendLink struct {
 
 var _ pairingproto.Transport = (*softphoneBackendLink)(nil)
 
-func (l *softphoneBackendLink) open(ctx context.Context) (*pairing.TCPTransport, error) {
+// Connect dials the software phone. It keeps a socket that is up and replaces
+// one that is dead. The phone backend calls it before every handshake.
+func (l *softphoneBackendLink) Connect(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return nil, pairingproto.ErrBackendClosed
+		return pairingproto.ErrBackendClosed
 	}
 	if l.tcp != nil {
-		return l.tcp, nil
+		if l.tcp.IsConnected() {
+			return nil
+		}
+		dead := l.tcp
+		l.tcp = nil
+		if err := dead.Close(); err != nil {
+			slog.Default().Debug("closing the dead software phone socket failed", "error", err)
+		}
 	}
 	cfg := l.cfg
 	tcp, err := newSoftphoneTCP(&cfg)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := tcp.Connect(ctx); err != nil {
-		return nil, errors.Join(err, tcp.Close())
+		return errors.Join(err, tcp.Close())
 	}
 	l.tcp = tcp
-	return tcp, nil
+	return nil
 }
 
 func (l *softphoneBackendLink) current() *pairing.TCPTransport {
@@ -197,9 +205,9 @@ func (l *softphoneBackendLink) current() *pairing.TCPTransport {
 }
 
 func (l *softphoneBackendLink) Send(ctx context.Context, message []byte) error {
-	tcp, err := l.open(ctx)
-	if err != nil {
-		return err
+	tcp := l.current()
+	if tcp == nil {
+		return pairingproto.ErrNotConnected
 	}
 	return tcp.Send(ctx, message)
 }
@@ -213,9 +221,9 @@ func (l *softphoneBackendLink) Receive(ctx context.Context) ([]byte, error) {
 }
 
 func (l *softphoneBackendLink) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
-	tcp, err := l.open(ctx)
-	if err != nil {
-		return nil, err
+	tcp := l.current()
+	if tcp == nil {
+		return nil, pairingproto.ErrNotConnected
 	}
 	return tcp.SendAndReceive(ctx, message)
 }
@@ -226,8 +234,9 @@ func (l *softphoneBackendLink) IsConnected() bool {
 }
 
 // Disconnect drops the current socket and leaves the link open: the next
-// send dials again. The phone backend calls it when a session is lost, so a
-// restarted softphone is reached on a fresh connection.
+// Connect dials again. The phone backend calls it when a session is lost or
+// a handshake failed, so a restarted softphone is reached on a fresh
+// connection.
 func (l *softphoneBackendLink) Disconnect() error {
 	l.mu.Lock()
 	tcp := l.tcp

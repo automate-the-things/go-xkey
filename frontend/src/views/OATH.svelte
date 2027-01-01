@@ -27,6 +27,11 @@
   // The period that each code was made for, by account ID.
   const codePeriods: Record<string, number> = {};
 
+  // The number of the newest code request, by account ID. An account that is
+  // deleted and added again keeps its ID, so the period alone is not enough.
+  const codeRequests: Record<string, number> = {};
+  let lastRequest = 0;
+
   /** Renews the code of every TOTP account whose own period has ended. */
   async function renewCodes(accounts: OATHAccount[], now: number): Promise<void> {
     if (!isWailsAvailable()) return;
@@ -36,9 +41,11 @@
       const current = Math.floor(now / account.period);
       if (codePeriods[account.id] === current) return;
       codePeriods[account.id] = current;
+      const request = ++lastRequest;
+      codeRequests[account.id] = request;
       const result = await callBackend<TOTPCode>('OATHService', 'GenerateTOTP', account.id);
-      // A later period has started, or the account was deleted.
-      if (codePeriods[account.id] !== current) return;
+      // A newer request was made, or the account was deleted.
+      if (codeRequests[account.id] !== request) return;
       codes = { ...codes, [account.id]: result ? result.code : '' };
     }));
   }
@@ -85,11 +92,17 @@
     oathState.update((s) => ({ ...s, searchQuery: value }));
   }
 
-  function handleCopy(code: string): void {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(code);
+  /** Copies the code, and answers whether that worked. */
+  async function handleCopy(code: string): Promise<boolean> {
+    try {
+      // Without a clipboard this throws too.
+      await navigator.clipboard.writeText(code);
+      addNotification('success', 'Code copied to clipboard');
+      return true;
+    } catch {
+      addNotification('error', 'Failed to copy code');
+      return false;
     }
-    addNotification('success', 'Code copied to clipboard');
   }
 
   // The HOTP accounts whose next code is being made, by account ID.
@@ -116,6 +129,7 @@
     }
     removeAccount(accountId);
     delete codePeriods[accountId];
+    delete codeRequests[accountId];
     delete codes[accountId];
     codes = codes;
     addNotification('success', 'Account deleted');

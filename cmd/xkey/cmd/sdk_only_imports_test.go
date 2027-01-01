@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,15 +62,19 @@ func findModuleRoot(t *testing.T) string {
 	}
 }
 
-// TestXKey_NoRootInternalImports guards SPEC row xkey-sdk-only: xkey reaches
-// go-xkms through sdk/go only, so no non-test file in the module imports
-// go-xkms's root pkg/ or internal/ packages.
-func TestXKey_NoRootInternalImports(t *testing.T) {
-	forbidden := []string{
-		"github.com/jeremyhahn/go-xkms/internal/",
-		"github.com/jeremyhahn/go-xkms/pkg/",
-	}
-	root := findModuleRoot(t)
+// xkmsImport is one forbidden import: the file that holds it, relative to the
+// scanned root, and the import path.
+type xkmsImport struct {
+	File   string
+	Import string
+}
+
+// scanXKMSImports reads the imports of every Go file under root, whatever its
+// build tags, and returns those that start with a forbidden prefix and the
+// number of files it read. It skips testdata, vendor and dot-directories below
+// root, and reads _test.go files only when withTests is set.
+func scanXKMSImports(root string, forbidden []string, withTests bool) ([]xkmsImport, int, error) {
+	var found []xkmsImport
 	fset := token.NewFileSet()
 	walked := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
@@ -83,7 +88,7 @@ func TestXKey_NoRootInternalImports(t *testing.T) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if !strings.HasSuffix(path, ".go") || (!withTests && strings.HasSuffix(path, "_test.go")) {
 			return nil
 		}
 		f, perr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
@@ -91,21 +96,111 @@ func TestXKey_NoRootInternalImports(t *testing.T) {
 			return perr
 		}
 		walked++
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return rerr
+		}
 		for _, imp := range f.Imports {
-			p, _ := strconv.Unquote(imp.Path.Value)
+			p, uerr := strconv.Unquote(imp.Path.Value)
+			if uerr != nil {
+				return uerr
+			}
 			for _, prefix := range forbidden {
 				if strings.HasPrefix(p, prefix) {
-					rel, _ := filepath.Rel(root, path)
-					t.Errorf("%s imports %s: xkey reaches go-xkms through sdk/go only", rel, p)
+					found = append(found, xkmsImport{File: filepath.ToSlash(rel), Import: p})
 				}
 			}
 		}
 		return nil
 	})
+	return found, walked, err
+}
+
+// forbiddenXKMSImports are the go-xkms import prefixes the guard refuses.
+func forbiddenXKMSImports() []string {
+	return []string{
+		"github.com/jeremyhahn/go-xkms/internal/",
+		"github.com/jeremyhahn/go-xkms/pkg/",
+	}
+}
+
+// TestXKey_NoRootInternalImports guards SPEC row xkey-sdk-only: xkey reaches
+// go-xkms through sdk/go only, so no non-test file in the module imports
+// go-xkms's root pkg/ or internal/ packages.
+func TestXKey_NoRootInternalImports(t *testing.T) {
+	root := findModuleRoot(t)
+	found, walked, err := scanXKMSImports(root, forbiddenXKMSImports(), false)
 	if err != nil {
 		t.Fatalf("walk %s: %v", root, err)
 	}
+	for _, f := range found {
+		t.Errorf("%s imports %s: xkey reaches go-xkms through sdk/go only", f.File, f.Import)
+	}
 	if walked == 0 {
 		t.Fatal("walked no Go files")
+	}
+	t.Logf("read %d Go files", walked)
+}
+
+// TestScanXKMSImports_RefusesARawImport proves that the scan the guard runs
+// reports a raw go-xkms import by file and import path. Every tree also holds
+// a file that imports sdk/go, which must pass.
+func TestScanXKMSImports_RefusesARawImport(t *testing.T) {
+	const (
+		internalImport = "github.com/jeremyhahn/go-xkms/internal/server"
+		pkgImport      = "github.com/jeremyhahn/go-xkms/pkg/storage"
+		sdkImport      = "github.com/jeremyhahn/go-xkms/sdk/go/storage"
+	)
+	tests := []struct {
+		name       string
+		file       string
+		constraint string
+		imp        string
+		withTests  bool
+		refused    bool
+		walked     int
+	}{
+		{name: "internal", file: "a/raw.go", imp: internalImport, refused: true, walked: 2},
+		{name: "pkg", file: "a/raw.go", imp: pkgImport, refused: true, walked: 2},
+		{name: "internal behind a build tag", file: "a/raw.go", constraint: "//go:build ble\n\n", imp: internalImport, refused: true, walked: 2},
+		{name: "pkg behind a build tag", file: "a/raw.go", constraint: "//go:build ble\n\n", imp: pkgImport, refused: true, walked: 2},
+		{name: "testdata is skipped", file: "a/testdata/raw.go", imp: pkgImport, walked: 1},
+		{name: "vendor is skipped", file: "vendor/a/raw.go", imp: pkgImport, walked: 1},
+		{name: "dot-directory is skipped", file: ".cache/raw.go", imp: pkgImport, walked: 1},
+		{name: "test file with tests", file: "a/raw_test.go", imp: pkgImport, withTests: true, refused: true, walked: 2},
+		{name: "test file without tests", file: "a/raw_test.go", imp: pkgImport, walked: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(name, constraint, imp string) {
+				t.Helper()
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				src := constraint + "package a\n\nimport _ " + strconv.Quote(imp) + "\n"
+				if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("a/sdk.go", "", sdkImport)
+			write(tt.file, tt.constraint, tt.imp)
+
+			found, walked, err := scanXKMSImports(root, forbiddenXKMSImports(), tt.withTests)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []xkmsImport
+			if tt.refused {
+				want = []xkmsImport{{File: tt.file, Import: tt.imp}}
+			}
+			if !slices.Equal(found, want) {
+				t.Errorf("found %v, want %v", found, want)
+			}
+			if walked != tt.walked {
+				t.Errorf("read %d files, want %d", walked, tt.walked)
+			}
+		})
 	}
 }

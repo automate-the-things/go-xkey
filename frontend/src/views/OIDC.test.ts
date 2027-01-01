@@ -89,6 +89,27 @@ afterEach(() => {
 });
 
 describe('OIDC view', () => {
+  it.each(['GetTemplates', 'ListProviders', 'ListTokens'] as const)(
+    'makes no further call when it is left during %s',
+    async (method) => {
+      const oidc = installMock();
+      let answer: (value: unknown) => void = () => {};
+      oidc[method].mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+      const view = render(OIDC);
+      await waitFor(() => expect(oidc[method]).toHaveBeenCalledTimes(1));
+      view.unmount();
+      const calls = () => Object.values(oidc).map((fn) => fn.mock.calls.length);
+      const before = calls();
+      // waitFor sets intervals of its own.
+      setIntervalSpy.mockClear();
+      answer([]);
+      await settled();
+      expect(calls()).toEqual(before);
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+    },
+  );
+
   it('lists the providers of the backend', async () => {
     const oidc = installMock();
     oidc.ListProviders.mockResolvedValue([provider]);
@@ -251,6 +272,25 @@ describe('OIDC view', () => {
     expect(view.getByRole('button', { name: 'Run Script' })).toBeDisabled();
     await fireEvent.click(view.getByRole('tab', { name: 'Scripts' }));
     expect(view.getByRole('button', { name: 'Open Script Runner' })).toBeDisabled();
+  });
+
+  it.each([
+    ['failed exec shows an error', () => Promise.reject('no stored tokens'), 'no stored tokens'],
+    ['exec without a result shows an error', () => Promise.resolve(null), 'The script did not run.'],
+  ])('%s', async (_name, execute, message) => {
+    const oidc = { ...installMock(), ExecuteScript: vi.fn().mockImplementation(execute) };
+    (window as any).go.services.OIDCService = oidc;
+    oidc.ListProviders.mockResolvedValue([{ ...provider, exec: 'echo hello' }]);
+    oidc.ListTokens.mockResolvedValue([token]);
+    const view = render(OIDC);
+    await loaded(oidc);
+    await fireEvent.click(await view.findByTitle('Actions'));
+    await fireEvent.click(await view.findByText('Run Exec'));
+    const dialog = within(await view.findByRole('dialog'));
+    await fireEvent.click(dialog.getByRole('button', { name: 'Run' }));
+    expect(await dialog.findByText(message)).toBeVisible();
+    expect(oidc.ExecuteScript).toHaveBeenCalledWith('example-idp', 'echo hello');
+    expect(dialog.getByRole('button', { name: 'Run' })).toBeEnabled();
   });
 
   it('adds a provider with the values of the dialog', async () => {

@@ -1,6 +1,6 @@
 # xKey Enterprise Mode
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `policy:` section, its HMAC seal and the SO/User login gate; the provisioning and onboarding wizards are in [setup-wizard](../setup-wizard/).
 
 Enterprise mode adds an organization-managed security policy with tamper detection, an SO/User login gate, and SO/User separation. It is designed for deployments where a Security Officer (SO) provisions devices before handing them to end users.
@@ -24,17 +24,20 @@ No config flag is needed. The application infers the mode from filesystem state:
 ## Policy Section
 
 The `policy:` section of the unified config (`PolicySection`,
-`pkg/config/policy.go:32-134`) holds 41 SO-controlled fields. Every field
+`pkg/config/policy.go:32-148`) holds 43 SO-controlled fields. Every field
 is covered by the HMAC integrity tag. Defaults are `DefaultPolicy()`
-(`policy.go:166`).
+(`policy.go:180`).
 
 Where a field is gated in a GUI service, a denied call returns a typed
-`*PolicyDeniedError` (`pkg/gui/services/errors.go:783`) and the precondition check
+`*PolicyDeniedError` (`pkg/gui/services/errors.go:796`) and the precondition check
 returns `*PolicyPreconditionError` (`pkg/gui/enterprise_policy.go:143`).
 Fields marked *provisioning only* are written by SO provisioning
 (`ApplySOProvisioning`,
 `pkg/gui/services/setup_wizard_service.go`) and shown in the
-GUI, but no runtime enforcement point reads them.
+GUI, but no runtime enforcement point reads them. User onboarding reads
+`storage_type` once, to check the storage the SO chose. The wizard has no
+input for `allowed_backends`, `default_backend` and `attestation_mode`:
+provisioning writes their defaults.
 
 ### Security Requirements
 
@@ -76,7 +79,7 @@ would lock out the one person who could fix the deployment.
 ### Auto-Unseal Policy
 
 Both fields gate `AppService.ToggleBarrierAutoUnseal`
-(`pkg/gui/services/app_service.go:682`):
+(`pkg/gui/services/app_service.go:685`):
 `user_can_configure_auto_unseal` false refuses any change, and
 `allow_auto_unseal` false refuses enabling it.
 
@@ -92,25 +95,28 @@ by hiding the control in the GUI:
 
 | Field | Type | Default | Enforced in |
 |-------|------|---------|-------------|
-| `user_can_configure_theme` | bool | true | `AppService.SetTheme` (`app_service.go:660`) |
+| `user_can_configure_theme` | bool | true | `AppService.SetTheme` (`app_service.go:662`) |
 | `user_can_manage_trust_store` | bool | true | `TrustService` (`trust_service.go:163`) |
 | `user_can_view_audit_log` | bool | true | `AuditService` (`audit_service.go:136`) |
-| `user_can_manage_sealed_data` | bool | true | `SealService` (`seal_service.go:453`) |
+| `user_can_manage_sealed_data` | bool | true | `SealService` (`seal_service.go:568`) |
 | `user_can_change_own_pin` | bool | true | `PINService` (`pin_service.go:367`) |
-| `user_can_toggle_dev_tools` | bool | true | `AppService` dev-tools toggle (`app_service.go:711`) |
-| `user_can_configure_extension` | bool | true | Browser-extension settings (`enterprise_policy.go:86`) |
+| `user_can_toggle_dev_tools` | bool | true | `AppService` dev-tools toggle (`app_service.go:712`) |
+| `user_can_configure_extension` | bool | true | Browser-extension settings, `AutoFillService` (`autofill_service.go:176`) |
 
 ### Developer Surface
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `api_explorer_enabled` | bool | true | API Explorer is enabled at all (`api_explorer_service.go:212`) |
-| `api_explorer_sandbox_policy` | string | "" | API Explorer sandbox policy; validated on load (`config.go:591`) |
-| `developer_tools_enabled` | bool | true | Developer Tools can be turned on at all (`app_service.go:714`) |
+| `api_explorer_sandbox_policy` | string | "" | API Explorer sandbox policy; validated on load (`config.go:751`) |
+| `developer_tools_enabled` | bool | true | Developer Tools can be turned on at all (`app_service.go:717`) |
 
 ### Browser Extension
 
-`policy.go:59-66`; applied to the extension gates by `enterprise_policy.go`.
+`policy.go:59-66`; applied to the extension gates by `enterprise_policy.go` in
+the GUI and by `extension_serve.go` in `xkey extension serve`.
+In `xkey extension serve`, `extension_require_pairing` overrides
+`--no-pairing`.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -125,17 +131,46 @@ by hiding the control in the GUI:
 ### Phone Pairing and Sync
 
 Each pair is an answer plus a lock: while the `lock_*` field is false the
-user's own setting governs (`devices.yaml`, or `--allow-sync` for sync); while
-it is true the sealed policy does. All default to false, the safe value
-(`policy.go:85-125`).
+user's own setting governs (`devices.yaml`, `--allow-sync` for sync, or the
+TCP opt-in for the transport); while it is true the sealed policy does. The
+allow-list is empty by default and every other field is false, the safe values
+(`policy.go:85-139`).
 
 | Field | Answer to |
 |-------|-----------|
 | `pairing_allow_unattestable_devices` / `lock_pairing_attestation_policy` | May `xkey device pair` accept a phone whose hardware attestation cannot be verified? |
 | `pairing_allowed_applications`, `pairing_allow_unpinned_signatures` / `lock_pairing_application_policy` | Which xkey-android builds attested pairing accepts; when locked, the policy list is used in full, never merged with `devices.yaml` |
 | `phone_sync_allow_secret_export` / `lock_phone_sync_policy` | May `xkey device listen`/`relay` export password-vault or OATH secrets to the phone? |
+| `phone_allow_tcp_transport` / `lock_phone_transport_policy` | May the TCP phone transport be enabled? The policy can refuse it, never turn it on |
 
-The answers of these fields (not the locks) form one `DeviceSharePolicy`
+The transport pair is resolved by `ResolveTCPTransport`
+(`pkg/config/tcp_transport.go`) for `xkey device relay` and `cmd/e2eprobe`,
+together with the config key `phone.tcp_transport_enabled` and the flag
+`--enable-tcp`:
+
+| Verified policy | Result |
+|-----------------|--------|
+| locked, not allowed | Refused, even with the key or the flag; the error names `lock_phone_transport_policy` |
+| locked, allowed | The key or the flag decides |
+| not locked, not allowed | The key or the flag decides; one warning is logged when TCP is enabled |
+| not locked, allowed | The key or the flag decides |
+
+**The policy pair on a sealed host.** Only a verified policy is consulted.
+Where the policy section is sealed and the run cannot verify it (no SO PIN, or
+a PIN that does not match), TCP is refused, also with the config key or the
+flag: the run cannot know whether the Security Officer locked it off. The error
+is typed (`*config.TCPTransportPolicyUnverifiedError`), matches
+`pairing.ErrTCPTransportDisabled`, and names the sealed policy and the ways to
+supply the SO PIN (`XKEY_SO_PIN`, or `--so-pin-stdin` for the relay). An
+unsealed section is the user's own file and decides nothing here: the key or
+the flag does. A run that nobody opted in to reads no policy. A policy sealed
+before the two fields existed is sealed again by the Security Officer; there is
+no second canonical form. A policy imported as a signed file (row
+`signed-policy-file`, planned) is verified at every start without a PIN, and
+the refusal for want of a PIN does not arise there.
+
+The answers of the pairing and sync fields (not the locks, and not the
+transport pair) form one `DeviceSharePolicy`
 (`pkg/config/device_share_policy.go:29`), read only from a sealed,
 verified section. No production code reads that value or merges it with a
 backend's policy (`DeviceSharePolicy.Stricter` has no caller outside its
@@ -178,7 +213,7 @@ HKDF provides domain separation, so the policy integrity key is independent of o
 ### Canonical JSON
 
 The section is serialized with `encoding/json`, which marshals struct fields
-in declaration order (`PolicyCanonicalJSON`, `policy.go:208`):
+in declaration order (`PolicyCanonicalJSON`, `policy.go:222`):
 
 ```
 HMAC-SHA256(key, canonical_json(PolicySection)) -> tag
@@ -186,7 +221,7 @@ HMAC-SHA256(key, canonical_json(PolicySection)) -> tag
 
 Adding, removing or reordering a field changes this encoding, so an
 enterprise deployment must re-seal its policy after upgrading to a build with
-a different field set; until then it reads as tampered (`policy.go:199-203`).
+a different field set; until then it reads as tampered (`policy.go:213-217`).
 
 ### HMAC File Format
 
@@ -236,7 +271,9 @@ The last two cases are errors rather than states, so an unverified sealed sectio
 
 `xkey extension serve` also does not start, with or without an SO PIN, when looking for the HMAC file fails.
 
-The application allow-list is resolved on unattended reconnects too, so there only `XKEY_SO_PIN` can supply the SO PIN (`device_pairing_policy_shared.go:53-54`).
+`xkey device listen` and `xkey device relay` accept the SO PIN in the same way. With an SO PIN that verifies, the policy is honoured. With one that does not verify, neither starts: `listen` returns `ErrPairingPolicyRefused` and a `relay` opted in to TCP returns `*config.TCPTransportPolicyUnverifiedError`, which it also returns on a sealed host without an SO PIN (see [Phone Pairing and Sync](#phone-pairing-and-sync)).
+
+The application allow-list is resolved on unattended reconnects too, so every command, `xkey device pair` included, takes the SO PIN for it from `XKEY_SO_PIN` only, never from `--so-pin-stdin` (`device_pairing_policy_shared.go:53-54`).
 
 The GUI follows the same rule. Before any SO login, an enterprise-mode GUI runs on `DefaultPolicy()`. When the SO logs in and the HMAC verifies, the verified section replaces those defaults for the rest of the session (`auth_service.go:206-207`). A section that fails verification leaves the defaults in place.
 

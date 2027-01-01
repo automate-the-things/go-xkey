@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — API
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Three transports carry this feature's traffic, all local to the machine
@@ -13,7 +13,8 @@ stdin/stdout, length-prefixed JSON (`pkg/nativemsg.ReadMessage`/
 Chrome's limit). Message types (`MsgType*` constants in
 `pkg/nativemsg/protocol.go`):
 `handshake`/`handshake_ok` (X25519 key exchange), `handshake_pair` (host
-requires pairing), `handshake_rejected` (identity check failed),
+requires pairing), `handshake_rejected` (identity check failed, or
+pairing could not start),
 `pairing_confirm`/`pairing_ok`/`pairing_failed` (pairing-code ceremony),
 `encrypted` (every payload after handshake, AES-256-GCM with a monotonic
 nonce), `error`. See [architecture.md](architecture.md) for the full
@@ -90,14 +91,16 @@ Handled in `extension/src/background.ts` and `popup.ts` outside that union:
 | Message | From → to | Answer |
 |---|---|---|
 | `unlock` | popup → background | `unlock_result` |
+| `pairing_submit` (the request is in the union) | popup → background | `pairing_ok` or `pairing_failed` |
 | `pairing_cancel` | popup → background | `pairing_cancelled` |
 | `vault_unlock_key_factor` | content script → background | `vault_unlock_result` |
 | `fill_from_popup` | popup → content script | none |
 
 ### Page bridge (`window.postMessage`)
 
-The content script accepts messages only from its own window and origin, and
-tags each reply with `source: 'xkey-extension'`:
+The content script accepts messages only from its own window and origin that
+carry `source: 'xkms-console'` and a string `requestId`. It tags each reply
+with `source: 'xkey-extension'` and the same `requestId`:
 
 | Message | From → to | Answer |
 |---|---|---|

@@ -16,7 +16,6 @@
 package phone
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,6 +26,9 @@ import (
 // are zeroed once Noise has encrypted the response, and that the phone still
 // receives the response intact.
 func TestBLEPeripheral_ProcessRequestWipesPlaintexts(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	handler := &retainingHandler{}
 	writer := newCaptureWriter()
 	p := newTestPeripheral(t, handler, writer)
@@ -35,7 +37,7 @@ func TestBLEPeripheral_ProcessRequestWipesPlaintexts(t *testing.T) {
 	request := []byte(`{"jsonrpc":"2.0","id":1,"method":"remote.decrypt"}`)
 	encrypted, err := initiator.Encrypt(request)
 	require.NoError(t, err)
-	require.NoError(t, p.processRequest(context.Background(), encrypted))
+	require.NoError(t, processEncrypted(t, p, encrypted))
 
 	plaintext, err := initiator.Decrypt(writer.reassemble(t))
 	require.NoError(t, err)

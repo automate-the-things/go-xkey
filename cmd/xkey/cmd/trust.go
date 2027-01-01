@@ -37,6 +37,7 @@ import (
 	"time"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/jeremyhahn/go-truststrap/pkg/dane"
 	noisebootstrap "github.com/jeremyhahn/go-truststrap/pkg/noiseproto/bootstrap"
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
@@ -447,12 +448,12 @@ func trustStoreDir() (string, error) {
 // openTrustStore creates a FileStore at the directory trustStoreDir
 // resolves. The store constructor creates the directory on open for every
 // caller, so read and write commands share this one creating opener.
-func openTrustStore() (*truststore.FileStore, error) {
+func openTrustStore() (*xkeytrust.Store, error) {
 	storePath, err := trustStoreDir()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustStoreOpen, Cause: err}
 	}
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storePath})
+	store, err := xkeytrust.Open(storePath)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustStoreOpen, Cause: err}
 	}
@@ -497,7 +498,7 @@ var openLocalTrustRoots = func(ctx context.Context) (trustRootClient, error) {
 // closes both.
 type localTrustRoots struct {
 	*sdkembedded.Transport
-	store *truststore.FileStore
+	store *xkeytrust.Store
 }
 
 // Close closes the transport and the store under it.
@@ -510,7 +511,7 @@ func (l *localTrustRoots) Close() error {
 // embedded XKMSServicer is nil, and the trust commands call nothing else.
 type fileTrustRootServicer struct {
 	sdkembedded.XKMSServicer
-	store *truststore.FileStore
+	store *xkeytrust.Store
 }
 
 // TrustRootList lists the local roots, sorted by subject, optionally only
@@ -1093,12 +1094,12 @@ func runTrustClassify(cmd *cobra.Command, args []string) (err error) {
 	return nil
 }
 
-// runTrustInstall installs a certificate from the trust store to the OS trust store.
 // newOSCertStore opens the operating system's certificate trust store for
 // trust install, uninstall and fetch --install-system. Tests replace it so
 // the flows run without root or a system store refresh.
 var newOSCertStore = truststore.NewOSCertStore
 
+// runTrustInstall installs a certificate from the trust store to the OS trust store.
 func runTrustInstall(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	fingerprint := strings.ToLower(strings.TrimSpace(args[0]))
@@ -1116,42 +1117,64 @@ func runTrustInstall(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
-	// Find the certificate in the trust store.
-	certs, err := store.Certificates()
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustInstallFailed, Cause: err}
-	}
-
-	var cert *x509.Certificate
-	for _, c := range certs {
-		if truststore.Fingerprint(c) == fingerprint {
-			cert = c
-			break
-		}
-	}
-	if cert == nil {
-		return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
-	}
-
-	// Create the OS cert store.
-	osCertStore, err := newOSCertStore()
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustInstallFailed, Cause: err}
-	}
-
 	label := osTrustLabel(fingerprint)
-
-	if err := osCertStore.Install(cert, label); err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustInstallFailed, Cause: err}
-	}
-
-	// Track the installation status in the trust store metadata.
-	if err := store.SetSystemInstalled(fingerprint, true); err != nil {
-		return &DetailError{Err: ErrTrustInstallFailed, Detail: fmt.Sprintf(": failed to update metadata: %v", err)}
+	if err := updateOSTrust(store, ErrTrustInstallFailed, func(store truststore.TrustStore) error {
+		cert, err := storedCertificate(store, fingerprint)
+		if errors.Is(err, ErrTrustCertificateNotFound) {
+			return err
+		}
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrTrustInstallFailed, Cause: err}
+		}
+		osCertStore, err := newOSCertStore()
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrTrustInstallFailed, Cause: err}
+		}
+		if err := osCertStore.Install(cert, label); err != nil {
+			return &SentinelCauseError{Sentinel: ErrTrustInstallFailed, Cause: err}
+		}
+		// Track the installation status in the trust store metadata.
+		if err := store.SetSystemInstalled(fingerprint, true); err != nil {
+			return &DetailError{Err: ErrTrustInstallFailed, Detail: fmt.Sprintf(": failed to update metadata: %v", err)}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	_, _ = fmt.Fprintf(out, "Certificate %s installed to OS trust store as %s\n", fingerprint, label)
 	return nil
+}
+
+// updateOSTrust runs change, which changes the OS trust store and then its
+// record in store, under the store lock: no other writer can come between the
+// two, and without the lock the OS trust store stays as it is. failed is the
+// sentinel for a lock or a store that is not available.
+func updateOSTrust(store *xkeytrust.Store, failed error, change func(store truststore.TrustStore) error) error {
+	ran := false
+	err := store.Update(func(store truststore.TrustStore) error {
+		ran = true
+		return change(store)
+	})
+	if err != nil && !ran {
+		return &SentinelCauseError{Sentinel: failed, Cause: err}
+	}
+	return err
+}
+
+// storedCertificate returns the certificate of store with the full
+// fingerprint, or ErrTrustCertificateNotFound.
+func storedCertificate(store truststore.TrustStore, fingerprint string) (*x509.Certificate, error) {
+	certs, err := store.Certificates()
+	if err != nil {
+		return nil, err
+	}
+	for _, cert := range certs {
+		if truststore.Fingerprint(cert) == fingerprint {
+			return cert, nil
+		}
+	}
+	return nil, &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
 }
 
 // runTrustUninstall removes a certificate from the OS trust store.
@@ -1177,28 +1200,29 @@ func runTrustUninstall(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
-	// Verify the certificate exists in the trust store.
-	exists, err := store.Contains(fingerprint)
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
-	}
-	if !exists {
-		return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
-	}
-
-	// Create the OS cert store.
-	osCertStore, err := newOSCertStore()
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
-	}
-
-	if err := removeInstalledRoot(osCertStore, fingerprint); err != nil {
+	if err := updateOSTrust(store, ErrTrustUninstallFailed, func(store truststore.TrustStore) error {
+		// Verify the certificate exists in the trust store.
+		exists, err := store.Contains(fingerprint)
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+		}
+		if !exists {
+			return &DetailError{Err: ErrTrustCertificateNotFound, Detail: fmt.Sprintf(": %s", fingerprint)}
+		}
+		osCertStore, err := newOSCertStore()
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrTrustUninstallFailed, Cause: err}
+		}
+		if err := removeInstalledRoot(osCertStore, fingerprint); err != nil {
+			return err
+		}
+		// Update the installation status in the trust store metadata.
+		if err := store.SetSystemInstalled(fingerprint, false); err != nil {
+			return &DetailError{Err: ErrTrustUninstallFailed, Detail: fmt.Sprintf(": failed to update metadata: %v", err)}
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-
-	// Update the installation status in the trust store metadata.
-	if err := store.SetSystemInstalled(fingerprint, false); err != nil {
-		return &DetailError{Err: ErrTrustUninstallFailed, Detail: fmt.Sprintf(": failed to update metadata: %v", err)}
 	}
 
 	_, _ = fmt.Fprintf(out, "Certificate %s removed from OS trust store\n", fingerprint)

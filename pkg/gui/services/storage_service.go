@@ -109,7 +109,23 @@ type StorageService struct {
 	mounted func() (bool, error)
 	// identity names the volume a directory is on. Nil asks the system.
 	identity func(dir *os.File) (string, error)
+	// openVolume returns the volume a migration as root works on. Nil opens
+	// the real one.
+	openVolume func(luksPath, mountPoint string) migrationVolume
 }
+
+// migrationVolume is the *luks.Volume behaviour a migration as root needs.
+type migrationVolume interface {
+	Exists() bool
+	Create(sizeBytes int64, passphrase string) error
+	Unlock(passphrase string) error
+	Lock() error
+	CopyDataToVolume(sourceDir string) error
+	IsMounted() (bool, error)
+}
+
+// Compile-time check that *luks.Volume satisfies migrationVolume.
+var _ migrationVolume = (*luks.Volume)(nil)
 
 // importLockTimeout caps how long a lock by hand waits for a password import to
 // end a write.
@@ -311,7 +327,7 @@ func (s *StorageService) RequireUnlocked() error {
 func CheckHomeMissing(resolveErr error) error {
 	var candidates []string
 	if env := os.Getenv(xhome.EnvHome); env != "" {
-		abs, err := filepath.Abs(env)
+		abs, err := xhome.SystemPath(env)
 		if err != nil {
 			return &xhome.ResolveError{Strategy: "lookup", Path: env, Err: errors.Join(resolveErr, err)}
 		}
@@ -517,8 +533,8 @@ func (s *StorageService) lockVolume() error {
 // original plaintext data is cleaned up and the volume is unlocked at
 // the real mount point for immediate use.
 //
-// When backupOriginal is true the original data directory is renamed to
-// <dir>-backup before cleanup; otherwise it is removed entirely.
+// When backupOriginal is true the original data is moved to <dir>-backup;
+// otherwise it is removed. The container stays at its path in both cases.
 //
 // Password imports end before the copy, as in LockVolume, and run again only on
 // stores opened after the migration, so that none saves to the original.
@@ -588,32 +604,35 @@ func (s *StorageService) migrateToEncryptedDirect(sizeGB int, passphrase string,
 	}
 	luksPath, dataDir := h.LUKSPath(), h.MountPoint()
 
-	// Create volume if it doesn't exist
-	vol := luks.NewVolumeWithPaths(luksPath, "")
-	if !vol.Exists() {
-		sizeBytes := int64(sizeGB) * bytesPerGB
-		defaultVol, newErr := luks.NewVolume()
-		if newErr != nil {
-			return newErr
+	openVolume := s.openVolume
+	if openVolume == nil {
+		openVolume = func(luksPath, mountPoint string) migrationVolume {
+			return luks.NewVolumeWithPaths(luksPath, mountPoint)
 		}
-		if err := defaultVol.Create(sizeBytes, passphrase); err != nil {
+	}
+
+	// Create volume if it doesn't exist
+	vol := openVolume(luksPath, dataDir)
+	if !vol.Exists() {
+		if err := vol.Create(int64(sizeGB)*bytesPerGB, passphrase); err != nil {
 			return err
 		}
 	}
 
 	// Use a temporary mount point so we don't conflict with the
 	// running application's use of ~/.xkey.
-	tmpMount, err := os.MkdirTemp("", "xkey-import-")
+	// Its path has no symlinks: the kernel lists a mount by its real path, and
+	// under another spelling it looks as not mounted.
+	tmpDir, err := filepath.EvalSymlinks(os.TempDir())
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(tmpMount); rmErr != nil {
-			s.log.Warn("failed to remove temporary import mount point", "dir", tmpMount, "error", rmErr)
-		}
-	}()
-
-	importVol := luks.NewVolumeWithPaths(luksPath, tmpMount)
+	tmpMount, err := os.MkdirTemp(tmpDir, "xkey-import-")
+	if err != nil {
+		return err
+	}
+	importVol := openVolume(luksPath, tmpMount)
+	defer s.removeImportMount(importVol, tmpMount)
 
 	if err := importVol.Unlock(passphrase); err != nil {
 		return err
@@ -634,38 +653,41 @@ func (s *StorageService) migrateToEncryptedDirect(sizeGB int, passphrase string,
 	}
 
 	// Clean up original plaintext data now that it is safely inside the
-	// LUKS volume. This must happen before the final unlock so the mount
-	// point is empty.
+	// LUKS volume. This must happen before the final unlock, which hides it.
+	// The container stays where it is, by default in this directory.
 	if backupOriginal {
-		backupDir := dataDir + "-backup"
-		// Remove stale backup from a previous migration.
-		if _, statErr := os.Stat(backupDir); statErr == nil {
-			if rmErr := os.RemoveAll(backupDir); rmErr != nil {
-				s.log.Warn("failed to remove stale backup", "dir", backupDir, "error", rmErr)
-			}
-		}
-		if err := os.Rename(dataDir, backupDir); err != nil {
+		if err := luks.BackupDirExcept(dataDir, dataDir+"-backup", luksPath); err != nil {
 			s.log.Error("failed to backup original data", "error", err)
 			return err
 		}
 	} else {
-		if err := os.RemoveAll(dataDir); err != nil {
+		if err := luks.RemoveDirExcept(dataDir, luksPath); err != nil {
 			s.log.Error("failed to remove original data", "error", err)
 			return err
 		}
 	}
-	// Recreate the empty directory so the LUKS volume can mount to it.
+	// Recreate the directory if it is gone so the LUKS volume can mount to it.
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return err
 	}
 	luks.ChownToCallingUser(dataDir)
 
 	// Unlock at the real mount point so the volume is immediately usable.
-	defaultVol, err := luks.NewVolume()
-	if err != nil {
-		return err
+	return vol.Unlock(passphrase)
+}
+
+// removeImportMount removes the temporary mount point of a migration once vol is
+// confirmed as not mounted there. While it is mounted, the files below it are
+// those of the volume, so it removes only the empty directory, never a tree.
+func (s *StorageService) removeImportMount(vol migrationVolume, tmpMount string) {
+	mounted, err := vol.IsMounted()
+	if err == nil && !mounted {
+		err = os.Remove(tmpMount)
 	}
-	return defaultVol.Unlock(passphrase)
+	if mounted || err != nil {
+		s.log.Warn("temporary import mount point left in place",
+			"dir", tmpMount, "mounted", mounted, "error", err)
+	}
 }
 
 // WipeVolume securely wipes the encrypted volume using the named standard.

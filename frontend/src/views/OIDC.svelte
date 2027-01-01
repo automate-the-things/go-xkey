@@ -68,14 +68,19 @@
   // The script dialog offers the providers, and which there are is not known.
   $: if (providersError) showScriptDialog = false;
 
+  let left = false;
+
   onMount(async () => {
-    await loadTemplates();
-    await loadProviders();
-    await loadAllTokens();
+    for (const load of [loadTemplates, loadProviders, () => loadAllTokens()]) {
+      await load();
+      // onDestroy has run: a polling started now would never stop.
+      if (left) return;
+    }
     startStatusPolling(pollRefreshStatuses);
   });
 
   onDestroy(() => {
+    left = true;
     stopStatusPolling();
   });
 
@@ -263,8 +268,17 @@
     }
   }
 
-  async function handleExecuteScript(providerName: string, script: string): Promise<OIDCExecResult | null> {
-    return await callBackend<OIDCExecResult>('OIDCService', 'ExecuteScript', providerName, script);
+  // The dialogs draw a result only, so a failed call becomes a failed result.
+  // The service uses the exit code -1 too when a script did not run.
+  async function handleExecuteScript(providerName: string, script: string): Promise<OIDCExecResult> {
+    const { result, error } = await callBackendWithError<OIDCExecResult>('OIDCService', 'ExecuteScript', providerName, script);
+    return result ?? {
+      success: false,
+      exit_code: -1,
+      stdout: '',
+      stderr: '',
+      error: error ?? 'The script did not run.',
+    };
   }
 
   async function handleViewToken(name: string): Promise<void> {
@@ -288,8 +302,7 @@
     if (!execProvider?.exec) return;
     execRunning = true;
     execResult = null;
-    const result = await callBackend<OIDCExecResult>('OIDCService', 'ExecuteScript', execProvider.name, execProvider.exec);
-    execResult = result;
+    execResult = await handleExecuteScript(execProvider.name, execProvider.exec);
     execRunning = false;
   }
 

@@ -50,7 +50,7 @@ func newLeasedConnection(t *testing.T) (*PhoneService, *bootstrap.NoiseStaticKey
 	svc.activeStaticKey = key
 	svc.connMu.Unlock()
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}

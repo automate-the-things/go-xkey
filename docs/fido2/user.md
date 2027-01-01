@@ -68,7 +68,8 @@ root's home, without it yours, so `sudo xkey fido2 --storage file` and
 in memory unless `--storage file` or `--storage barrier` is given.
 `--storage barrier` needs `xkey barrier init --strategy software` first and
 the barrier password from `--barrier-password-stdin`, `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD`. `--storage barrier` keeps passkeys usable after a
+`XKEY_BARRIER_PASSWORD`. A barrier that the TPM opens alone needs no password.
+`--storage barrier` keeps passkeys usable after a
 restart with every backend; `tpm2` passkeys need the same TPM. `--storage
 file` does so only with `--backend phone` or with `--cdp`. Otherwise it keeps
 the PIN and the credential records but not the signing keys. When passkeys
@@ -131,7 +132,8 @@ xkey fido2 status
 Reports whether a daemon is listening, which storage it opened, and —
 critically — whether that storage is encrypted at rest. `file` storage is
 plaintext; `barrier` is encrypted; `memory` never touches disk. Script
-against the exit code: non-zero means no daemon is listening.
+against the exit code: non-zero means no daemon is listening or the status
+query failed; the error text says which.
 
 ## Turning on real attestation
 
@@ -198,7 +200,7 @@ is the one a browser actually uses.
 |---|---|---|
 | `xkey touch` says "No pending request" | nothing is waiting for presence right now | trigger the ceremony first, or check `--notify` reached you |
 | `xkey touch` says "touch: operation failed" while a request waits | one cause: the daemon could not write the touch to its log, so it refused the touch | check that the daemon can write its log (`--log-file`, or where its error output goes), then start the ceremony again |
-| `xkey fido2 status` exits non-zero | no daemon is listening | start it with `xkey fido2` |
+| `xkey fido2 status` exits non-zero | the error says "daemon is not running": no daemon is listening. Any other error: the status query failed | start it with `xkey fido2`; for another error, correct the cause it names |
 | `provision-attestation` refuses with a storage error | `fido2.storage` is `memory`, the default | set `XKEY_FIDO2_STORAGE=file` (or `barrier`) for the command; it has no `--storage` flag |
 | `provision-attestation` says the daemon is running | the daemon owns the device state while it runs | stop it, run the command, start it again |
 | registrations still show `fmt: none` after provisioning | `fido2.attestation` or `--attestation` is set to `none` | restart the daemon with `--attestation packed` |

@@ -13,7 +13,23 @@
 
 package ipc
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// Autofill refusals. A handler wraps its own error in one of these so that the
+// browser extension can tell the user why a request was refused. Each text is
+// fixed and names no credential, path or backend message.
+var (
+	ErrAutofillLocked        = errors.New("ipc: app is locked")
+	ErrAutofillRateLimited   = errors.New("ipc: too many autofill requests")
+	ErrAutofillDenied        = errors.New("ipc: request was denied")
+	ErrAutofillTimedOut      = errors.New("ipc: approval timed out")
+	ErrAutofillDomainIgnored = errors.New("ipc: site is on the ignored list")
+	ErrAutofillNotFound      = errors.New("ipc: login not found")
+	ErrAutofillReadOnly      = errors.New("ipc: login is read-only")
+)
 
 // Autofill action constants identify the specific operation within an autofill
 // IPC message. Used for map-based O(1) dispatch.
@@ -25,6 +41,7 @@ const (
 	ActionAutofillStatus       = "status"        // Check app lock state + policy
 	ActionAutofillPolicy       = "policy"        // Get current policy
 	ActionAutofillSave         = "save"          // Save new credential from form submission
+	ActionAutofillUpdate       = "update"        // Change the password of an existing credential
 	ActionAutofillIgnoreDomain = "ignore_domain" // Ignore domain (never prompt to save)
 	ActionAutofillFocus        = "focus"         // Bring the GUI window to the foreground
 )
@@ -38,18 +55,19 @@ var validAutofillActions = map[string]bool{
 	ActionAutofillStatus:       true,
 	ActionAutofillPolicy:       true,
 	ActionAutofillSave:         true,
+	ActionAutofillUpdate:       true,
 	ActionAutofillIgnoreDomain: true,
 	ActionAutofillFocus:        true,
 }
 
 // AutofillPayload carries autofill-specific request data in an IPC Message.
 type AutofillPayload struct {
-	Action    string `json:"action"`              // "search", "get", "totp", "totp_by_id", "status", "policy", "save", "ignore_domain", "focus"
-	Domain    string `json:"domain,omitempty"`    // domain for search/totp/save/ignore_domain actions
-	ID        string `json:"id,omitempty"`        // credential or OATH account ID for get/totp_by_id
+	Action    string `json:"action"`              // "search", "get", "totp", "totp_by_id", "status", "policy", "save", "update", "ignore_domain", "focus"
+	Domain    string `json:"domain,omitempty"`    // domain for search/totp/save/update/ignore_domain actions
+	ID        string `json:"id,omitempty"`        // credential or OATH account ID for get/totp_by_id/update
 	Challenge string `json:"challenge,omitempty"` // base64-encoded 32-byte random challenge for CTAP2 auth
-	Username  string `json:"username,omitempty"`  // username for save action
-	Password  string `json:"password,omitempty"`  // password for save action
+	Username  string `json:"username,omitempty"`  // username for save/update actions
+	Password  string `json:"password,omitempty"`  // password for save/update actions
 	Title     string `json:"title,omitempty"`     // title for save action
 }
 
@@ -109,6 +127,14 @@ type AutofillResult struct {
 	Policy      *AutofillPolicyResult `json:"policy,omitempty"`
 	Saved       bool                  `json:"saved,omitempty"`  // true when credential was saved
 	Exists      bool                  `json:"exists,omitempty"` // true when credential already exists
+
+	// PasswordDiffers is set with Exists when the stored password is not the
+	// submitted one. ExistingID then names the credential an update request
+	// can change. The stored password itself is never part of the result.
+	PasswordDiffers bool   `json:"password_differs,omitempty"`
+	ExistingID      string `json:"existing_id,omitempty"`
+
+	Updated bool `json:"updated,omitempty"` // true when an update changed the password
 }
 
 // AutofillPolicyResult wraps the policy for IPC responses.
@@ -142,7 +168,10 @@ func (p *AutofillPayload) Validate() error {
 		if p.ID == "" {
 			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": id is required for %s action", p.Action)}
 		}
-	case ActionAutofillSave:
+	case ActionAutofillSave, ActionAutofillUpdate:
+		if p.Action == ActionAutofillUpdate && p.ID == "" {
+			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": id is required for %s action", p.Action)}
+		}
 		if p.Domain == "" {
 			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": domain is required for %s action", p.Action)}
 		}

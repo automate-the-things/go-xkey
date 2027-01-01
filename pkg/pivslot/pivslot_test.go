@@ -289,6 +289,29 @@ func TestSigner_FailedSlotLookup(t *testing.T) {
 	}
 }
 
+// Only the token's own word makes a slot one without a key.
+func TestStatesNoKey(t *testing.T) {
+	empty := &xkms.PIVSlotOccupancyInfo{Slot: testSlot}
+
+	for name, tc := range map[string]struct {
+		provider xkms.KeyProvider
+		want     bool
+	}{
+		"slot is empty":              {slotProvider{model: &fakeSlots{info: empty}}, true},
+		"slot holds a key":           {holds("ECDSA P-256"), false},
+		"token without slots":        {slotProvider{}, true},
+		"slots cannot be refreshed":  {slotProvider{model: &fakeSlots{info: empty, refreshErr: errToken}}, false},
+		"slot cannot be read":        {slotProvider{model: &fakeSlots{info: empty, infoErr: errToken}}, false},
+		"no answer for the slot":     {slotProvider{model: &fakeSlots{}}, false},
+		"provider knows no slots":    {plainProvider{}, false},
+		"backend without a provider": {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, StatesNoKey(&fakeBackend{provider: tc.provider}, testSlot))
+		})
+	}
+}
+
 // A signer for a key that the token does not list is used only when the token
 // says that the slot holds a private key, of the algorithm of that signer.
 func TestSigner_UnlistedKey(t *testing.T) {

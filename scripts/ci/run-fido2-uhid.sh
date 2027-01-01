@@ -3,7 +3,8 @@
 #
 #   run-fido2-uhid.sh load         load uhid; fail when /dev/uhid is unusable
 #   run-fido2-uhid.sh install      build and install the pinned libfido2
-#   run-fido2-uhid.sh test         run the three tests and check their log
+#   run-fido2-uhid.sh test         fetch the modules, run the three tests and
+#                                  check their log
 #   run-fido2-uhid.sh check <log>  fail unless the log shows each test passed
 #
 # `go test` exits 0 for a skipped test and for a -run pattern that matches
@@ -115,9 +116,30 @@ check() { # <log>
   return "$bad"
 }
 
+# download_modules COMMAND...: fetch the modules that the job compiles through
+# COMMAND, which sets the environment of the tests, before any test runs. The
+# tests build xkey, and a reset connection to the proxy in that build reads as
+# a failed test. go list fetches what it needs to load the packages: those of
+# the tests with their tag, and those of xkey with the tag in GOFLAGS, as the
+# tests build it. A module that only another platform or another test suite
+# uses is not fetched. A try continues from what the last one left in the
+# module cache; the time limit is for both lists and ends a try whose
+# connection hangs.
+download_modules() {
+  local try tries=4 lists
+  lists='go list -deps -test -tags=integration ./test/integration/fido2/ >/dev/null &&
+    go list -deps ./cmd/xkey >/dev/null'
+  for ((try = 1; try <= tries; try++)); do
+    if as_root "$@" timeout 180 sh -c "$lists"; then return 0; fi
+    echo "the module download failed (try $try of $tries)"
+    if [ "$try" -lt "$tries" ]; then sleep 10; fi
+  done
+  echo "::error::the Go modules could not be downloaded in $tries tries: no FIDO2 daemon test ran"
+  return 1
+}
+
 run_tests() {
-  local log rc=0 pattern
-  log=$(mktemp)
+  local log rc=0 pattern goenv
   pattern="^($(IFS='|'; echo "${tests[*]}"))\$"
   # Root opens /dev/uhid and the hidraw node. sudo resets PATH, which must
   # find go. GOFLAGS reaches the `go build` of xkey inside the tests: its
@@ -126,12 +148,16 @@ run_tests() {
   # caches are left out: go then uses root's own, and puts no file of root in
   # those of the user. GOPROXY too is a fixed value, not the caller's: the
   # hosted runner has no module cache of ours, and without a value go would
-  # end in `direct`, which the workflow allows nowhere (ci.yml, v1.34.1). Both
-  # go commands of root get it: this one, and the build of xkey it starts.
-  as_root env "PATH=$PATH" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} \
-    GOPROXY=https://proxy.golang.org \
-    GOFLAGS='-buildvcs=false -tags=codec_json' \
-    go test -v -count=1 -tags=integration -timeout=10m \
+  # end in `direct`, which the workflow allows nowhere (ci.yml, v1.34.1). Only
+  # the download gets the proxy. The tests, and the build of xkey they start,
+  # get GOPROXY=off, which stands last and so wins: a module that the download
+  # missed ends the job with the message of go that names it.
+  goenv=(env "PATH=$PATH" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"}
+    GOPROXY=https://proxy.golang.org
+    GOFLAGS='-buildvcs=false -tags=codec_json')
+  download_modules "${goenv[@]}" || return 1
+  log=$(mktemp)
+  as_root "${goenv[@]}" GOPROXY=off go test -v -count=1 -tags=integration -timeout=10m \
     -run "$pattern" ./test/integration/fido2/ 2>&1 | tee "$log" || rc=$?
   check "$log" || rc=1
   rm -f "${log:?}"

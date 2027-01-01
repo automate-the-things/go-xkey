@@ -21,7 +21,8 @@ stores the resulting session. `xkey oidc token` shows what was stored;
 If you'll use the same provider repeatedly, save it once and log in by name:
 
 ```bash
-xkey oidc providers add --name google --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID
+xkey oidc providers add --name google --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID \
+  --scopes "openid,profile,email"
 xkey oidc login --provider google
 ```
 
@@ -100,22 +101,57 @@ environment variables (`OIDC_ACCESS_TOKEN`, `OIDC_REFRESH_TOKEN`,
 ## AWS Console login
 
 `xkey oidc aws` is a separate, DPoP-based flow for AWS Console native login;
-it keeps its own session store (`--session-store`) holding the DPoP private
-key and refresh token, but follows the identical barrier-or-fallback
+it keeps its own session store (`--session-store`) holding the refresh token
+and the DPoP private key. When the TPM holds the key, the session still holds
+the refresh token. In place of the private key it holds the kind of the key, the
+reference that finds it and the thumbprint of its public key.
+The store follows the identical barrier-or-fallback
 behavior described above: barrier-encrypted when `xkey barrier init` has
 been run, an unencrypted file with one warning otherwise, and an explicit
 `--session-store <dir>` bypassing the barrier entirely. See
 [cli.md](cli.md#xkey-oidc-aws).
 
+By default the DPoP key is a software key. To make it in this machine's TPM,
+which it cannot leave, enroll the Platform SRK once and log in with
+`--dpop-key tpm`:
+
+```bash
+xkey oidc aws --region us-east-1 --dpop-key tpm
+```
+
+The login and the refresh use the TPM that `TPM_DEVICE_PATH` names, or
+`/dev/tpmrm0` when it is not set. The value is a device path, the socket path of
+a software TPM (`*.sock`) or an address `tcp://host:port`. The refresh, also in
+the background, uses the value that was set for the login command that started it.
+The enrollment with `xkey tpm srk enroll` uses the TPM that `--device` names, or
+`/dev/tpmrm0` without that flag. The `xkey tpm` commands do not read
+`TPM_DEVICE_PATH`. Enrollment, login and refresh must use the same TPM, so when
+you set `TPM_DEVICE_PATH`, give the same value to `--device`.
+
+`xkey oidc providers add --type aws` takes the same flag and saves the choice.
+When the TPM is missing or has no Platform SRK, the login fails before the
+browser opens. xkey does not use a software key instead. After a change of the
+firmware, the Secure Boot state or the kernel, the TPM can refuse the key. The
+session has then ended. The TPM also makes no new key until the Platform SRK is
+enrolled again, so a new login with `--dpop-key tpm` fails until then. For the
+setup and the steps after such a change, see
+[The DPoP key in the TPM](cli.md#the-dpop-key-in-the-tpm).
+
 ## Using a specific directory instead of the barrier
 
 ```bash
-xkey oidc login --provider google --token-store /tmp/scratch-tokens
+xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID \
+  --token-store /tmp/scratch/tokens
 ```
 
 An explicit `--token-store <dir>` always writes an unencrypted store in that exact directory,
 whether or not a barrier is initialized — useful for a throwaway or
 scripted session you don't want mixed in with your normal one.
+
+Give the same `--token-store` to `token`, `refresh`, `logout`, `status` and
+`stop`. The saved providers (`oidc-providers.json`), `pids/` and `logs/` are
+then in the parent directory (here `/tmp/scratch`), so `--provider` finds only a
+provider that was added with the same `--token-store`.
 
 ## Server credentials in the GUI
 
@@ -165,7 +201,8 @@ All authorization flows use PKCE (Proof Key for Code Exchange) for secure public
 # Add a provider (saves configuration for reuse)
 xkey oidc providers add --name google \
   --issuer https://accounts.google.com \
-  --client-id YOUR_CLIENT_ID
+  --client-id YOUR_CLIENT_ID \
+  --scopes "openid,profile,email"
 
 # Login using saved provider (simplest!)
 xkey oidc login --provider google
@@ -237,7 +274,8 @@ xkey oidc login \
 ```bash
 xkey oidc providers add --name google \
   --issuer https://accounts.google.com \
-  --client-id YOUR_CLIENT_ID.apps.googleusercontent.com
+  --client-id YOUR_CLIENT_ID.apps.googleusercontent.com \
+  --scopes "openid,profile,email"
 
 xkey oidc login --provider google
 ```
@@ -365,7 +403,7 @@ xkey oidc login --provider okta --auto-refresh 1800 --background
 
 ```bash
 # Add standard OIDC
-xkey oidc providers add --name google --issuer URL --client-id ID
+xkey oidc providers add --name google --issuer URL --client-id ID --scopes "openid,profile,email"
 
 # Add AWS
 xkey oidc providers add --name aws-prod --type aws --region us-east-1
@@ -392,7 +430,7 @@ xkey oidc stop NAME
 # Stop all
 xkey oidc stop --all
 
-# View logs
+# View logs (AWS logins write to ~/.xkey/logs/aws-REGION.log)
 tail -f ~/.xkey/logs/NAME.log
 ```
 

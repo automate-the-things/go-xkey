@@ -58,10 +58,7 @@ func awsProviderLogin(t *testing.T, h *awsLoginHarness, provider OIDCProvider, f
 
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	done := make(chan error, 1)
-	go func() { done <- runOIDCLogin(cmd, nil) }()
-	h.redirect(t, url.Values{"code": {"auth-code"}})
-	err := <-done
+	err := completeAWSLogin(t, h, func() error { return runOIDCLogin(cmd, nil) }, url.Values{"code": {"auth-code"}})
 	return out.String(), err
 }
 

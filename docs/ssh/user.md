@@ -1,11 +1,11 @@
 # SSH — User Guide
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 > **Before you start:** once `xkey barrier init` has run, the local SSH
-> store is in the barrier, and the CLI needs the barrier password to use it,
-> even while the app is unlocked. See
+> store is in the barrier, and the CLI opens the barrier to use it,
+> even while the app is unlocked. This can need the barrier password. See
 > [If SSH commands ask for the barrier password](#if-ssh-commands-ask-for-the-barrier-password).
 
 ## Generate a key and use it
@@ -17,7 +17,7 @@ xkey ssh keys export --name laptop --owner local | ssh deploy@web1 'cat >> ~/.ss
 ```
 
 `connect` and `console` look a key up under owner `local` when you work
-against the local store, while the `keys` verbs default `--owner` to
+against the local store and give no `--key-owner`, while the `keys` verbs default `--owner` to
 `$USER`. Pass `--owner local` to `generate`, `import`, `get`, `export` and
 `delete` so that `connect --key laptop` finds the key.
 
@@ -110,8 +110,8 @@ xkey ssh host-keys list
 xkey ssh host-keys remove --host bastion.example.com --owner local
 ```
 
-`connect` and `console` read pins under owner `local`, while `host-keys add`
-and `remove` default `--owner` to `$USER`, so pass `--owner local`.
+`connect` and `console` read pins under owner `local`, unless `--key-owner`
+or a profile names another, while `host-keys add` and `remove` default `--owner` to `$USER`, so pass `--owner local`.
 `connect` and `console` always read the pins on this machine, but with an
 xkmsd configured `host-keys add` and `remove` act on the server: pass
 `--local` as well to change the pins that `connect` and `console` use.
@@ -149,8 +149,10 @@ agent/`~/.ssh` keys" (see above).
 ## If SSH commands ask for the barrier password
 
 Once `xkey barrier init` has run, your keys, pins and profiles are in the
-barrier, and the CLI opens it with the barrier password, even while the app
-is unlocked. On a terminal it asks. In a script, set
+barrier, and the CLI opens it itself, even while the app is unlocked. It
+needs the barrier password for this, except when the TPM opens a `tpm2`
+barrier alone: the barrier has no password, or a TPM auto-unseal policy opens
+it. On a terminal the CLI asks for a password it needs. In a script, set
 `XKEY_BARRIER_PASSWORD` or use one of the two flags:
 
 ```bash
@@ -158,11 +160,11 @@ xkey ssh keys list --barrier-password-file ~/barrier-password
 xkey ssh keys list --barrier-password-stdin < ~/barrier-password
 ```
 
-`connect` with a target and `console` read standard input for the session,
-so they refuse `--barrier-password-stdin`; use the file or the variable. They
-need the password with `--server` too, because saved profiles and host-key
-pins are local. With a server, `keys`, `host-keys` and `authorized-keys` do
-not need it. See [`../seal/user.md`](../seal/user.md).
+`connect` and `console` read standard input for the session,
+so they refuse `--barrier-password-stdin`; use the file or the variable.
+`connect` with a target and `console` open the barrier with `--server` too,
+because saved profiles and host-key pins are local. With a server, `keys`,
+`host-keys` and `authorized-keys` do not open it. See [`../seal/user.md`](../seal/user.md).
 
 ## See also
 

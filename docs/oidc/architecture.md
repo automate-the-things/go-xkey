@@ -8,8 +8,10 @@
 xkey's OIDC has a **local** backend — everything below: providers, browser
 logins, refresh loops and tokens on this host — and, when an xkmsd is
 configured (`--xkmsd-url`, `XKMSD_URL` or the config), a **server** backend:
-the same `xkey oidc` commands then act on the server's OIDC credentials,
-which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+`login`, `token`, `refresh` and `providers` then act on the server's OIDC
+credentials, which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+`import` works only with a server. `logout` is refused without `--local`
+(`ErrOIDCServerLogout`), and `aws`, `status` and `stop` are always local.
 `providers list` shows both; `--local` keeps a command on the local backend.
 Without an xkmsd only the local backend exists. Both run
 on the one OIDC core, `go-xkms/pkg/oidc` from the pinned go-xkms module
@@ -148,8 +150,9 @@ config key, then `~/.xkey/data`. The token store lives beside every other
 barrier-aware CLI store.
 
 The AWS DPoP session store (`oidc_aws.go`, `oidc_aws_session_store.go`) is a
-**separate** store holding the AWS-specific DPoP signing key and refresh
-token. It sits behind the identical decision:
+**separate** store holding the AWS-specific refresh token and the DPoP signing
+key, or a reference to that key when the TPM holds it (see
+[Where the DPoP key lives](#where-the-dpop-key-lives)). It sits behind the identical decision:
 
 | Condition | Location |
 |---|---|
@@ -236,7 +239,7 @@ xkey supports direct AWS Console authentication using AWS's native OIDC signin e
 
 ### How It Works
 
-1. xkey generates an EC P-256 DPoP key pair
+1. xkey generates an EC P-256 DPoP key pair, in memory or, with `--dpop-key tpm`, in the TPM
 2. Opens browser to AWS signin endpoint (`https://{region}.signin.aws.amazon.com`)
 3. User authenticates with AWS credentials
 4. Receives authorization code via callback
@@ -277,12 +280,76 @@ DPoP (RFC 9449) is a security mechanism that binds tokens to a specific client b
 }
 ```
 
+### Where the DPoP key lives
+
+`--dpop-key`, or the setting of a saved AWS provider, chooses what holds the key
+of a CLI login. The GUI login always uses a software key.
+
+| Value | Private key | What the stored session holds |
+|---|---|---|
+| `software` (default) | Made in the memory of the process | The private key (`dpop_key_pem`) |
+| `tpm` | Made in the TPM, which it cannot leave unwrapped | The kind, the name and the thumbprint of the key (`dpop_key_kind`, `dpop_key_ref`, `dpop_key_thumbprint`), and no private key |
+
+A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
+
+- **Storage.** Each login makes a new P-256 signing key under the Platform SRK.
+  The TPM keeps no copy. The key store in `<xkey data dir>/tpm` holds the key
+  in the wrapped form that only this TPM can load.
+- **Policy.** The key has the platform policy, which binds it to the values that
+  PCR 7 and PCR 11 have when the key is made.
+- **Login.** The session store is opened and the key is made before the browser
+  opens. When one of them fails, the login fails. There is no fallback to a
+  software key. A login whose session cannot be stored also fails. When
+  `--session-store` is empty, no session store is opened and no session is
+  stored. No session is stored either when AWS returns no refresh token. The
+  login does not fail for these two reasons.
+- **Refresh.** The key is found by its name, and its thumbprint must be the one in
+  the session. xkey opens the TPM for each use and closes it after.
+- **Change of the boot state.** When PCR 7 or PCR 11 changes, the TPM refuses the
+  key. The refresh fails before a request is sent to AWS. The session has ended,
+  and a new login is needed. A running refresh loop does not stop: it reports the
+  error at each interval. The TPM makes no new key until the Platform SRK is
+  enrolled again.
+- **Deletion.** The cleanup of keys is best effort. A login that replaces the
+  session tries to delete the TPM key of the old session. A login that fails, or
+  that ends without a stored session, tries to delete its own key, but only while
+  no session holds the key. An error after the session was stored leaves the key.
+  When the TPM does not answer in time while it makes the key, the login leaves
+  the deletion to a later login. When a deletion fails, xkey prints a warning with
+  the name of the key.
+
+  A note in the data directory names each key that no stored session holds. The
+  next login, with a TPM key or a software key, tries to delete the keys whose
+  note is due. It finds the notes only when it uses the same data directory
+  (`XKEY_DATA_DIR`). A software login opens the TPM only when a note is due or
+  when it replaces a session that has a TPM key. A failed deletion does not fail
+  the login.
+
+  - The note of a login that has not stored its session has the process ID of that
+    login. It is due only when the system says that this process has ended. A
+    process of another user counts as running.
+  - The note of a key that is no longer needed says `retired`. That is the key of
+    a replaced session, or of a login that failed or stored no session. The note
+    is due at once, also while the process that wrote it still runs.
+  - A note that cannot be read, or that has neither a valid process ID nor
+    `retired`, is not due. The same holds when the system does not say whether the
+    process has ended. The key and the note stay, and each login prints a warning
+    with the name of the note and the reason.
+
+  The note is removed just before the session is stored. A login that stops
+  between these two steps leaves its key in the key store, and no later login
+  deletes it. xkey prints no message about that key. The old session stays stored,
+  and its key is not deleted. When storing the session fails, the key gets its
+  note back.
+
+The commands are in [cli.md](cli.md#the-dpop-key-in-the-tpm).
+
 ## Authentication Flows
 
 ### Standard OIDC Authorization Code Flow with PKCE
 
 1. Discovers endpoints via `/.well-known/openid-configuration`, unless manual endpoints are given
-2. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
+2. Generates PKCE code verifier (43 random bytes, 58 base64url characters; the GUI uses 32 bytes, 43 characters) and challenge (SHA-256)
 3. Generates cryptographic state parameter (32 bytes)
 4. Starts the local callback server on `oidc.callback_host` at the redirect URL's port
 5. Opens browser to authorization endpoint
@@ -293,7 +360,7 @@ DPoP (RFC 9449) is a security mechanism that binds tokens to a specific client b
 
 ### AWS DPoP Authorization Flow
 
-1. Generates EC P-256 DPoP key pair
+1. Generates EC P-256 DPoP key pair, in memory or in the TPM (`--dpop-key`)
 2. Generates PKCE code verifier and challenge (trimmed of `=` padding per AWS spec)
 3. Generates cryptographic state parameter
 4. Starts the local callback server on `oidc.callback_host` for `http://127.0.0.1:<oidc.callback_port>/oauth/callback` (AWS requires the literal `127.0.0.1` host and `/oauth/callback` path; the port is configuration)
@@ -313,7 +380,7 @@ DPoP (RFC 9449) is a security mechanism that binds tokens to a specific client b
 - **DPoP** binds tokens to the client's key, preventing token theft
 - **State parameters** are cryptographically random (32 bytes) for CSRF protection
 - The token and AWS session stores are barrier-encrypted at rest once `xkey barrier init` has been run
-- DPoP private keys are stored in the session store for refresh operations
+- A software DPoP private key is stored in the session store for refresh operations. For a key in the TPM, the session store holds only its kind, name and thumbprint
 - Logout only clears local tokens - use provider's revocation endpoint for immediate invalidation
 - When using `--exec`, tokens are passed via environment variables - avoid logging them
 

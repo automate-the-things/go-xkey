@@ -1,13 +1,13 @@
 # Roadmap: Dual-Mode xkey GUI (Wails Desktop + Browser Web App)
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: an unbuilt plan. Every phase below is open: no frontend transport layer, `pkg/gui/webserver/`, `WebApp`, `cmd/xkey-web/`, `FileDialogProvider` or `*-web` Make target exists. The `App`'s `windowRuntime` seam (Phase 3) and the `go-xkms/pkg/webauthn/` pieces it reuses do exist.
 
 ## Context
 
-The xkey GUI is built with **Wails v2 + Svelte + TypeScript + Tailwind CSS**. The frontend is pure web technology, but it communicates with the Go backend exclusively through Wails-specific RPC (`window.go.services`) and events (`EventsOn`). This roadmap describes how to add a browser mode so the same Svelte frontend can run as a standalone web app served by a Go HTTP server, while preserving the existing Wails desktop mode unchanged.
+The xkey GUI is built with **Wails v2 + Svelte + TypeScript + Tailwind CSS**. The frontend is pure web technology, but it communicates with the Go backend through Wails-specific RPC (`window.go.services` and `window.go.gui.App`), events (`EventsOn`) and the runtime's `Quit`. This roadmap describes how to add a browser mode so the same Svelte frontend can run as a standalone web app served by a Go HTTP server, while preserving the existing Wails desktop mode unchanged.
 
-Most services are business logic with callback-injected events. Direct Wails file dialog calls remain in `app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go` and `trust_service.go` (see the inventory below).
+Most services are business logic with callback-injected events. Wails file dialog calls, made through the `pkg/gui/wailsrt` wrapper, remain in `app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go` and `trust_service.go` (see the inventory below).
 
 Browser authentication uses **WebAuthn** — the app's own FIDO2 authenticator authenticates the user into the web UI. The complete WebAuthn relying party server already exists in `go-xkms/pkg/webauthn/` (service, HTTP handlers, stores, JWT generation), requiring zero new ceremony code.
 
@@ -37,7 +37,7 @@ Browser authentication uses **WebAuthn** — the app's own FIDO2 authenticator a
 
 ### Modified Files
 
-4. **`frontend/src/lib/api/backend.ts`** — Replace `window.go.services[svc][method]()` with `getTransport().invoke()` inside `callBackend`, `callBackendWithError`, `callBackendVoid`, `callBackendVoidWithError`. Replace `isWailsAvailable()` with `getTransport().isAvailable()`. No changes to the function signatures — every view and store continues calling the same helpers.
+4. **`frontend/src/lib/api/backend.ts`** — Replace `window.go.services[svc][method]()` with `getTransport().invoke()` inside `callBackend`, `callBackendWithError`, `callBackendVoid`, `callBackendVoidWithError`. Replace `isWailsAvailable()` with `getTransport().isAvailable()`. No changes to the function signatures — the views and stores that call these helpers stay as they are. `frontend/src/lib/stores/auth-factors.ts` (`window.go.services`), `frontend/src/lib/components/SSHConsole.svelte` (tests `window.go`), `frontend/src/App.svelte` (`window.runtime.EventsOn`), `frontend/src/views/Settings.svelte` (`Quit`) and `getStartupError()` in `backend.ts` itself (`window.go.gui.App.GetStatus`) use Wails without the helpers and need their own change.
 
 5. **`frontend/src/lib/stores/events.ts`** — Replace the static `import * as wailsRuntimeModule from '../../wailsjs/runtime/runtime'` + `wailsRuntime.EventsOn()` pattern (inside the module's `on()` helper) with `getTransport().on()`. The `setupEventListeners()` function calls `transport.connect()` first (no-op for Wails, WebSocket connect for HTTP).
 
@@ -52,7 +52,7 @@ Browser authentication uses **WebAuthn** — the app's own FIDO2 authenticator a
 1. **`server.go`** — HTTP server lifecycle
    - Serves Svelte `dist/` assets via `embed.FS` with SPA fallback (unmatched routes serve `index.html`)
    - Mounts `/api/rpc` (JSON-RPC handler), `/api/events` (WebSocket), `/api/webauthn/*` (auth)
-   - `ServerConfig` struct with addr, assets FS, registry, hub, auth secret
+   - `ServerConfig` struct with addr, assets FS, registry, hub, JWT public key
 
 2. **`rpc.go`** — ServiceRegistry + reflection-based dispatch
    - `ServiceRegistry` with `map[string]interface{}` for O(1) service lookup
@@ -68,9 +68,9 @@ Browser authentication uses **WebAuthn** — the app's own FIDO2 authenticator a
    - Clients reconnect automatically (handled by frontend `HTTPTransport`)
 
 4. **`auth.go`** — Authentication middleware
-   - `AuthMiddleware(jwtSecret, next)` validates Bearer JWT on `/api/rpc` and `/api/events`
+   - `AuthMiddleware(publicKey, next)` validates Bearer JWT on `/api/rpc` and `/api/events`
    - JWT is issued by the existing `go-xkms/pkg/webauthn/jwt_generator.go` on successful WebAuthn login
-   - JWT secret: random 128-bit key generated on first web-mode launch, stored in `~/.config/xkey/web-session.key` (0600)
+   - JWT signing key: an RSA, ECDSA or Ed25519 private key (`DefaultJWTGenerator` cannot sign with a shared secret), generated on first web-mode launch, stored in `~/.config/xkey/web-session.key` (0600)
    - WebSocket auth via subprotocol `bearer.<token>` (browser WebSocket API doesn't support custom headers)
    - `/api/webauthn/*` routes are exempt from auth (they ARE the auth flow)
    - Configurable TTL (default 30 min)
@@ -157,10 +157,10 @@ The existing `startup()` method calls `StartServices(ctx)` so desktop mode is un
 
 ### Existing Infrastructure to Reuse (zero new Go ceremony code needed)
 
-- **`go-xkms/pkg/webauthn/service.go`** — WebAuthn service with `BeginRegistration`, `FinishRegistration`, `BeginLogin`, `FinishLogin` (`service.go:198`, `:353`, `:475`, `:616`)
+- **`go-xkms/pkg/webauthn/service.go`** — WebAuthn service with `BeginRegistration`, `FinishRegistration`, `BeginLogin`, `FinishLogin` (`service.go:231`, `:392`, `:567`, `:708`)
 - **`go-xkms/pkg/webauthn/http/handler.go`** — 5 HTTP handlers (`NewHandler`): begin/finish registration, begin add-credential, begin/finish login; `MountStdlib` mounts the four registration and login ones, not `BeginAddCredential`
 - **`go-xkms/pkg/webauthn/http/routes.go`** — `MountStdlib(mux, prefix, handler)` for stdlib `http.ServeMux` (`routes.go:87`), under `<prefix>/registration/{begin,finish}` and `<prefix>/login/{begin,finish}`
-- **`go-xkms/pkg/webauthn/qrdb_userstore.go`** — `NewQRDBUserStoreAdapter` (`qrdb_userstore.go:83`): go-qrdb users plus the DAO-entity `CredentialStore` on an injected DAO factory
+- **`go-xkms/pkg/webauthn/qrdb_userstore.go`** — `NewQRDBUserStoreAdapter` (`qrdb_userstore.go:89`): go-qrdb users plus the DAO-entity `CredentialStore` on an injected DAO factory
 - **`go-xkms/pkg/webauthn/session_store.go`** — In-memory `MemorySessionStore` implementing `SessionStore` (thread-safe, with TTL via `NewMemorySessionStoreWithTTL`; swept by `Service.SweepSessions`, `session_sweeper.go:57`)
 - **`go-xkms/pkg/webauthn/config.go`** — Config with RPID, origins, timeouts, user verification preference
 - **`go-xkms/pkg/webauthn/jwt_generator.go`** — `DefaultJWTGenerator` (`NewDefaultJWTGenerator`), JWT token generation on successful login
@@ -168,7 +168,7 @@ The existing `startup()` method calls `StartServices(ctx)` so desktop mode is un
 ### Backend Integration (in `pkg/gui/webserver/`)
 
 Add to **`server.go`**:
-- Create `webauthn.Service` with config: `RPID = "localhost"` (or hostname), `RPOrigins = ["https://localhost:8443"]`
+- Create `webauthn.Service` with config: `RPID = "localhost"` (or hostname), `RPDisplayName` (required), `RPOrigins = ["https://localhost:8443"]`. `AllowPublicRegistration` is off by default: registration then works only for a user that already exists
 - Create `webauthn/http.Handler` with the service
 - Mount via `webauthnhttp.MountStdlib(mux, "/api/webauthn", handler)`
 - Start the session sweeper via `service.SweepSessions(ctx, time.Minute)`
@@ -214,7 +214,7 @@ Add to **`auth.go`**:
 
 ### Modified Files
 
-3. **`app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go`, `trust_service.go`** (in `pkg/gui/services/`) — Use `FileDialogProvider` instead of direct `wailsruntime` calls (call sites in the inventory below)
+3. **`app_service.go`, `key_service.go`, `oidc_service.go`, `staticpw_service.go`, `trust_service.go`** (in `pkg/gui/services/`) — Use `FileDialogProvider` instead of the `pkg/gui/wailsrt` calls (call sites in the inventory below)
 
 4. **TPM policy export/import** — needs the data-based alternatives below; `tpm_service.go` opens no Wails dialog
 
@@ -248,6 +248,7 @@ Add to **`auth.go`**:
 | `app.go:3836`, `:3839` | `a.ui.EventsEmit` for auto-unseal events | Through `windowRuntime` |
 | `app.go:4152` | `a.ui.EventsEmit` for `password:expired` | Through `windowRuntime` |
 | `App.Quit` | `a.ui.EventsEmit` for `app:shutting_down` | Through `windowRuntime` |
+| `systray.go:208` | `t.app.ui.EventsEmit` for tray navigation | Through `windowRuntime` |
 | `app.go:3578` | `a.ui.WindowHide` | No-op in web mode |
 | `App.ShowWindow` | `a.ui.WindowUnminimise/Show/Center/SetAlwaysOnTop` | No-op in web mode |
 | `App.HideWindow` | `a.ui.WindowHide` | No-op in web mode |
