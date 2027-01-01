@@ -15,6 +15,8 @@ package cmd
 
 import (
 	"errors"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -29,6 +31,9 @@ const usbRoutePhone = "the phone over Bluetooth (xkey device)"
 
 // usbRouteBridge is the route of the phone bridge, which takes only a socket.
 const usbRouteBridge = "a Unix socket path in xkmsd.address"
+
+// usbRouteHostPort is the route of a command that takes no URL.
+const usbRouteHostPort = "a host:port address"
 
 // usbCarriedVerbs are the commands a phone over USB can answer, by their path
 // below the root command. The two groups are in the set because the client
@@ -187,6 +192,21 @@ func refuseUSBURL(cmd *cobra.Command, rawURL string) error {
 		route = usbRoutePhone + " with " + route
 	}
 	return &USBRefusalError{Command: verb, Route: route}
+}
+
+// refuseUSBHostPort is refuseUSBURL for a command that takes a host:port
+// address, where usb can be the name of a host: usb:9443 is no usb URL.
+func refuseUSBHostPort(cmd *cobra.Command, address string) error {
+	address = strings.TrimSpace(address)
+	if !isUSBURL(address) {
+		return nil
+	}
+	if _, port, err := net.SplitHostPort(address); err == nil {
+		if _, err := strconv.ParseUint(port, 10, 16); err == nil {
+			return nil
+		}
+	}
+	return &USBRefusalError{Command: usbVerb(cmd), Route: usbRouteHostPort}
 }
 
 // refuseSharedUSBURL is refuseUSBURL for the shared server address, before the

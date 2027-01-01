@@ -185,7 +185,7 @@ func runDeviceEnroll(cmd *cobra.Command, args []string) error {
 	if serverAddr == "" {
 		return ErrDeviceEnrollServerRequired
 	}
-	if err := refuseUSBURL(cmd, serverAddr); err != nil {
+	if err := refuseUSBHostPort(cmd, serverAddr); err != nil {
 		return err
 	}
 	if _, _, err := net.SplitHostPort(serverAddr); err != nil {
@@ -481,7 +481,7 @@ var notifySignals = signal.Notify
 func runDeviceConnect(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	masterAddr := args[0]
-	if err := refuseUSBURL(cmd, masterAddr); err != nil {
+	if err := refuseUSBHostPort(cmd, masterAddr); err != nil {
 		return err
 	}
 	tlsCert, _ := cmd.Flags().GetString("tls-cert")

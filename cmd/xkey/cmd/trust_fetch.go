@@ -141,13 +141,13 @@ func runTrustImportPlatform(cmd *cobra.Command, args []string) error {
 	if hostPort == "" {
 		return ErrTrustHostRequired
 	}
-	if err := refuseUSBURL(cmd, hostPort); err != nil {
-		return err
-	}
 	// Strip an accidental scheme so users can paste either form.
 	hostPort = strings.TrimPrefix(hostPort, "https://")
 	hostPort = strings.TrimPrefix(hostPort, "http://")
 	hostPort = strings.TrimSuffix(hostPort, "/")
+	if err := refuseUSBHostPort(cmd, hostPort); err != nil {
+		return err
+	}
 
 	target := "https://" + hostPort + xkms.TrustFetcherDefaultBundlePath
 	if _, err := url.Parse(target); err != nil {

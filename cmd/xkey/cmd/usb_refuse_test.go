@@ -58,6 +58,14 @@ var usbOwnAddressRuns = map[string][]string{
 	"trust import-platform": {"usb://"},
 }
 
+// usbHostPortRuns are the commands that take host:port in place of a URL, each
+// with the arguments before the address.
+var usbHostPortRuns = map[string][]string{
+	"device connect":        {},
+	"device enroll":         {"--code", "unsupported", "--server"},
+	"trust import-platform": {},
+}
+
 // usbPhoneBridgeVerbs read xkmsd.address for the bridge of the phone.
 // dialXKMSd refuses a usb URL there, when the bridge is on
 // (TestUSBRefusal_PhoneBridge).
@@ -255,9 +263,13 @@ func TestUSBRefusal_EveryRefusedVerb(t *testing.T) {
 	for verb, args := range usbOwnAddressRuns {
 		t.Run("own address/"+verb, func(t *testing.T) {
 			isolateUSBRefusal(t)
+			route := usbTCPRoute
+			if usbHostPortRuns[verb] != nil {
+				route = "a host:port address"
+			}
 
 			err := executeRoot(t, append(strings.Fields(verb), args...)...)
-			requireUSBRefusal(t, err, verb, usbTCPRoute)
+			requireUSBRefusal(t, err, verb, route)
 		})
 	}
 }
@@ -463,6 +475,40 @@ func TestUSBRefusal_AccessMode(t *testing.T) {
 	shown := capturedErrors(t, cmd, func() { err = runPasswordAccessMode(cmd, nil) })
 	requireUSBRefusal(t, err, "password access-mode", usbTCPRoute)
 	assert.Empty(t, shown, "the command asked for something")
+}
+
+// TestUSBRefusal_HostPort has a host with the name usb. Each command stops at
+// its next check, before it contacts that host.
+func TestUSBRefusal_HostPort(t *testing.T) {
+	next := map[string]error{
+		"device connect":        ErrAgentConnectFailed,
+		"device enroll":         ErrDeviceEnrollCodeUnsupported,
+		"trust import-platform": ErrTrustFetchInvalidArgs, // no --spki-pin
+	}
+	for verb, args := range usbHostPortRuns {
+		run := func(t *testing.T, address string) error {
+			isolateUSBRefusal(t)
+			return executeRoot(t, slices.Concat(strings.Fields(verb), args, []string{address})...)
+		}
+		for _, address := range []string{"usb:9443", "USB:1"} {
+			t.Run(verb+"/"+address, func(t *testing.T) {
+				err := run(t, address)
+				require.ErrorIs(t, err, next[verb])
+				assert.NotErrorIs(t, err, ErrXKMSdUSBNotCarried)
+			})
+		}
+		for _, address := range []string{"usb:", "usb:/", "usb://", "usb://9443", "usb://1:4", "usb:99999", "usb:serial"} {
+			t.Run(verb+"/"+address, func(t *testing.T) {
+				requireUSBRefusal(t, run(t, address), verb, "a host:port address")
+			})
+		}
+	}
+	t.Run("trust import-platform/with a scheme and a slash", func(t *testing.T) {
+		isolateUSBRefusal(t)
+		err := executeRoot(t, "trust", "import-platform", "https://usb:9443/")
+		require.ErrorIs(t, err, ErrTrustFetchInvalidArgs)
+		assert.NotErrorIs(t, err, ErrXKMSdUSBNotCarried)
+	})
 }
 
 // TestUSBRefusal_OIDCImportLocal names a token file that does not exist: a
