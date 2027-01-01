@@ -119,7 +119,11 @@ func TestMigrateExistingData_Success(t *testing.T) {
 	assert.Equal(t, 1, fake.copyCalls)
 	assert.Equal(t, 1, fake.lockCalls)
 
-	assert.NoDirExists(t, dataDir, "plaintext source must be removed after a verified migration")
+	assert.DirExists(t, dataDir, "the data directory must stay")
+	assert.Empty(t, filesBelow(t, dataDir), "the plaintext must be gone after a verified migration")
+	left, err := os.ReadDir(dataDir)
+	require.NoError(t, err)
+	assert.Empty(t, left, "no subdirectory of the plaintext may be left")
 	assert.Contains(t, out.String(), "Data migration complete.")
 }
 
@@ -150,9 +154,16 @@ func TestMigrateExistingData_LocksTheSource(t *testing.T) {
 		saved <- errors.Join(os.WriteFile(filepath.Join(dataDir, "late"), nil, 0600), saving.Close())
 	}()
 
+	source, err := lockMigrationSource(t.Context(), io.Discard, dataDir)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, source.Close()) }()
 	require.NoError(t, migrateExistingData(io.Discard, fake, outsideContainer(t), "correct-horse"))
 	require.NoError(t, <-saved)
-	assert.NoDirExists(t, dataDir)
+	assert.DirExists(t, dataDir, "the locked directory must stay")
+	assert.Empty(t, filesBelow(t, dataDir), "the plaintext must be gone after a verified migration")
+	left, err := os.ReadDir(dataDir)
+	require.NoError(t, err)
+	assert.Empty(t, left, "no subdirectory of the plaintext may be left")
 }
 
 // TestMigrateExistingData_UnlockFailure_PreservesSourceAndStaging verifies

@@ -16,6 +16,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"log"
 	"log/slog"
 	"sync"
 	"testing"
@@ -42,6 +43,59 @@ func (b *wizardLogBuffer) String() string {
 	return b.buf.String()
 }
 
+// captureWizardLog routes slog.Default into a buffer for the rest of the test.
+//
+// slog.SetDefault also points package log at the new handler and clears its
+// flags, and setting the earlier logger again does not undo that: without the
+// repair below, what later tests write through package log would be lost.
+func captureWizardLog(t *testing.T) *wizardLogBuffer {
+	t.Helper()
+	out := &wizardLogBuffer{}
+	previous := slog.Default()
+	writer, flags, prefix := log.Writer(), log.Flags(), log.Prefix()
+	t.Cleanup(func() {
+		// The logger first: slog.SetDefault may change package log again.
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	})
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	return out
+}
+
+// TestCaptureWizardLog_RestoresPackageLog verifies that package log and the
+// default slog logger write to their earlier writer again, with the earlier
+// flags and prefix, once the test that captured the log has ended.
+func TestCaptureWizardLog_RestoresPackageLog(t *testing.T) {
+	writer, flags, prefix := log.Writer(), log.Flags(), log.Prefix()
+	t.Cleanup(func() {
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	})
+	earlier := &wizardLogBuffer{}
+	log.SetOutput(earlier)
+	log.SetFlags(log.Lmsgprefix)
+	log.SetPrefix("earlier: ")
+
+	var captured *wizardLogBuffer
+	t.Run("capture", func(t *testing.T) {
+		captured = captureWizardLog(t)
+		log.Print("during the capture")
+	})
+	log.Print("after the capture")
+	slog.Info("slog after the capture")
+
+	assert.Contains(t, captured.String(), "during the capture")
+	assert.NotContains(t, earlier.String(), "during the capture")
+	assert.NotContains(t, captured.String(), "after the capture", "the buffer of an ended test must get nothing more")
+	assert.Contains(t, earlier.String(), "earlier: after the capture", "package log must write to its earlier writer")
+	assert.Contains(t, earlier.String(), "slog after the capture", "slog must write to its earlier writer")
+	assert.Equal(t, log.Lmsgprefix, log.Flags())
+	assert.Equal(t, "earlier: ", log.Prefix())
+}
+
 // TestApplySetup_DowngradeLogOmitsPasswordStoreMode covers CodeQL
 // go/clear-text-logging in the setup wizard: the hardware-to-passphrase
 // downgrade is still logged, but the requested password store mode is not;
@@ -49,10 +103,7 @@ func (b *wizardLogBuffer) String() string {
 func TestApplySetup_DowngradeLogOmitsPasswordStoreMode(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	var out wizardLogBuffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	out := captureWizardLog(t)
 
 	barrierSvc := NewBarrierService(tmpDir, slog.Default())
 	barrierSvc.SetContext(context.Background())

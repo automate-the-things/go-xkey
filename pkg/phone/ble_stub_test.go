@@ -49,6 +49,7 @@ func TestBLETransportStub_FailsClosed(t *testing.T) {
 		{"ConnectWithBondedAddress", func() error {
 			return stub.ConnectWithBondedAddress(ctx, "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66")
 		}},
+		{"ConnectUnconfirmed", func() error { return stub.ConnectUnconfirmed(ctx, "11:22:33:44:55:66") }},
 		{"Send", func() error { return stub.Send(ctx, []byte("payload")) }},
 		{"Receive", func() error { _, err := stub.Receive(ctx); return err }},
 		{"SendAndReceive", func() error { _, err := stub.SendAndReceive(ctx, []byte("payload")); return err }},
@@ -72,6 +73,9 @@ func TestBLETransportStub_FailsClosed(t *testing.T) {
 	stub.SetMTU(23)
 	assert.Equal(t, DefaultMTU, stub.MTU(), "the stub has no MTU state to change")
 	stub.CleanStaleBlueZEntry("AA:BB:CC:DD:EE:FF")
+	if stub.RemoveStaleBlueZEntry("AA:BB:CC:DD:EE:FF") {
+		t.Error("RemoveStaleBlueZEntry() = true, want false")
+	}
 }
 
 // TestBLEPeripheralStub_FailsClosed asserts the peripheral (GATT server) stub

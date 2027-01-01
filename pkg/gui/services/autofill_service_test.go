@@ -1363,6 +1363,51 @@ func TestAutoFillService_UpdateCredential_ReadOnly(t *testing.T) {
 	assert.Equal(t, "old", entriesOf(t, svc, "alice")[0].Password)
 }
 
+// TestAutoFillService_UpdateCredential_KeepsEditMadeMeanwhile edits the notes
+// of the entry in the app after UpdateCredential has read it and before it
+// writes it back: both the new password and the new notes must be stored.
+func TestAutoFillService_UpdateCredential_KeepsEditMadeMeanwhile(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+	id := entriesOf(t, svc, "octocat")[0].ID
+	editNotes := func() error {
+		for {
+			loaded, err := svc.passwordSvc.GetPassword(id)
+			if err != nil {
+				return err
+			}
+			err = svc.passwordSvc.UpdatePassword(UpdatePasswordParams{
+				ID: id, Name: loaded.Name, Username: loaded.Username, Password: loaded.Password,
+				URL: loaded.URL, Notes: "edited in the app", FolderPath: loaded.FolderPath,
+			}, loaded.UpdatedAt)
+			if !errors.Is(err, errStaticPWEntryEdited) {
+				return err
+			}
+		}
+	}
+	done := make(chan error, 1)
+	svc.passwordSvc.SetStore(&changeBeforeUpdateStore{Store: svc.passwordSvc.store, change: func() {
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			done <- editNotes()
+		}()
+		// The edit finishes here only when nothing keeps it out.
+		select {
+		case <-finished:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}})
+
+	_, err := svc.UpdateCredential(id, "github.com", "octocat", "new")
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+
+	got, err := svc.passwordSvc.store.Get(id)
+	require.NoError(t, err)
+	assert.Equal(t, "new", got.Password)
+	assert.Equal(t, "edited in the app", got.Notes)
+}
+
 // answeringPresenceHandler answers every user presence request with err.
 type answeringPresenceHandler struct{ err error }
 

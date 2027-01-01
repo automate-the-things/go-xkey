@@ -14,6 +14,7 @@
 package secretservice
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -407,4 +408,109 @@ func TestCollection_CreateItem_NameConflictWithoutReplace(t *testing.T) {
 	}, second, false)
 	require.NotNil(t, dbusErr)
 	assert.Contains(t, dbusErr.Error(), ErrNameConflict.Error())
+}
+
+// deleteHookStore is the production store with a hook before each Delete of an
+// item, which fails when the hook does.
+type deleteHookStore struct {
+	*xkms.StaticPasswordDAOStore
+	onDelete func() error
+}
+
+func (s *deleteHookStore) Delete(id string) error {
+	if s.onDelete != nil {
+		if err := s.onDelete(); err != nil {
+			return err
+		}
+	}
+	return s.StaticPasswordDAOStore.Delete(id)
+}
+
+// TestDelete_ItemsLeftInTheStore starts a second daemon on a store in which a
+// Delete removed the folder but not its items: the store refused to delete
+// them, or the first daemon did not get to them. The store lists the folder of
+// every item, so the second daemon serves the collection with its items, but
+// without its alias. Creating the collection again changes nothing about them,
+// and a Delete that works removes everything.
+func TestDelete_ItemsLeftInTheStore(t *testing.T) {
+	for _, left := range []string{"refused", "not reached"} {
+		t.Run(left, func(t *testing.T) {
+			disk, barrier := newAliasStore(t), newTestBarrier(t)
+			store := &deleteHookStore{StaticPasswordDAOStore: disk}
+			c := newBusClientOnBarrier(t, store, DefaultConfig(), barrier)
+			work := c.newCollection(t, "Work", "")
+			c.setAlias(t, "mine", work)
+			items := map[dbus.ObjectPath]string{}
+			for _, label := range []string{"One", "Two"} {
+				items[c.mustCreateItem(t, work, label, nil, "secret of "+label, false)] = "secret of " + label
+			}
+
+			if left == "refused" {
+				store.onDelete = func() error { return errStoreUnavailable }
+				require.NoError(t, c.deleteCollection(work))
+				c.requireNoObject(t, work)
+			} else {
+				// The first daemon stays at its first item until the test is over.
+				entered, release, deleted := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				var once sync.Once
+				store.onDelete = func() error {
+					once.Do(func() { close(entered) })
+					<-release
+					return errStoreUnavailable
+				}
+				go func() {
+					defer close(deleted)
+					_, _ = (&collectionObject{daemon: c.Daemon, path: work, folder: "Work"}).Delete()
+				}()
+				<-entered
+				t.Cleanup(func() {
+					close(release)
+					<-deleted
+				})
+			}
+
+			again := newBusClientOnBarrier(t, disk, DefaultConfig(), barrier)
+			requireItems := func() {
+				t.Helper()
+				assert.Equal(t, "Work", again.label(t, work))
+				found := again.search(t, work, nil)
+				assert.Len(t, found, len(items))
+				for _, path := range found {
+					require.Contains(t, items, path)
+					assert.Equal(t, items[path], again.secret(t, path))
+				}
+			}
+			requireItems()
+			again.requireUnset(t, "mine")
+			assert.Empty(t, again.search(t, defaultPath, nil))
+
+			require.Equal(t, work, again.newCollection(t, "Work", ""))
+			requireItems()
+			again.requireUnset(t, "mine")
+
+			require.NoError(t, again.deleteCollection(work))
+			last := newBusClientOnBarrier(t, disk, DefaultConfig(), barrier)
+			last.requireNoObject(t, work)
+			passwords, err := disk.List()
+			require.NoError(t, err)
+			assert.Empty(t, passwords)
+		})
+	}
+}
+
+// TestDelete_ItemsLeftAreInTheNextCollection creates a collection of the same
+// name on the daemon that could not delete an item of the first one: the item
+// is in the new collection too.
+func TestDelete_ItemsLeftAreInTheNextCollection(t *testing.T) {
+	store := &deleteHookStore{StaticPasswordDAOStore: newAliasStore(t)}
+	c := newBusClient(t, store)
+	work := c.newCollection(t, "Work", "")
+	item := c.mustCreateItem(t, work, "Token", nil, "s3cret", false)
+	store.onDelete = func() error { return errStoreUnavailable }
+	require.NoError(t, c.deleteCollection(work))
+	c.requireNoObject(t, work)
+
+	require.Equal(t, work, c.newCollection(t, "Work", ""))
+	assert.Equal(t, []dbus.ObjectPath{item}, c.search(t, work, nil))
+	assert.Equal(t, "s3cret", c.secret(t, item))
 }

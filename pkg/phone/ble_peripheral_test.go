@@ -129,6 +129,9 @@ func establishSession(t *testing.T, p *BLEPeripheral) *bootstrap.NoiseSession {
 }
 
 func TestBLEPeripheral_ProcessRequestNotifiesResponse(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	writer := newCaptureWriter()
 	p := newTestPeripheral(t, &echoHandler{}, writer)
 	initiator := establishSession(t, p)
@@ -161,6 +164,9 @@ func TestBLEPeripheral_ProcessRequestNotifiesResponse(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestLargeResponseFragments(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// A response larger than one fragment must arrive byte-identical.
 	large := strings.Repeat("A", 4096)
 	writer := newCaptureWriter()
@@ -189,6 +195,9 @@ func TestBLEPeripheral_ProcessRequestLargeResponseFragments(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestPropagatesSendFailure(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	writer := newCaptureWriter()
 	writer.failAt = 0
 	p := newTestPeripheral(t, &echoHandler{}, writer)
@@ -209,6 +218,9 @@ func TestBLEPeripheral_ProcessRequestPropagatesSendFailure(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestHandlerErrorStillNotifies(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// A handler failure must still produce a JSON-RPC error response on the
 	// wire; the phone otherwise blocks until its receive timeout.
 	writer := newCaptureWriter()
@@ -233,6 +245,9 @@ func TestBLEPeripheral_ProcessRequestHandlerErrorStillNotifies(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestRejectsUndecryptableData(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	writer := newCaptureWriter()
 	p := newTestPeripheral(t, &echoHandler{}, writer)
 	establishSession(t, p)
@@ -247,6 +262,9 @@ func TestBLEPeripheral_ProcessRequestRejectsUndecryptableData(t *testing.T) {
 }
 
 func TestBLEPeripheral_HandshakePropagatesSendFailure(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// performHandshake must fail loudly when msg2 cannot be transmitted;
 	// before the notify path existed it returned nil and the session hung.
 	writer := newCaptureWriter()
@@ -385,6 +403,9 @@ func TestNewBLEPeripheral_RejectsInvalidPin(t *testing.T) {
 }
 
 func TestBLEPeripheral_HandleRequestsReassemblesFragments(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// The control point delivers BLE-sized fragments. A request larger than
 	// one fragment must be reassembled before it is decrypted, otherwise the
 	// session sees fragment headers instead of ciphertext.
@@ -502,6 +523,9 @@ func TestBLEPeripheral_IsConnected(t *testing.T) {
 }
 
 func TestBLEPeripheral_LocalStaticPublicKey(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	p := newTestPeripheral(t, &echoHandler{}, newCaptureWriter())
 	if key := p.LocalStaticPublicKey(); key != nil {
 		t.Fatalf("expected no key before a session exists, got %d bytes", len(key))

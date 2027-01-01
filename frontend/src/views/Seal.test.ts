@@ -87,6 +87,17 @@ describe('Seal view', () => {
     expect(req.label).toBe('db-password');
   });
 
+  it('offers no storage choice and seals to disk', async () => {
+    const seal = installMock();
+    // A failed seal keeps the dialog open.
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    const view = render(Seal);
+    await submitSeal(view);
+    await waitFor(() => expect(seal.SealData).toHaveBeenCalled());
+    expect(seal.SealData.mock.calls[0][0]).toMatchObject({ backend: 'tpm2', storage_type: 'disk' });
+    expect(within(view.getByRole('dialog')).queryByText('NV RAM')).toBeNull();
+  });
+
   it('falls back to the password when the TPM policy is not satisfied', async () => {
     const seal = installMock();
     seal.UnsealData
@@ -109,14 +120,136 @@ describe('Seal view', () => {
     getByRole(role: string): HTMLElement;
   }
 
-  async function submitSeal(view: SealFormQueries): Promise<void> {
+  async function submitSeal(view: SealFormQueries, text = 'hunter2'): Promise<void> {
     await waitFor(() => expect(view.getByText('Seal New Data')).not.toBeDisabled());
     await fireEvent.click(view.getByText('Seal New Data'));
     const dialog = view.getByRole('dialog');
     await fireEvent.input(dialog.querySelectorAll('input')[0], { target: { value: 'db-password' } });
-    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: 'hunter2' } });
+    await fireEvent.input(dialog.querySelector('textarea') as HTMLTextAreaElement, { target: { value: text } });
     await fireEvent.click(within(dialog).getByText('Seal'));
   }
+
+  it('seals text outside Latin-1 as UTF-8 and enables the buttons again', async () => {
+    const seal = installMock();
+    seal.SealData.mockRejectedValue(new Error('seal fault'));
+    const view = render(Seal);
+    await submitSeal(view, 'päss €');
+    await waitFor(() => expect(seal.SealData).toHaveBeenCalled());
+    expect(seal.SealData.mock.calls[0][0].data).toBe('cMOkc3Mg4oKs');
+    const dialog = view.getByRole('dialog');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).not.toBeDisabled());
+    expect(within(dialog).getByRole('button', { name: 'Seal' })).not.toBeDisabled();
+  });
+
+  it.each([
+    ['UTF-8', 'cMOkc3Mg4oKs', 'päss €'],
+    ['Latin-1 from an older version', btoa('päss'), 'päss'],
+  ])('shows unsealed %s text as it was sealed', async (_name, encoded, text) => {
+    const seal = installMock();
+    seal.UnsealData.mockResolvedValue(encoded);
+    const view = render(Seal);
+    await fireEvent.click(await view.findByTitle('Unseal & Copy'));
+    expect(await view.findByText(text)).toBeInTheDocument();
+  });
+
+  describe('text that has an older reading', () => {
+    // The bytes C3 A9: one character as UTF-8, two as sealed by an older version.
+    const encoded = 'w6k=';
+    const first = '\u00e9';
+    const older = '\u00c3\u00a9';
+    const showOlder = { name: 'Show older reading' };
+    const showFirst = { name: 'Show current reading' };
+
+    const shownText = (view: View) => view.getByRole('dialog').querySelector('pre')?.textContent;
+
+    /** Unseals the blob of row index and waits until its text is shown. */
+    async function unseal(view: View, text: string, index = 0): Promise<void> {
+      await fireEvent.click((await view.findAllByTitle('Unseal & Copy'))[index]);
+      await waitFor(() => expect(shownText(view)).toBe(text));
+    }
+
+    it('switches to the older reading and back, and copies the one shown', async () => {
+      const seal = installMock();
+      seal.UnsealData.mockResolvedValue(encoded);
+      const copy = (window as any).go.services.ClipboardService.CopyWithClear;
+      const view = renderSeal();
+      await unseal(view, first);
+      expect(view.getByText(/was sealed by an older version and looks wrong/)).toBeInTheDocument();
+
+      await fireEvent.click(view.getByRole('button', showOlder));
+      expect(shownText(view)).toBe(older);
+      await fireEvent.click(view.getByRole('button', { name: 'Copy' }));
+      await waitFor(() => expect(copy).toHaveBeenLastCalledWith(older));
+
+      await fireEvent.click(view.getByRole('button', showFirst));
+      expect(shownText(view)).toBe(first);
+      await fireEvent.click(view.getByRole('button', { name: 'Copy' }));
+      await waitFor(() => expect(copy).toHaveBeenLastCalledWith(first));
+    });
+
+    it.each([
+      ['plain ASCII', btoa('secret'), 'secret'],
+      ['bytes that are not UTF-8', btoa('p\u00e4ss'), 'p\u00e4ss'],
+    ])('offers no other reading for %s', async (_name, data, text) => {
+      const seal = installMock();
+      seal.UnsealData.mockResolvedValue(data);
+      const view = renderSeal();
+      await unseal(view, text);
+      expect(view.queryByRole('button', { name: /reading/ })).toBeNull();
+      expect(view.queryByText(/sealed by an older version/)).toBeNull();
+    });
+
+    it.each(['Close', 'Close dialog'])('forgets the choice after "%s"', async (name) => {
+      const seal = installMock();
+      seal.UnsealData.mockResolvedValue(encoded);
+      const view = renderSeal();
+      await unseal(view, first);
+      await fireEvent.click(view.getByRole('button', showOlder));
+      await fireEvent.click(view.getByRole('button', { name }));
+      await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+
+      await unseal(view, first);
+      expect(view.getByRole('button', showOlder)).toBeInTheDocument();
+    });
+
+    it('forgets the choice when another blob is opened', async () => {
+      const seal = installMock();
+      seal.ListBlobs.mockResolvedValue([blob, { ...blob, id: 'b2', label: 'other' }]);
+      seal.UnsealData.mockResolvedValueOnce(encoded).mockResolvedValueOnce('w7w=').mockResolvedValueOnce(btoa('plain'));
+      const view = renderSeal();
+      await unseal(view, first);
+      await fireEvent.click(view.getByRole('button', showOlder));
+
+      await unseal(view, '\u00fc', 1);
+      await fireEvent.click(view.getByRole('button', showOlder));
+      expect(shownText(view)).toBe('\u00c3\u00bc');
+
+      await unseal(view, 'plain', 0);
+      expect(view.queryByRole('button', { name: /reading/ })).toBeNull();
+    });
+
+    it('leaves neither reading on the page after the clear timer', async () => {
+      const seal = installMock();
+      seal.UnsealData.mockResolvedValue(encoded);
+      const view = renderSeal();
+      const open = await view.findByTitle('Unseal & Copy');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await fireEvent.click(open);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shownText(view)).toBe(first);
+        await fireEvent.click(view.getByRole('button', showOlder));
+        expect(shownText(view)).toBe(older);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(view.queryByRole('dialog')).toBeNull();
+        expect(document.body.textContent).not.toContain(first);
+        expect(document.body.textContent).not.toContain(older);
+      } finally {
+        vi.useRealTimers();
+      }
+      await unseal(view, first);
+    });
+  });
 
   it('shows why sealing failed and reads the list again', async () => {
     clearAllNotifications();

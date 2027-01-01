@@ -1216,13 +1216,19 @@ func TestOIDCService_Login_NewerLoginWins(t *testing.T) {
 		return errors.Join(err, answerCallback(authURL))
 	}
 	svc = loginService(t, store, browser, &OIDCProviderEntry{Issuer: tokenIssuer(t).URL, Exec: script})
+	// The script runs in the background and writes to a folder of this test. A
+	// login is released once its script has ended, and this cleanup runs before
+	// the removal of the folder, also when a check below stops the test.
+	t.Cleanup(func() {
+		assert.Eventually(t, func() bool { return len(usesOf(svc, "p")) == 0 },
+			10*time.Second, 20*time.Millisecond, "a login or its script did not end")
+	})
 
 	older := loginResult(t, svc, "p")
 	require.True(t, newer.Success, newer.Error)
 	assert.False(t, older.Success)
 	assert.Contains(t, older.Error, "a newer login was completed during the sign-in")
 	assert.EqualValues(t, 1, saves.Load(), "saves")
-	// The script runs in the background and writes to a folder of this test.
 	assert.Eventually(t, scriptRan, 10*time.Second, 20*time.Millisecond, "the script of the newer login did not run")
 }
 

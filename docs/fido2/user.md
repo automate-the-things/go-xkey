@@ -68,7 +68,8 @@ root's home, without it yours, so `sudo xkey fido2 --storage file` and
 in memory unless `--storage file` or `--storage barrier` is given.
 `--storage barrier` needs `xkey barrier init --strategy software` first and
 the barrier password from `--barrier-password-stdin`, `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD`. `--storage barrier` keeps passkeys usable after a
+`XKEY_BARRIER_PASSWORD`. A barrier that the TPM opens alone needs no password.
+`--storage barrier` keeps passkeys usable after a
 restart with every backend; `tpm2` passkeys need the same TPM. `--storage
 file` does so only with `--backend phone` or with `--cdp`. Otherwise it keeps
 the PIN and the credential records but not the signing keys. When passkeys

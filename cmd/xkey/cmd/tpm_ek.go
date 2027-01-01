@@ -554,6 +554,23 @@ func restoreEKCert(tpm ekCertWriter, hierarchyAuth, ekCertDER []byte, force bool
 	return tpm.ProvisionEKCert(hierarchyAuth, ekCertDER)
 }
 
+// verifyEKCertKeyMatch returns nil only when cert holds the same public key as
+// the stored EK certificate ekCert. A different key type is a mismatch, and so
+// is a key type that is neither RSA nor ECDSA.
+func verifyEKCertKeyMatch(cert, ekCert *x509.Certificate) error {
+	matches := false
+	switch certKey := cert.PublicKey.(type) {
+	case *rsa.PublicKey:
+		matches = certKey.Equal(ekCert.PublicKey)
+	case *ecdsa.PublicKey:
+		matches = certKey.Equal(ekCert.PublicKey)
+	}
+	if !matches {
+		return &MessageError{Msg: "certificate public key does not match TPM EK - use --force to override"}
+	}
+	return nil
+}
+
 func runEKRestore(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	// Read the certificate from file
@@ -612,21 +629,8 @@ func runEKRestore(cmd *cobra.Command, args []string) (err error) {
 		}
 
 		if err == nil && ekCert != nil {
-			// Compare public keys
-			switch certKey := cert.PublicKey.(type) {
-			case *rsa.PublicKey:
-				if ekKey, ok := ekCert.PublicKey.(*rsa.PublicKey); ok {
-					if certKey.N.Cmp(ekKey.N) != 0 || certKey.E != ekKey.E {
-						return &MessageError{Msg: "certificate public key does not match TPM EK - use --force to override"}
-					}
-				}
-			case *ecdsa.PublicKey:
-				if ekKey, ok := ekCert.PublicKey.(*ecdsa.PublicKey); ok {
-					if !certKey.Equal(ekKey) {
-						return &MessageError{Msg: "certificate public key does not match TPM EK - use --force to override"}
-					}
-				}
-
+			if err := verifyEKCertKeyMatch(cert, ekCert); err != nil {
+				return err
 			}
 			_, _ = fmt.Fprintln(out, "Certificate public key matches TPM EK")
 		}

@@ -14,9 +14,12 @@
 package pwimport
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestXMLParser_Format(t *testing.T) {
@@ -381,5 +384,31 @@ func TestXMLParser_Parse_NestedGroups(t *testing.T) {
 
 	if entries[0].FolderPath != "Level1/Level2" {
 		t.Errorf("FolderPath = %q, want %q", entries[0].FolderPath, "Level1/Level2")
+	}
+}
+
+func TestParseKeePassTime_FarFuture(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ticks uint64
+		want  time.Time
+	}{
+		"present day":        {639028224301234567, time.Date(2026, 1, 1, 0, 0, 30, 123456700, time.UTC)},
+		"year 2263":          {713880000000000000, time.Date(2263, 3, 14, 0, 0, 0, 0, time.UTC)},
+		"start of year 9999": {3155063616000000000, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)},
+		"last date":          {3155378975999999999, time.Date(9999, 12, 31, 23, 59, 59, 999999900, time.UTC)},
+		"after year 9999":    {3155378976000000000, time.Time{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := binary.LittleEndian.AppendUint64(nil, tt.ticks)
+
+			got := NewXMLParser().parseKeePassTime(base64.StdEncoding.EncodeToString(raw))
+
+			if !got.Equal(tt.want) {
+				t.Errorf("parseKeePassTime(%d) = %v, want %v", tt.ticks, got, tt.want)
+			}
+			if _, err := got.MarshalJSON(); err != nil {
+				t.Errorf("the date cannot be stored: %v", err)
+			}
+		})
 	}
 }

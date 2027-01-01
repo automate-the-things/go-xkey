@@ -96,7 +96,7 @@ func recordFIDO2Barriers(t *testing.T) *[]*xkms.BarrierBackend {
 	var opened []*xkms.BarrierBackend
 	saved := openFIDO2BarrierBackend
 	t.Cleanup(func() { openFIDO2BarrierBackend = saved })
-	openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+	openFIDO2BarrierBackend = func(password barrierPassword, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 		backend, err := saved(password, dataDir, tpmDevice)
 		if barrier, ok := backend.(*xkms.BarrierBackend); ok {
 			opened = append(opened, barrier)
@@ -397,7 +397,7 @@ func TestNewFIDO2Device_SealedPairingRefusals(t *testing.T) {
 			prepare: func(_ *testing.T, _ *FIDO2Config, _ string) {
 				viper.Set("xkmsd.enabled", false)
 				open := openFIDO2BarrierBackend
-				openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+				openFIDO2BarrierBackend = func(password barrierPassword, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 					backend, err := open(password, dataDir, tpmDevice)
 					if barrier, ok := backend.(*xkms.BarrierBackend); ok {
 						return failingCloseBarrier{BarrierBackend: barrier, err: errNoClose}, err

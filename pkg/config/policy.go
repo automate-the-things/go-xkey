@@ -143,12 +143,13 @@ type PolicySection struct {
 
 	// allowList is set by the load when a pairing_allowed_applications entry
 	// could not be decoded faithfully (#45). Unexported, it is in neither the
-	// canonical JSON nor xkey.yaml.
+	// canonical JSON nor xkey.yaml. Only a load of the corrected file clears it.
 	allowList *allowListIssue
 }
 
 // allowListIssue is a pairing_allowed_applications fault found at load: the
-// error, the list as xkey.yaml wrote it, and the list it decoded to.
+// error, the list as xkey.yaml wrote it (nil when the load could not tell how
+// it was written), and the list it decoded to.
 type allowListIssue struct {
 	err     error
 	raw     any
@@ -156,23 +157,15 @@ type allowListIssue struct {
 }
 
 // pendingAllowList returns the load's allow-list fault, or nil. The fault
-// stays with the section, whatever is done to PairingAllowedApplications,
-// until ReplacePairingAllowedApplications replaces the whole list: a faulty
-// entry decodes as an empty placeholder, which an edit elsewhere in the list
-// does not repair, so no edit short of a replacement may clear it.
+// stays with the section, whatever is done to PairingAllowedApplications: a
+// faulty entry decodes as an empty placeholder, which an edit elsewhere in the
+// list does not repair. It is cleared by correcting the config file and loading
+// it again; a new PolicySection value carries none.
 func (p *PolicySection) pendingAllowList() *allowListIssue {
 	if p == nil {
 		return nil
 	}
 	return p.allowList
-}
-
-// ReplacePairingAllowedApplications sets PairingAllowedApplications to apps
-// and discards any fault the load recorded for the list it replaces, along
-// with the list as xkey.yaml wrote it (#45).
-func (p *PolicySection) ReplacePairingAllowedApplications(apps []pairing.AllowedApplication) {
-	p.PairingAllowedApplications = apps
-	p.allowList = nil
 }
 
 // DefaultPolicy returns a PolicySection populated with secure defaults
@@ -241,7 +234,16 @@ type policySectionYAML PolicySection
 // saved and loaded again (#45). An omitted key decodes onto DefaultConfig's
 // value, which is nil for every slice field, while an empty non-nil slice
 // is still written as `[]` and loads back as one.
+//
+// A refused allow-list is written back as xkey.yaml wrote it, or the save
+// fails; see refusedAllowListYAML.
 func (p PolicySection) MarshalYAML() (interface{}, error) {
+	// Before anything is left out: a refused list set to nil is an edit too.
+	refused, err := p.refusedAllowListYAML()
+	if err != nil {
+		return nil, err
+	}
+
 	var node yaml.Node
 	if err := node.Encode(policySectionYAML(p)); err != nil {
 		return nil, err
@@ -263,36 +265,49 @@ func (p PolicySection) MarshalYAML() (interface{}, error) {
 
 	kept := node.Content[:0]
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		if omit[node.Content[i].Value] {
+		key, value := node.Content[i], node.Content[i+1]
+		if key.Value == "pairing_allowed_applications" && refused != nil {
+			kept = append(kept, key, refused)
 			continue
 		}
-		kept = append(kept, node.Content[i], node.Content[i+1])
+		if omit[key.Value] {
+			continue
+		}
+		if key.Value == "pairing_allowed_applications" {
+			omitNilSigningDigests(value, p.PairingAllowedApplications)
+		}
+		kept = append(kept, key, value)
 	}
 	node.Content = kept
-
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value != "pairing_allowed_applications" {
-			continue
-		}
-		if issue := p.pendingAllowList(); issue != nil {
-			// Write the faulty list back as it was written, so that saving
-			// an unrelated setting neither repairs nor loses it. An edit to
-			// the list cannot be saved over it: the edit would either be
-			// lost or overwrite the faulty entries' original data.
-			if !reflect.DeepEqual(issue.decoded, p.PairingAllowedApplications) {
-				return nil, fmt.Errorf("pairing_allowed_applications was edited while the list loaded from xkey.yaml "+
-					"is refused; replace the whole list with ReplacePairingAllowedApplications: %w", issue.err)
-			}
-			var raw yaml.Node
-			if err := raw.Encode(issue.raw); err != nil {
-				return nil, err
-			}
-			node.Content[i+1] = &raw
-			continue
-		}
-		omitNilSigningDigests(node.Content[i+1], p.PairingAllowedApplications)
-	}
 	return &node, nil
+}
+
+// refusedAllowListYAML returns the refused allow-list as xkey.yaml wrote it, so
+// that saving an unrelated setting neither repairs nor loses it, or nil when
+// the load refused no list.
+//
+// An edit to the list cannot be saved over it: the edit would either be lost or
+// overwrite the faulty entries' original data. A list the load could not find
+// as written cannot be saved either: only viper's copy of it is left, which the
+// next load would accept.
+func (p *PolicySection) refusedAllowListYAML() (*yaml.Node, error) {
+	issue := p.pendingAllowList()
+	if issue == nil {
+		return nil, nil
+	}
+	if !reflect.DeepEqual(issue.decoded, p.PairingAllowedApplications) {
+		return nil, fmt.Errorf("pairing_allowed_applications was edited while the list loaded from xkey.yaml "+
+			"is refused; correct the list in the file and load it again: %w", issue.err)
+	}
+	if issue.raw == nil {
+		return nil, fmt.Errorf("pairing_allowed_applications cannot be written back as xkey.yaml gives it; "+
+			"correct the list in the file and load it again: %w", issue.err)
+	}
+	var raw yaml.Node
+	if err := raw.Encode(issue.raw); err != nil {
+		return nil, err
+	}
+	return &raw, nil
 }
 
 // omitNilSigningDigests drops signing_digests from each encoded allow-list
