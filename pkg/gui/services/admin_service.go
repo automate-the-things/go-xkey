@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"maps"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -329,7 +330,7 @@ func (s *AdminService) ListBackends() ([]BackendInfo, error) {
 	if s.remoteBackendsFn != nil {
 		backends, err := s.remoteBackendsFn()
 		if err == nil {
-			return backends, nil
+			return withoutSourceMark(backends), nil
 		}
 		// Fall through to dynamic local backends on error.
 	}
@@ -346,6 +347,18 @@ func (s *AdminService) ListBackends() ([]BackendInfo, error) {
 		return backends[i].DisplayName < backends[j].DisplayName
 	})
 	return backends, nil
+}
+
+// withoutSourceMark returns a copy of the backends of a remote server without
+// the metadata entry that only this machine sets. The input stays unchanged.
+func withoutSourceMark(remote []BackendInfo) []BackendInfo {
+	backends := slices.Clone(remote)
+	for i := range backends {
+		metadata := maps.Clone(backends[i].Metadata)
+		delete(metadata, backendSourceKey)
+		backends[i].Metadata = metadata
+	}
+	return backends
 }
 
 // dynamicBackends returns backends based on registry and live status queries.

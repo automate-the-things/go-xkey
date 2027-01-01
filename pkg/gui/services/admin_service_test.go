@@ -368,6 +368,31 @@ func TestAdminService_ListBackends_MarksLocal(t *testing.T) {
 	assert.NotContains(t, backends[0].Metadata, "source")
 }
 
+func TestAdminService_ListBackends_RemoteHasNoLocalMark(t *testing.T) {
+	svc := NewAdminService()
+	remote := []BackendInfo{
+		{ID: "hsm", Type: "pkcs11", Metadata: map[string]string{
+			"source": "local", "library_path": "/remote/a.so",
+		}},
+		{ID: "plain", Type: "software"},
+	}
+	svc.SetRemoteBackendsFunc(func() ([]BackendInfo, error) {
+		return remote, nil
+	})
+
+	backends, err := svc.ListBackends()
+	require.NoError(t, err)
+	require.Len(t, backends, 2)
+	assert.Equal(t, "hsm", backends[0].ID)
+	assert.Equal(t, map[string]string{"library_path": "/remote/a.so"}, backends[0].Metadata)
+	assert.Equal(t, BackendInfo{ID: "plain", Type: "software"}, backends[1])
+
+	// The slice and the map of the remote function stay as they were.
+	assert.Equal(t, map[string]string{
+		"source": "local", "library_path": "/remote/a.so",
+	}, remote[0].Metadata)
+}
+
 // TestAdminService_ListBackends_RegistryPIVCapability verifies that when a
 // software backend is registered in the backend registry with PIV capability,
 // the ListBackends method returns it with PIV=true in its capabilities.
