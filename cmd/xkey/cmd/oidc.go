@@ -49,6 +49,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
+
+	"github.com/automate-the-things/go-xkey/pkg/oidc/refreshkey"
 )
 
 // Default OIDC configuration values.
@@ -985,6 +987,7 @@ func runOIDCToken(cmd *cobra.Command, args []string) error {
 	if len(token.Scopes) > 0 {
 		_, _ = fmt.Fprintf(out, "Scopes:        %s\n", strings.Join(token.Scopes, " "))
 	}
+	writeOIDCRefreshKey(out, token)
 
 	_, _ = fmt.Fprintln(out)
 	accessToken := token.AccessToken()
@@ -1007,6 +1010,14 @@ func runOIDCToken(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// writeOIDCRefreshKey names the phone that holds the key of a sealed refresh
+// token. It writes nothing for a session whose token is in the store.
+func writeOIDCRefreshKey(out io.Writer, token *OIDCStoredToken) {
+	if token.RefreshKey == refreshkey.KindPhone {
+		_, _ = fmt.Fprintf(out, "Refresh Key:   phone %s\n", token.RefreshSeal.Device)
+	}
 }
 
 // runOIDCRefresh refreshes the access token.
@@ -1034,6 +1045,9 @@ func runOIDCRefresh(cmd *cobra.Command, args []string) error {
 	defer record.destroy()
 	token := record.token
 
+	if err := token.refreshKeyUnavailable(); err != nil {
+		return err
+	}
 	if !token.HasRefreshToken() {
 		return ErrOIDCInvalidRefreshToken
 	}
@@ -2017,7 +2031,11 @@ func loadOIDCSession(store *oidcCLITokenStore) (*oidcSessionRecord, error) {
 		return nil, err
 	}
 	record := &oidcSessionRecord{token: &OIDCStoredToken{}, stored: stored}
-	if err := json.Unmarshal(stored, record.token); err != nil || record.token.Issuer == "" {
+	if err := json.Unmarshal(stored, record.token); err != nil {
+		record.destroy()
+		return nil, oidcStoredSessionError(err)
+	}
+	if record.token.Issuer == "" {
 		record.destroy()
 		return nil, ErrOIDCNoTokensFound
 	}
@@ -2140,6 +2158,14 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 		return ErrOIDCSessionChanged
 	}
 
+	// stopBecause ends the loop for a stored session it cannot refresh at
+	// any later tick either.
+	stopBecause := func(err error) error {
+		log("  %v. Stopping auto-refresh.\n", err)
+		updateStatus("error", err.Error())
+		return err
+	}
+
 	// doTick performs one load -> refresh -> save -> (optional exec) cycle.
 	// It is a function literal, not inlined in the select below, so that
 	// `defer token.Destroy()` fires at the end of THIS call rather than at
@@ -2156,6 +2182,9 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 		if session != nil && sessionEnded(record, err) {
 			return stopForSession()
 		}
+		if errors.Is(err, ErrOIDCSessionRefused) {
+			return stopBecause(err)
+		}
 		if err != nil {
 			log("  Error loading token: %v\n", err)
 			updateStatus("error", fmt.Sprintf("failed to load token: %v", err))
@@ -2167,6 +2196,9 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 			session = &record.session
 		}
 
+		if err := token.refreshKeyUnavailable(); err != nil {
+			return stopBecause(err)
+		}
 		if !token.HasRefreshToken() {
 			log("  Error: No refresh token available. Stopping auto-refresh.\n")
 			updateStatus("error", "no refresh token available")
