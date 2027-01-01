@@ -683,6 +683,29 @@ func writeOwnerNVIndex(t *testing.T, tr transport.TPM, index uint32, data []byte
 	require.NoError(t, err)
 }
 
+// simulatorEKPublic returns the public key of the RSA EK the TPM derives from
+// its endorsement seed. It leaves no key on the TPM.
+func simulatorEKPublic(t *testing.T, tr transport.TPM) *rsa.PublicKey {
+	t.Helper()
+	ek, err := gotpm2.CreatePrimary{
+		PrimaryHandle: gotpm2.TPMRHEndorsement,
+		InPublic:      gotpm2.New2B(gotpm2.RSAEKTemplate),
+	}.Execute(tr)
+	require.NoError(t, err)
+	_, err = gotpm2.FlushContext{FlushHandle: ek.ObjectHandle}.Execute(tr)
+	require.NoError(t, err)
+
+	public, err := ek.OutPublic.Contents()
+	require.NoError(t, err)
+	params, err := public.Parameters.RSADetail()
+	require.NoError(t, err)
+	unique, err := public.Unique.RSA()
+	require.NoError(t, err)
+	pub, err := gotpm2.RSAPub(params, unique)
+	require.NoError(t, err)
+	return pub
+}
+
 func TestRunEKRestore_UnprovisionedSimulator(t *testing.T) {
 	t.Run("ec force writes the empty EC index without a persistent EK", func(t *testing.T) {
 		tpm, rsaCert := withUnprovisionedSimulatorTPMForECCert(t)
@@ -1423,6 +1446,11 @@ func TestRunTPMInstall_ProvisionedSimulator(t *testing.T) {
 		assert.Equal(t, []uint{0, 7}, sim.goldenPCRs)
 		_, err := sim.tpm.IDevIDAttributes()
 		assert.NoError(t, err, "install creates the IDevID")
+		assert.True(t, result.IDevIDCreated)
+		assert.True(t, result.EKPreserved)
+		assert.False(t, result.EKCreated)
+		assert.False(t, result.SRKCreated, "the SRK was there before the install")
+		assert.False(t, result.IAKCreated, "the IAK was there before the install")
 	})
 
 	t.Run("second run reports the existing installation", func(t *testing.T) {
@@ -1430,7 +1458,76 @@ func TestRunTPMInstall_ProvisionedSimulator(t *testing.T) {
 		assert.True(t, result.Success)
 		assert.Equal(t, "TPM is already fully installed with all xKey keys", result.Message)
 		assert.True(t, result.EKPreserved)
+		assert.False(t, result.EKCreated)
+		assert.False(t, result.SRKCreated)
+		assert.False(t, result.IAKCreated)
+		assert.False(t, result.IDevIDCreated)
 	})
+}
+
+// TestRunTPMInstall_FreshSimulator checks that install reports the SRK and the
+// IAK as created on a TPM without them, and as not created when it runs again.
+func TestRunTPMInstall_FreshSimulator(t *testing.T) {
+	const (
+		srkHandle = gotpm2.TPMHandle(0x81000001)
+		iakHandle = gotpm2.TPMHandle(0x81010002)
+	)
+	withSimulatorTPMCfg(t)
+	setVar(t, &tpmCfg.outputFormat, "json")
+	setVar(t, &installHierarchyAuth, "")
+	setVar(t, &installPCRBank, "sha256")
+	setVar(t, &installGoldenPCRs, "0,7")
+	setVar(t, &installPlatformPCRs, "")
+
+	tpm, err := openConfiguredTPMForProvisioningWithPCROverrides("sha256", []uint{0, 7}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, tpm.Close())
+	})
+	// Install creates the IDevID only on a TPM with an EK certificate, which a
+	// manufacturer writes before the platform ships.
+	caCert, caKey := generateEKTestCA(t)
+	ekCert := issueTestCert(t, caCert, caKey, "Manufacturer RSA EK Certificate", simulatorEKPublic(t, tpm.Transport()))
+	writeOwnerNVIndex(t, tpm.Transport(), ekCertHandleRSA, ekCert.Raw)
+
+	shared := newSharedTPM(t, tpm)
+	setVar(t, &openTPMForProvisioningWithPCROverrides, func(string, []uint, []uint) (xkms.TrustedPlatformModule, error) {
+		return shared, nil
+	})
+
+	readPublic := func(handle gotpm2.TPMHandle) error {
+		_, err := gotpm2.ReadPublic{ObjectHandle: handle}.Execute(tpm.Transport())
+		return err
+	}
+	install := func(t *testing.T) ProvisionResult {
+		t.Helper()
+		stdout, _, err := runTPMSubcommand(runTPMInstall)
+		require.NoError(t, err)
+		jsonStart := bytes.IndexByte([]byte(stdout), '{')
+		require.GreaterOrEqual(t, jsonStart, 0, "no JSON in %q", stdout)
+		var result ProvisionResult
+		require.NoError(t, json.Unmarshal([]byte(stdout[jsonStart:]), &result))
+		return result
+	}
+
+	require.ErrorIs(t, readPublic(srkHandle), gotpm2.TPMRCHandle, "the SRK is absent before the install")
+	require.ErrorIs(t, readPublic(iakHandle), gotpm2.TPMRCHandle, "the IAK is absent before the install")
+
+	first := install(t)
+	assert.True(t, first.Success)
+	assert.True(t, first.SRKCreated, "install created the SRK")
+	assert.True(t, first.IAKCreated, "install created the IAK")
+	require.NoError(t, readPublic(srkHandle), "the SRK is on the TPM after the install")
+	require.NoError(t, readPublic(iakHandle), "the IAK is on the TPM after the install")
+	_, err = tpm.SSRKAttributes()
+	require.NoError(t, err)
+	_, err = tpm.IAKAttributes()
+	require.NoError(t, err)
+
+	second := install(t)
+	assert.True(t, second.Success)
+	assert.False(t, second.SRKCreated, "the SRK was there before the second install")
+	assert.False(t, second.IAKCreated, "the IAK was there before the second install")
 }
 
 func TestRunTPMProvision_FreshSimulator(t *testing.T) {

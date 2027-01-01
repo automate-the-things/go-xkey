@@ -193,7 +193,7 @@ func (h *ExecHandler) tokenEnvVars(data *TokenData) []string {
 				"AWS_DEFAULT_REGION="+data.AWSCredentials.Region)
 		}
 		if !data.AWSCredentials.Expiration.IsZero() {
-			env = append(env, "AWS_CREDENTIAL_EXPIRATION="+data.AWSCredentials.Expiration.Format("2006-01-02T15:04:05Z"))
+			env = append(env, "AWS_CREDENTIAL_EXPIRATION="+data.AWSCredentials.Expiration.UTC().Format("2006-01-02T15:04:05Z"))
 		}
 	}
 

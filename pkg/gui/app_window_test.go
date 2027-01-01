@@ -28,6 +28,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 )
 
@@ -118,6 +119,23 @@ func exitRecorder() (func(int), <-chan int) {
 	}, codes
 }
 
+// offWails gives an App that NewApp built a recording window and an exit
+// recorder, and returns it. NewApp wires the Wails runtime and os.Exit: with a
+// context that is not Wails' own, any window call or event, also one from a
+// goroutine or timer that outlives its test, ends the whole test program
+// through log.Fatalf. Every test that uses such an App must therefore go
+// through here or through onRecordingWindow.
+//
+// It also stops the auto-lock timer when the test ends. An App that is left
+// unlocked otherwise locks itself, and says so to its window, 15 minutes later.
+func offWails(t *testing.T, app *App) *App {
+	t.Helper()
+	app.ui = &recordingWindow{}
+	app.exit, _ = exitRecorder()
+	t.Cleanup(func() { services.StopAutoLock(app.appLockService) })
+	return app
+}
+
 // windowedApp is a fully wired App started on a recording window.
 func windowedApp(t *testing.T) (*App, *recordingWindow, <-chan int) {
 	t.Helper()
@@ -139,12 +157,36 @@ func onRecordingWindow(t *testing.T, app *App) (*App, *recordingWindow, <-chan i
 	t.Helper()
 	window := &recordingWindow{}
 	exit, codes := exitRecorder()
+	offWails(t, app)
 	app.ui = window
 	app.exit = exit
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	app.ctx = ctx
 	return app, window, codes
+}
+
+// TestOffWails_LockAfterStartupStaysOffWails verifies that the lock event of a
+// started App reaches the recording window. The auto-lock timer sends the same
+// event, and through the Wails runtime it would end the test program.
+func TestOffWails_LockAfterStartupStaysOffWails(t *testing.T) {
+	isolateAppEnv(t)
+	cfg := DefaultGUIConfig()
+	cfg.AutoTray = false
+	cfg.ServerAutoConnect = false
+	cfg.AppLockOnScreenLock = false
+	cfg.SetupComplete = false
+	app := offWails(t, NewApp(cfg))
+	window, ok := app.ui.(*recordingWindow)
+	require.True(t, ok, "the App must not keep the Wails runtime")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	app.startup(ctx)
+	require.False(t, app.appLockService.IsLocked(), "a first run starts unlocked, with the auto-lock timer running")
+
+	require.NoError(t, app.appLockService.Lock())
+
+	assert.Contains(t, window.Events(), "app:locked")
 }
 
 func TestApp_ShowWindow_RaisesThenReleasesAlwaysOnTop(t *testing.T) {

@@ -280,23 +280,26 @@ func (p *XMLParser) parseKeePassTime(encoded string) time.Time {
 	// Parse as 8-byte little-endian integer.
 	ticks := binary.LittleEndian.Uint64(decoded)
 
-	// KeePass epoch is 0001-01-01 00:00:00 UTC.
-	// Convert from 100-nanosecond intervals to nanoseconds.
-	// Then add to the epoch.
-	// Note: Go's time.Time uses Unix epoch (1970-01-01), so we need to adjust.
+	const (
+		ticksPerSecond = 10_000_000
+		nanosPerTick   = 100
 
-	// Number of 100-nanosecond intervals from 0001-01-01 to 1970-01-01.
-	// This is approximately 621355968000000000 ticks.
-	const ticksToUnixEpoch uint64 = 621355968000000000
+		// ticksToUnixEpoch is 1970-01-01 00:00:00 UTC.
+		ticksToUnixEpoch uint64 = 621355968000000000
 
-	if ticks < ticksToUnixEpoch {
+		// maxTicks is the last date KeePass can hold, at the end of year 9999.
+		maxTicks uint64 = 3155378975999999999
+	)
+
+	if ticks < ticksToUnixEpoch || ticks > maxTicks {
 		return time.Time{}
 	}
 
-	// Convert to Unix nanoseconds.
-	unixNanos := int64((ticks - ticksToUnixEpoch) * 100)
-
-	return time.Unix(0, unixNanos)
+	// The nanoseconds since 1970 of a date after 2262 do not fit in an int64.
+	// The result is in UTC because a local time could be in year 10000, which
+	// JSON cannot hold.
+	ticks -= ticksToUnixEpoch
+	return time.Unix(int64(ticks/ticksPerSecond), int64(ticks%ticksPerSecond)*nanosPerTick).UTC()
 }
 
 // Ensure XMLParser implements Parser.

@@ -44,8 +44,10 @@ import (
 // fix once.
 func TestProveLivenessRefusesWhenTheVerifierIsMissing(t *testing.T) {
 	backend := &PhoneKeyBackend{
-		cfg: &PhoneKeyBackendConfig{RequireLiveAttestation: true},
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		cfg:        &PhoneKeyBackendConfig{RequireLiveAttestation: true},
+		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	err := backend.proveLiveness(context.Background())
@@ -62,8 +64,10 @@ func TestProveLivenessRefusesWhenTheVerifierIsMissing(t *testing.T) {
 // skip has to happen before anything touches one.
 func TestProveLivenessSkipsWhenNotRequired(t *testing.T) {
 	backend := &PhoneKeyBackend{
-		cfg: &PhoneKeyBackendConfig{RequireLiveAttestation: false},
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
+		cfg:        &PhoneKeyBackendConfig{RequireLiveAttestation: false},
+		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
 	require.NoError(t, backend.proveLiveness(context.Background()))
@@ -84,6 +88,8 @@ func TestProveLivenessPropagatesTheVerifiersRefusal(t *testing.T) {
 
 	called := false
 	backend := &PhoneKeyBackend{
+		directSlot: make(chan struct{}, 1),
+		live:       newLiveSession(),
 		cfg: &PhoneKeyBackendConfig{
 			RequireLiveAttestation: true,
 			LiveAttest: func(context.Context, pairingproto.RPCExchange, []byte) error {

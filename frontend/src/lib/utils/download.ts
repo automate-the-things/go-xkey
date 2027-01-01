@@ -1,5 +1,13 @@
 /**
  * downloadPEM triggers a browser file download for a PEM-encoded payload.
+ */
+export function downloadPEM(filename: string, pem: string): void {
+  downloadBlob(filename, new Blob([pem], { type: 'application/x-pem-file' }));
+}
+
+/**
+ * downloadBlob triggers a browser file download for a payload of any type,
+ * binary data included.
  * Works in both Vite preview and Wails (Wails exposes a standard browser
  * runtime for the frontend, so Blob + object URLs work identically).
  *
@@ -7,8 +15,7 @@
  * object URL MUST be revoked on a later tick — revoking synchronously after
  * click() cancels the in-flight download.
  */
-export function downloadPEM(filename: string, pem: string): void {
-  const blob = new Blob([pem], { type: 'application/x-pem-file' });
+export function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

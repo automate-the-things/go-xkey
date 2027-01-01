@@ -18,7 +18,7 @@ function backend(id: string) {
   return { id, type: id, display_name: `Backend ${id}`, enabled: true, connected: true };
 }
 
-/** Installs a mock OATHService whose list grows by what is added. */
+/** Installs a mock OATHService whose list follows what is added and deleted. */
 function installMock(accounts: BackendOATHAccount[] = []) {
   const list = [...accounts];
   const oath = {
@@ -39,7 +39,10 @@ function installMock(accounts: BackendOATHAccount[] = []) {
       list.push(added);
       return Promise.resolve(added);
     }),
-    DeleteAccount: vi.fn().mockResolvedValue(null),
+    DeleteAccount: vi.fn().mockImplementation((id: string) => {
+      list.splice(list.findIndex((a) => a.id === id), 1);
+      return Promise.resolve(null);
+    }),
   };
   (window as any).go = {
     services: {
@@ -194,6 +197,57 @@ describe('OATH view: HOTP', () => {
   });
 });
 
+describe('OATH view: copy', () => {
+  /** Shows one account with the given clipboard, and clicks its copy button. */
+  async function copyWith(clipboard: unknown): Promise<void> {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    installMock([backendAccount('Okta')]);
+    render(OATH);
+    const card = await findCard('Okta');
+    await waitFor(() => expect(card).toHaveTextContent('123 456'));
+    await fireEvent.click(within(card).getByRole('button', { name: 'Copy code' }));
+  }
+
+  function shown(): string[][] {
+    return get(notifications).map((n) => [n.type, n.message]);
+  }
+
+  /** Checks, after the card has the answer, that it confirms no copy. */
+  async function expectNoConfirmation(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole('button', { name: 'Copy code' })).not.toHaveTextContent('Copied');
+  }
+
+  afterEach(() => {
+    delete (navigator as any).clipboard;
+  });
+
+  it('says that the code was copied after the write', async () => {
+    let finish: () => void = () => {};
+    const writeText = vi.fn().mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await copyWith({ writeText });
+    expect(writeText.mock.calls).toEqual([['123456']]);
+    expect(shown()).toEqual([]);
+    await expectNoConfirmation();
+
+    finish();
+    await waitFor(() => expect(shown()).toEqual([['success', 'Code copied to clipboard']]));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy code' })).toHaveTextContent('Copied'));
+  });
+
+  it('copy failure shows an error', async () => {
+    await copyWith({ writeText: vi.fn().mockRejectedValue(new Error('denied')) });
+    await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+    await expectNoConfirmation();
+  });
+
+  it('a missing clipboard shows an error', async () => {
+    await copyWith(undefined);
+    await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+    await expectNoConfirmation();
+  });
+});
+
 describe('OATH view: delete', () => {
   /** Clicks the delete button of the card, and then its confirmation. */
   async function deleteCard(issuer: string): Promise<void> {
@@ -222,6 +276,27 @@ describe('OATH view: delete', () => {
     expect(oath.DeleteAccount.mock.calls).toEqual([['Okta']]);
     expect(await findCard('GitHub')).toBeInTheDocument();
     expect(get(notifications).map((n) => n.message)).toEqual(['Account deleted']);
+  });
+
+  it('late older reply does not replace a newer code', async () => {
+    // The clock stands still and both accounts have a period of 60 seconds, so
+    // both requests are made in the same period.
+    vi.useFakeTimers({ now: 1_200_000_000, toFake: ['Date'] });
+    const oath = installMock([backendAccount('Okta', { period: 60 })]);
+    const replies: ((code: unknown) => void)[] = [];
+    oath.GenerateTOTP.mockImplementation(() => new Promise((resolve) => { replies.push(resolve); }));
+    render(OATH);
+    await deleteCard('Okta');
+    await waitFor(() => expect(screen.queryByText('Okta', { selector: '.totp-issuer' })).toBeNull());
+    await addAccount('Okta');
+    const card = await findCard('Okta');
+    await waitFor(() => expect(replies).toHaveLength(2));
+
+    replies[1]({ code: '222222', time_left: 60, period: 60, account_id: 'Okta' });
+    await waitFor(() => expect(card).toHaveTextContent('222 222'));
+    replies[0]({ code: '111111', time_left: 60, period: 60, account_id: 'Okta' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(card).toHaveTextContent('222 222');
   });
 });
 

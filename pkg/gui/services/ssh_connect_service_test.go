@@ -317,6 +317,24 @@ func TestSSHConnect_ConnectProfile_NotFound(t *testing.T) {
 	}
 }
 
+// TestSSHConnect_ConnectProfile_StoreErrorIsNotNotFound proves a profile store
+// that cannot be read is reported as such, not as a missing profile.
+func TestSSHConnect_ConnectProfile_StoreErrorIsNotNotFound(t *testing.T) {
+	svc, _ := setupConnect(t)
+	defer svc.StopAll()
+
+	errStore := errors.New("test: store unavailable")
+	svc.SetProfileService(NewSSHProfileService(failingProfileStore{err: errStore}))
+
+	err := svc.ConnectProfile("prod-web")
+	if !errors.Is(err, errStore) {
+		t.Fatalf("expected the store error, got %v", err)
+	}
+	if errors.Is(err, ErrSSHConnectProfileNotFound) {
+		t.Fatalf("a store error must not match ErrSSHConnectProfileNotFound: %v", err)
+	}
+}
+
 func TestSSHConnect_ConnectProfile_Success(t *testing.T) {
 	svc, cap := setupConnect(t)
 	defer svc.StopAll()

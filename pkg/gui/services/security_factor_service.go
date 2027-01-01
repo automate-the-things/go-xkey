@@ -289,13 +289,13 @@ func (s *SecurityFactorService) LoginFIDO2CrossDevice(username string) (*FactorL
 }
 
 // EnumeratePIVCards returns a list of PC/SC readers and any inserted PIV cards.
-// Returns an empty slice on platforms without pcscd or when no cards are present.
+// The list is empty only when the slots were read and none holds a certificate;
+// slots that cannot be read are an error, not an absent card.
 func (s *SecurityFactorService) EnumeratePIVCards() ([]PIVCardInfo, error) {
 	// Delegate to PIVService which already manages PC/SC enumeration.
 	slots, err := s.pivSvc.GetSlots()
 	if err != nil {
-		s.log.Debug("PIV enumeration", "err", err)
-		return []PIVCardInfo{}, nil
+		return nil, &WrappedError{Msg: "security_factor: read PIV slots", Err: err}
 	}
 
 	var cards []PIVCardInfo

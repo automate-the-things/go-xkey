@@ -25,12 +25,16 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -473,6 +477,280 @@ func TestRunDeviceEnroll_MasterRejects(t *testing.T) {
 	// The issued material is still available to the operator.
 	_, statErr := os.Stat(filepath.Join(mustAgentCertDir(t), deviceEnrollCertFile))
 	assert.NoError(t, statErr)
+}
+
+// enrollForTest runs one enrollment against the test doubles.
+func enrollForTest(t *testing.T) error {
+	t.Helper()
+	var out bytes.Buffer
+	cmd := newDeviceEnrollCmd(t, &out)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "server", "master.example.com:9443"))
+	return runDeviceEnroll(cmd, nil)
+}
+
+// requireNoEnrollBackups asserts that no copy of a previous file is left.
+func requireNoEnrollBackups(t *testing.T, dir string) {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(dir, "*"+deviceEnrollBackupSuffix))
+	require.NoError(t, err)
+	require.Empty(t, left)
+}
+
+func TestDeviceEnroll_FailedReenrollKeepsOldPair(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	require.NoError(t, enrollForTest(t))
+
+	certDir := mustAgentCertDir(t)
+	keyPath := filepath.Join(certDir, deviceEnrollKeyFile)
+	certPath := filepath.Join(certDir, deviceEnrollCertFile)
+	oldKey, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+
+	// A symlink is a certificate path the command refuses to write.
+	elsewhere := filepath.Join(t.TempDir(), "cert.pem")
+	require.NoError(t, os.Rename(certPath, elsewhere))
+	require.NoError(t, os.Symlink(elsewhere, certPath))
+
+	err = enrollForTest(t)
+	require.ErrorIs(t, err, ErrAgentCertWriteFailed)
+	require.ErrorIs(t, err, ErrDeviceEnrollNotRegularFile)
+
+	newKey, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	assert.Equal(t, oldKey, newKey)
+	_, err = tls.LoadX509KeyPair(certPath, keyPath)
+	require.NoError(t, err, "the directory must still hold a matching key pair")
+	requireNoEnrollBackups(t, certDir)
+}
+
+func TestDeviceEnroll_ReenrollReplacesPair(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	require.NoError(t, enrollForTest(t))
+
+	certDir := mustAgentCertDir(t)
+	keyPath := filepath.Join(certDir, deviceEnrollKeyFile)
+	oldKey, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+
+	require.NoError(t, enrollForTest(t))
+
+	newKey, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	assert.NotEqual(t, oldKey, newKey)
+	_, err = tls.LoadX509KeyPair(filepath.Join(certDir, deviceEnrollCertFile), keyPath)
+	require.NoError(t, err)
+	requireNoEnrollBackups(t, certDir)
+}
+
+// holdEnrollLock takes the lock of an enrollment into certDir.
+func holdEnrollLock(t *testing.T, certDir string) *fido2StoreLock {
+	t.Helper()
+	file, err := createFIDO2StoreLockFile(filepath.Join(certDir, deviceEnrollLockFile))
+	require.NoError(t, err)
+	lock, err := holdLockFile(file, certDir, ErrDeviceEnrollInUse)
+	require.NoError(t, err)
+	return lock
+}
+
+// readEnrollDir returns the content and the mode of every file in dir.
+func readEnrollDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	files := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		require.NoError(t, err)
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		require.NoError(t, err)
+		files[entry.Name()] = info.Mode().String() + " " + string(data)
+	}
+	return files
+}
+
+func TestDeviceEnroll_RefusedWhileAnotherRuns(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	require.NoError(t, enrollForTest(t))
+	certDir := mustAgentCertDir(t)
+	// The backup of the enrollment that holds the lock must stay too.
+	backup := filepath.Join(certDir, deviceEnrollKeyFile+deviceEnrollBackupSuffix)
+	require.NoError(t, os.WriteFile(backup, []byte("backup"), 0600))
+
+	lock := holdEnrollLock(t, certDir)
+	before := readEnrollDir(t, certDir)
+	err := enrollForTest(t)
+	require.ErrorIs(t, err, ErrDeviceEnrollInUse)
+	assert.NotErrorIs(t, err, ErrFIDO2StoreInUse)
+	assert.Contains(t, err.Error(), certDir)
+	assert.Equal(t, before, readEnrollDir(t, certDir))
+
+	require.NoError(t, lock.release())
+	require.NoError(t, enrollForTest(t))
+	assert.NotEqual(t, before, readEnrollDir(t, certDir))
+}
+
+// TestDeviceEnroll_HoldsLockWhileItWrites pauses a first enrollment between its
+// key and its certificate: a second one must find the directory locked.
+func TestDeviceEnroll_HoldsLockWhileItWrites(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	certDir := mustAgentCertDir(t)
+	certPath := filepath.Join(certDir, deviceEnrollCertFile)
+
+	paused := make(chan struct{})
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	var wasPaused atomic.Bool
+	originalWrite := deviceEnrollWriteFile
+	deviceEnrollWriteFile = func(path string, data []byte, mode os.FileMode) error {
+		if path == certPath && wasPaused.CompareAndSwap(false, true) {
+			close(paused)
+			<-resume
+		}
+		return originalWrite(path, data, mode)
+	}
+	t.Cleanup(func() { deviceEnrollWriteFile = originalWrite })
+
+	var out bytes.Buffer
+	cmd := newDeviceEnrollCmd(t, &out)
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "server", "master.example.com:9443"))
+	first := make(chan error, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		first <- runDeviceEnroll(cmd, nil)
+	}()
+	// Cleanups run last in, first out: a test that ends early releases the
+	// paused enrollment and waits for its end before the hook is restored.
+	t.Cleanup(func() {
+		release()
+		<-ended
+	})
+	select {
+	case <-paused:
+	case err := <-first:
+		require.FailNow(t, "the first enrollment ended before it wrote its certificate", "error: %v", err)
+	}
+
+	before := readEnrollDir(t, certDir)
+	secondErr := enrollForTest(t)
+	after := readEnrollDir(t, certDir)
+	release()
+	firstErr := <-first
+
+	require.ErrorIs(t, secondErr, ErrDeviceEnrollInUse)
+	assert.Contains(t, before, deviceEnrollKeyFile)
+	assert.NotContains(t, before, deviceEnrollCertFile)
+	assert.Equal(t, before, after)
+
+	require.NoError(t, firstErr)
+	assert.Contains(t, out.String(), "Enrollment complete")
+	_, err := tls.LoadX509KeyPair(certPath, filepath.Join(certDir, deviceEnrollKeyFile))
+	require.NoError(t, err)
+	assert.Equal(t, before[deviceEnrollKeyFile], readEnrollDir(t, certDir)[deviceEnrollKeyFile])
+	requireNoEnrollBackups(t, certDir)
+}
+
+func TestDeviceEnroll_FreesTheLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+
+	require.NoError(t, enrollForTest(t))
+	certDir := mustAgentCertDir(t)
+	require.NoError(t, holdEnrollLock(t, certDir).release(), "after a good enrollment")
+
+	certPath := filepath.Join(certDir, deviceEnrollCertFile)
+	require.NoError(t, os.Remove(certPath))
+	require.NoError(t, os.Mkdir(certPath, 0700))
+	require.ErrorIs(t, enrollForTest(t), ErrDeviceEnrollNotRegularFile)
+	require.NoError(t, holdEnrollLock(t, certDir).release(), "after a failed enrollment")
+}
+
+func TestDeviceEnroll_LockFileCannotBeOpened(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	installDeviceEnrollDoubles(t, newTestCA(t), nil, nil)
+	certDir := mustAgentCertDir(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(certDir, deviceEnrollLockFile), 0700))
+
+	err := enrollForTest(t)
+	require.ErrorIs(t, err, ErrAgentCertWriteFailed)
+	require.ErrorIs(t, err, syscall.EISDIR)
+	assert.NoFileExists(t, filepath.Join(certDir, deviceEnrollKeyFile))
+}
+
+// TestWriteDeviceEnrollment_RestoresAfterPartialWrite fails the second write,
+// after the first file was already replaced.
+func TestWriteDeviceEnrollment_RestoresAfterPartialWrite(t *testing.T) {
+	for _, existed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("existed=%t", existed), func(t *testing.T) {
+			dir := t.TempDir()
+			first := filepath.Join(dir, "first")
+			if existed {
+				require.NoError(t, os.WriteFile(first, []byte("old"), 0600))
+			}
+
+			err := writeDeviceEnrollment([]deviceEnrollArtifact{
+				{path: first, data: []byte("new"), mode: 0600},
+				{path: filepath.Join(dir, "missing", "second"), data: []byte("new"), mode: 0600},
+			})
+			require.Error(t, err)
+
+			got, readErr := os.ReadFile(first)
+			if existed {
+				require.NoError(t, readErr)
+				assert.Equal(t, "old", string(got))
+			} else {
+				assert.ErrorIs(t, readErr, os.ErrNotExist)
+			}
+			requireNoEnrollBackups(t, dir)
+		})
+	}
+}
+
+func TestWriteDeviceEnrollment_RestoresPermissions(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first")
+	require.NoError(t, os.WriteFile(first, []byte("old"), 0600))
+	require.NoError(t, os.Chmod(first, 0400))
+	before, err := os.Stat(first)
+	require.NoError(t, err)
+
+	require.Error(t, writeDeviceEnrollment([]deviceEnrollArtifact{
+		{path: first, data: []byte("new"), mode: 0644},
+		{path: filepath.Join(dir, "missing", "second"), data: []byte("new"), mode: 0600},
+	}))
+
+	got, err := os.ReadFile(first)
+	require.NoError(t, err)
+	assert.Equal(t, "old", string(got))
+	after, err := os.Stat(first)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+	requireNoEnrollBackups(t, dir)
+}
+
+func TestDeviceEnrollArtifact_Errors(t *testing.T) {
+	dir := t.TempDir()
+
+	t.Run("path below a file cannot be inspected", func(t *testing.T) {
+		file := filepath.Join(dir, "file")
+		require.NoError(t, os.WriteFile(file, []byte("x"), 0600))
+		artifact := deviceEnrollArtifact{path: filepath.Join(file, "child"), mode: 0600}
+		require.Error(t, artifact.backup())
+		require.Error(t, artifact.restore())
+		assert.False(t, artifact.replaces)
+	})
+
+	t.Run("backup path is taken by a directory", func(t *testing.T) {
+		artifact := deviceEnrollArtifact{path: filepath.Join(dir, "key"), mode: 0600}
+		require.NoError(t, os.WriteFile(artifact.path, []byte("x"), 0600))
+		require.NoError(t, os.Mkdir(artifact.backupPath(), 0700))
+		require.Error(t, artifact.backup())
+		assert.False(t, artifact.replaces)
+	})
 }
 
 // --- probeMasterWithClientCert ---

@@ -237,7 +237,12 @@ type recognise func(initiatorPub []byte) (known bool, fingerprint []byte)
 // desktop session whose length it cannot know in advance.
 func (p *Phone) serve(ctx context.Context, tr pairingproto.Transport, decide recognise, exchanges int) error {
 	// 1. Identity exchange. The initiator sends [0x01, pubkey(32)].
+	//    An open-ended session may also end before it: a peer that connects
+	//    and hangs up has not failed a session.
 	idMsg, err := tr.Receive(ctx)
+	if exchanges < 0 && errors.Is(err, io.EOF) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

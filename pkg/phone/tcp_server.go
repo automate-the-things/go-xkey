@@ -55,6 +55,9 @@ var (
 	// downgraded to unpinned (phone.NewNoiseSession treats a zero-length
 	// PeerStaticKey as "no key to pin," not as an error).
 	ErrTCPServerInvalidPin = errors.New("phone: expected remote static key must be omitted or exactly NoiseKeySize bytes")
+
+	// ErrTCPServerInvalidMaxConnections indicates a negative MaxConnections.
+	ErrTCPServerInvalidMaxConnections = errors.New("phone: max connections must not be negative")
 )
 
 // TCP framing constants matching TCPTransport in pkg/pairing/tcp_transport.go.
@@ -133,8 +136,9 @@ type TCPPairingConfig struct {
 	// Default: 30 seconds.
 	RequestTimeout time.Duration
 
-	// MaxConnections limits concurrent connections. 0 means no limit.
-	// Default: 64.
+	// MaxConnections limits concurrent connections. 0 means the default,
+	// DefaultMaxConnections (64); there is always a limit. A negative value is
+	// refused with ErrTCPServerInvalidMaxConnections.
 	MaxConnections int
 
 	// LiveAttest, when set, is run once per accepted connection immediately
@@ -235,6 +239,9 @@ func NewTCPPairingServer(cfg *TCPPairingConfig) (*TCPPairingServer, error) {
 	// a usable Noise static public key.
 	if cfg.ExpectedRemoteStatic != nil && len(cfg.ExpectedRemoteStatic) != bootstrap.NoiseKeySize {
 		return nil, ErrTCPServerInvalidPin
+	}
+	if cfg.MaxConnections < 0 {
+		return nil, ErrTCPServerInvalidMaxConnections
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = DefaultTCPListenAddr
@@ -655,7 +662,8 @@ func (s *TCPPairingServer) handleConnection(conn net.Conn) {
 		s.log.Error("failed to set live-attestation deadline", "remote", remoteAddr, "error", err)
 		return
 	}
-	if err := s.performLiveAttestation(conn, session); err != nil {
+	channel := pairing.NewNoiseChannel(tcpConnTransport{conn: conn}, session)
+	if err := s.performLiveAttestation(channel); err != nil {
 		s.log.Error("live attestation refused; closing connection", "remote", remoteAddr, "error", err)
 		return
 	}
@@ -668,7 +676,7 @@ func (s *TCPPairingServer) handleConnection(conn net.Conn) {
 	}
 
 	// Enter the encrypted request/response loop.
-	s.requestLoop(conn, session, remoteAddr)
+	s.requestLoop(conn, channel, remoteAddr)
 }
 
 // performLiveAttestation runs the server's configured LiveAttest verifier
@@ -677,31 +685,23 @@ func (s *TCPPairingServer) handleConnection(conn net.Conn) {
 // requests with no liveness check (ErrLiveAttestationUnavailable), matching
 // PhoneKeyBackend.proveLiveness's own fail-closed contract for the same proof
 // on the initiator side.
-func (s *TCPPairingServer) performLiveAttestation(conn net.Conn, session *bootstrap.NoiseSession) error {
+func (s *TCPPairingServer) performLiveAttestation(channel pairing.Channel) error {
 	if s.cfg.LiveAttest == nil {
 		return ErrLiveAttestationUnavailable
 	}
 
-	channelBinding, err := pairingproto.AttestChannelBinding(session)
+	channelBinding, err := channel.ChannelBinding()
 	if err != nil {
 		return err
 	}
 
-	exchange := pairing.InlineExchange(session,
-		func(ctx context.Context, ciphertext []byte) error {
-			return tcpSend(conn, ciphertext)
-		},
-		func(ctx context.Context) ([]byte, error) {
-			return tcpReceive(conn)
-		},
-	)
-
-	return s.cfg.LiveAttest(context.Background(), exchange, channelBinding)
+	return s.cfg.LiveAttest(context.Background(), pairing.InlineExchange(channel), channelBinding)
 }
 
-// requestLoop reads encrypted JSON-RPC requests, decrypts them, delegates
-// to the RequestHandler, encrypts the response, and sends it back.
-func (s *TCPPairingServer) requestLoop(conn net.Conn, session *bootstrap.NoiseSession, remoteAddr string) {
+// requestLoop receives JSON-RPC requests over channel, delegates them to the
+// RequestHandler, and sends the responses back. conn is the connection under
+// the channel; the loop sets its deadlines.
+func (s *TCPPairingServer) requestLoop(conn net.Conn, channel pairing.Channel, remoteAddr string) {
 	for {
 		// Check if the server is shutting down.
 		if s.closed.Load() {
@@ -716,8 +716,12 @@ func (s *TCPPairingServer) requestLoop(conn net.Conn, session *bootstrap.NoiseSe
 			return
 		}
 
-		// Read encrypted request.
-		ciphertext, err := tcpReceive(conn)
+		plaintext, err := channel.Receive(context.Background())
+		var unopened *pairing.OpenError
+		if errors.As(err, &unopened) {
+			s.log.Error("failed to decrypt request", "remote", remoteAddr, "error", unopened.Err)
+			return
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				s.log.Debug("client disconnected", "remote", remoteAddr)
@@ -736,13 +740,6 @@ func (s *TCPPairingServer) requestLoop(conn net.Conn, session *bootstrap.NoiseSe
 			return
 		}
 
-		// Decrypt request.
-		plaintext, err := session.Decrypt(ciphertext)
-		if err != nil {
-			s.log.Error("failed to decrypt request", "remote", remoteAddr, "error", err)
-			return
-		}
-
 		// Dispatch to handler with request timeout.
 		var response []byte
 		if s.cfg.RequestHandler != nil {
@@ -758,34 +755,57 @@ func (s *TCPPairingServer) requestLoop(conn net.Conn, session *bootstrap.NoiseSe
 			response = []byte(`{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}`)
 		}
 
-		// Encrypt the response. The request and response plaintexts can
-		// carry key material (a decrypted plaintext, a derived shared
-		// secret), so both are wiped once Noise has consumed them, before
-		// any error return. The response is encrypted before the request
-		// is wiped in case the handler returned a slice of the request.
-		encrypted, err := session.Encrypt(response)
-		secure.Wipe(response)
-		secure.Wipe(plaintext)
-		if err != nil {
-			s.log.Error("failed to encrypt response", "remote", remoteAddr, "error", err)
-			return
-		}
-
 		// Set write deadline for the response. A failure here means the
 		// write below could block forever instead of honoring
 		// RequestTimeout; treat it as fatal rather than silently writing
 		// without a deadline.
 		if err := conn.SetWriteDeadline(time.Now().Add(s.cfg.RequestTimeout)); err != nil {
+			secure.Wipe(response)
+			secure.Wipe(plaintext)
 			s.log.Error("failed to set write deadline", "remote", remoteAddr, "error", err)
 			return
 		}
 
-		if err := tcpSend(conn, encrypted); err != nil {
+		// The request and response plaintexts can carry key material (a
+		// decrypted plaintext, a derived shared secret), so both are wiped:
+		// the response by the channel as soon as it is encrypted, and the
+		// request after that, in case the handler returned a slice of it.
+		err = channel.Send(context.Background(), response)
+		secure.Wipe(plaintext)
+		var unsealed *pairing.SealError
+		if errors.As(err, &unsealed) {
+			s.log.Error("failed to encrypt response", "remote", remoteAddr, "error", unsealed.Err)
+			return
+		}
+		if err != nil {
 			s.log.Error("failed to send response", "remote", remoteAddr, "error", err)
 			return
 		}
 	}
 }
+
+// tcpConnTransport carries the messages of a channel over one connection of
+// the server. Deadlines are set on the connection, not taken from a context.
+type tcpConnTransport struct {
+	conn net.Conn
+}
+
+func (t tcpConnTransport) Send(_ context.Context, message []byte) error {
+	return tcpSend(t.conn, message)
+}
+
+func (t tcpConnTransport) Receive(context.Context) ([]byte, error) {
+	return tcpReceive(t.conn)
+}
+
+func (t tcpConnTransport) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	if err := t.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return t.Receive(ctx)
+}
+
+func (t tcpConnTransport) Close() error { return t.conn.Close() }
 
 // tcpSend writes a message to the connection using 2-byte big-endian
 // length-prefixed framing, matching the TCPTransport wire format.

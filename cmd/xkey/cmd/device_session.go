@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/attestation"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
@@ -58,9 +59,8 @@ var phoneLink = phoneLinkOpeners{
 }
 
 type deviceSession struct {
-	transport pairingproto.Transport
-	session   *bootstrap.NoiseSession
-	logger    *slog.Logger
+	channel pairing.Channel
+	logger  *slog.Logger
 }
 
 // openDeviceSession connects to device and completes the Noise handshake.
@@ -180,12 +180,13 @@ func openDeviceSession(
 	// It is enforced HERE, in the one opener every CLI device command goes
 	// through, rather than at each call site — a check per call site is a
 	// check one missed call site can be absent from. (Codex, #124.)
-	if err := enforceReattestation(ctx, transport, session, device, logger); err != nil {
+	channel := pairing.NewNoiseChannel(transport, session)
+	if err := enforceReattestation(ctx, channel, device, logger); err != nil {
 		cleanup()
 		return nil, nil, err
 	}
 
-	return &deviceSession{transport: transport, session: session, logger: logger}, cleanup, nil
+	return &deviceSession{channel: channel, logger: logger}, cleanup, nil
 }
 
 // Call sends one request over the encrypted channel and returns the phone's
@@ -203,19 +204,16 @@ func (s *deviceSession) Call(ctx context.Context, method string, params any) ([]
 		return nil, &WrappedError{Msg: "failed to encode " + method, Err: err}
 	}
 
-	ciphertext, err := s.session.Encrypt(plaintext)
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to encrypt " + method, Err: err}
-	}
-
-	responseCiphertext, err := s.transport.SendAndReceive(ctx, ciphertext)
-	if err != nil {
+	responsePlaintext, err := s.channel.SendAndReceive(ctx, plaintext)
+	var unsealed *pairing.SealError
+	var unopened *pairing.OpenError
+	switch {
+	case errors.As(err, &unsealed):
+		return nil, &WrappedError{Msg: "failed to encrypt " + method, Err: unsealed.Err}
+	case errors.As(err, &unopened):
+		return nil, &WrappedError{Msg: "failed to decrypt the " + method + " response", Err: unopened.Err}
+	case err != nil:
 		return nil, &WrappedError{Msg: method + " failed", Err: err}
-	}
-
-	responsePlaintext, err := s.session.Decrypt(responseCiphertext)
-	if err != nil {
-		return nil, &WrappedError{Msg: "failed to decrypt the " + method + " response", Err: err}
 	}
 
 	resp, err := pairingproto.DecodeResponse(responsePlaintext)
@@ -247,8 +245,7 @@ const defaultSessionTimeout = 120 * time.Second
 // THIS machine's trust store.
 func enforceReattestation(
 	ctx context.Context,
-	transport pairingproto.Transport,
-	session *bootstrap.NoiseSession,
+	channel pairing.Channel,
 	device *PairedDevice,
 	logger *slog.Logger,
 ) error {
@@ -266,7 +263,7 @@ func enforceReattestation(
 		return err
 	}
 
-	return attestation.VerifyReattestation(ctx, transport, session, binding, trust, logger)
+	return attestation.VerifyReattestation(ctx, channel, binding, trust, logger)
 }
 
 // newPairedDeviceBackendConfig builds the phone-backend configuration for a

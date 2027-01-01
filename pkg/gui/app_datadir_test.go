@@ -289,7 +289,7 @@ func TestApp_EncryptedStorage_RefusedForDataOutsideTheHome(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(home, "kept"), nil, 0600))
 	t.Setenv("XKEY_HOME", home)
 	t.Setenv("XKEY_DATA_DIR", other)
-	app := NewApp(nil)
+	app := offWails(t, NewApp(nil))
 	elevator := &countingElevator{}
 	app.storageService.SetElevator(elevator)
 
@@ -311,7 +311,7 @@ func TestApp_SetupWizard_StopsWhenTheVolumeIsRefused(t *testing.T) {
 	home, other := filepath.Join(root, "home"), filepath.Join(root, "other")
 	t.Setenv("XKEY_HOME", home)
 	t.Setenv("XKEY_DATA_DIR", other)
-	app := NewApp(nil)
+	app := offWails(t, NewApp(nil))
 	elevator := &countingElevator{}
 	app.storageService.SetElevator(elevator)
 

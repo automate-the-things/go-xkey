@@ -107,12 +107,25 @@ type busClient struct {
 // objects Start exports.
 func newBusClient(t *testing.T, store xkms.StaticPasswordStore) *busClient {
 	t.Helper()
-	d, err := NewDaemon(store, newTestBarrier(t), DefaultConfig(), slog.New(slog.DiscardHandler))
+	return newBusClientWithConfig(t, store, DefaultConfig())
+}
+
+// newBusClientWithConfig is newBusClient for a configuration of its own.
+func newBusClientWithConfig(t *testing.T, store xkms.StaticPasswordStore, config *ServiceConfig) *busClient {
+	t.Helper()
+	return newBusClientOnBarrier(t, store, config, newTestBarrier(t))
+}
+
+// newBusClientOnBarrier is newBusClientWithConfig on a barrier that is there
+// already. To initialize one is slow, so a test with many daemons shares it.
+func newBusClientOnBarrier(t *testing.T, store xkms.StaticPasswordStore, config *ServiceConfig, barrier *xkms.Barrier) *busClient {
+	t.Helper()
+	d, err := NewDaemon(store, barrier, config, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	server, client := newPeerBus(t)
 	d.conn = server
 	require.NoError(t, d.exportObjects())
-	_, err = d.exportCollection("")
+	_, err = d.exportCollection(config.DefaultCollectionFolder)
 	require.NoError(t, err)
 	require.NoError(t, d.exportExistingCollections())
 	return &busClient{Daemon: d, client: client}
@@ -300,12 +313,14 @@ func TestAliasObject_GoneWithItsCollection(t *testing.T) {
 	}
 	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
 
+	// The default collection is permanent, and so is its alias.
 	require.NoError(t, c.call(defaultPath, CollectionInterface+".Delete", nil, &prompt))
-	c.requireNoObject(t, defaultAlias)
+	assert.Equal(t, DefaultCollection, c.label(t, defaultPath))
+	assert.Equal(t, DefaultCollection, c.label(t, defaultAlias))
 }
 
 // TestAliasObject_RestoredAfterRestart starts a second daemon on the store
-// of the first: the aliases it can look up by name are served again.
+// of the first: the aliases are served again.
 func TestAliasObject_RestoredAfterRestart(t *testing.T) {
 	store := newAliasStore(t)
 	first := newBusClient(t, store)
@@ -317,6 +332,61 @@ func TestAliasObject_RestoredAfterRestart(t *testing.T) {
 	assert.Equal(t, "Work", second.label(t, defaultAlias))
 	assert.Equal(t, DefaultCollection, second.label(t, defaultPath))
 	assert.Equal(t, "custom", second.label(t, AliasPathPrefix+"custom"))
+}
+
+// TestCollectionPaths_AnswerForTheirOwnFolder serves folders whose names look
+// like the encoded or the configured name of another folder: each path, and
+// each item below it, answers for its own folder.
+func TestCollectionPaths_AnswerForTheirOwnFolder(t *testing.T) {
+	config := DefaultConfig()
+	config.CollectionFolderMap["_2d"] = "Work"
+	store := newAliasStore(t)
+	folders := []string{"-", "_2d", "Work", "A B", "A_20B", "_", "login"}
+	for _, folder := range folders {
+		require.NoError(t, store.Add(&xkms.StaticPassword{Name: "Token", FolderPath: folder, Password: "secret of " + folder}))
+	}
+
+	c := newBusClientWithConfig(t, store, config)
+	for _, folder := range folders {
+		collection := c.mapper.CollectionPathFromFolder(folder)
+		assert.Equal(t, folder, c.label(t, collection))
+		items := c.search(t, collection, nil)
+		require.Len(t, items, 1, folder)
+		assert.Equal(t, "secret of "+folder, c.secret(t, items[0]))
+	}
+}
+
+// TestCollections_NameEachFolderOnce has a default folder that is stored as
+// well: Collections names every folder once, the root folder among them, and
+// each path it names is served.
+func TestCollections_NameEachFolderOnce(t *testing.T) {
+	config := DefaultConfig()
+	config.DefaultCollectionFolder = "Vault"
+	store := newAliasStore(t)
+	for _, folder := range []string{"", "Vault", "Work"} {
+		require.NoError(t, store.Add(&xkms.StaticPassword{Name: "Token", FolderPath: folder, Password: "secret of " + folder}))
+	}
+
+	c := newBusClientWithConfig(t, store, config)
+	collections, dbusErr := c.Collections()
+	require.Nil(t, dbusErr)
+	var want []dbus.ObjectPath
+	for _, folder := range []string{"Vault", "", "Work"} {
+		path := c.mapper.CollectionPathFromFolder(folder)
+		require.True(t, path.IsValid(), path)
+		want = append(want, path)
+		items := c.search(t, path, nil)
+		require.Len(t, items, 1, folder)
+		assert.Equal(t, "secret of "+folder, c.secret(t, items[0]))
+	}
+	assert.ElementsMatch(t, want, collections)
+
+	// The root folder is a target for an alias, apart from the default one.
+	c.setAlias(t, "mine", c.mapper.CollectionPathFromFolder(""))
+	restarted := newBusClientWithConfig(t, store, config)
+	read, dbusErr := restarted.ReadAlias("mine")
+	require.Nil(t, dbusErr)
+	assert.Equal(t, c.mapper.CollectionPathFromFolder(""), read)
 }
 
 // TestExportExistingCollections_SkipsWhatFails lets the export of one folder
@@ -346,10 +416,19 @@ func TestExportExistingCollections_SkipsWhatFails(t *testing.T) {
 	}
 
 	c := newBusClient(t, store)
-	c.requireNoObject(t, c.mapper.CollectionPathFromFolder("A-1"))
+	skipped := c.mapper.CollectionPathFromFolder("A-1")
+	c.requireNoObject(t, skipped)
+	c.requireNoSuchObject(t, "mine", skipped)
+	c.requireNoAlias(t, store, "mine")
 	for _, folder := range []string{"B 2", "C.3"} {
 		collection := c.mapper.CollectionPathFromFolder(folder)
 		assert.Equal(t, folder, c.label(t, collection))
 		assert.Equal(t, "secret of "+folder, c.secret(t, c.mapper.ItemPathFromPassword(collection, ids[folder])))
 	}
+
+	// The next unlock exports every collection again, now also this one.
+	exportStoredCollection = origCollection
+	require.NoError(t, c.exportExistingCollections())
+	c.setAlias(t, "mine", skipped)
+	c.requireAlias(t, store, "mine", "A-1")
 }

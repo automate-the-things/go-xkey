@@ -6,12 +6,20 @@ export function ApproveTouchRequest() {
   return window['go']['services']['FIDO2DeviceService']['ApproveTouchRequest']();
 }
 
+export function ApproveTouchRequestByName(arg1) {
+  return window['go']['services']['FIDO2DeviceService']['ApproveTouchRequestByName'](arg1);
+}
+
 export function AttachPresenceHandler(arg1) {
   return window['go']['services']['FIDO2DeviceService']['AttachPresenceHandler'](arg1);
 }
 
 export function DenyTouchRequest() {
   return window['go']['services']['FIDO2DeviceService']['DenyTouchRequest']();
+}
+
+export function DenyTouchRequestByName(arg1) {
+  return window['go']['services']['FIDO2DeviceService']['DenyTouchRequestByName'](arg1);
 }
 
 export function FixUHIDPermissions() {

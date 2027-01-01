@@ -63,16 +63,67 @@ func TestCLI_TPMPolicy_Lifecycle(t *testing.T) {
 		t.Errorf("a revoked policy must fail verify, got: %s", verifyOut)
 	}
 
-	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "update", "boot")...)
-	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "boot")...)
+	// The policy has a pcr condition, so update by name is refused and
+	// changes nothing.
+	revoked := RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "-o", "json", "policy", "get", "boot")...)
+	updateOut := RunXKeyExpectFailure(t, binary, "", tpmPolicyArgs(device, "policy", "update", "boot")...)
+	if !strings.Contains(updateOut, "a policy with a PCR condition is re-approved only from a signed CoRIM for a named branch") {
+		t.Errorf("update of a pcr policy without a branch must ask for a signed CoRIM, got: %s", updateOut)
+	}
+	refused := RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "-o", "json", "policy", "get", "boot")...)
+	if refused != revoked {
+		t.Errorf("a refused update changed the policy\nbefore: %s\nafter:  %s", revoked, refused)
+	}
+	verifyOut = RunXKeyExpectFailure(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "boot")...)
+	if !strings.Contains(verifyOut, "does not satisfy the policy") {
+		t.Errorf("a revoked policy must fail verify after a refused update, got: %s", verifyOut)
+	}
+
+	// boot stays revoked, so a second policy is the approved one during the
+	// rotation.
+	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "create", "kernel", "--pcrs", "0,7")...)
+	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "kernel")...)
 
 	rotateOut := RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "authority", "rotate")...)
 	if !strings.Contains(rotateOut, "Generation: 2") {
 		t.Errorf("rotate did not report generation 2: %s", rotateOut)
 	}
+	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "kernel")...)
 
-	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "delete", "boot")...)
-	RunXKeyExpectFailure(t, binary, "", tpmPolicyArgs(device, "policy", "get", "boot")...)
+	for _, name := range []string{"boot", "kernel"} {
+		RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "delete", name)...)
+		RunXKeyExpectFailure(t, binary, "", tpmPolicyArgs(device, "policy", "get", name)...)
+	}
+}
+
+// TestCLI_TPMPolicy_UpdateWithoutPCRs revokes a policy that has no pcr
+// condition and re-approves it by name.
+func TestCLI_TPMPolicy_UpdateWithoutPCRs(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	dataDir := SetupCleanEnvironment(t)
+	t.Setenv("XKEY_DATA_DIR", dataDir)
+	device := swtpmDevicePath(t)
+
+	createOut := RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "create", "pin-only", "--branch", "auth_value")...)
+	if !strings.Contains(createOut, "Approved:     yes") {
+		t.Fatalf("create did not approve the policy: %s", createOut)
+	}
+	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "pin-only")...)
+
+	revokeOut := RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "revoke", "pin-only")...)
+	if !strings.Contains(revokeOut, "Approved:     no") {
+		t.Errorf("revoke did not withdraw the approval: %s", revokeOut)
+	}
+	RunXKeyExpectFailure(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "pin-only")...)
+
+	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "update", "pin-only")...)
+	getOut := RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "get", "pin-only")...)
+	if !strings.Contains(getOut, "Approved:     yes") {
+		t.Errorf("update did not re-approve the policy: %s", getOut)
+	}
+	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "verify", "pin-only")...)
+
+	RunXKeyExpectSuccess(t, binary, "", tpmPolicyArgs(device, "policy", "delete", "pin-only")...)
 }
 
 // TestCLI_TPMPolicy_CreateRequiresPCRs refuses a policy with neither PCRs

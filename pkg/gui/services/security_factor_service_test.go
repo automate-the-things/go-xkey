@@ -615,8 +615,22 @@ func TestSecurityFactorService_EnumeratePIVCards_Success(t *testing.T) {
 }
 
 func TestSecurityFactorService_EnumeratePIVCards_ListError(t *testing.T) {
+	errRead := errors.New("pcsc: no reader")
+	pivClient := &mockPIVClient{listPIVSlotsErr: errRead}
+	pivSvc := NewPIVService(pivClient, "software")
+	pivSvc.SetContext(context.Background())
+
+	svc := NewSecurityFactorService(NewConnectionService(), pivSvc)
+	cards, err := svc.EnumeratePIVCards()
+	require.ErrorIs(t, err, errRead)
+	assert.Nil(t, cards)
+}
+
+func TestSecurityFactorService_EnumeratePIVCards_NoCert(t *testing.T) {
 	pivClient := &mockPIVClient{
-		listPIVSlotsErr: errors.New("pcsc: no reader"),
+		listPIVSlotsResp: &transport.ListPIVSlotsResponse{
+			Slots: []transport.PIVSlotStatus{{Slot: "9a", HasCert: false}},
+		},
 	}
 	pivSvc := NewPIVService(pivClient, "software")
 	pivSvc.SetContext(context.Background())

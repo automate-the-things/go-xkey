@@ -92,6 +92,9 @@ func clientHandshakeBLE(t *testing.T, p *BLEPeripheral, writer *fragmentChannelW
 // returns an error and never enters the request loop when no LiveAttest is
 // configured -- go-xkms#1306.
 func TestBLEPeripheral_LiveAttestNil_RefusesConnection(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	handler := &echoHandler{}
 	writer := newFragmentChannelWriter()
 	p := newTestPeripheralWithLiveAttest(t, handler, writer, nil)
@@ -118,6 +121,9 @@ func TestBLEPeripheral_LiveAttestNil_RefusesConnection(t *testing.T) {
 // verifier that refuses the request ends the connection before the request
 // loop runs, and the handler never sees a request.
 func TestBLEPeripheral_LiveAttest_DeniedRefusesConnection(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	handler := &mockRequestHandler{}
 	writer := newFragmentChannelWriter()
 	denyErr := errors.New("test: attestation refused")
@@ -152,6 +158,9 @@ func TestBLEPeripheral_LiveAttest_DeniedRefusesConnection(t *testing.T) {
 // a request through InlineExchange, a fake phone answers it, and only then
 // does the request loop start.
 func TestBLEPeripheral_LiveAttest_ChallengeExchange(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	handler := &echoHandler{}
 	writer := newFragmentChannelWriter()
 

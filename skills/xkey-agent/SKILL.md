@@ -403,10 +403,10 @@ xkey tpm ek export --output ek.pem                   # --ec for the EC EK; ek sh
 xkey tpm ek backup --output <dir>
 xkey tpm ek restore --input ek.pem
 xkey tpm iak create --template ecc256
-xkey tpm iak csr --subject "CN=device-001" --output iak.csr
+xkey tpm iak csr --output iak.csr
 xkey tpm iak export --output iak.pem                 # iak show prints key and cert
 xkey tpm idevid create --model <model> --serial <serial>
-xkey tpm idevid csr --subject "CN=device-001" --output idevid.csr
+xkey tpm idevid csr --model <model> --serial <serial> --output idevid.csr
 xkey tpm idevid csr export --organization Example --output idevid.csr
 xkey tpm idevid cert import --cert idevid.pem
 xkey tpm idevid export --output idevid.pem           # idevid show prints key and cert

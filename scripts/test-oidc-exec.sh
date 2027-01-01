@@ -27,19 +27,19 @@ TOKEN_RESPONSE=$(curl -s -X POST http://localhost:8080/default/token \
   -d "grant_type=authorization_code&client_id=test-client&code=fake-code&redirect_uri=http://localhost:8085/callback&code_verifier=${CODE_VERIFIER}")
 
 ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.access_token')
-ID_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.id_token')
-REFRESH_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.refresh_token')
+ID_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.id_token // empty')
+REFRESH_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.refresh_token // empty')
 EXPIRES_IN=$(echo "$TOKEN_RESPONSE" | jq -r '.expires_in')
 
 if [ "$ACCESS_TOKEN" = "null" ] || [ -z "$ACCESS_TOKEN" ]; then
     echo "ERROR: Failed to get tokens from mock server"
-    echo "Response: $TOKEN_RESPONSE"
+    echo "Server error: $(echo "$TOKEN_RESPONSE" | jq -r '.error // "none given"')"
     exit 1
 fi
 
-echo "   - Access Token: ${ACCESS_TOKEN:0:50}..."
-echo "   - ID Token: ${ID_TOKEN:0:50}..."
-echo "   - Refresh Token: $REFRESH_TOKEN"
+echo "   - Access Token: ${#ACCESS_TOKEN} chars"
+echo "   - ID Token: ${#ID_TOKEN} chars"
+echo "   - Refresh Token: ${#REFRESH_TOKEN} chars"
 echo "   - Expires In: $EXPIRES_IN seconds"
 
 # Decode ID token to get claims (no signature verification, just base64)
@@ -53,7 +53,7 @@ echo "   - Subject: $SUBJECT"
 echo "   - Issuer: $ISSUER"
 
 # Build payload JSON (matching OIDCExecPayload structure)
-EXPIRES_AT=$(date -d "+$EXPIRES_IN seconds" --iso-8601=seconds 2>/dev/null || date -v+${EXPIRES_IN}S +%Y-%m-%dT%H:%M:%S%z)
+EXPIRES_AT=$(date -d "+$EXPIRES_IN seconds" --iso-8601=seconds 2>/dev/null || date -v+"${EXPIRES_IN}"S +%Y-%m-%dT%H:%M:%S%z)
 PAYLOAD_JSON=$(cat <<EOF
 {
   "provider": "$ISSUER",

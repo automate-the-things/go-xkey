@@ -263,6 +263,32 @@ func TestLogin_Timeout(t *testing.T) {
 	assert.ErrorIs(t, err, ErrLoginTimeout)
 }
 
+// TestLogin_ExchangeHasOwnTimeout covers a token server that answers only
+// after the login timeout has passed: the sign-in came in time, so the login
+// succeeds.
+func TestLogin_ExchangeHasOwnTimeout(t *testing.T) {
+	const timeout = time.Second
+	credentials := newCredentialsTokenServer(t)
+	defer credentials.Close()
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(timeout + 200*time.Millisecond)
+		credentials.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer slow.Close()
+
+	callback := oidc.Callback{Host: "127.0.0.1", Port: freeLoopbackPort(t)}
+	result, err := Login(context.Background(), LoginOptions{
+		Region:                "us-east-1",
+		Callback:              callback,
+		TokenEndpointOverride: slow.URL,
+		Timeout:               timeout,
+	}, func(authURL string) {
+		deliverCallback(t, callback, authURL, "test-code", "")
+	})
+	require.NoError(t, err)
+	assert.True(t, result.TokenResponse.HasCredentials())
+}
+
 // --- handleLoginCallback ---
 
 func TestHandleLoginCallback_DeliversCodeAndState(t *testing.T) {

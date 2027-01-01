@@ -43,6 +43,7 @@ func (d *Daemon) createPrompt(promptType PromptType, objects []dbus.ObjectPath) 
 		Type:      promptType,
 		Objects:   objects,
 		CreatedAt: time.Now(),
+		ctx:       d.startContext(),
 		done:      make(chan struct{}),
 	}
 
@@ -55,12 +56,12 @@ func (d *Daemon) createPrompt(promptType PromptType, objects []dbus.ObjectPath) 
 	// directly). Production callers always have a connection by the time
 	// Unlock can be reached, since Start refuses to mark the daemon running
 	// without one.
-	if d.conn == nil {
+	if d.bus() == nil {
 		return path, nil
 	}
 
 	obj := &promptObject{daemon: d, path: path}
-	if err := d.conn.Export(obj, path, PromptInterface); err != nil {
+	if err := d.export(obj, path, PromptInterface); err != nil {
 		d.promptsMu.Lock()
 		delete(d.prompts, path)
 		d.promptsMu.Unlock()
@@ -78,18 +79,18 @@ func (d *Daemon) completePrompt(info *PromptInfo, dismissed bool, result []dbus.
 	d.promptsMu.Unlock()
 	close(info.done)
 
-	if d.conn == nil {
+	if d.bus() == nil {
 		return
 	}
 
 	if result == nil {
 		result = []dbus.ObjectPath{}
 	}
-	if err := d.conn.Emit(info.Path, PromptInterface+".Completed", dismissed, dbus.MakeVariant(result)); err != nil {
+	if err := d.emit(info.Path, PromptInterface+".Completed", dismissed, dbus.MakeVariant(result)); err != nil {
 		d.logger.Warn("failed to emit Prompt Completed signal",
 			slog.String("path", string(info.Path)), slog.String("error", err.Error()))
 	}
-	if err := d.conn.Export(nil, info.Path, PromptInterface); err != nil {
+	if err := d.export(nil, info.Path, PromptInterface); err != nil {
 		d.logger.Warn("failed to unexport Prompt object",
 			slog.String("path", string(info.Path)), slog.String("error", err.Error()))
 	}
@@ -171,7 +172,10 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 		return nil
 	}
 
-	creds, err := (*fnPtr)(d.ctx)
+	// Not the context of the current start: this call may have read info before
+	// a Stop and go on only after the next Start.
+	ctx := info.ctx
+	creds, err := (*fnPtr)(ctx)
 	if err != nil {
 		auditErr := d.logSecretServiceEvent(audit.OpSecretServiceUnlock, false, err, nil)
 		d.completePrompt(info, true, nil)
@@ -181,7 +185,16 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 		return nil
 	}
 
-	unsealErr := d.barrier.Unseal(d.ctx, creds)
+	// Only from here on: Stop does not wait for a person to answer.
+	// The answer to a prompt of an earlier start unlocks nothing.
+	done, unsealErr := d.beginChange()
+	if unsealErr == nil {
+		defer done()
+		unsealErr = ctx.Err()
+	}
+	if unsealErr == nil {
+		unsealErr = d.barrier.Unseal(ctx, creds)
+	}
 	if creds.Secret != nil {
 		if destroyErr := creds.Secret.Destroy(); destroyErr != nil {
 			d.logger.Warn("failed to wipe unlock credentials", slog.String("error", destroyErr.Error()))
@@ -213,7 +226,7 @@ func (d *Daemon) resolveUnlockPrompt(info *PromptInfo) *dbus.Error {
 		return dbus.MakeFailedError(errors.Join(auditErr, sealErr))
 	}
 
-	if expErr := d.exportExistingCollections(); expErr != nil {
+	if expErr := d.exportOrRetry(ctx); expErr != nil {
 		d.logger.Warn("failed to export collections after unlock", slog.String("error", expErr.Error()))
 	}
 	d.completePrompt(info, false, info.Objects)

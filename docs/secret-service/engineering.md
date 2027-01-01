@@ -1,6 +1,6 @@
 # Secret Service — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `secret-service` · Module: `go-xkey` · Last verified: 2026-12-30
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -27,6 +27,24 @@ at all. `config` defaults to `DefaultConfig()`, which sets `Bus: "session"`.
 There is no `AutoUnlock` option — see architecture.md's "Rejected
 alternative: auto-unlock".
 
+`Stop` refuses new changes of the store and waits for the ones in progress, for
+10 seconds at most. If one is still not over then, `Stop` logs an error,
+withdraws every object from the bus and returns `ErrChangeInProgress`. The
+daemon then answers no new call, but it keeps the bus name and the connection until
+that change is over, so no other daemon can serve the store while the change
+still writes to it. If the process ends before, the change ends with it and the
+bus frees the name. `Start` returns the same error, before it connects to the
+bus, until that change is over, and works afterwards. A `Start` that fails after
+it connected waits, and keeps the name, in the same way.
+
+`Stop` does not depend on an answer of the bus. It waits 5 seconds at most for
+the reply to `ReleaseName` and then closes the connection, which frees the name
+as well. If even that blocks, `Stop` returns 10 seconds after the last change.
+The next `Start` first waits for a close that is not finished, for 10 seconds at
+most, before it connects to the bus. When that wait runs out, `Start` does not
+fail for it: it logs a warning and connects. If the old connection still holds
+the bus name then, `Start` returns `ErrServiceAlreadyRunning`.
+
 `UnlockFunc` is supplied by the caller wiring the daemon (the CLI verb, or a
 future GUI toggle) so this package stays free of terminal/GUI dependencies.
 A nil `UnlockFunc` means every `Prompt` created while sealed resolves
@@ -38,8 +56,8 @@ dismissed — the daemon still runs and still reports every collection
 | Interface | Object path shape | Backed by |
 |---|---|---|
 | `org.freedesktop.Secret.Service` | `/org/freedesktop/secrets` | `Daemon` itself |
-| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<folder>` | one per `pkg/staticpw` folder: `default` for `""`, the `CollectionFolderMap` name for a mapped folder (`ssh`, `wifi`), else the folder name with every byte that is not an ASCII letter or digit (`_` and `/` included) written as `_` and two lower-case hex digits (`my-keys` is `my_2dkeys`); a folder whose name is one of the fixed names, such as `login`, has its first characters written that way too |
-| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/aliases/<alias>` | the collection the alias points at, with the item paths of its own path; only for an alias of ASCII letters, digits and `_` |
+| `org.freedesktop.Secret.Collection` | `/org/freedesktop/secrets/collection/<name>` or `/org/freedesktop/secrets/collection/_/_<encoded>` | one per `pkg/staticpw` folder, see "Collection paths" below |
+| `org.freedesktop.Secret.Collection` (alias) | `/org/freedesktop/secrets/aliases/<alias>` | the collection the alias points at, with the item paths of its own path; only for an alias of ASCII letters, digits and `_`, but `ReadAlias` answers any other alias too |
 | `org.freedesktop.Secret.Item` | `<collection path>/<hex password ID>` | one `StaticPassword` |
 | `org.freedesktop.Secret.Session` | `/org/freedesktop/secrets/session/<n>` | `SessionInfo` |
 | `org.freedesktop.Secret.Prompt` | `/org/freedesktop/secrets/prompt/<n>` | `PromptInfo` |
@@ -51,6 +69,85 @@ already-unsealed barrier, or newly created ones) via `exportCollection` /
 path — godbus replaces the handler rather than erroring). An existing folder
 or item that cannot be exported is logged and skipped; the others are still
 exported.
+
+### Collection paths
+
+`PathMapper.CollectionPathFromFolder` (`mapping.go`) gives each folder one
+path. The first rule that fits applies:
+
+| Folder | Path below `/org/freedesktop/secrets/collection/` |
+|---|---|
+| the default folder (`DefaultCollectionFolder`; the root folder unless configured) | `default` |
+| a folder that a `CollectionFolderMap` name stands for (`ssh` and `wifi` unless configured) | that name |
+| a name of only ASCII letters, digits and `_` that is not `default`, `login` or a `CollectionFolderMap` name | the folder name |
+| every other folder | `_/_<encoded>` |
+
+`<encoded>` keeps ASCII letters and digits and writes every other byte, `_`
+included, as `_` and two lower-case hex digits. So `Work Passwords` is
+`_/_Work_20Passwords`, `Work/Mail` is `_/_Work_2fMail`, and the root folder,
+when another folder is the default, is `_/_`. Two folders never share a path,
+and the extra `_` element keeps an encoded path apart from a plain name.
+
+An earlier version used other paths, and a change of the configuration
+changes them too. A path from before the upgrade can therefore name another
+folder now. A client must not keep a path across an upgrade; it reads
+`Collections` or `ReadAlias` again.
+
+### Aliases and deletion
+
+An alias object must never reach a collection other than the one its client
+was told, because a `Delete` through it would remove the wrong passwords.
+`aliasMu` covers every step below.
+
+- **A new target is stored first and served second.** While the store writes,
+  and after a failed write, the alias reaches its old target.
+- **`SetAlias` accepts only a path that is served**: the path of a folder in
+  `Collections`, or the path of an existing alias. It does not read an alias
+  path as a folder name.
+- **`Collection.Delete` removes the items last.** The order of its steps is:
+  1. the audit record of the start (`"phase": "started"`, never a success);
+  2. the aliases;
+  3. the stored folder;
+  4. the audit record of the outcome (`"phase": "finished"`);
+  5. the items and their objects;
+  6. the collection object, and the signal.
+
+  If step 1 fails, nothing is changed. If step 2 or 3 fails, the aliases are
+  written back, the outcome is recorded with the error, and the call fails:
+  every path still serves the same folder with its items. Only if the bus also
+  refuses to export the `default` alias again does that alias path have no
+  object. A second `Delete` on the collection's own path completes the work. A
+  client that called through an alias path and does not know the collection's
+  own path must first check with `ReadAlias` which collection the alias names
+  (api.md, `Delete`). Only when the store also refuses to take the aliases back
+  are they gone after a restart, with one exception: without a stored `default`
+  alias, `aliases/default` then serves the default collection. Nothing after
+  step 3 fails the call. An item that cannot be deleted is logged and kept.
+- **The two audit records of one `Delete` carry the same `delete_id`**, a random
+  value made for that call, and the same `folder` and `item_count`. A reader
+  matches them by `delete_id`: the folder name can come back in a later delete.
+  A call that is refused before step 1 has one record, without `phase` and
+  `delete_id`. The records mean:
+
+  | Record | Meaning |
+  |---|---|
+  | `started`: `Success` false, `Error` empty | the delete began; this is not a failed delete |
+  | `finished`: `Success` true | the folder is removed, except the root folder and the default folder, which stay and only lose their items; items can still be left, because step 5 comes later |
+  | `finished`: `Success` false, `Error` set | the folder was not removed |
+  | `started` without a `finished` of the same `delete_id` | the outcome is unknown |
+
+  An outcome is unknown while the call is still in progress, and when the
+  `finished` record could not be written. If that record was one of success, the
+  daemon log has an error with the folder and the reason. If it was one of a
+  removal that failed, only the client gets the error of the write.
+- **The records last as long as the audit log the daemon was given.**
+  `xkey secret-service` keeps its audit log in memory, so both records are gone
+  when that process ends, and none is left to tell of a delete it was in. That
+  log is a ring of 10000 records of all operations: when it is full, each new
+  record drops the oldest one. So a `started` record can be gone while its
+  `finished` record is still there, and later both are.
+- **The root folder and the default folder are permanent.** `Delete` removes
+  their items; the objects and the aliases stay.
 
 **While sealed, nothing beyond the default collection can be exported**:
 `pkg/staticpw`'s `List`/`ListFolders` themselves fail against a sealed
@@ -95,9 +192,17 @@ happened must not be reported as one. See
 Every audit write failure for a `SeveritySecurity` operation (create,
 delete, unlock, lock, secret read — see `pkg/audit/severity.go`) fails
 the D-Bus call: `logSecretServiceEvent`'s return value
-is always propagated as the call's own error. A real `audit.Logger`
+is propagated as the call's own error. A real `audit.Logger`
 implementation applies the informational/security distinction internally
 (`audit.handleWriteFailure`); this package trusts whatever it returns.
+
+**The exception is the record that a `Collection.Delete` succeeded.** When it
+cannot be written, the failed write goes to the daemon's log, the delete is
+completed and the call succeeds. A client may repeat a call that failed, on the
+same path. After the removal the alias `default` can name another collection,
+and the repeated call would delete the items of that one. The audit log holds
+the start record by then. The start record, and the record of a removal that
+failed, follow the rule.
 
 ## FIPS 140
 
@@ -135,17 +240,17 @@ client that wrote `protocol`/`host`/`username` via `CreateItem` (as
 
 `aliasStore` (`service.go`) is a local, unexported interface —
 `SetAlias(name, folder string) error` / `GetAlias(name string) (string,
-bool, error)` — that `Daemon` probes for via a type assertion on the
-`xkms.StaticPasswordStore` it was constructed with.
+bool, error)` — that the daemon probes for via a type assertion on the
+`xkms.StaticPasswordStore` it was constructed with. The daemon stores all
+aliases as one record, and still reads the one-record-per-alias form of an
+earlier version.
 Implemented by `staticpw.DAOStore` (the canonical store, which xkey always
 opens over its barrier backend); a `Store` implementation that lacks it
 (in-memory test doubles, or the scoped store) simply cannot
 persist an alias — `SetAlias` still succeeds (it is not an error to lack
-optional persistence) and the alias holds until the daemon stops. The same
-goes for an alias of the root folder, which `DAOStore` cannot store: an empty
-folder means "remove the alias" there. For a name with no alias, `ReadAlias`
-falls back to `PathMapper.FolderFromAlias`'s built-in
-default/login/`CollectionFolderMap` heuristics.
+optional persistence) and the alias holds until the daemon stops. For a name
+with no alias, `ReadAlias` answers the folder that `default`, `login` or a
+`CollectionFolderMap` name stands for, if it exists, else `/`.
 
 ## Errors
 
@@ -158,7 +263,7 @@ specific names to decide whether to retry after a prompt:
 | Sentinel(s) | D-Bus error name |
 |---|---|
 | `ErrCollectionLocked` | `org.freedesktop.Secret.Error.IsLocked` |
-| `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, `ErrCollectionNotFound` (`SetAlias` with a path that is neither a collection nor an alias path), and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
+| `ErrCollectionNotFound` (`SetAlias` with a path that is not served), `ErrItemNotFound`, `ErrSessionNotFound`, `ErrPromptNotFound`, and a failed store lookup of an item's entry (`Item` property `Get`/`GetAll`/`Set`, `SetSecret`) | `org.freedesktop.Secret.Error.NoSuchObject` |
 
 ## Known limitations
 
@@ -174,11 +279,12 @@ specific names to decide whether to retry after a prompt:
   of its items' own `CreatedAt`/`UpdatedAt` (0 for an empty folder).
   `pkg/staticpw`'s folder marker carries no timestamp of its own.
 - **No per-collection lock** — see architecture.md.
-- **Not every alias has an object after a restart.** The store cannot list its
-  aliases, so the daemon looks up only `default`, `login`, the
-  `CollectionFolderMap` names and the names of the folders. Any other stored
-  alias has no `/org/freedesktop/secrets/aliases/<alias>` object until it is
-  set again; `ReadAlias` still answers for it.
+- **An alias stored by an earlier version may have no object at first.** The
+  store cannot list the one-record-per-alias form, so the daemon looks up only
+  `default`, `login`, the `CollectionFolderMap` names and the names of the
+  folders. Any other alias of that form has no
+  `/org/freedesktop/secrets/aliases/<alias>` object until a client reads it
+  with `ReadAlias` or sets it again.
 
 ## Tests
 

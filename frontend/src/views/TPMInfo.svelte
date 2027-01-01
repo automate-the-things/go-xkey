@@ -87,7 +87,7 @@
     loadPCRs(bank);
   }
 
-  function handleExportPCR(): void {
+  async function handleExportPCR(): Promise<void> {
     const exportData = pcrValues.map((pcr) => ({
       index: pcr.index,
       bank: selectedPCRBank,
@@ -96,12 +96,12 @@
     }));
     const json = JSON.stringify(exportData, null, 2);
     const displayBank = selectedPCRBank.toUpperCase();
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(json).then(() => {
-        addNotification('success', `PCR values (${displayBank}) copied to clipboard`);
-      });
-    } else {
-      addNotification('success', `PCR values (${displayBank}) exported`);
+    try {
+      await navigator.clipboard.writeText(json);
+      addNotification('success', `PCR values (${displayBank}) copied to clipboard`);
+    } catch {
+      // No clipboard, or the write was refused.
+      addNotification('error', `Failed to copy PCR values (${displayBank})`);
     }
   }
 

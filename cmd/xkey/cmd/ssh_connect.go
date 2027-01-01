@@ -194,6 +194,11 @@ func resolveSSHConnect(cmd *cobra.Command, args []string) (*sshConnectResolved, 
 		target = strings.TrimSpace(args[0])
 	}
 
+	// Every connect starts a session, also one with only --ssh-config-alias.
+	if err := refuseSSHStdinConflict(cmd, "ssh connect, whose session reads standard input"); err != nil {
+		return nil, err
+	}
+
 	r := &sshConnectResolved{}
 	r.Name, _ = cmd.Flags().GetString("key")
 	r.KeyScope, _ = cmd.Flags().GetString("key-scope")
@@ -215,11 +220,6 @@ func resolveSSHConnect(cmd *cobra.Command, args []string) (*sshConnectResolved, 
 
 	r.Host = target
 	// If the target matches a saved profile, use its settings.
-	if target != "" {
-		if err := refuseSSHStdinConflict(cmd, "ssh connect, whose session reads standard input"); err != nil {
-			return nil, err
-		}
-	}
 	p, ok, err := lookupSSHProfile(cmd, target)
 	if err != nil {
 		return nil, err
@@ -489,6 +489,11 @@ func runSSHProfileAdd(cmd *cobra.Command, _ []string) error {
 	persistSession, _ := cmd.Flags().GetBool("persist-session")
 	if name == "" || (host == "" && sshConfigAlias == "") {
 		return ErrSSHProfileAddRequired
+	}
+	// The profile store needs a host, and the system's ssh takes an alias in
+	// that place.
+	if host == "" {
+		host = sshConfigAlias
 	}
 	folder, _ := cmd.Flags().GetString("folder")
 	port, _ := cmd.Flags().GetInt("port")

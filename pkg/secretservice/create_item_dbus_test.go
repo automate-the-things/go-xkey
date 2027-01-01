@@ -14,8 +14,11 @@
 package secretservice
 
 import (
+	"errors"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
@@ -166,8 +169,8 @@ func TestCreateItem_ConcurrentReplace(t *testing.T) {
 	done := make(chan error, writers)
 	for range writers {
 		go func() {
-			_, _, err := c.storeItem("Mail", map[string]string{"k": "v"}, "secret", true)
-			done <- err
+			_, _, storeErr, exportErr := c.addItem("Mail", map[string]string{"k": "v"}, "secret", true)
+			done <- errors.Join(storeErr, exportErr)
 		}()
 	}
 	for range writers {
@@ -176,6 +179,111 @@ func TestCreateItem_ConcurrentReplace(t *testing.T) {
 	entries, err := store.List()
 	require.NoError(t, err)
 	assert.Len(t, entries, 1)
+}
+
+// createItemHeld starts a CreateItem on path and holds it after the call has
+// found its collection, where it looks up the session of the secret. finish
+// lets it go on and returns its answer.
+func (c *busClient) createItemHeld(t *testing.T, path dbus.ObjectPath) (finish func() error) {
+	t.Helper()
+	secret := testSecret(t, c.Daemon, "s3cret")
+	properties := map[string]dbus.Variant{"org.freedesktop.Secret.Item.Label": dbus.MakeVariant("Late")}
+	c.sessionsMu.Lock()
+	created := make(chan error, 1)
+	go func() {
+		created <- c.call(path, CollectionInterface+".CreateItem", []any{properties, secret, false})
+	}()
+	stacks := make([]byte, 1<<20)
+	held := assert.Eventually(t, func() bool {
+		for stack := range strings.SplitSeq(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+			if strings.Contains(stack, ".CreateItem(") && strings.Contains(stack, "sync.(*RWMutex).RLock") {
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, time.Millisecond)
+	if !held {
+		c.sessionsMu.Unlock()
+		t.FailNow()
+	}
+	return func() error {
+		c.sessionsMu.Unlock()
+		return <-created
+	}
+}
+
+// TestCreateItem_CollectionGoesAway deletes the collection, or moves the alias
+// of the call, while a CreateItem has found its collection but not yet stored
+// the item. The client gets an error and the item is stored nowhere.
+func TestCreateItem_CollectionGoesAway(t *testing.T) {
+	workPath := NewPathMapper(DefaultConfig()).CollectionPathFromFolder("Work")
+	remove := func(t *testing.T, c *busClient) { require.NoError(t, c.deleteCollection(workPath)) }
+	for name, tc := range map[string]struct {
+		path   dbus.ObjectPath
+		change func(t *testing.T, c *busClient)
+	}{
+		"delete, own path":      {workPath, remove},
+		"delete, alias":         {mineAlias, remove},
+		"delete, default alias": {defaultAlias, remove},
+		"alias moves":           {mineAlias, func(t *testing.T, c *busClient) { c.setAlias(t, "mine", defaultPath) }},
+		"default alias removed": {defaultAlias, func(t *testing.T, c *busClient) { c.setAlias(t, DefaultCollection, "/") }},
+		"deleted and created again under the alias": {mineAlias, func(t *testing.T, c *busClient) {
+			remove(t, c)
+			c.newCollection(t, "Work", "")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newAliasStore(t)
+			c := newBusClient(t, store)
+			work := c.newCollection(t, "Work", "")
+			require.Equal(t, workPath, work)
+			c.setAlias(t, "mine", work)
+			c.setAlias(t, DefaultCollection, work)
+
+			finish := c.createItemHeld(t, tc.path)
+			tc.change(t, c)
+			var dbusErr dbus.Error
+			require.ErrorAs(t, finish(), &dbusErr)
+			assert.Equal(t, dbusErrNoSuchObject, dbusErr.Name)
+			passwords, err := store.List()
+			require.NoError(t, err)
+			assert.Empty(t, passwords)
+		})
+	}
+}
+
+// TestCreateItem_DuringADelete creates an item while a Delete has begun and is
+// about to remove the aliases of the collection. It is refused at once; when
+// the Delete fails after that, the collection takes items again.
+func TestCreateItem_DuringADelete(t *testing.T) {
+	store := &hookedAliasStore{StaticPasswordDAOStore: newAliasStore(t)}
+	c := newBusClient(t, store)
+	work := c.newCollection(t, "Work", "")
+	c.setAlias(t, "mine", work)
+	entered, release := make(chan struct{}), make(chan struct{})
+	store.onSet = func(string) error {
+		close(entered)
+		<-release
+		return errStoreUnavailable
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- c.deleteCollection(work) }()
+	<-entered
+	for _, path := range []dbus.ObjectPath{work, mineAlias} {
+		_, err := c.createItem(t, path, "Token", nil, "s3cret", false)
+		var dbusErr dbus.Error
+		if assert.ErrorAs(t, err, &dbusErr) {
+			assert.Equal(t, dbusErrNoSuchObject, dbusErr.Name)
+		}
+	}
+	other := c.mustCreateItem(t, defaultPath, "Other", nil, "kept", false)
+	close(release)
+	require.Error(t, <-deleted)
+	store.onSet = nil
+
+	c.mustCreateItem(t, mineAlias, "Token", nil, "s3cret", false)
+	assert.Len(t, c.search(t, work, nil), 1)
+	assert.Equal(t, "kept", c.secret(t, other))
 }
 
 // TestCreateItem_LookupFails reports a folder that cannot be listed, instead
@@ -207,5 +315,96 @@ func TestItemServiceName(t *testing.T) {
 	} {
 		got := itemServiceName(&xkms.StaticPassword{Name: tc.name, Title: tc.title})
 		assert.Equal(t, tc.want, got, strings.Join([]string{tc.name, tc.title}, "/"))
+	}
+}
+
+// TestCreateItem_ReplaceByReportedAttributes passes the attributes an item
+// reports back to CreateItem: it is still one item, and the attributes it was
+// created with find it as well, before and after a change of its label.
+func TestCreateItem_ReplaceByReportedAttributes(t *testing.T) {
+	for name, attrs := range map[string]map[string]string{
+		"explicit":        {"host": "example.com", "username": "alice", "url": "https://example.com"},
+		"without any":     nil,
+		"derived by name": {"service": "imap", "xdg:schema": "org.example.Mail"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newBusClient(t, newAliasStore(t))
+			item := c.mustCreateItem(t, defaultPath, "Mail", attrs, "1", false)
+			reported := func() map[string]string {
+				got, ok := c.property(t, item, ItemInterface, "Attributes").(map[string]string)
+				require.True(t, ok)
+				return got
+			}
+			before := reported()
+
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Mail", before, "2", true))
+			assert.Equal(t, before, reported())
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Mail", attrs, "3", true))
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Post", before, "4", true))
+			assert.Equal(t, before, reported())
+			assert.Equal(t, item, c.mustCreateItem(t, defaultPath, "Post", attrs, "5", true))
+
+			assert.Equal(t, "5", c.secret(t, item))
+			assert.Equal(t, []dbus.ObjectPath{item}, c.property(t, defaultPath, CollectionInterface, "Items"))
+		})
+	}
+}
+
+// TestCreateItem_ReplacePrefersTheStoredAttributes has one item whose stored
+// attributes are what another item reports: the first is the one meant.
+func TestCreateItem_ReplacePrefersTheStoredAttributes(t *testing.T) {
+	c := newBusClient(t, newAliasStore(t))
+	derived := c.mustCreateItem(t, defaultPath, "Mail", nil, "derived", false)
+	reported, ok := c.property(t, derived, ItemInterface, "Attributes").(map[string]string)
+	require.True(t, ok)
+	stored := c.mustCreateItem(t, defaultPath, "Other", reported, "stored", false)
+
+	assert.Equal(t, stored, c.mustCreateItem(t, defaultPath, "Mail", reported, "new", true))
+	assert.Equal(t, "derived", c.secret(t, derived))
+	assert.Equal(t, "new", c.secret(t, stored))
+}
+
+// TestItemLabel_KeepsTheService changes labels, and the attributes, of items
+// whose service name depends on their title, and of older entries where a
+// title would start to change it. The service stays, also after a restart.
+func TestItemLabel_KeepsTheService(t *testing.T) {
+	store := newAliasStore(t)
+	require.NoError(t, store.CreateFolder("Work"))
+	for _, pw := range []*xkms.StaticPassword{
+		{Name: "Mail", FolderPath: "Work", Password: "s"},
+		{Name: "Mail (2)", Title: "Mail", FolderPath: "Work", Password: "s", Attributes: map[string]string{"k": "v"}},
+		{Name: "Bank (2)", FolderPath: "Work", Password: "s"},
+	} {
+		require.NoError(t, store.Add(pw))
+	}
+	c := newBusClient(t, store)
+	collection := c.mapper.CollectionPathFromFolder("Work")
+	set := func(item dbus.ObjectPath, property string, value any) {
+		t.Helper()
+		require.NoError(t, c.call(item, DBusPropertiesInterface+".Set",
+			[]any{ItemInterface, property, dbus.MakeVariant(value)}))
+	}
+
+	for name, service := range map[string]string{"Mail": "Mail", "Mail (2)": "Mail", "Bank (2)": "Bank (2)"} {
+		t.Run(name, func(t *testing.T) {
+			item := c.mapper.ItemPathFromPassword(collection, xkms.GenerateStaticPasswordID(name, "Work"))
+			attributes := func(c *busClient) any { return c.property(t, item, ItemInterface, "Attributes") }
+			before := attributes(c)
+			assert.Contains(t, c.search(t, collection, map[string]string{"service": service}), item)
+
+			for _, label := range []string{"Bank", "Post", "Mail", "Post", ""} {
+				set(item, "Label", label)
+				assert.Equal(t, before, attributes(c), "after the label %q", label)
+			}
+			set(item, "Label", "Post")
+			assert.Equal(t, "Post", c.itemLabel(t, item))
+			assert.Contains(t, c.search(t, collection, map[string]string{"service": service}), item)
+			assert.Equal(t, before, attributes(newBusClient(t, store)))
+
+			set(item, "Attributes", map[string]string{"new": "value"})
+			assert.Equal(t, map[string]string{
+				"new": "value", "service": service, "xdg:schema": "org.freedesktop.Secret.Generic",
+			}, attributes(c))
+		})
 	}
 }
