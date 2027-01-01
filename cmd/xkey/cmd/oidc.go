@@ -2508,6 +2508,22 @@ func loginWorkerAt(tokenStore, name string) oidcLoginWorker {
 	return oidcLoginWorker{name: name, tokenStore: tokenStore, tokenStoreSet: tokenStore != defaultOIDCTokenStorePath}
 }
 
+// storeFlag returns the flag, with a space before it, that makes a command in
+// a shell use w's token store. It is empty for the default store.
+func (w oidcLoginWorker) storeFlag() string {
+	if !w.tokenStoreSet {
+		return ""
+	}
+	path := w.tokenStore
+	if path != "" {
+		// The user can run the command in another directory.
+		if absolute, err := filepath.Abs(expandPath(path)); err == nil {
+			path = absolute
+		}
+	}
+	return " --token-store " + shellQuote(path)
+}
+
 // processState says what is known of the process a PID file names.
 type processState int
 
@@ -2951,8 +2967,8 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 	_, _ = fmt.Fprintf(out, "Background refresh started for '%s'\n", worker.name)
 	_, _ = fmt.Fprintf(out, "  PID:      %d\n", cmd.Process.Pid)
 	_, _ = fmt.Fprintf(out, "  Log file: %s\n", worker.logFile)
-	_, _ = fmt.Fprintf(out, "\nUse 'xkey oidc status' to see running refreshes\n")
-	_, _ = fmt.Fprintf(out, "Use 'xkey oidc stop %s' to stop\n", worker.name)
+	_, _ = fmt.Fprintf(out, "\nTo see running refreshes: xkey oidc status%s\n", self.storeFlag())
+	_, _ = fmt.Fprintf(out, "To stop this one:         xkey oidc stop %s%s\n", shellQuote(worker.name), self.storeFlag())
 
 	return nil
 }

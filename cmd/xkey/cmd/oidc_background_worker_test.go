@@ -166,7 +166,7 @@ func TestStartBackgroundRefresh_SpawnsTheLoginWorker(t *testing.T) {
 
 	assert.Contains(t, out.String(), "Background refresh started for 'corp'")
 	assert.Contains(t, out.String(), "Log file: "+logFile)
-	assert.Contains(t, out.String(), "Use 'xkey oidc stop corp' to stop")
+	assert.Contains(t, out.String(), "xkey oidc stop corp --token-store "+shellQuote(tokenStore)+"\n")
 	waitForWorkerExit(t, getPIDFile(tokenStore, "corp"), logFile)
 
 	target, worker := parseWorkerArgs(t, *got)
@@ -398,6 +398,37 @@ func TestBackgroundWorkers_StatusOfAnOlderVersionIsRead(t *testing.T) {
 	status = statusOfStore(t, stores[0])
 	assert.Contains(t, status, pidLine(newPID()))
 	assert.Contains(t, status, "Refreshes:    7 successful")
+}
+
+// TestStartBackgroundRefresh_NamesTheStoreInItsCommands runs the commands a
+// login prints through a shell: they name the store the login used, unless it
+// is the default one.
+func TestStartBackgroundRefresh_NamesTheStoreInItsCommands(t *testing.T) {
+	longStandInWorker(t)
+	stores := storesInOneDirectory(t)
+	spaced := filepath.Join(t.TempDir(), "my token's store")
+	for store, flag := range map[string][]string{
+		stores[0]: nil,
+		stores[2]: {"--token-store", stores[2]},
+		spaced:    {"--token-store", spaced},
+	} {
+		out, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+		require.NoError(t, err)
+		var commands [][]string
+		for line := range strings.Lines(out) {
+			_, command, ok := strings.Cut(line, "xkey oidc ")
+			if !ok {
+				continue
+			}
+			words, err := exec.Command("sh", "-c", "printf '%s\\n' "+command).Output()
+			require.NoError(t, err, line)
+			commands = append(commands, strings.Split(strings.TrimSpace(string(words)), "\n"))
+		}
+		assert.Equal(t, [][]string{
+			append([]string{"status"}, flag...),
+			append([]string{"stop", "corp"}, flag...),
+		}, commands)
+	}
 }
 
 func TestRunBackgroundWorker_Refusals(t *testing.T) {
