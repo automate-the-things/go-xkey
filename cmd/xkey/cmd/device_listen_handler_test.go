@@ -18,7 +18,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -51,6 +53,81 @@ func randomNoiseKeyForTest(t *testing.T) string {
 	_, err := rand.Read(key)
 	require.NoError(t, err)
 	return base64.StdEncoding.EncodeToString(key)
+}
+
+// --- connectListenBridge ---
+
+// The bridge of "device listen" and "device relay" is off without a setting,
+// and serves the phone with the timeouts and the sharing lists of the config
+// file once the file turns it on.
+func TestConnectListenBridge_SettingsFromConfigFile(t *testing.T) {
+	isolatedListenHome(t)
+	address, _ := startTestXKMSd(t)
+	connection := xkmsdConnectionYAML(address)
+
+	request := func(t *testing.T, settings, method string, params any) *pairingproto.Response {
+		t.Helper()
+		loadTestConfigFile(t, connection+"  enabled: true\n"+settings)
+		client, bridge, collaborators, err := connectListenBridge(
+			&cobra.Command{}, discardLogger(), testListenDevice, nil, nil, pairing.AlwaysApproveSync)
+		require.NoError(t, err)
+		require.NotNil(t, bridge)
+		defer func() { require.NoError(t, client.Close()) }()
+		defer collaborators.Close()
+		return bridge.HandleRequest(t.Context(), pairingproto.NewRequest(method, params))
+	}
+	listBackends := func(t *testing.T, settings string) *pairingproto.Response {
+		t.Helper()
+		return request(t, settings, pairingproto.MethodRemoteListBackends, nil)
+	}
+	listKeys := func(t *testing.T, settings string) *pairingproto.Response {
+		t.Helper()
+		return request(t, settings, pairingproto.MethodRemoteListKeys,
+			pairingproto.RemoteListKeysParams{Backend: "software"})
+	}
+
+	t.Run("off by default", func(t *testing.T) {
+		loadTestConfigFile(t, connection)
+		client, bridge, _, err := connectListenBridge(
+			&cobra.Command{}, discardLogger(), testListenDevice, nil, nil, pairing.AlwaysApproveSync)
+		require.NoError(t, err)
+		assert.Nil(t, client)
+		assert.Nil(t, bridge)
+	})
+	t.Run("on", func(t *testing.T) {
+		require.Nil(t, listBackends(t, "").Error)
+	})
+	t.Run("denied backend", func(t *testing.T) {
+		resp := listKeys(t, "  sharing:\n    denied_backends: [software]\n")
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, pairingproto.ErrorCodeBackendDenied, resp.Error.Code)
+	})
+	t.Run("backend not allowed", func(t *testing.T) {
+		resp := listKeys(t, "  sharing:\n    allowed_backends: [tpm2]\n")
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, pairingproto.ErrorCodeBackendDenied, resp.Error.Code)
+	})
+	t.Run("request timeout", func(t *testing.T) {
+		require.NotNil(t, listBackends(t, "  request_timeout: 1ns\n").Error)
+	})
+}
+
+func TestBuildListenBridgeConfig_UsesConfiguredSharingAndTimeout(t *testing.T) {
+	isolatedListenHome(t)
+	loadTestConfigFile(t, `xkmsd:
+  request_timeout: 45s
+  sharing:
+    allowed_backends: [tpm2, software]
+    denied_backends: [vault]
+`)
+
+	bridgeCfg, collaborators := buildListenBridgeConfig(&cobra.Command{}, discardLogger(),
+		loadXKMSdBridgeConfig(), testListenDevice, nil, nil, pairing.AlwaysApproveSync)
+	defer collaborators.Close()
+
+	assert.Equal(t, 45*time.Second, bridgeCfg.RequestTimeout)
+	assert.Equal(t, []string{"tpm2", "software"}, bridgeCfg.AllowedBackends)
+	assert.Equal(t, []string{"vault"}, bridgeCfg.DeniedBackends)
 }
 
 // --- allowPhoneSyncExport ---
