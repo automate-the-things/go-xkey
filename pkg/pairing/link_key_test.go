@@ -211,7 +211,7 @@ func TestLinkKey_FailedSealLeavesNoKey(t *testing.T) {
 	assert.NotContains(t, err.Error(), hex.EncodeToString(barrier.plain))
 }
 
-func TestLinkKey_DestroyWipesAndStopsSigning(t *testing.T) {
+func TestLinkKey_DestroyDropsTheKeyAndStopsSigning(t *testing.T) {
 	store := &LinkKeyStore{Barrier: xorTestBarrier{key: 0x5A}}
 	for _, keyType := range []LinkKeyType{LinkKeyECDSAP256, LinkKeyEd25519} {
 		t.Run(string(keyType), func(t *testing.T) {
@@ -223,15 +223,10 @@ func TestLinkKey_DestroyWipesAndStopsSigning(t *testing.T) {
 
 			key.Destroy()
 			key.Destroy()
-			switch k := inMemory.(type) {
-			case *ecdsa.PrivateKey:
-				for _, word := range (*ecdsaPrivateValue)(k).D.Bits() {
-					assert.Zero(t, word)
-				}
-			case ed25519.PrivateKey:
-				assert.Equal(t, make([]byte, ed25519.PrivateKeySize), []byte(k))
-			default:
-				t.Fatalf("unexpected signer %T", inMemory)
+			assert.Nil(t, key.signer, "no reference to the private key is kept")
+			if keyType == LinkKeyEd25519 {
+				require.IsType(t, ed25519.PrivateKey{}, inMemory)
+				assert.Equal(t, make([]byte, ed25519.PrivateKeySize), []byte(inMemory.(ed25519.PrivateKey)))
 			}
 			_, err = key.Sign(rand.Reader, make([]byte, 32), crypto.SHA256)
 			require.ErrorIs(t, err, ErrLinkKeyDestroyed)

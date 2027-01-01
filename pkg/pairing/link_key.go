@@ -26,7 +26,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"math/big"
 	"sync"
 	"time"
 
@@ -289,7 +288,10 @@ func (k *LinkKey) Pin() string { return k.pin }
 // HeldBy says what protects the private half at rest.
 func (k *LinkKey) HeldBy() LinkKeyHolder { return k.heldBy }
 
-// Destroy wipes a private key that is in memory. It can be called twice.
+// Destroy ends the use of the key: it signs nothing afterwards. An Ed25519 key
+// in memory is wiped. Of an ECDSA key only the reference is dropped, so its
+// private value stays in memory until the garbage collector reuses the space.
+// Destroy can be called twice.
 func (k *LinkKey) Destroy() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -367,22 +369,11 @@ func (s linkKeySpec) decode(raw []byte) (crypto.Signer, error) {
 	return ed25519.NewKeyFromSeed(raw), nil
 }
 
-// ecdsaPrivateValue has the layout of ecdsa.PrivateKey. The package deprecates
-// its D because a changed value makes an invalid key. Here that is the
-// purpose, and crypto/ecdsa has no other way to clear a key. Should the layout
-// change, the conversion no longer compiles.
-type ecdsaPrivateValue struct {
-	ecdsa.PublicKey
-	D *big.Int
-}
-
-// wipeLinkKeySigner clears the private value of a key in memory. A key in the
-// TPM has none.
+// wipeLinkKeySigner wipes an Ed25519 key. It does not clear an ECDSA key, for
+// which crypto/ecdsa has no function: the caller only drops its reference. A
+// key in the TPM has no private value in memory.
 func wipeLinkKeySigner(signer crypto.Signer) {
-	switch k := signer.(type) {
-	case *ecdsa.PrivateKey:
-		clear((*ecdsaPrivateValue)(k).D.Bits())
-	case ed25519.PrivateKey:
+	if k, ok := signer.(ed25519.PrivateKey); ok {
 		secure.Wipe(k)
 	}
 }
