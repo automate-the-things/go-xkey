@@ -97,10 +97,14 @@ offers to fill the code automatically or on request, depending on your
 ## Save a new credential from a form
 
 When you submit a login form with a user name xKey has not stored for that
-site, the extension can offer to save it. It does not offer to update a changed
-password for a user name it already has, and it saves nothing from a form
-without a user name. Change those entries in the app. Choosing "never for this
-site" adds the domain to an in-memory ignore list for the current session.
+site, the extension can offer to save it. When xKey has another password for
+that user name, the extension offers to update it. It saves nothing from a form
+without a user name; add that entry in the app. If the form loads a new page of
+the same site, the offer appears there too. It ends when you answer it, one
+minute after you submitted the form, when you close the tab, or when the tab
+goes to another site. Until then the extension keeps the password in memory
+only. Choosing "never for this site" adds the domain to an in-memory ignore
+list for the current session.
 
 ## Configure policy
 

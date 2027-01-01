@@ -199,6 +199,159 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 // ---------------------------------------------------------------------------
+// Pending save and update offers
+// ---------------------------------------------------------------------------
+
+/** How long an offer waits for its answer, over all the pages that show it. */
+const OFFER_LIFETIME_MS = 60_000;
+
+/**
+ * A submitted login that the user may want to save. The form post can load a
+ * new page before the user answers, so the offer is kept here for the tab. It
+ * is held in memory only and never goes to extension storage.
+ */
+interface PendingOffer {
+  id: string;
+  tabId: number;
+  origin: string;
+  domain: string;
+  username: string;
+  password: string;
+  title: string;
+  /** The stored login to update; without one the offer is a save. */
+  existingID?: string;
+  /** Settles when xKey has compared the login. */
+  checked: Promise<void>;
+  /** True while the offer waits for the user's answer. */
+  open: boolean;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingOffers: Map<number, PendingOffer> = new Map();
+
+function dropOffer(offer: PendingOffer | undefined): void {
+  if (!offer) return;
+  clearTimeout(offer.timer);
+  if (pendingOffers.get(offer.tabId) === offer) {
+    pendingOffers.delete(offer.tabId);
+  }
+}
+
+/** The origin of a page, or null for a frame or a page without one. */
+function pageOrigin(sender: chrome.runtime.MessageSender): string | null {
+  try {
+    return senderOrigin(sender);
+  } catch {
+    return null;
+  }
+}
+
+/** The offer for the page that asks. A page of another site ends the offer. */
+function offerFor(sender: chrome.runtime.MessageSender): PendingOffer | undefined {
+  const offer = sender.tab?.id == null ? undefined : pendingOffers.get(sender.tab.id);
+  if (offer && offer.origin !== pageOrigin(sender)) {
+    dropOffer(offer);
+    return undefined;
+  }
+  return offer;
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  const offer = pendingOffers.get(tabId);
+  if (!offer || !changeInfo.url) return;
+  if (pageOrigin({ frameId: 0, url: changeInfo.url }) !== offer.origin) {
+    dropOffer(offer);
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => dropOffer(pendingOffers.get(tabId)));
+
+/**
+ * Check a submitted login, and keep it for the tab until the user answers.
+ * It is kept from the start: the page can be gone before the check is done.
+ */
+async function checkAndKeepOffer(
+  message: CheckCredentialMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<unknown> {
+  const check = handleMessage(message, sender);
+  const tabId = sender.tab?.id;
+  const origin = pageOrigin(sender);
+  if (tabId == null || !origin) return check;
+
+  dropOffer(pendingOffers.get(tabId));
+  const offer: PendingOffer = {
+    id: crypto.randomUUID(),
+    tabId,
+    origin,
+    domain: message.domain,
+    username: message.username,
+    password: message.password,
+    title: sender.tab?.title || message.domain,
+    checked: check.then(() => undefined),
+    open: false,
+    expiresAt: Date.now() + OFFER_LIFETIME_MS,
+    timer: setTimeout(() => dropOffer(offer), OFFER_LIFETIME_MS),
+  };
+  pendingOffers.set(tabId, offer);
+
+  const result = (await check) as {
+    type: string; exists?: boolean; password_differs?: boolean; existing_id?: string;
+  };
+  const differs = result.password_differs === true && !!result.existing_id;
+  if (result.type !== 'check_result' || (result.exists && !differs)) {
+    dropOffer(offer);
+    return result;
+  }
+  offer.existingID = result.exists ? result.existing_id : undefined;
+  offer.open = true;
+  return { ...result, offer_id: offer.id };
+}
+
+/** Tell a new page which offer waits for it. The password stays here. */
+async function describeOffer(sender: chrome.runtime.MessageSender): Promise<unknown> {
+  await offerFor(sender)?.checked;
+  // The tab may have moved on during the check.
+  const offer = offerFor(sender);
+  if (!offer?.open) return { type: 'pending_offer' };
+  return {
+    type: 'pending_offer',
+    offer: {
+      id: offer.id,
+      domain: offer.domain,
+      username: offer.username,
+      existing_id: offer.existingID,
+      expires_in_ms: offer.expiresAt - Date.now(),
+    },
+  };
+}
+
+/** Save or update the login of an offer that the user accepted. */
+async function acceptOffer(offerID: string, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  const offer = offerFor(sender);
+  if (!offer?.open || offer.id !== offerID) {
+    return { type: 'error', message: 'The offer has ended' };
+  }
+  offer.open = false;
+  const { domain, username, password, title, existingID } = offer;
+  const result = (await handleMessage(
+    existingID
+      ? { type: 'update_credential', id: existingID, domain, username, password }
+      : { type: 'save_credential', domain, username, password, title },
+    sender,
+  )) as { password_differs?: boolean; existing_id?: string };
+  if (!existingID && result.password_differs && result.existing_id) {
+    // The login was stored since the check, so the page asks once more.
+    offer.existingID = result.existing_id;
+    offer.open = true;
+  } else {
+    dropOffer(offer);
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
 // Connection management
 // ---------------------------------------------------------------------------
 
@@ -717,6 +870,12 @@ interface UnlockMessage { type: 'unlock'; pin: string }
 interface ReconnectMessage { type: 'reconnect' }
 interface VaultUnlockMessage { type: 'vault_unlock_key_factor'; fingerprints: unknown }
 
+/** Messages about the offer that is kept for the sender's tab. */
+type OfferMessage =
+  | { type: 'pending_offer' }
+  | { type: 'accept_offer'; offer_id: string }
+  | { type: 'drop_offer'; offer_id: string };
+
 type IncomingMessage =
   | SearchMessage
   | FillMessage
@@ -1004,10 +1163,32 @@ async function handleMessage(
   }
 }
 
+/** Answer a message about an offer here, and every other one through xKey. */
+async function answerMessage(
+  message: IncomingMessage | OfferMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<unknown> {
+  switch (message.type) {
+    case 'check_credential':
+      return checkAndKeepOffer(message, sender);
+    case 'pending_offer':
+      return describeOffer(sender);
+    case 'accept_offer':
+      return acceptOffer(message.offer_id, sender);
+    case 'drop_offer': {
+      const offer = offerFor(sender);
+      if (offer?.id === message.offer_id) dropOffer(offer);
+      return { type: 'offer_dropped' };
+    }
+    default:
+      return handleMessage(message, sender);
+  }
+}
+
 // Register message listener.
 chrome.runtime.onMessage.addListener(
   (message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => {
-    handleMessage(message as IncomingMessage, sender).then(sendResponse);
+    answerMessage(message as IncomingMessage | OfferMessage, sender).then(sendResponse);
     return true; // Keep the message channel open for async response.
   },
 );

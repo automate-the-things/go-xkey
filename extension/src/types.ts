@@ -20,6 +20,10 @@ export type ExtensionMessage =
   | { type: 'save_credential'; domain: string; username: string; password: string; title: string }
   | { type: 'update_credential'; id: string; domain: string; username: string; password: string }
   | { type: 'ignore_domain'; domain: string }
+  // The offer that the background keeps for the tab across a page load
+  | { type: 'pending_offer' }
+  | { type: 'accept_offer'; offer_id: string }
+  | { type: 'drop_offer'; offer_id: string }
   // Responses
   | { type: 'credentials'; data: Credential[] }
   | { type: 'fill_result'; data?: FillResult; message?: string }
@@ -27,7 +31,12 @@ export type ExtensionMessage =
   | { type: 'status_result'; data: StatusResult }
   | { type: 'pairing_status'; required: boolean }
   | { type: 'reconnect_result'; connected: boolean; locked: boolean }
-  | { type: 'check_result'; exists: boolean; password_differs?: boolean; existing_id?: string }
+  | { type: 'check_result'; exists: boolean; password_differs?: boolean; existing_id?: string; offer_id?: string }
+  | {
+      type: 'pending_offer';
+      offer?: { id: string; domain: string; username: string; existing_id?: string; expires_in_ms: number };
+    }
+  | { type: 'offer_dropped' }
   | {
       type: 'save_result';
       success: boolean;
