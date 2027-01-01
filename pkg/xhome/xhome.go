@@ -169,7 +169,7 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 
 	// Strategy 1: XKEY_HOME environment variable.
 	if env := os.Getenv(EnvHome); env != "" {
-		abs, err := systemPath(env)
+		abs, err := SystemPath(env)
 		if err != nil {
 			return nil, &ResolveError{Strategy: "env", Path: env, Err: fmt.Errorf("%w: %w", ErrHomeNotResolved, err)}
 		}
@@ -230,11 +230,15 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 	return nil, ErrHomeNotResolved
 }
 
-// systemPath returns the absolute path of the directory that the system finds
-// at path. filepath.Abs removes "link/.." as text, but the system follows the
-// link first, so a path with a ".." is resolved name by name. The names that do
+// SystemPath returns the absolute path of the directory that the system finds
+// at path, a value of XKEY_HOME. Everything that derives a path from that
+// variable must use it, so that all of them mean the same directory.
+//
+// filepath.Abs removes "link/.." as text, but the system follows the link
+// first, so a path with a ".." is resolved name by name. Each name before the
+// last ".." must exist, as it must for the system. The names after it that do
 // not exist yet stay as they are. A path without a ".." is only made absolute.
-func systemPath(path string) (string, error) {
+func SystemPath(path string) (string, error) {
 	const separator = string(filepath.Separator)
 	if !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
 		return filepath.Abs(path)
@@ -248,13 +252,18 @@ func systemPath(path string) (string, error) {
 	}
 	volume := filepath.VolumeName(path)
 	current := volume + separator
-	for name := range strings.SplitSeq(filepath.ToSlash(path[len(volume):]), "/") {
+	names := strings.Split(filepath.ToSlash(path[len(volume):]), "/")
+	mayMiss := len(names) // the index after the last ".."
+	for mayMiss > 0 && names[mayMiss-1] != ".." {
+		mayMiss--
+	}
+	for i, name := range names {
 		next := current + separator + name
 		resolved, err := filepath.EvalSymlinks(next)
 		if err != nil {
-			// Only a name that is not there can be created. A link without a
-			// target is there.
-			if _, statErr := os.Lstat(next); !errors.Is(statErr, fs.ErrNotExist) {
+			// Only a name that is not there can be created, and only when no
+			// ".." follows it. A link without a target is there.
+			if _, statErr := os.Lstat(next); i < mayMiss || !errors.Is(statErr, fs.ErrNotExist) {
 				return "", err
 			}
 			resolved = filepath.Clean(next)

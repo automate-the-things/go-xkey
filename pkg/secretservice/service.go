@@ -113,6 +113,14 @@ type Daemon struct {
 	conn   *dbus.Conn
 	connMu sync.Mutex
 
+	// exported holds every object export serves on conn, so disconnect can
+	// withdraw them. connMu guards it.
+	exported map[busObject]struct{}
+
+	// released is closed when the last connection that disconnect took is
+	// closed, nil before the first one. mu guards it.
+	released chan struct{}
+
 	// unlockFn collects credentials for a Prompt-driven Unlock. See
 	// UnlockFunc's doc comment.
 	unlockFn atomic.Pointer[UnlockFunc]
@@ -189,7 +197,8 @@ type Daemon struct {
 	// them. A call that changes the store passes it before it takes a lock.
 	changes changeGate
 
-	// stopLimit is how long Stop, and a Start that fails, wait for them.
+	// stopLimit is how long Stop, and a Start that fails, wait for them, and
+	// how long Stop and Start wait for the end of a connection.
 	stopLimit time.Duration
 
 	// running indicates whether the service is running.
@@ -262,6 +271,19 @@ func (g *changeGate) wait(limit time.Duration) bool {
 	case <-timer.C:
 		return false
 	}
+}
+
+// over returns a channel that is closed when no change is in progress. The
+// caller has refused new changes before.
+func (g *changeGate) over() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.active > 0 {
+		return g.idle
+	}
+	none := make(chan struct{})
+	close(none)
+	return none
 }
 
 // leftover reports whether a change is still in progress although new ones are
@@ -394,6 +416,11 @@ var requestBusName = func(conn *dbus.Conn) error {
 	return classifyRequestNameReply(reply)
 }
 
+// exportOnBus serves an object on conn. It is a seam for the same reason as
+// dialBus: godbus refuses no export that Start makes on a working connection,
+// so only a test can let one fail after others have worked.
+var exportOnBus = (*dbus.Conn).Export
+
 // classifyRequestNameReply turns a raw RequestName reply into the daemon's
 // startup outcome: nil when this process became the primary owner of
 // BusName, ErrServiceAlreadyRunning for every other reply (already owned,
@@ -421,6 +448,8 @@ func (d *Daemon) Start() error {
 	if d.changes.leftover() {
 		return ErrChangeInProgress
 	}
+	// The name may have been kept for a change that is only just over.
+	d.waitReleased()
 
 	conn, err := dialBus(d.config.Bus)
 	if err != nil {
@@ -457,9 +486,14 @@ func (d *Daemon) Start() error {
 
 	// Export the service object
 	if err := d.exportObjects(); err != nil {
+		// The connection goes back as in Stop: a bus that reads nothing blocks
+		// the close, and must not block Start.
 		changesErr := d.endChanges()
-		d.setBus(nil)
-		return errors.Join(err, changesErr, conn.Close())
+		d.disconnect()
+		if changesErr == nil {
+			d.waitReleased()
+		}
+		return errors.Join(err, changesErr)
 	}
 
 	// The default collection is always addressable, even while sealed (its
@@ -485,9 +519,10 @@ func (d *Daemon) Start() error {
 
 // Stop shuts down the Secret Service daemon. It waits for the changes of the
 // store in progress, but only for a limited time: a store call may hang, and the
-// process must still end. Stop then does everything else and returns
-// ErrChangeInProgress. New changes stay refused, and Start does not work until
-// the old one is over.
+// process must still end. Stop then withdraws every object from the bus and
+// returns ErrChangeInProgress. New changes stay refused, Start does not work and
+// the bus name is not released until the old change is over. The wait for the
+// bus itself is limited too.
 func (d *Daemon) Stop() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -497,7 +532,7 @@ func (d *Daemon) Stop() error {
 	}
 
 	// The bus name is released only after the changes, so the next owner finds
-	// the store at rest, unless one of them outlasts the limit.
+	// the store at rest, also when one of them outlasts the limit.
 	d.running.Store(false)
 	changesErr := d.endChanges()
 
@@ -513,24 +548,83 @@ func (d *Daemon) Stop() error {
 	d.prompts = make(map[dbus.ObjectPath]*PromptInfo)
 	d.promptsMu.Unlock()
 
-	// Close D-Bus connection. The collection and alias objects go away with
-	// it, and so does the record of them (see servedOn); the next Start serves
-	// the stored ones again. Calls that change nothing may still be in
-	// progress, and one of them may hold aliasMu, so Stop does not take it.
-	if conn := d.bus(); conn != nil {
-		_, err := conn.ReleaseName(BusName)
-		if err != nil {
-			d.logger.Warn("failed to release D-Bus name",
-				slog.String("error", err.Error()))
-		}
-		if closeErr := conn.Close(); closeErr != nil {
-			d.logger.Warn("failed to close D-Bus connection", slog.String("error", closeErr.Error()))
-		}
-		d.setBus(nil)
+	// The collection and alias objects go away here, and so does the record of
+	// them (see servedOn); the next Start serves the stored ones again. Calls
+	// that change nothing may still be in progress, and one of them may hold
+	// aliasMu, so Stop does not take it.
+	d.disconnect()
+	if changesErr == nil {
+		d.waitReleased()
 	}
 
 	d.logger.Info("Secret Service daemon stopped")
 	return changesErr
+}
+
+// disconnect withdraws every object from the bus, and gives up the bus name
+// and the connection in the background as soon as no change is in progress.
+// Until then no other daemon can get the name and serve the store that the
+// change still writes to. When the process ends before, the change and the
+// name end with it. The caller holds mu and has refused new changes.
+func (d *Daemon) disconnect() {
+	conn := d.withdrawObjects()
+	if conn == nil {
+		return
+	}
+	over, released := d.changes.over(), make(chan struct{})
+	d.released = released
+	go func() {
+		defer close(released)
+		<-over
+		d.releaseBus(conn)
+	}()
+}
+
+// withdrawObjects ends the exports of the bus connection and returns it, nil
+// when there is none. From then on the daemon has no connection, so a call
+// still in progress exports nothing more.
+func (d *Daemon) withdrawObjects() *dbus.Conn {
+	d.connMu.Lock()
+	defer d.connMu.Unlock()
+	conn := d.conn
+	for obj := range d.exported {
+		// This fails only for a path that could not be exported either.
+		_ = conn.Export(nil, obj.path, obj.iface)
+	}
+	d.conn, d.exported = nil, nil
+	return conn
+}
+
+// releaseBus gives up the bus name and closes conn. It waits for the reply of
+// the bus, so the name is free when it returns, but only for half of stopLimit:
+// the bus frees the name of a closed connection as well.
+func (d *Daemon) releaseBus(conn *dbus.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), d.stopLimit/2)
+	defer cancel()
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.ReleaseName", 0, BusName).Err; err != nil {
+		d.logger.Warn("failed to release D-Bus name",
+			slog.String("error", err.Error()))
+	}
+	if err := conn.Close(); err != nil {
+		d.logger.Warn("failed to close D-Bus connection", slog.String("error", err.Error()))
+	}
+}
+
+// waitReleased waits until the connection that disconnect took is closed, for
+// stopLimit at most: a bus that reads nothing blocks even the close. The caller
+// holds mu.
+func (d *Daemon) waitReleased() {
+	if d.released == nil {
+		return
+	}
+	timer := time.NewTimer(d.stopLimit)
+	defer timer.Stop()
+	select {
+	case <-d.released:
+	case <-timer.C:
+		d.logger.Warn("the D-Bus connection is still not closed, not waiting for it any longer",
+			slog.Duration("limit", d.stopLimit))
+	}
 }
 
 // IsRunning returns whether the daemon is running.
@@ -549,7 +643,13 @@ func (d *Daemon) bus() *dbus.Conn {
 func (d *Daemon) setBus(conn *dbus.Conn) {
 	d.connMu.Lock()
 	defer d.connMu.Unlock()
-	d.conn = conn
+	d.conn, d.exported = conn, nil
+}
+
+// busObject names an interface of an object on the bus.
+type busObject struct {
+	path  dbus.ObjectPath
+	iface string
 }
 
 // export serves obj at path for iface, or nothing when obj is nil. Without a
@@ -560,7 +660,18 @@ func (d *Daemon) export(obj any, path dbus.ObjectPath, iface string) error {
 	if d.conn == nil {
 		return nil
 	}
-	return d.conn.Export(obj, path, iface)
+	if err := exportOnBus(d.conn, obj, path, iface); err != nil {
+		return err
+	}
+	if obj == nil {
+		delete(d.exported, busObject{path, iface})
+		return nil
+	}
+	if d.exported == nil {
+		d.exported = make(map[busObject]struct{})
+	}
+	d.exported[busObject{path, iface}] = struct{}{}
+	return nil
 }
 
 // emit sends a signal, if there is still a bus connection to send it on.
@@ -1665,14 +1776,16 @@ func (d *Daemon) Collections() ([]dbus.ObjectPath, *dbus.Error) {
 
 // CloseSession closes an encryption session.
 func (d *Daemon) CloseSession(sessionPath dbus.ObjectPath) *dbus.Error {
+	// The audit write may hang, so it comes after the unlock: Stop needs the
+	// lock as well.
 	d.sessionsMu.Lock()
-	defer d.sessionsMu.Unlock()
-
-	if _, exists := d.sessions[sessionPath]; !exists {
+	_, exists := d.sessions[sessionPath]
+	delete(d.sessions, sessionPath)
+	d.sessionsMu.Unlock()
+	if !exists {
 		return dbusNoSuchObjectError(ErrSessionNotFound)
 	}
 
-	delete(d.sessions, sessionPath)
 	d.logger.Debug("session closed",
 		slog.String("path", string(sessionPath)))
 	if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSessionClosed, true, nil, nil); auditErr != nil {

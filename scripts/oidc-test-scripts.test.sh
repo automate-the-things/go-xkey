@@ -23,8 +23,10 @@ check() { # check DESCRIPTION COMMAND [ARG...]
 }
 not() { ! "$@"; }
 shows() { grep -qF -- "$1" "${out:?}"; }
-in_order() { # in_order FIRST SECOND: the output shows FIRST, and SECOND after it
-	case $(cat "$out") in *"$1"*"$2"*) ;; *) return 1 ;; esac
+in_order() { # in_order FIRST SECOND: the output shows FIRST, and SECOND only after it
+	shown=$(cat "$out")
+	case $shown in *"$1"*"$2"*) ;; *) return 1 ;; esac
+	case ${shown%%"$1"*} in *"$2"*) return 1 ;; esac
 }
 in=/dev/null
 run() { # run SCRIPT: it reads $in, its output goes to $out, its exit code to $rc
@@ -100,7 +102,9 @@ export FAKE_XKEY_RC=3
 run test-oidc-full-flow.sh
 check "full flow: a failed login fails the script" [ "$rc" -ne 0 ]
 check "full flow: a failed login shows the output of xkey" shows "fake xkey output"
-check "full flow: a failed login shows the exit code" shows "exited with code 3"
+check "full flow: a failed login shows the exit code" shows "Login process exited with code 3"
+check "full flow: a failed login shows the exit code before the output of xkey" \
+	in_order "Login process exited with code 3" "fake xkey output"
 check "full flow: a failed login is not reported as passed" not shows "PASSED"
 
 export FAKE_XKEY_RC=0
@@ -133,8 +137,8 @@ lost() { # lost CASE CODE: the flow failed and said that the log is not availabl
 		check "$what_ran: the script fails" [ "$(cat "$out.rc")" -ne 0 ]
 		check "$what_ran: the script says so" shows "The login log is not available"
 		check "$what_ran: not reported as passed" not shows "PASSED"
-		[ "$2" = 0 ] || check "$what_ran: the exit code is shown first" \
-			in_order "exited with code $2" "The login log is not available"
+		check "$what_ran: the exit code is shown first" \
+			in_order "Login process exited with code $2" "The login log is not available"
 	done
 }
 lose "before the URL" 4
@@ -202,7 +206,9 @@ stops() { # stops CASE ERROR: the flow failed with ERROR, in each state of the l
 		check "$what_ran: the script fails" [ "$(cat "$out.rc")" -ne 0 ]
 		check "$what_ran: the error is shown" shows "ERROR: $2"
 		check "$what_ran: the output of xkey is shown" shows "fake xkey output"
-		check "$what_ran: the exit code is shown" shows "exited with code $code"
+		check "$what_ran: the exit code is shown" shows "Login process exited with code $code"
+		check "$what_ran: the exit code is shown before the output of xkey" \
+			in_order "Login process exited with code $code" "fake xkey output"
 		[ "$state" = ended ] || check "$what_ran: the login did run" [ -s "$FAKE_PIDS" ]
 		if [ "$state" = late ]; then
 			check "$what_ran: the login still ran at the failure" [ -e "$FAKE_STEPS.noticed" ]
@@ -320,6 +326,7 @@ for variable in empty unset; do
 		run test-exec.sh
 		check "exec: a refresh token $value, variable $variable, fails the script" [ "$rc" -ne 0 ]
 		check "exec: a refresh token $value, variable $variable, is named" shows "ERROR: the refresh_token of the payload"
+		check "exec: a refresh token $value, variable $variable, is in the summary" shows "refresh_token: not a string"
 		check "exec: a refresh token $value, variable $variable, is not shown" not shows "$value"
 	done
 	printf '%s\n' "$payload" | jq -c '.refresh_token = null' >"${in:?}"

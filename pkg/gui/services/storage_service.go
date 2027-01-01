@@ -327,7 +327,7 @@ func (s *StorageService) RequireUnlocked() error {
 func CheckHomeMissing(resolveErr error) error {
 	var candidates []string
 	if env := os.Getenv(xhome.EnvHome); env != "" {
-		abs, err := filepath.Abs(env)
+		abs, err := xhome.SystemPath(env)
 		if err != nil {
 			return &xhome.ResolveError{Strategy: "lookup", Path: env, Err: errors.Join(resolveErr, err)}
 		}

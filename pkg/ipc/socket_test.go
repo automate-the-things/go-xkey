@@ -140,6 +140,59 @@ func TestDefaultSocketPath_LongHomesDoNotCollide(t *testing.T) {
 	assert.NotEqual(t, pathA, pathB)
 }
 
+// TestDefaultSocketPath_OneSocketForEachSpelling gives the same directory by a
+// path with a ".." after a link and by its direct path. Both must have the home
+// and the socket of that directory, not those of the one beside the link.
+func TestDefaultSocketPath_OneSocketForEachSpelling(t *testing.T) {
+	for name, data := range map[string]string{
+		"short": "data",
+		"long":  strings.Repeat("a-very-long-instance-name-segment", 4),
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearInstanceEnv(t)
+			runtimeDir := t.TempDir()
+			t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+			work, err := filepath.EvalSymlinks(shortTempDir(t))
+			require.NoError(t, err)
+			archive, err := filepath.EvalSymlinks(shortTempDir(t))
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(filepath.Join(archive, "sub"), 0o700))
+			require.NoError(t, os.Symlink(filepath.Join(archive, "sub"), filepath.Join(work, "link")))
+			require.NoError(t, os.Mkdir(filepath.Join(work, data), 0o700))
+			direct := filepath.Join(archive, data)
+			require.NoError(t, os.Mkdir(direct, 0o700))
+			t.Chdir(work)
+
+			t.Setenv(xhome.EnvHome, direct)
+			want := DefaultSocketPath()
+			if name == "short" {
+				require.Equal(t, filepath.Join(direct, "run", "xkey.sock"), want)
+			} else {
+				require.Equal(t, runtimeDir, filepath.Dir(filepath.Dir(want)))
+			}
+			for _, env := range []string{direct, work + "/link/../" + data, "link/../" + data} {
+				t.Setenv(xhome.EnvHome, env)
+				home, err := xhome.Resolve()
+				require.NoError(t, err)
+				assert.Equal(t, direct, home.Root, env)
+				assert.Equal(t, want, DefaultSocketPath(), env)
+			}
+		})
+	}
+}
+
+// TestDefaultSocketPath_UnresolvableXKEYHomeReturnsEmpty has an XKEY_HOME that
+// the system does not find. There is no socket then, not that of another home.
+func TestDefaultSocketPath_UnresolvableXKEYHomeReturnsEmpty(t *testing.T) {
+	clearInstanceEnv(t)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	work := shortTempDir(t)
+	require.NoError(t, os.Mkdir(filepath.Join(work, "data"), 0o700))
+	t.Setenv(xhome.EnvHome, work+"/gone/../data")
+
+	assert.Empty(t, DefaultSocketPath())
+}
+
 func TestDefaultSocketPath_WithoutXDGRuntimeDirUsesPerUserDir(t *testing.T) {
 	clearInstanceEnv(t)
 	t.Setenv("XDG_RUNTIME_DIR", "")

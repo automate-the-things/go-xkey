@@ -85,6 +85,47 @@ func TestExclusiveContext_FollowsThePath(t *testing.T) {
 	require.NoError(t, held.Close())
 }
 
+// TestExclusiveContextOnce_ReportsAReplacement replaces the directory during the
+// wait: the call locks neither directory, and the next one locks the new one.
+func TestExclusiveContextOnce_ReportsAReplacement(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	writing, err := Shared(dir)
+	require.NoError(t, err)
+
+	held, err := ExclusiveContextOnce(t.Context(), dir, func() {
+		assert.NoError(t, os.Rename(dir, dir+".old"))
+		assert.NoError(t, os.Mkdir(dir, 0700))
+		assert.NoError(t, writing.Close())
+	})
+	require.ErrorIs(t, err, ErrReplaced)
+	assert.ErrorContains(t, err, dir)
+	assert.Nil(t, held)
+
+	for _, path := range []string{dir, dir + ".old"} {
+		after, err := ExclusiveContextOnce(t.Context(), path, notWaiting(t))
+		require.NoError(t, err, "an open file would still hold the lock")
+		require.NoError(t, CheckPath(path, after))
+		require.NoError(t, after.Close())
+	}
+}
+
+func TestCheckPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	held, err := Exclusive(dir)
+	require.NoError(t, err)
+
+	require.NoError(t, CheckPath(dir, held))
+	require.NoError(t, os.Rename(dir, dir+".old"))
+	require.ErrorIs(t, CheckPath(dir, held), os.ErrNotExist)
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.ErrorIs(t, CheckPath(dir, held), ErrReplaced)
+
+	require.NoError(t, held.Close())
+	require.ErrorIs(t, CheckPath(dir, held), os.ErrClosed)
+}
+
 // TestExclusiveContext_Deadline waits for more than one interval, and still
 // reports the wait once.
 func TestExclusiveContext_Deadline(t *testing.T) {

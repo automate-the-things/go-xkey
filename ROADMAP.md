@@ -19,7 +19,6 @@ None open.
 - **fido2** — the `xkey fido2` daemon, its IPC verbs and the GUI device host — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **xkey-luks** — the fail-closed LUKS2 lock gate shared by CLI and GUI — [#1479](https://github.com/automate-the-things/go-xkms/issues/1479), [#272](https://github.com/automate-the-things/go-xkey/issues/272) — done
 - **oath** — TOTP/HOTP credentials, QR scanning and barrier-backed storage — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
-- **phone-hsm** — the phone-as-HSM backend and its pairing protocol — [v0.9.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.9.0-alpha) — done
 - **piv** — the `xkey piv` CLI and GUI — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11** — GUI token management, `PKCS11Transport` and `--backend pkcs11` — [v0.3.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.3.0-alpha) — done
 - **pkcs11-manager** — the PKCS#11 module/token manager and per-slot registry sync — [v0.25.0-alpha](https://github.com/automate-the-things/go-xkms/releases/tag/v0.25.0-alpha) — done
@@ -55,6 +54,7 @@ None open.
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — open; the phone key waits for xkey-android #453
 - **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with its own generator
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open; the device path form of swtpm has no recorded pass
+- **phone-hsm** — the phone-as-HSM backend and its pairing protocol ship; a TLS 1.3 link with pinned keys over BLE, USB and TCP in place of Noise remains — [#261](https://github.com/automate-the-things/go-xkey/issues/261), [docs/plans/261.md](docs/plans/261.md), [SPEC](docs/SPEC.md#features) — open
 - **ble** — the GATT link carries the TLS device session — [#261](https://github.com/automate-the-things/go-xkey/issues/261), [SPEC](docs/SPEC.md#features) — blocked: with phone-hsm
 - **autofill** — the browser link on a negotiated HPKE suite; the identity key never exported — [#262](https://github.com/automate-the-things/go-xkey/issues/262), [SPEC](docs/SPEC.md#features) — blocked: [go-qrdb#2721](https://github.com/automate-the-things/go-qrdb/issues/2721) and [go-xkms#3211](https://github.com/automate-the-things/go-xkms/issues/3211)
 - **virtual-authenticator** — the app's window says when passkeys are lost at the end of the session — [#98](https://github.com/automate-the-things/go-xkey/issues/98), [docs/plans/98.md](docs/plans/98.md) — open
@@ -69,6 +69,7 @@ None open.
 
 - **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
+- **phone-boot-key-list** — a phone with its own, self-signed system is accepted when its boot key is on a kept list — [#566](https://github.com/automate-the-things/go-xkey/issues/566), [SPEC](docs/SPEC.md#features) — open
 - **continual-attestation** — a device is verified at a connection and at an operation that needs it, within an accepted age — [#72](https://github.com/automate-the-things/go-xkey/issues/72), [SPEC](docs/SPEC.md#features) — with a server: go-xkms `identity-standing` and `attestation-verdict-api`
 - **tpm-auto-config** — go-xkms chooses the TPM's algorithms and handles — [#73](https://github.com/automate-the-things/go-xkey/issues/73), [SPEC](docs/SPEC.md#features) — blocked: go-xkms `tpm-auto-configuration`
 - **barrier-pin-binding** — a user PIN change stops when a PIN-bound barrier does not verify the current PIN — [#8](https://github.com/automate-the-things/go-xkey/issues/8), [SPEC](docs/SPEC.md#features) — open

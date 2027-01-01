@@ -21,8 +21,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
@@ -153,9 +157,14 @@ type damagedListPIVStore struct {
 	xkms.PIVCertificateStorage
 	data []byte
 	err  error
+	// onList runs at the start of each list if it is not nil.
+	onList func()
 }
 
 func (s *damagedListPIVStore) List() ([]xkms.PIVSlotInfo, error) {
+	if s.onList != nil {
+		s.onList()
+	}
 	return nil, xkms.ErrPIVInvalidCertificate
 }
 
@@ -211,9 +220,186 @@ func TestPIVService_DamagedCertificate_SlotsOneByOne(t *testing.T) {
 		f.software.addKey(t, "one", "9d")
 		f.software.addKey(t, "two", "9d")
 		slots, err := f.piv.GetSlots()
-		require.NoError(t, err)
-		assert.True(t, slotByID(t, slots, "9d").HasKey, "the slot is not free")
+		require.ErrorIs(t, err, pivslot.ErrKeyAmbiguous)
+		require.ErrorContains(t, err, "slot 9d")
+		assert.Nil(t, slots)
 	})
+}
+
+// newOneByOneTokenFixture returns a PIV service whose backend is a token that
+// has provider and whose slots are read one by one. Slot 9c has a certificate.
+func newOneByOneTokenFixture(t *testing.T, provider xkms.KeyProvider) *pivIPCFixture {
+	t.Helper()
+	f := newPIVIPCFixture(t)
+	xkms.XKMSResetPIV()
+	require.NoError(t, xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{
+			"software": &damagedListPIVStore{data: []byte("damaged certificate")},
+		},
+	}))
+	f.software.isToken = true
+	f.software.provider = provider
+	return f
+}
+
+// occupancyExcept states that every slot is empty and says nothing about the
+// slot unknown.
+func occupancyExcept(unknown string) map[xkms.PIVSlot]*xkms.PIVSlotOccupancyInfo {
+	stated := map[xkms.PIVSlot]*xkms.PIVSlotOccupancyInfo{}
+	for _, meta := range pivSlotMeta {
+		if meta.Slot != unknown {
+			stated[xkms.PIVSlot(meta.Slot)] = &xkms.PIVSlotOccupancyInfo{Slot: xkms.PIVSlot(meta.Slot)}
+		}
+	}
+	return stated
+}
+
+// "Key not found" makes a slot an empty one only with the token's own word.
+func TestPIVService_SlotsOneByOne_KeyNotFound(t *testing.T) {
+	occupied := occupancyExcept("")
+	occupied["9d"] = &xkms.PIVSlotOccupancyInfo{Slot: "9d", Occupied: true}
+
+	for name, tc := range map[string]struct {
+		provider xkms.KeyProvider
+		doubtful string // the slot that the error names, or "" for a list
+	}{
+		"nothing is stated":            {nil, pivSlotMeta[0].Slot},
+		"nothing is stated of a slot":  {fakeSlotProvider{model: &fakeSlotModel{occupancy: occupancyExcept("9d")}}, "9d"},
+		"the slot holds a key":         {fakeSlotProvider{model: &fakeSlotModel{occupancy: occupied}}, "9d"},
+		"every slot is stated empty":   {fakeSlotProvider{model: &fakeSlotModel{occupancy: occupancyExcept("")}}, ""},
+		"the token states it has none": {fakeSlotProvider{}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cause := errors.New("token failure")
+			f := newOneByOneTokenFixture(t, tc.provider)
+			f.software.ServiceBackend = &slotChoiceBackend{
+				ServiceBackend: f.software.ServiceBackend, kind: xkms.StorePKCS11,
+				signerErr: errors.Join(cause, xkms.ErrBackendKeyNotFound),
+			}
+
+			slots, err := f.piv.GetSlots()
+			if tc.doubtful != "" {
+				require.ErrorIs(t, err, cause)
+				require.ErrorIs(t, err, xkms.ErrBackendKeyNotFound)
+				require.ErrorContains(t, err, "slot "+tc.doubtful)
+				assert.Nil(t, slots)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, slots, len(pivSlotMeta))
+			for _, slot := range slots {
+				assert.Equal(t, slot.Slot == "9c", slot.HasKey, "slot %s", slot.Slot)
+			}
+		})
+	}
+}
+
+// A token that does not single out the key of a slot gives an error that keeps
+// the reason, also when the reason is a key that is not found.
+func TestPIVService_SlotsOneByOne_KeyAmbiguous(t *testing.T) {
+	setup := func(t *testing.T, model *fakeSlotModel) *pivIPCFixture {
+		t.Helper()
+		f := newOneByOneTokenFixture(t, fakeSlotProvider{model: model})
+		f.software.addKey(t, "piv-9a", "")
+		f.software.bySlot["9a"] = "piv-9a"
+		return f
+	}
+	requireAmbiguous := func(t *testing.T, f *pivIPCFixture, cause error) {
+		t.Helper()
+		slots, err := f.piv.GetSlots()
+		require.ErrorIs(t, err, pivslot.ErrKeyAmbiguous)
+		require.ErrorIs(t, err, cause)
+		require.ErrorContains(t, err, "slot 9a")
+		assert.Nil(t, slots)
+	}
+
+	t.Run("the slots cannot be refreshed", func(t *testing.T) {
+		cause := errors.New("token failure")
+		requireAmbiguous(t, setup(t, &fakeSlotModel{refreshErr: cause}), cause)
+	})
+
+	t.Run("the named key is not found", func(t *testing.T) {
+		f := setup(t, &fakeSlotModel{occupancy: occupancyExcept("")})
+		f.software.storedAs = map[string]string{"piv-9a": "missing"}
+		requireAmbiguous(t, f, xkms.ErrBackendKeyNotFound)
+	})
+}
+
+// A connection that takes the place of the chosen token waits until the last
+// slot is read, wherever in the request it starts.
+func TestPIVService_SlotsOneByOne_TokenHeld(t *testing.T) {
+	for _, start := range []string{"choice", "list", "slot"} {
+		t.Run(start, func(t *testing.T) {
+			f := newPIVIPCFixture(t)
+			registry := f.listModuleTokens(t, "token a", "token b")
+			for _, entry := range registry.List() {
+				delete(entry.Metadata, "library_path") // so that the choice asks for it
+			}
+			token := f.connectModuleToken(t, 0, "token a")
+			for _, meta := range pivSlotMeta {
+				token.addKey(t, "key of "+meta.Slot, meta.Slot)
+			}
+			f.putToken(1, "token b", serialOf("token b"))
+			f.piv.SetBackend("module-slot-0")
+			SetPIVRegisteredToken(f.piv, &PKCS11Token{LibraryPath: "/lib/module.so", SlotID: 0})
+
+			// The other token has no key at all.
+			other := newSlotKeyStore(t)
+			other.isToken = true
+			var changed atomic.Bool
+			f.useModule().connectFn = func(string, uint, string, string) (xkms.PKCS11ManagerBackend, error) { return nil, nil }
+			f.tokens.SetConnectHook(func(_, library string, slot uint, _, _, _ string) {
+				assert.NoError(t, xkms.RegisterServiceBackend("pkcs11", other))
+				assert.NoError(t, xkms.RegisterPIVStore("pkcs11", other.certs))
+				SetPIVRegisteredToken(f.piv, &PKCS11Token{LibraryPath: library, SlotID: slot})
+				changed.Store(true)
+			})
+
+			done := make(chan error, 1)
+			var once sync.Once
+			at := func(point string) {
+				if point != start {
+					return
+				}
+				once.Do(func() {
+					change := func() { done <- f.tokens.Connect("module", 1, "123456", "") }
+					if f.tokens.inUse.TryLock() {
+						f.tokens.inUse.Unlock()
+						t.Error("the connections are not held")
+						change()
+						return
+					}
+					go change()
+					// A reader is refused as soon as the change waits.
+					for f.tokens.inUse.TryRLock() {
+						f.tokens.inUse.RUnlock()
+						runtime.Gosched()
+					}
+				})
+			}
+			SetPIVTokenLookup(f.piv, func(string) string { at("choice"); return "/lib/module.so" })
+			require.NoError(t, xkms.RegisterPIVStore("pkcs11", &damagedListPIVStore{
+				data: []byte("damaged certificate"), onList: func() { at("list") },
+			}))
+			read := 0
+			token.onSigner = func() {
+				at("slot")
+				read++
+				assert.False(t, changed.Load(), "the token is replaced before slot read %d ends", read)
+			}
+
+			slots, err := f.piv.GetSlots()
+			require.NoError(t, err)
+			require.NoError(t, <-done)
+			assert.True(t, changed.Load())
+			assert.Equal(t, len(pivSlotMeta)-1, read, "every slot without a certificate")
+			require.Len(t, slots, len(pivSlotMeta))
+			for _, slot := range slots {
+				assert.True(t, slot.HasKey, "slot %s is of the other token", slot.Slot)
+				assert.Equal(t, slot.Slot == "9c", slot.HasCert, "slot %s", slot.Slot)
+			}
+		})
+	}
 }
 
 func TestPublicKeyAlgorithmName(t *testing.T) {

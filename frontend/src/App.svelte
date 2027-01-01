@@ -473,7 +473,8 @@
 </div>
 {/if}
 
-<svelte:window on:mousemove={reportActivity} on:keydown={reportActivity} />
+<!-- Capture: an open Modal stops keydown before it bubbles to the window. -->
+<svelte:window on:mousemove={reportActivity} on:keydown|capture={reportActivity} />
 
 <Toast />
 <AppLockOverlay />
