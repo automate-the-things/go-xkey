@@ -193,7 +193,7 @@ func TestClose_WaitsForInFlightRequest(t *testing.T) {
 
 	// Take a lease directly: that is precisely the window SendRequest holds
 	// open across its round trip, without needing a live phone to answer.
-	_, _, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession()
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -253,7 +253,7 @@ func TestAcquireSession_RefusedAfterClose(t *testing.T) {
 	if err := backend.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, _, _, ok := backend.acquireSession(); ok {
+	if _, _, ok := backend.acquireSession(); ok {
 		t.Fatal("acquireSession handed out a lease after Close")
 	}
 }
@@ -538,7 +538,7 @@ func TestReusedConfigDoesNotShareAnOwnedKey(t *testing.T) {
 	}
 
 	// The second is still usable, which is the property that matters.
-	if _, _, release, ok := second.acquireSession(); !ok {
+	if _, release, ok := second.acquireSession(); !ok {
 		t.Fatal("second backend unusable after the first was closed")
 	} else {
 		release()

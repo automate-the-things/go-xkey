@@ -285,7 +285,7 @@ func TestPhoneKeyBackend_RouterReceiveFailure_EndsTheSession(t *testing.T) {
 func TestRoutedTransport_ReportsAFailedReadOnce(t *testing.T) {
 	t.Parallel()
 	routed, fail, reported := newFailingRoutedTransport(context.Background())
-	router := pairing.NewMessageRouter(routed, nil, nil, slog.New(slog.DiscardHandler))
+	router := pairing.NewMessageRouter(pairing.NewNoiseChannel(routed, nil), nil, slog.New(slog.DiscardHandler))
 	router.Start()
 
 	fail <- errMockRecv

@@ -361,6 +361,7 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	if err := pairingproto.PerformHandshake(connectCtx, handshakeCfg); err != nil {
 		return abortPairing(transport, &WrappedError{Msg: "key exchange failed", Err: err})
 	}
+	channel := pairing.NewNoiseChannel(transport, session)
 
 	// Short authentication string (go-xkms#1306): a human-comparable summary
 	// of the #129 channel binding, so the operator can catch an active MITM
@@ -377,7 +378,7 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	// pairing on an operator confirming a match nobody can see would refuse
 	// every pairing outright. Once the phone shows the same value, this
 	// becomes the natural place to require it.
-	if sas, sasErr := pairing.ShortAuthString(session); sasErr != nil {
+	if sas, sasErr := channel.ComparisonCode(); sasErr != nil {
 		logger.Warn("short authentication string unavailable", slog.String("error", sasErr.Error()))
 	} else {
 		fmt.Println()
@@ -391,23 +392,22 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	fmt.Println("Waiting for confirmation on phone...")
 	pairingReq := pairingproto.NewRequest(pairingproto.MethodPairingConfirm, &pairingproto.PairingConfirmParams{
 		DeviceName:   hostname(),
-		PublicKeyHex: hex.EncodeToString(session.LocalStaticPublicKey()),
+		PublicKeyHex: hex.EncodeToString(channel.LocalKey()),
 	})
 	pairingPlaintext, err := pairingproto.EncodeRequest(pairingReq)
 	if err != nil {
 		return abortPairing(transport, &WrappedError{Msg: "failed to encode pairing request", Err: err})
 	}
-	pairingCiphertext, err := session.Encrypt(pairingPlaintext)
-	if err != nil {
-		return abortPairing(transport, &WrappedError{Msg: "failed to encrypt pairing request", Err: err})
-	}
-	pairingResponseCiphertext, err := transport.SendAndReceive(connectCtx, pairingCiphertext)
-	if err != nil {
+	pairingResponsePlaintext, err := channel.SendAndReceive(connectCtx, pairingPlaintext)
+	var unsealed *pairing.SealError
+	var unopened *pairing.OpenError
+	switch {
+	case errors.As(err, &unsealed):
+		return abortPairing(transport, &WrappedError{Msg: "failed to encrypt pairing request", Err: unsealed.Err})
+	case errors.As(err, &unopened):
+		return abortPairing(transport, &WrappedError{Msg: "failed to decrypt pairing response", Err: unopened.Err})
+	case err != nil:
 		return abortPairing(transport, &WrappedError{Msg: "pairing confirmation failed", Err: err})
-	}
-	pairingResponsePlaintext, err := session.Decrypt(pairingResponseCiphertext)
-	if err != nil {
-		return abortPairing(transport, &WrappedError{Msg: "failed to decrypt pairing response", Err: err})
 	}
 	pairingResp, err := pairingproto.DecodeResponse(pairingResponsePlaintext)
 	if err != nil {
@@ -426,7 +426,7 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	fmt.Printf("Phone confirmed pairing as \"%s\"\n", pairingResult.DeviceName)
 
 	// Get the phone's public key
-	remotePublicKey := session.RemoteStaticPublicKey()
+	remotePublicKey := channel.PeerKey()
 	if len(remotePublicKey) == 0 {
 		return abortPairing(transport, &MessageError{Msg: "failed to obtain phone's public key"})
 	}
@@ -438,7 +438,7 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 	// connection is judged against, so a record whose attestation half was
 	// never checked is worse than no record at all (#95).
 	allowUnattestable := allowUnattestablePairing(cfg, enterprisePolicy)
-	attestResult, attestErr := performPairingAttestation(connectCtx, transport, session, logger)
+	attestResult, attestErr := performPairingAttestation(connectCtx, channel, logger)
 	if attestErr != nil {
 		if !allowUnattestable {
 			if enterprisePolicy == nil {
@@ -529,8 +529,7 @@ func runDevicePair(cmd *cobra.Command, args []string) (err error) {
 // what the operator sees.
 func performPairingAttestation(
 	ctx context.Context,
-	transport pairingproto.Transport,
-	session *bootstrap.NoiseSession,
+	channel pairing.Channel,
 	logger *slog.Logger,
 ) (*attestation.Result, error) {
 	fmt.Println("Verifying device security...")
@@ -542,7 +541,7 @@ func performPairingAttestation(
 	}
 
 	verified, err := attestation.AttestOverSession(
-		ctx, transport, session, trust, pairingproto.AttestPurposePair, logger)
+		ctx, channel, trust, pairingproto.AttestPurposePair, logger)
 	if err != nil {
 		logger.Error("pairing refused: attestation verification failed", "error", err)
 		fmt.Println("  Chain Status:   FAILED")
