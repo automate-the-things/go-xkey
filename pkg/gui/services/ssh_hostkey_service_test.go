@@ -263,6 +263,24 @@ func TestSSHHostKeyService_RemoveIsAudited(t *testing.T) {
 		errors.New(strings.ReplaceAll(err.Error(), line, lineFingerprint)))
 }
 
+func TestSSHHostKeyService_SettersDuringOperations(t *testing.T) {
+	svc, client := setupHostKeys(t, storage.New())
+	log := &recordingAuditLogger{}
+	const host = "alpha.example.com"
+
+	runWithSetters(t, func() {
+		svc.SetContext(context.Background())
+		svc.SetEmbeddedClient(client)
+		svc.SetAuditLogger(log)
+	}, func() {
+		pinTestHost(t, client, sshConnectOwner, host)
+		got, err := svc.ListHostKeys()
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.NoError(t, svc.RemoveHostKey(host))
+	})
+}
+
 // TestSSHHostKeyE2E_RemovedPinIsAskedAgain accepts a host key in the console,
 // reconnects without a question, removes the pin through the service, and is
 // asked for the same key again.
