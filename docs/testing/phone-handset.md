@@ -1,6 +1,6 @@
 # Phone Handset Test
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: the manual test of phone pairing and signing over Bluetooth with a real phone. The automated tests are in [phone-e2e.md](phone-e2e.md) and [xkmsd-suites.md](xkmsd-suites.md).
 > The expected output below was read from the code. **No run of this procedure is recorded yet.**
 
@@ -124,12 +124,12 @@ run them last, R2 at the very end:**
 | Case | Do | Expected |
 |---|---|---|
 | R1 No allow-list | Pair with no `attestation_policy` in `devices.yaml` | `pairing: no application is allow-listed for device attestation - configure allowed_applications (package_name and signing_digests)` |
-| R2 Another signer | Read the warning above. Install an APK of the same package signed with another certificate; pair with the release digest listed | `device: attestation verification failed` and `pairing: attested application is not allowed: packages [com.automatethethings.xkey] signed by [<digest>]` |
+| R2 Another signer | Read the warning above. Install an APK of the same package signed with another certificate; pair with the release digest listed | `attestation: device attestation verification failed` and `pairing: attested application is not allowed: packages [com.automatethethings.xkey] signed by [<digest>]` |
 | R3 Debug build | Pair with the debug app; only the release entry listed | As R2, with package `com.automatethethings.xkey.debug` |
 | R4 Entry without a digest | Leave out `signing_digests`, keep `allow_unpinned_signatures: false`; pair | The text adds `(an allow-listed entry carries no signing digest and allow_unpinned_signatures is off)` |
 | R5 Rejected on the phone | Pair and reject the prompt | Pairing fails |
 | R6 Prompt not answered | Pair and wait | Pairing fails about 60 seconds after the connection starts; a new attempt can then pair |
-| R7 App data cleared | Read the warning above. With the home of H1: `adb shell pm clear com.automatethethings.xkey`, open the app, start the daemon | The daemon stops with `phone connection failed`. Pair again with `--force`, then register again |
+| R7 App data cleared | Read the warning above. With the home of H1: `adb shell pm clear com.automatethethings.xkey`, open the app, start the daemon | The daemon stops with `phone connection failed`. Pair again with `--force`, then register again. If the phone's address also changed, pairing fails with `device pair: device name is already used by a different paired device`: run `xkey device unpair <name>` first |
 | R8 Pair twice | With the home of H1: pair again and answer `N` | `Device "..." is already paired.`, then `device: device already paired`. The check compares the address, so the text can differ after the address changed |
 
 ## Record sheet
@@ -154,6 +154,6 @@ key and credential in it is lost. Use a test phone and run it last.**
 
 `make integration-test-xkmsd-live-pairing-real` runs a scripted form of this
 flow on a phone connected with `adb`. It needs `/dev/uhid`, `XKMS_SRC` and the
-`XKEY_REAL_PHONE_*` variables. It also turns touch and PIN off and restarts
-the daemon together with the phone, so it does not replace H2 or H5. See
+`XKEY_REAL_PHONE_*` variables. It also turns touch and PIN off, so it does not
+replace H2 or H5. See
 [xkmsd-suites.md](xkmsd-suites.md).
