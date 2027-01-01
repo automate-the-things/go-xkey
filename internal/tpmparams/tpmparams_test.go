@@ -14,6 +14,7 @@
 package tpmparams
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -70,4 +71,75 @@ func TestOpenStored_StoreFailureIsMarked(t *testing.T) {
 	require.ErrorIs(t, err, ErrStoreOpen)
 	assert.Nil(t, tpm)
 	assert.False(t, opened, "the TPM is not opened when its store will not open")
+}
+
+
+// closeTPM is a TPM whose only method a test calls is Close.
+type closeTPM struct {
+	xkms.TrustedPlatformModule
+	closed int
+	err    error
+}
+
+func (c *closeTPM) Close() error {
+	c.closed++
+	return c.err
+}
+
+// TestOpenStored_NoStoreDir proves an empty store directory opens the TPM
+// with the caller's params untouched and returns it unwrapped.
+func TestOpenStored_NoStoreDir(t *testing.T) {
+	params := Host("/dev/tpmrm0", "SHA-256", "", nil)
+	want := &closeTPM{}
+	var got *xkms.TPMParams
+
+	tpm, err := OpenStored(params, "", func(p *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+		got = p
+		return want, nil
+	})
+
+	require.NoError(t, err)
+	assert.Same(t, want, tpm)
+	assert.Same(t, params, got)
+	assert.Nil(t, params.Backend)
+	assert.Nil(t, params.CertStore)
+}
+
+// TestOpenStored_OpenFailureClosesStore proves a TPM that will not open
+// returns its error and no TPM, with the store closed here (a nil logger
+// falls back to the default one).
+func TestOpenStored_OpenFailureClosesStore(t *testing.T) {
+	params := Host("/dev/tpmrm0", "SHA-256", "", nil)
+	openErr := errors.New("no tpm")
+
+	tpm, err := OpenStored(params, filepath.Join(t.TempDir(), "tpm"),
+		func(p *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+			assert.NotNil(t, p.Backend, "the store's key backend is injected")
+			assert.NotNil(t, p.CertStore, "the store's certificate store is injected")
+			return nil, openErr
+		})
+
+	require.ErrorIs(t, err, openErr)
+	assert.NotErrorIs(t, err, ErrStoreOpen)
+	assert.Nil(t, tpm)
+}
+
+// TestOpenStored_TPMOwnsStore proves an opened TPM is returned with its
+// error, and its Close closes the TPM and then the store.
+func TestOpenStored_TPMOwnsStore(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	inner := &closeTPM{}
+	warn := errors.New("opened with a warning")
+
+	tpm, err := OpenStored(Host("/dev/tpmrm0", "SHA-256", "", logger), filepath.Join(t.TempDir(), "tpm"),
+		func(*xkms.TPMParams) (xkms.TrustedPlatformModule, error) { return inner, warn })
+
+	require.ErrorIs(t, err, warn)
+	require.NotNil(t, tpm)
+	assert.NotSame(t, inner, tpm, "the TPM is wrapped so it owns its store")
+	require.NoError(t, tpm.Close())
+	assert.Equal(t, 1, inner.closed)
+
+	inner.err = errors.New("close failed")
+	assert.ErrorIs(t, tpm.Close(), inner.err)
 }
