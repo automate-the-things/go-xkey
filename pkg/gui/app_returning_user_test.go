@@ -14,8 +14,8 @@ import (
 )
 
 // newReturningUserApp builds a headless App for a returning user whose
-// storage is the barrier, with the window context unset so no Wails call
-// is reachable.
+// storage is the barrier, off the Wails runtime and with the window context
+// unset.
 func newReturningUserApp(t *testing.T, mutate func(cfg *GUIConfig)) *App {
 	t.Helper()
 	isolateAppEnv(t)
@@ -27,7 +27,7 @@ func newReturningUserApp(t *testing.T, mutate func(cfg *GUIConfig)) *App {
 	cfg.FIDO2AuthenticatorEnabled = false
 	mutate(cfg)
 
-	app := NewApp(cfg)
+	app := offWails(t, NewApp(cfg))
 	require.Nil(t, app.ctx)
 	return app
 }

@@ -45,7 +45,7 @@ func TestMessageRouter_SendRequest_DuplicateIDRefused(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -127,7 +127,7 @@ func TestMessageRouter_SendRequest_IDReusableAfterCompletion(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -183,7 +183,7 @@ func TestMessageRouter_SendRequest_DuplicateIDRaceAdmitsOne(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -252,7 +252,7 @@ func TestMessageRouter_SendRequest_StaleGenerationDroppedReuserGetsRealAnswer(t 
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -379,7 +379,7 @@ func TestMessageRouter_SendRequest_MissingGenerationDropped(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -426,7 +426,7 @@ func TestMessageRouter_SendRequest_GenerationAssignedAndValidated(t *testing.T) 
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -476,7 +476,7 @@ func TestMessageRouter_SendRequest_GenerationNeverRepeats(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -532,7 +532,7 @@ func TestMessageRouter_SendRequest_ErrorResponseValidatesGeneration(t *testing.T
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -591,7 +591,7 @@ func TestMessageRouterWithNotifier_AbandonedRequestDoesNotPanic(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouterWithNotifier(initiatorTransport, initiatorSession, nil, nil, testLogger())
+	router := NewMessageRouterWithNotifier(NewNoiseChannel(initiatorTransport, initiatorSession), nil, nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -629,7 +629,7 @@ func TestMessageRouter_PreSendFailureLeavesIDReusable(t *testing.T) {
 
 	initiatorTransport, _ := newPipeTransports()
 	initiatorSession, _ := setupHandshakedNoiseSessions(t)
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -668,7 +668,7 @@ func TestMessageRouter_Finalize(t *testing.T) {
 
 	initiatorTransport, _ := newPipeTransports()
 	initiatorSession, _ := setupHandshakedNoiseSessions(t)
-	r := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	r := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 
 	const id uint64 = 7
 	r.mu.Lock()

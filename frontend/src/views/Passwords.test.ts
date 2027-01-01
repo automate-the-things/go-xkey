@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import Passwords from './Passwords.svelte';
+import Modal from '$lib/components/Modal.svelte';
 import Toast from '$lib/components/Toast.svelte';
 import { clearAllNotifications, notificationsState } from '$lib/stores/notifications';
 import { get } from 'svelte/store';
@@ -71,9 +72,13 @@ async function confirmDelete(view: View) {
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 }
 
-async function openFolderMenu(view: View, item: string) {
+async function clickFolderMenu(view: View, item: string) {
   await fireEvent.click(await view.findByRole('button', { name: 'Folder options for Work' }));
   await fireEvent.click(await view.findByRole('menuitem', { name: item }));
+}
+
+async function openFolderMenu(view: View, item: string) {
+  await clickFolderMenu(view, item);
   return view.findByRole('dialog');
 }
 
@@ -101,6 +106,159 @@ afterEach(() => {
   clearAllNotifications();
   delete (window as any).go;
   vi.restoreAllMocks();
+});
+
+// Each dialog that asks before something is deleted: how to open it, the
+// backend method its Delete button calls, and with what.
+const confirmations = [
+  {
+    title: 'Delete Password',
+    method: 'DeletePassword',
+    args: [mail.id, loadedAt],
+    open: async (view: View) => {
+      // A selected team hides the entries that are not shared with it.
+      if (view.queryByRole('button', { name: 'Delete Ops' })) await fireEvent.click(view.getByText('Ops'));
+      await fireEvent.click(await view.findByTitle('Delete'));
+    },
+  },
+  {
+    title: 'Delete Folder',
+    method: 'DeleteFolder',
+    args: ['Work'],
+    open: (view: View) => clickFolderMenu(view, 'Delete'),
+  },
+  {
+    title: 'Delete Team',
+    method: 'DeleteTeam',
+    args: ['Ops'],
+    open: async (view: View) => {
+      // A click on the selected team clears the selection.
+      if (!view.queryByRole('button', { name: 'Delete Ops' })) await fireEvent.click(await view.findByText('Ops'));
+      await fireEvent.click(await view.findByRole('button', { name: 'Delete Ops' }));
+    },
+  },
+];
+
+describe.each(confirmations)('The "$title" dialog', ({ title, method, args, open }) => {
+  // Every method that deletes stays pending until the test ends it.
+  async function openConfirmation() {
+    let finish: () => void = () => {};
+    const remove = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    installMock();
+    const { StaticPasswordService, TeamService } = (window as any).go.services;
+    TeamService.ListTeams.mockResolvedValue([{ id: 1, name: 'Ops', owner_id: 'owner', members: [] }]);
+    (method in StaticPasswordService ? StaticPasswordService : TeamService)[method] = remove;
+    const view = renderView();
+    await open(view);
+    await view.findByRole('heading', { name: title });
+    return { view, remove, finish: () => finish() };
+  }
+
+  const isOpen = (view: View) => view.queryByRole('heading', { name: title }) !== null;
+
+  it('gets Escape before a dialog that was opened earlier', async () => {
+    const earlierClose = vi.fn();
+    render(Modal, { props: { open: true, title: 'Earlier dialog' }, events: { close: earlierClose } });
+    const { view } = await openConfirmation();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(earlierClose).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(earlierClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: 'Escape', act: () => fireEvent.keyDown(window, { key: 'Escape' }) },
+    { name: 'the backdrop', act: () => fireEvent.click(document.querySelector('.modal-backdrop') as HTMLElement) },
+    { name: 'Cancel', act: (view: View) => fireEvent.click(view.getByRole('button', { name: 'Cancel' })) },
+  ])('is closed by $name, deletes nothing, and opens again', async ({ act }) => {
+    const { view, remove } = await openConfirmation();
+    await act(view);
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).not.toHaveBeenCalled();
+
+    await open(view);
+    await waitFor(() => expect(isOpen(view)).toBe(true));
+  });
+
+  it('deletes once and stays open until that is done', async () => {
+    const { view, remove, finish } = await openConfirmation();
+    const dialog = view.getByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+
+    await fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(isOpen(view)).toBe(true);
+
+    finish();
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith(...args);
+  });
+});
+
+describe('A deletion that runs', () => {
+  const heading = (view: View, title: string) => view.queryByRole('heading', { name: title });
+  const dialogOf = (view: View, title: string) => within(view.getByRole('dialog', { name: title }));
+  const pairs = confirmations.flatMap((held) =>
+    confirmations.filter((other) => other !== held).map((other) => ({ held, other, name: `${held.title}, ${other.title}` })),
+  );
+
+  it.each(pairs)('blocks only its own dialog: $name', async ({ held, other }) => {
+    let finish: () => void = () => {};
+    installMock();
+    const { StaticPasswordService, TeamService } = (window as any).go.services;
+    TeamService.ListTeams.mockResolvedValue([{ id: 1, name: 'Ops', owner_id: 'owner', members: [] }]);
+    const service = held.method in StaticPasswordService ? StaticPasswordService : TeamService;
+    service[held.method] = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const view = renderView();
+
+    await held.open(view);
+    await view.findByRole('heading', { name: held.title });
+    await fireEvent.click(dialogOf(view, held.title).getByRole('button', { name: 'Delete' }));
+
+    const closers = [
+      () => fireEvent.keyDown(window, { key: 'Escape' }),
+      () => fireEvent.click(dialogOf(view, other.title).getByRole('button', { name: 'Cancel' })),
+    ];
+    for (const close of closers) {
+      await other.open(view);
+      await view.findByRole('heading', { name: other.title });
+      await close();
+      await waitFor(() => expect(heading(view, other.title)).toBeNull());
+
+      expect(dialogOf(view, held.title).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      await fireEvent.keyDown(window, { key: 'Escape' });
+      expect(heading(view, held.title)).not.toBeNull();
+    }
+
+    await other.open(view);
+    await view.findByRole('heading', { name: other.title });
+    finish();
+    await waitFor(() => expect(heading(view, held.title)).toBeNull());
+    expect(heading(view, other.title)).not.toBeNull();
+    expect(dialogOf(view, other.title).getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  });
+
+  it('keeps its dialog when the deletion of another password is asked for', async () => {
+    const passwords = installMock();
+    passwords.ListPasswords.mockResolvedValue([mail, { ...mail, id: 'fedcba9876543210', name: 'bank', title: 'Bank' }]);
+    passwords.DeletePassword.mockReturnValue(new Promise(() => {}));
+    const view = renderView();
+    await view.findByText('Bank');
+    const [first, second] = view.getAllByTitle('Delete');
+    await fireEvent.click(first);
+    const dialog = await view.findByRole('dialog', { name: 'Delete Password' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    const shown = dialog.textContent;
+
+    await fireEvent.click(second);
+    expect(dialog.textContent).toBe(shown);
+  });
 });
 
 describe('Passwords view', () => {

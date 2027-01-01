@@ -59,18 +59,20 @@ The encrypted store then holds only what the operator chose to put behind
 the barrier, and plaintext key material never enters it unseen. The
 operator re-adds keys, profiles, and pins after initializing the barrier.
 
-## Shape chosen: the CLI opens the barrier with its password
+## Shape chosen: the CLI opens the barrier itself
 
 `xkeySSHBackend()` (`cmd/xkey/cmd/ssh.go`) resolves the CLI's SSH backend by
 checking whether a barrier root key exists at the resolved data directory.
-If it does, the command takes the barrier password from the sources every
-barrier-backed command shares (`resolveBarrierPassword`), opens the barrier
-(`openBarrierBackend`) and reads the entries the app wrote. The check looks
+If it does, the command opens the barrier (`openBarrier`) and reads the
+entries the app wrote. A barrier password comes from the sources every
+barrier-backed command shares (`resolveBarrierPassword`). For a `tpm2` barrier
+it is read only when the barrier was made with one and no TPM auto-unseal
+policy opens it; for every other barrier it is always read. The check looks
 only for the root key, so it is the same whether the app is locked or
-unlocked. A missing password or a barrier that does not open is an
-error, never a plain store.
+unlocked. A needed password that is missing or a barrier that does not open is
+an error, never a plain store.
 
-`connect` and `console` open the store more than once, so the password is
+`connect` and `console` can open the store more than once, so a password is
 kept in the command's context and read once. The local key backends run over
 the barrier the store already opened. With `--server`, `keys`, `host-keys`
 and `authorized-keys` need no local store; profiles, recorded sessions and

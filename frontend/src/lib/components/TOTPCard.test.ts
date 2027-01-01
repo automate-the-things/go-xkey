@@ -13,8 +13,8 @@ const account: OATHAccount = {
 function renderCard() {
   const answers: ((ok: boolean) => void)[] = [];
   const onCopy = vi.fn().mockImplementation(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
-  const { unmount } = render(TOTPCard, { props: { account, code: '123456', onCopy } });
-  return { answers, onCopy, unmount };
+  const { rerender, unmount } = render(TOTPCard, { props: { account, code: '123456', onCopy } });
+  return { answers, onCopy, rerender, unmount };
 }
 
 function copyButton(): HTMLElement {
@@ -81,6 +81,35 @@ describe('TOTPCard: copy', () => {
     answers[0](true);
     await pass();
     expect(copyButton()).not.toHaveTextContent('Copied');
+  });
+
+  it('drops the answer of a copy when the code changed meanwhile', async () => {
+    const { answers, rerender } = renderCard();
+    await fireEvent.click(copyButton());
+    await rerender({ code: '654321' });
+    answers[0](true);
+    await pass();
+    expect(copyButton()).not.toHaveTextContent('Copied');
+  });
+
+  it('takes back the confirmation when the code changes', async () => {
+    const { answers, rerender } = renderCard();
+    await fireEvent.click(copyButton());
+    answers[0](true);
+    await pass();
+    expect(copyButton()).toHaveTextContent('Copied');
+
+    await rerender({ code: '654321' });
+    expect(copyButton()).not.toHaveTextContent('Copied');
+  });
+
+  it('keeps the confirmation when only the remaining time changes', async () => {
+    const { answers, rerender } = renderCard();
+    await fireEvent.click(copyButton());
+    answers[0](true);
+    await pass();
+    await rerender({ timeRemaining: 29 });
+    expect(copyButton()).toHaveTextContent('Copied');
   });
 
   it('starts no timer when the answer comes after the card is gone', async () => {

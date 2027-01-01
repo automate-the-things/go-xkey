@@ -161,6 +161,26 @@ func TestStorageService_MigrateAsRoot_ContainerStays(t *testing.T) {
 // obeyFileModes makes the kernel apply file modes to the rest of the test, as
 // root too: it gives up the capability that overrides them. That holds for one
 // thread, which the test keeps, and which ends with it.
+// TestStorageService_MigrateAsRoot_HomeWithATrailingSlash has the backup beside
+// the data directory, also when the configured path ends in a slash.
+func TestStorageService_MigrateAsRoot_HomeWithATrailingSlash(t *testing.T) {
+	for name, backup := range map[string]bool{"remove": false, "backup": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newDirectHost(t)
+			t.Setenv(xhome.EnvHome, h.home+"/")
+
+			require.NoError(t, h.storage.MigrateToEncrypted(1, importPassphrase, backup))
+
+			assert.Equal(t, map[string]string{"xkey.luks": "new container"}, directFilesBelow(t, h.home+".hidden"))
+			if backup {
+				assert.Equal(t, directFiles, directFilesBelow(t, h.home+"-backup"))
+			} else {
+				assert.NoDirExists(t, h.home+"-backup")
+			}
+		})
+	}
+}
+
 func obeyFileModes(t *testing.T) {
 	t.Helper()
 	runtime.LockOSThread()

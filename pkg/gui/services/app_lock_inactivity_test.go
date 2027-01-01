@@ -113,6 +113,10 @@ func TestAppLockService_InactivityLockUnlocksWithStartupCredential(t *testing.T)
 			"down the PIN path")
 	require.False(t, barrierSvc.IsUnsealed(), "barrier must be sealed after the inactivity lock")
 
+	// Unlock arms the timer again. With the short unit still set, a loaded
+	// machine locks the app a second time before the assertions below run.
+	svc.autoLockUnit.Store(int64(time.Minute))
+
 	// The credential that works at startup must work here. It is the only
 	// credential the lock screen asks for.
 	require.NoError(t, svc.Unlock(barrierCredential),

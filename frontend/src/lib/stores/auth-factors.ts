@@ -5,7 +5,7 @@
  */
 
 import { writable, derived } from 'svelte/store';
-import { callBackend } from '$lib/api/backend';
+import { callBackend, callBackendWithError } from '$lib/api/backend';
 
 export type AuthFactorType = 'mtls' | 'fido2' | 'piv';
 
@@ -125,8 +125,12 @@ export const SecurityFactorService = {
     }
   },
 
+  /** Lists the PIV cards. Throws when they cannot be read: that is not an empty list. */
   async enumeratePIVCards(): Promise<PIVCardInfo[]> {
-    const result = await callBackend<PIVCardInfo[]>('SecurityFactorService', 'EnumeratePIVCards');
+    const { result, error } = await callBackendWithError<PIVCardInfo[]>(
+      'SecurityFactorService', 'EnumeratePIVCards'
+    );
+    if (error !== undefined) throw new Error(error);
     return result ?? [];
   },
 

@@ -166,7 +166,7 @@ func TestAttestOverSession_Success(t *testing.T) {
 	}
 	transport := honestResponder(t, server, dak)
 
-	verified, err := attestation.AttestOverSession(context.Background(), transport, client, trust, pairingproto.AttestPurposePair, discardLogger())
+	verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, client), trust, pairingproto.AttestPurposePair, discardLogger())
 
 	require.NoError(t, err)
 	require.NotNil(t, verified)
@@ -188,7 +188,7 @@ func TestAttestOverSession_ChannelBindingUnavailable(t *testing.T) {
 		return nil, nil
 	}}
 
-	verified, err := attestation.AttestOverSession(context.Background(), transport, session, &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
+	verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, session), &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, attestation.ErrDeviceAttestFailed)
@@ -207,7 +207,7 @@ func TestAttestOverSession_TransportError(t *testing.T) {
 		return nil, transportErr
 	}}
 
-	verified, err := attestation.AttestOverSession(context.Background(), transport, client, &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
+	verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, client), &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, attestation.ErrDeviceAttestFailed)
@@ -227,7 +227,7 @@ func TestAttestOverSession_UndecryptableResponse(t *testing.T) {
 		return []byte("not a noise ciphertext"), nil
 	}}
 
-	verified, err := attestation.AttestOverSession(context.Background(), transport, client, &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
+	verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, client), &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, attestation.ErrDeviceAttestFailed)
@@ -245,7 +245,7 @@ func TestAttestOverSession_MalformedResponseJSON(t *testing.T) {
 		return server.Encrypt([]byte("not json at all"))
 	}}
 
-	verified, err := attestation.AttestOverSession(context.Background(), transport, client, &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
+	verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, client), &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, attestation.ErrDeviceAttestFailed)
@@ -267,7 +267,7 @@ func TestAttestOverSession_RPCError(t *testing.T) {
 		return server.Encrypt(raw)
 	}}
 
-	verified, err := attestation.AttestOverSession(context.Background(), transport, client, &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
+	verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, client), &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, attestation.ErrDeviceAttestFailed)
@@ -294,7 +294,7 @@ func TestAttestOverSession_MalformedResult(t *testing.T) {
 		return server.Encrypt(raw)
 	}}
 
-	verified, err := attestation.AttestOverSession(context.Background(), transport, client, &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
+	verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, client), &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, attestation.ErrDeviceAttestFailed)
@@ -341,7 +341,7 @@ func TestAttestOverSession_RefusesMismatchedIDOrGeneration(t *testing.T) {
 				return server.Encrypt(raw)
 			}}
 
-			verified, err := attestation.AttestOverSession(context.Background(), transport, client, &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
+			verified, err := attestation.AttestOverSession(context.Background(), pairing.NewNoiseChannel(transport, client), &xkms.AndroidDeviceTrust{}, pairingproto.AttestPurposePair, discardLogger())
 
 			require.Error(t, err)
 			assert.ErrorIs(t, err, attestation.ErrDeviceAttestFailed)
@@ -387,7 +387,7 @@ func TestVerifyReattestation_Success(t *testing.T) {
 	}
 	transport := honestResponder(t, server, dak)
 
-	err := attestation.VerifyReattestation(context.Background(), transport, client, binding, trust, discardLogger())
+	err := attestation.VerifyReattestation(context.Background(), pairing.NewNoiseChannel(transport, client), binding, trust, discardLogger())
 
 	require.NoError(t, err)
 }
@@ -408,7 +408,7 @@ func TestVerifyReattestation_IdentityChangedRefusesAfterAValidProof(t *testing.T
 	}
 	transport := honestResponder(t, server, other)
 
-	err := attestation.VerifyReattestation(context.Background(), transport, client, binding, trust, discardLogger())
+	err := attestation.VerifyReattestation(context.Background(), pairing.NewNoiseChannel(transport, client), binding, trust, discardLogger())
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, attestation.ErrDeviceIdentityChanged)
@@ -432,7 +432,7 @@ func TestVerifyReattestation_RefusesAnotherApplication(t *testing.T) {
 	}
 	transport := honestResponder(t, server, dak)
 
-	err := attestation.VerifyReattestation(context.Background(), transport, client, binding, trust, discardLogger())
+	err := attestation.VerifyReattestation(context.Background(), pairing.NewNoiseChannel(transport, client), binding, trust, discardLogger())
 
 	require.ErrorIs(t, err, pairing.ErrApplicationDenied)
 }

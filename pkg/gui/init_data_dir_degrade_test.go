@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,6 +63,21 @@ func TestInitializeDataDir_BrowserTrustBundleWithoutTrustStoreIsSkipped(t *testi
 
 	assert.True(t, logs.Contains("failed to export browser trust bundle"))
 	assert.NoFileExists(t, filepath.Join(dir, "browser", "trust-bundle.pem"))
+}
+
+// Without a barrier the trust store is a file store whose writers lock the
+// directory that holds it, wherever the data directory is.
+func TestInitializeDataDir_TrustStoreLocksItsOwnDirectory(t *testing.T) {
+	app := newMinimalApp(t)
+	dir := filepath.Join(t.TempDir(), "data")
+	app.dataDir = dir
+	require.NoError(t, app.initializeDataDir())
+
+	_, err := app.trustService.AddCertificatesPEM(string(pem.EncodeToMemory(
+		&pem.Block{Type: "CERTIFICATE", Bytes: newPIVTestCert(t).Raw})))
+
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(dir, "trust", ".lock"))
 }
 
 // A broken unified config, a corrupt extension pairing state, and blocked

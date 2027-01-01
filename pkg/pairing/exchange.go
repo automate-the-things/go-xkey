@@ -16,45 +16,27 @@ package pairing
 import (
 	"context"
 
-	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
-// InlineExchange builds an RPCExchange from raw send/receive primitives over
-// an already-established Noise session, for a caller that normally acts as
-// the RESPONDER on a connection (it reacts to the peer's requests) but needs
+// InlineExchange builds an RPCExchange over an already-established channel,
+// for a caller that normally acts as the RESPONDER on a connection (it reacts to the peer's requests) but needs
 // to issue exactly one request of its own -- a live attestation challenge,
 // most commonly -- before it starts reacting.
 //
-// It encodes and encrypts req, hands the ciphertext to send, then decrypts
-// and decodes whatever receive returns next as the matching response. This
-// is deliberately NOT a general bidirectional multiplexer like MessageRouter:
+// It encodes and sends req, then decodes whatever the channel receives next
+// as the matching response. This is deliberately NOT a general bidirectional multiplexer like MessageRouter:
 // it assumes nothing else is reading the connection concurrently, so it must
 // only be used in the narrow window between a connection's handshake
 // completing and its normal request-serving loop starting -- exactly where
 // TCPPairingServer and BLEPeripheral call it.
-func InlineExchange(
-	session *bootstrap.NoiseSession,
-	send func(ctx context.Context, ciphertext []byte) error,
-	receive func(ctx context.Context) ([]byte, error),
-) pairingproto.RPCExchange {
+func InlineExchange(channel Channel) pairingproto.RPCExchange {
 	return func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
 		plaintext, err := pairingproto.EncodeRequest(req)
 		if err != nil {
 			return nil, err
 		}
-		ciphertext, err := session.Encrypt(plaintext)
-		if err != nil {
-			return nil, err
-		}
-		if err := send(ctx, ciphertext); err != nil {
-			return nil, err
-		}
-		responseCiphertext, err := receive(ctx)
-		if err != nil {
-			return nil, err
-		}
-		responsePlaintext, err := session.Decrypt(responseCiphertext)
+		responsePlaintext, err := channel.SendAndReceive(ctx, plaintext)
 		if err != nil {
 			return nil, err
 		}

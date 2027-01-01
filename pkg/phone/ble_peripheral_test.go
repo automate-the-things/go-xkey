@@ -128,7 +128,28 @@ func establishSession(t *testing.T, p *BLEPeripheral) *bootstrap.NoiseSession {
 	return initiator
 }
 
+// processEncrypted delivers one encrypted request to p the way the control
+// point does, in fragments, and has p answer it.
+func processEncrypted(t *testing.T, p *BLEPeripheral, encrypted []byte) error {
+	t.Helper()
+	fragments, err := p.fragmenter.Fragment(encrypted)
+	if err != nil {
+		t.Fatalf("fragment request: %v", err)
+	}
+	for _, frag := range fragments {
+		p.incomingData <- frag
+	}
+	received, err := p.processRequest(context.Background(), p.channel())
+	if !received {
+		t.Fatalf("no request was received: %v", err)
+	}
+	return err
+}
+
 func TestBLEPeripheral_ProcessRequestNotifiesResponse(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	writer := newCaptureWriter()
 	p := newTestPeripheral(t, &echoHandler{}, writer)
 	initiator := establishSession(t, p)
@@ -139,7 +160,7 @@ func TestBLEPeripheral_ProcessRequestNotifiesResponse(t *testing.T) {
 		t.Fatalf("encrypt request: %v", err)
 	}
 
-	if err := p.processRequest(context.Background(), encrypted); err != nil {
+	if err := processEncrypted(t, p, encrypted); err != nil {
 		t.Fatalf("processRequest failed: %v", err)
 	}
 
@@ -161,6 +182,9 @@ func TestBLEPeripheral_ProcessRequestNotifiesResponse(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestLargeResponseFragments(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// A response larger than one fragment must arrive byte-identical.
 	large := strings.Repeat("A", 4096)
 	writer := newCaptureWriter()
@@ -171,7 +195,7 @@ func TestBLEPeripheral_ProcessRequestLargeResponseFragments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt request: %v", err)
 	}
-	if err := p.processRequest(context.Background(), encrypted); err != nil {
+	if err := processEncrypted(t, p, encrypted); err != nil {
 		t.Fatalf("processRequest failed: %v", err)
 	}
 
@@ -189,6 +213,9 @@ func TestBLEPeripheral_ProcessRequestLargeResponseFragments(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestPropagatesSendFailure(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	writer := newCaptureWriter()
 	writer.failAt = 0
 	p := newTestPeripheral(t, &echoHandler{}, writer)
@@ -199,7 +226,7 @@ func TestBLEPeripheral_ProcessRequestPropagatesSendFailure(t *testing.T) {
 		t.Fatalf("encrypt request: %v", err)
 	}
 
-	err = p.processRequest(context.Background(), encrypted)
+	err = processEncrypted(t, p, encrypted)
 	if err == nil {
 		t.Fatal("processRequest reported success while the transport rejected the response")
 	}
@@ -209,6 +236,9 @@ func TestBLEPeripheral_ProcessRequestPropagatesSendFailure(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestHandlerErrorStillNotifies(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// A handler failure must still produce a JSON-RPC error response on the
 	// wire; the phone otherwise blocks until its receive timeout.
 	writer := newCaptureWriter()
@@ -219,7 +249,7 @@ func TestBLEPeripheral_ProcessRequestHandlerErrorStillNotifies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt request: %v", err)
 	}
-	if err := p.processRequest(context.Background(), encrypted); err != nil {
+	if err := processEncrypted(t, p, encrypted); err != nil {
 		t.Fatalf("processRequest failed: %v", err)
 	}
 
@@ -233,11 +263,14 @@ func TestBLEPeripheral_ProcessRequestHandlerErrorStillNotifies(t *testing.T) {
 }
 
 func TestBLEPeripheral_ProcessRequestRejectsUndecryptableData(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	writer := newCaptureWriter()
 	p := newTestPeripheral(t, &echoHandler{}, writer)
 	establishSession(t, p)
 
-	err := p.processRequest(context.Background(), []byte("not a valid ciphertext"))
+	err := processEncrypted(t, p, []byte("not a valid ciphertext"))
 	if err == nil {
 		t.Fatal("expected a decrypt failure")
 	}
@@ -247,6 +280,9 @@ func TestBLEPeripheral_ProcessRequestRejectsUndecryptableData(t *testing.T) {
 }
 
 func TestBLEPeripheral_HandshakePropagatesSendFailure(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// performHandshake must fail loudly when msg2 cannot be transmitted;
 	// before the notify path existed it returned nil and the session hung.
 	writer := newCaptureWriter()
@@ -385,6 +421,9 @@ func TestNewBLEPeripheral_RejectsInvalidPin(t *testing.T) {
 }
 
 func TestBLEPeripheral_HandleRequestsReassemblesFragments(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	// The control point delivers BLE-sized fragments. A request larger than
 	// one fragment must be reassembled before it is decrypted, otherwise the
 	// session sees fragment headers instead of ciphertext.
@@ -409,7 +448,7 @@ func TestBLEPeripheral_HandleRequestsReassemblesFragments(t *testing.T) {
 	defer cancel()
 
 	done := make(chan error, 1)
-	go func() { done <- p.handleRequests(ctx) }()
+	go func() { done <- p.handleRequests(ctx, p.channel()) }()
 
 	for _, frag := range fragments {
 		p.incomingData <- frag
@@ -502,6 +541,9 @@ func TestBLEPeripheral_IsConnected(t *testing.T) {
 }
 
 func TestBLEPeripheral_LocalStaticPublicKey(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	p := newTestPeripheral(t, &echoHandler{}, newCaptureWriter())
 	if key := p.LocalStaticPublicKey(); key != nil {
 		t.Fatalf("expected no key before a session exists, got %d bytes", len(key))

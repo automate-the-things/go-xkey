@@ -21,6 +21,34 @@ import (
 	"testing"
 )
 
+// TestRun_GitSignNameAnswersGit checks that xkey under the name git runs
+// it by answers that call alone: neither the command line nor the window
+// starts, and the exit code of ssh-keygen is the exit code of the program.
+func TestRun_GitSignNameAnswersGit(t *testing.T) {
+	isolateRun(t)
+	cliExecute = func() error {
+		t.Error("the command line must not start for a call of git")
+		return nil
+	}
+	guiRun = func() error {
+		t.Error("the window must not start for a call of git")
+		return nil
+	}
+
+	tools := t.TempDir()
+	keygen := filepath.Join(tools, "ssh-keygen")
+	if err := os.WriteFile(keygen, []byte("#!/bin/sh\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools)
+
+	name := filepath.Join(t.TempDir(), "xkey-git-sign")
+	code := run([]string{name, "-Y", "find-principals", "-s", "signature"}, os.Stderr)
+	if code != 7 {
+		t.Fatalf("exit code = %d, want the 7 of ssh-keygen", code)
+	}
+}
+
 func TestHasFlag(t *testing.T) {
 	tests := []struct {
 		name string

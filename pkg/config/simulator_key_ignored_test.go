@@ -15,6 +15,7 @@ package config
 
 import (
 	"bytes"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -26,13 +27,59 @@ import (
 )
 
 // captureWarnings routes the default slog logger into a buffer for the test.
+//
+// slog.SetDefault also points package log at the new handler and clears its
+// flags, and setting the earlier logger again does not undo that. Without the
+// repair below, the message of a log.Fatal in any later test would go to the
+// buffer of this one, and the test program would end without a word.
 func captureWarnings(t *testing.T) *bytes.Buffer {
 	t.Helper()
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &buf
+	logs := &bytes.Buffer{}
+	previous := slog.Default()
+	writer, flags, prefix := log.Writer(), log.Flags(), log.Prefix()
+	t.Cleanup(func() {
+		// The logger first: slog.SetDefault may change package log again.
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	})
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	return logs
+}
+
+// TestCaptureWarnings_RestoresPackageLog verifies that package log and the default slog
+// logger write to their earlier writer again, with the earlier flags and
+// prefix, once the test that captured the log has ended.
+func TestCaptureWarnings_RestoresPackageLog(t *testing.T) {
+	writer, flags, prefix := log.Writer(), log.Flags(), log.Prefix()
+	t.Cleanup(func() {
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		log.SetPrefix(prefix)
+	})
+	earlier := &bytes.Buffer{}
+	log.SetOutput(earlier)
+	log.SetFlags(log.Lmsgprefix)
+	log.SetPrefix("earlier: ")
+
+	var captured *bytes.Buffer
+	t.Run("capture", func(t *testing.T) {
+		captured = captureWarnings(t)
+		log.SetPrefix("capture: ")
+		slog.Warn("during the capture")
+	})
+	log.Print("after the capture")
+	slog.Warn("slog after the capture")
+
+	assert.Contains(t, captured.String(), "during the capture")
+	assert.NotContains(t, earlier.String(), "during the capture")
+	assert.NotContains(t, captured.String(), "after the capture", "the buffer of an ended test must get nothing more")
+	assert.Contains(t, earlier.String(), "earlier: after the capture", "package log must write to its earlier writer")
+	assert.Contains(t, earlier.String(), "slog after the capture", "slog must write to its earlier writer")
+	assert.Same(t, earlier, log.Writer())
+	assert.Equal(t, log.Lmsgprefix, log.Flags())
+	assert.Equal(t, "earlier: ", log.Prefix())
 }
 
 // TestLoad_SimulatorKeysAreIgnored verifies a config file that still carries
