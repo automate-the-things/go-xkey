@@ -18,6 +18,15 @@ The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Eve
 
 If none of the strategies succeed, `Resolve()` returns `ErrHomeNotResolved`.
 
+An `XKEY_HOME` with a `..` in it is resolved name by name, as the system does it
+(`SystemPath`, `pkg/xhome/xhome.go`). A symbolic link is followed before the `..`
+after it is applied. For example, when `/srv/link` leads to `/data/a`,
+`/srv/link/../xkey` is `/data/xkey` and not `/srv/xkey`. Each name before the last
+`..` must exist. Names after it can be missing, and `Resolve()` then creates them.
+If the path cannot be resolved, `Resolve()` returns a `ResolveError` and tries no
+other strategy. An `XKEY_HOME` without a `..` is only made absolute, and links in
+it stay as they are.
+
 ## Directory Layout
 
 Once a root is resolved, the CLI keeps its files in these places beneath it:
