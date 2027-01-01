@@ -32,6 +32,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -601,6 +602,7 @@ func TestDeviceEnroll_HoldsLockWhileItWrites(t *testing.T) {
 
 	paused := make(chan struct{})
 	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
 	var wasPaused atomic.Bool
 	originalWrite := deviceEnrollWriteFile
 	deviceEnrollWriteFile = func(path string, data []byte, mode os.FileMode) error {
@@ -616,7 +618,17 @@ func TestDeviceEnroll_HoldsLockWhileItWrites(t *testing.T) {
 	cmd := newDeviceEnrollCmd(t, &out)
 	require.NoError(t, setFlagForTest(t, cmd.Flags(), "server", "master.example.com:9443"))
 	first := make(chan error, 1)
-	go func() { first <- runDeviceEnroll(cmd, nil) }()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		first <- runDeviceEnroll(cmd, nil)
+	}()
+	// Cleanups run last in, first out: a test that ends early releases the
+	// paused enrollment and waits for its end before the hook is restored.
+	t.Cleanup(func() {
+		release()
+		<-ended
+	})
 	select {
 	case <-paused:
 	case err := <-first:
@@ -626,7 +638,7 @@ func TestDeviceEnroll_HoldsLockWhileItWrites(t *testing.T) {
 	before := readEnrollDir(t, certDir)
 	secondErr := enrollForTest(t)
 	after := readEnrollDir(t, certDir)
-	close(resume)
+	release()
 	firstErr := <-first
 
 	require.ErrorIs(t, secondErr, ErrDeviceEnrollInUse)

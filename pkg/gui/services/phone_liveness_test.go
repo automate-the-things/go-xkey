@@ -53,7 +53,7 @@ func TestProveDeviceLivenessRefusesALegacyRecord(t *testing.T) {
 		DeviceFingerprint: "aa",
 	}
 
-	err := svc.proveDeviceLiveness(context.Background(), nil, nil, legacy)
+	err := svc.proveDeviceLiveness(context.Background(), nil, legacy)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, xkeyAttestation.ErrDeviceAttestationVersionUnsupported)
 }
@@ -75,7 +75,7 @@ func TestProveDeviceLivenessRefusesWithoutATrustStore(t *testing.T) {
 		AttestationProtocolVersion: pairingproto.AttestProtocolV2,
 	}
 
-	err := svc.proveDeviceLiveness(context.Background(), nil, nil, bound)
+	err := svc.proveDeviceLiveness(context.Background(), nil, bound)
 
 	require.Error(t, err, "a required proof with nothing to judge it against must refuse")
 	require.ErrorIs(t, err, ErrPhoneAttestationRequired)

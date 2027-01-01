@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — User Guide
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Install the browser extension
@@ -90,8 +90,8 @@ touch/PIN ceremony a real WebAuthn login uses.
 ## Fill a TOTP code
 
 When xKey detects a one-time-code field and you have a matching OATH
-account (added via `xkey oath add` or the GUI — see [oath/](../oath/)), it
-offers to fill the code automatically or on request, depending on your
+account (added via `xkey oath add` or the GUI — see [oath/](../oath/)), click
+the xKey icon on that field to fill the code. The extension does not read the
 `totp_policy` setting.
 
 ## Save a new credential from a form

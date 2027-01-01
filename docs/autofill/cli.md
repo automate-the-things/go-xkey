@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — CLI
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every flag below is read from `cmd/xkey/cmd/extension.go`/`extension_serve.go`'s
@@ -47,14 +47,15 @@ xkey extension uninstall chrome --profile-dir ~/agents/agent-a/chrome-profile
 
 ## `xkey extension status`
 
-Table of manifest installation status per browser (Chromium derivatives
-listed individually).
+Table of manifest installation status per detected browser (each Chromium
+and Firefox derivative is listed on its own line). A browser with no
+configuration directory is not listed.
 
 ```bash
 xkey extension status
 # BROWSER    INSTALLED  PATH
-# chrome     yes        ~/.config/google-chrome/NativeMessagingHosts/com.automatethethings.xkey.json
-# firefox    no         ~/.mozilla/native-messaging-hosts/com.automatethethings.xkey.json
+# Chrome     yes        /home/alice/.config/google-chrome/NativeMessagingHosts/com.automatethethings.xkey.json
+# Firefox    no         /home/alice/.mozilla/native-messaging-hosts/com.automatethethings.xkey.json
 ```
 
 ## `xkey extension host` (hidden; invoked by the browser)
@@ -113,7 +114,7 @@ seal in the config directory cannot be looked up either, the error is
 | `--no-auth` | `false` | Disable CTAP2 authentication for autofill (credentials returned without PIN/touch). Ignored with a warning when the enterprise policy requires authentication. When the policy does not require it but sets `user_can_configure_extension` to `false`, `serve` refuses to start (`ErrServeNoAuthRefused`) |
 | `--no-pairing` | `false` | No effect on `serve`, which only logs it: the browser starts `xkey extension host`, which does the pairing check (`xkey extension host --no-pairing` turns it off) |
 | `--so-pin-stdin` | `false` | Read the SO PIN from stdin, to verify a sealed enterprise policy (no `--so-pin` value flag exists, deliberately — see `xkey pin --help`) |
-| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy; a software TPM (swtpm) is named by its socket path (`*.sock`), its address `tcp://host:port`, or its device path |
+| `--tpm-device` | `$TPM_DEVICE_PATH` or `/dev/tpmrm0` | TPM device for the `tpm2` barrier strategy, the sealed token PIN of the `pkcs11` strategy, and a user PIN kept in the TPM; a software TPM (swtpm) is named by its socket path (`*.sock`), its address `tcp://host:port`, or its device path |
 
 The barrier password comes from, in order, `--barrier-password-stdin`,
 `--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, and a no-echo prompt when
@@ -151,9 +152,10 @@ authentication lets `--no-auth` turn it off, unless it sets
 (`ErrServeNoAuthRefused`); start without the flag.
 
 The global `--socket` defaults to `$XKEY_HOME/run/xkey.sock` when `XKEY_HOME`
-is set, otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without
+is set (a path too long for a Unix socket moves to a short `xkey-<hash>`
+directory in the runtime directory), otherwise `$XDG_RUNTIME_DIR/xkey/xkey.sock`. Without
 `XDG_RUNTIME_DIR` it uses a per-user directory: `/run/user/$SUDO_UID` under
-sudo, `$TMPDIR` on macOS, `~/.xkey/run` elsewhere. It never falls back to a
+sudo, `$TMPDIR` on macOS (`~/Library/Caches` when it is unset), `~/.xkey/run` elsewhere. It never falls back to a
 shared directory such as `/tmp` (`pkg/ipc/socket.go`). The `XKEY_IPC_SOCKET`
 environment variable overrides all of these.
 

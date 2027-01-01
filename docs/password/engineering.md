@@ -1,6 +1,6 @@
 # Static Passwords — Engineering
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the store hierarchy and the
@@ -33,6 +33,14 @@ var NewDAOTeamStore = xkms.NewStaticPasswordDAOTeamStore // (*qrdbsdk.DAOFactory
 // keeps its data in, through xkms.NewBackendDAOFactory.
 func NewBackendStore(backend xkms.StorageBackend) (*DAOStore, error)
 ```
+
+It also re-exports the constants `CharsetAlphanumeric`, `CharsetAll`,
+`DefaultLength`, `MinLength` and `MaxLength`, and these errors:
+`ErrStoreClosed`, `ErrPasswordNotFound`, `ErrPasswordExists`,
+`ErrInvalidPassword`, `ErrInvalidName`, `ErrEmptyPassword`,
+`ErrGenerateFailed`, `ErrInvalidLength`, `ErrInvalidCharset`,
+`ErrMarshalFailed`, `ErrUnmarshalFailed`, `ErrFolderEmpty`,
+`ErrMoveToSameFolder`, `ErrPasswordReadOnly`.
 
 xkey has no go-qrdb node, so every store persists as go-qrdb DAO records
 served from its own storage backend: `xkms.NewBackendDAOFactory` adapts the
@@ -171,9 +179,8 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error)
 func (s *StaticPasswordService) OpenImportFileDialog() (string, error)
 func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPreviewResult, error)
 // ImportPasswords with OverwriteDuplicates replaces an existing entry in place;
-// when the write fails, the old entry stays. A read-only entry is deleted and
-// the new one added; when the add fails, the old entry is put back, and when
-// that fails too, the error of that entry says it is missing.
+// when the write fails, the old entry stays. A read-only entry is not replaced:
+// the new one counts as failed, with pwimport.ErrReadOnlyEntry.
 // SkipDuplicates comes before OverwriteDuplicates.
 //
 // It returns ErrStaticPWImportsShutDown when the app is closing, and
@@ -184,6 +191,12 @@ func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPrevi
 // finds another directory or volume, is refused, and the import stops.
 func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportResult, error)
 func (s *StaticPasswordService) GetSupportedImportFormats() []string
+func SetImportAccountStore(svc *StaticPasswordService, accounts pwimport.AccountStore)
+// StopPasswordImports refuses each new import and each further write, for good.
+// ShutdownPasswordImports does the same and waits, at most timeout, for a write
+// in progress.
+func StopPasswordImports(svc *StaticPasswordService)
+func ShutdownPasswordImports(svc *StaticPasswordService, timeout time.Duration) error
 
 // Session (talks to an xkmsd server via transport.Client, same as the CLI)
 func (s *StaticPasswordService) Unlock(passphrase string) error
@@ -211,6 +224,7 @@ func (s *StaticPasswordService) SetEventEmitter(fn func(events.Event))
 func (s *StaticPasswordService) BrowserUnlockWithKeyFactor(ctx context.Context, origin string, fingerprints []string) error
 func (s *StaticPasswordService) ApproveBrowserVaultRequest(id string) error
 func (s *StaticPasswordService) DenyBrowserVaultRequest(id string) error
+func ConsoleOriginAllowed(origin, rpID string) bool
 ```
 
 ### Encrypted backup format
@@ -219,12 +233,14 @@ func (s *StaticPasswordService) DenyBrowserVaultRequest(id string) error
 ciphertext (`pkg/gui/services/staticpw_backup.go`):
 
 ```json
-{"magic": "XKPW", "version": 1, "algorithm": "aes-256",
+{"magic": "XKPW", "version": 2, "algorithm": "aes-256",
  "kdf": {"version": 1, "algorithm": "Argon2id", "salt": "<32 bytes>",
          "time": 3, "memory_kib": 65536, "threads": 4, "key_length": 32},
- "nonce": "<12 bytes>", "ciphertext": "<AES-GCM>"}
+ "ciphertext": "<12-byte nonce, AES-GCM ciphertext, tag>"}
 ```
 
+- There is no separate nonce field. `cipher.NewGCMWithRandomNonce` makes the
+  nonce and puts it at the start of `ciphertext`.
 - The key comes from `backup.NewPasswordKey` (`pkg/backup/key.go`), the
   one password KDF every xkey backup uses: the canonical
   `xkms.NewFIPSAwareHasher` (`go-xkms/sdk/go/kdf.go`, backed by
@@ -246,13 +262,15 @@ ciphertext (`pkg/gui/services/staticpw_backup.go`):
 - **No backward compatibility.** Encrypted backups in the older
   unsalted format (raw `nonce||ciphertext` under an unsalted SHA-256 of the
   password) are refused with `ErrRestoreLegacyFormat`, never migrated.
+  Version 1 envelopes are refused with `ErrRestoreUnsupportedVersion`.
   Re-export them from a store that holds the passwords.
 - A restore skips an entry when the store has one with the same name and
   folder. An entry that the store refuses does not stop the others: the error
   then says how many were restored and how many were not, and names each
   refused entry with its cause.
 
-`StaticPasswordEntry` mirrors `StaticPassword` plus computed fields
+`StaticPasswordEntry` mirrors `StaticPassword` without `OwnerID`, `Shared` and
+`Attributes`, plus computed fields
 (`IsExpired`, `DaysUntilExpiry`) for the frontend
 (`staticpw_service.go`).
 
@@ -270,8 +288,8 @@ type constants shared with the extension protocol.
 
 - **The store's location and its session state are answered by different
   authorities.** `list`/`status`/`add`/`get`/`remove` never require an
-  `xkmsd` server; `unlock`/`lock`/`access-mode`, and `status --source
-  xkmsd`, always do (`cmd/xkey/cmd/password.go`, doc comment on
+  `xkmsd` server; `unlock`/`lock`/`access-mode`, the `vault` verbs, and
+  `status --source xkmsd` always do (`cmd/xkey/cmd/password.go`, doc comment on
   `PasswordCmd`).
 - **Password values never cross the daemon IPC socket.**
   `resolvePasswordList` asks the daemon first and, when `--show-passwords`
@@ -299,8 +317,10 @@ type constants shared with the extension protocol.
 | `ErrPasswordMissingName`, `ErrPasswordMissingSource`, `ErrPasswordMutuallyExclusive` | `add` argument validation |
 | `ErrPasswordMissingRemoveArg`, `ErrPasswordMissingGetArg`, `ErrPasswordMissingTypeArg` | Missing positional argument |
 | `ErrPasswordStoreOpenFailed`, `ErrPasswordAddFailed`, `ErrPasswordListFailed`, `ErrPasswordGetFailed`, `ErrPasswordDeleteFailed`, `ErrPasswordGenerateFailed` | Store operation failures |
-| `ErrPasswordNotFound` | Lookup miss |
-| `ErrPasswordTypeFailed` | `type`/`touch` IPC failure |
+| `ErrPasswordNotFound` | Declared, but no verb returns it. A lookup miss is `ErrPasswordGetFailed` or `ErrPasswordDeleteFailed`, which wraps the store's `ErrStaticPasswordNotFound` |
+| `ErrPasswordTypeFailed` | `type` IPC failure |
+| `ErrTouchFailed` | `touch` IPC failure (`touch.go`) |
+| `ErrTouchDaemonNotRunning` | `type` or `touch` with no daemon running (`touch.go`) |
 | `ErrPasswordUnlockFailed`, `ErrPasswordLockFailed`, `ErrPasswordStatusFailed`, `ErrPasswordAccessModeFailed` | Session verb failures against `xkmsd` |
 | `ErrPasswordInvalidMode`, `ErrPasswordMissingMode` | `access-mode` argument validation |
 | `ErrPasswordStdinEmpty`, `ErrPasswordStdinRead` | `add --password-stdin` read nothing or failed |
@@ -314,7 +334,10 @@ type constants shared with the extension protocol.
 
 `go-xkms/pkg/staticpw` (`go-xkms/sdk/go/staticpw.go`, re-exported as
 `xkms.StaticPassword*`): `ErrStaticPasswordEmpty`,
-`ErrStaticPasswordFolderEmpty`, `ErrStaticPasswordGenerateFailed`,
+`ErrStaticPasswordFolderEmpty`, `ErrStaticPasswordAliasNameEmpty`,
+`ErrStaticPasswordTeamNotFound`, `ErrStaticPasswordTeamExists`,
+`ErrStaticPasswordInvalidTenantID`, `ErrStaticPasswordInvalidUserID`,
+`ErrStaticPasswordGenerateFailed`,
 `ErrStaticPasswordInvalidCharset`, `ErrStaticPasswordInvalidLength`,
 `ErrStaticPasswordInvalidName`, `ErrStaticPasswordInvalid`,
 `ErrStaticPasswordMarshalFailed`, `ErrStaticPasswordMoveToSameFolder`,
@@ -327,12 +350,17 @@ type constants shared with the extension protocol.
 `ErrStaticPWInvalidFolderPath`, `ErrStaticPWInvalidExpiresAt`,
 `ErrStaticPWReadOnly`, `ErrStaticPWNoClient`,
 `ErrStaticPWInvalidAccessMode`, `ErrStaticPWInvalidGenerateLength`,
-`ErrStaticPWBarrierSealed`; unexported `errStaticPWEntryChanged`,
+`ErrStaticPWBarrierSealed`, `ErrStaticPWImportsShutDown`,
+`ErrStaticPWImportsLocked`; unexported `errStaticPWEntryChanged`,
 `errStaticPWEntryEdited`, `errStaticPWRenameInterrupted`.
 `pkg/gui/services/staticpw_vault.go`:
 `ErrStaticPWFactorIDRequired`, `ErrStaticPWPassphraseRequired`,
 `ErrStaticPWRecoveryCodeRequired`, `ErrStaticPWSecurityKeyPINRequired`,
 `ErrStaticPWSecurityKeyPINSealFailed`, `ErrStaticPWSecurityKeyUnavailable`.
+`pkg/gui/services/staticpw_vault_bridge.go`:
+`ErrBrowserVaultOriginRefused`, `ErrBrowserVaultNoKeyFactor`,
+`ErrBrowserVaultUserMismatch`, `ErrBrowserVaultDenied`,
+`ErrBrowserVaultApprovalTimeout`, `ErrBrowserVaultRequestNotFound`.
 
 `pkg/gui/services/staticpw_backup.go` (encrypted backup):
 `ErrRestoreLegacyFormat` (not a salted `XKPW` envelope, including every
@@ -341,7 +369,9 @@ file in the older unsalted format), `ErrRestoreUnsupportedVersion`,
 `ErrRestoreKeyDerivationFailed` (KDF record missing, invalid or altered;
 wraps `xkms.ErrPasswordHashParamsMismatch`). A wrong password or a
 tampered header/ciphertext is `ErrRestoreDecryptFailed`
-(`pkg/gui/services/errors.go`).
+(`pkg/gui/services/errors.go`). That file also has `ErrBackupInvalidPath`,
+`ErrBackupPasswordRequired`, `ErrBackupInvalidAlgorithm`, `ErrBackupFailed`,
+`ErrRestoreInvalidPath`, `ErrRestoreParseFailed` and `ErrRestoreFailed`.
 
 ## Configuration
 
@@ -350,28 +380,32 @@ tampered header/ciphertext is `ErrRestoreDecryptFailed`
 | Store path | `--store` flag (unset default resolves to `~/.xkey/data/staticpw` via `featureDataDir`, `datadir.go`) | Same flag name across `add`/`list`/`get`/`remove`/`status` |
 | `--source` (`list`) | `auto`→ daemon, then disk | `daemon`/`disk` force one |
 | `--source` (`status`) | `auto`→ daemon, then disk; `xkmsd` reads the session server | The only verb that accepts `xkmsd` |
-| `xkmsd` endpoint | `--xkmsd-url` / `XKMSD_URL` / config, resolved by `newXKMSdClient` (shared helper, `xkmsd_client.go`) | Required for `unlock`/`lock`/`access-mode`, and `status --source xkmsd` |
+| `xkmsd` endpoint | `--xkmsd-url` / `XKMSD_URL` or `XKEY_XKMSD_URL` / config, resolved by `newXKMSdClient` (shared helper, `xkmsd_client.go`) | Required for `unlock`/`lock`/`access-mode`, the `vault` verbs, and `status --source xkmsd` |
 | `fido2` daemon's password store | `--password-store` flag only (unset default resolves to the same `~/.xkey/data/staticpw`) | `xkey fido2` opens this store for `touch`/`password type` requests. `viper.BindPFlag("fido2.password_store", ...)` (`fido2.go`) is on the global Viper singleton, which is never wired to `AutomaticEnv`/`SetEnvPrefix`, so `XKEY_FIDO2_PASSWORD_STORE` does nothing |
 
 ## Tests
 
-The test files carry no build tags of their own; the Makefile runs them
+The unit test files carry no build tags of their own; the Makefile runs them
 under `TEST_TAGS` (`production codec_json tpm_simulator`, plus the PKCS#11,
 WebKit and object-store tags it detects).
 
 | File | Covers |
 |---|---|
 | `go-xkms/pkg/staticpw/*_test.go` (root module) | `StaticPassword` validation, `DAOStore`/scoped/team/tenant behavior, `TenantPasswordStoreManager` session-lock state |
-| `cmd/xkey/cmd/password_test.go`, `password_ssh_cert_test.go`, `password_render_test.go` | CLI verbs, `--source` resolution, IPC-vs-disk list/status behavior |
-| `cmd/xkey/cmd/password_vault_test.go`, `password_vault_passkey_test.go`, `password_vault_keyfactor_test.go` | `vault` verbs, passkey and key-factor flags |
+| `pkg/staticpw/lib_test.go` | `NewBackendStore` |
+| `cmd/xkey/cmd/password_test.go`, `password_ssh_cert_test.go`, `password_render_test.go`, `password_failures_test.go` | CLI verbs, `--source` resolution, IPC-vs-disk list/status behavior, failures of the verbs |
+| `cmd/xkey/cmd/password_vault_test.go`, `password_vault_passkey_test.go`, `password_vault_keyfactor_test.go`, `password_vault_failures_test.go` | `vault` verbs, passkey and key-factor flags, failures of the verbs |
 | `cmd/xkey/cmd/touch_test.go`, `touch_cov_test.go` | `xkey touch` IPC round-trip |
-| `pkg/gui/services/staticpw_service_test.go` | GUI CRUD, folders, backup/restore, import, session verbs |
+| `pkg/gui/services/staticpw_service_test.go`, `staticpw_service_coverage_test.go` | GUI CRUD, folders, backup/restore, import, session verbs |
+| `pkg/gui/services/staticpw_service_audit_test.go` | The audit records of the GUI's password verbs |
+| `pkg/gui/services/staticpw_import_test.go`, `staticpw_import_accounts_test.go` | GUI import: formats, preview, duplicates, the OATH accounts, the stop when the app closes |
+| `pkg/gui/services/barrier_staticpw_test.go` | The password store over the barrier |
 | `pkg/gui/services/staticpw_vault*_test.go` | GUI vault, passkey, key-factor and browser-unlock bridge |
-| `pkg/gui/services/staticpw_backup_test.go` | Encrypted backup: round trip per algorithm, salt and KDF parameters in the header, fresh salt/key/ciphertext per backup, wrong password, legacy unsalted file refused, header tampering (salt, costs, version, nonce, AAD) |
+| `pkg/gui/services/staticpw_backup_test.go` | Encrypted backup: round trip per algorithm, salt and KDF parameters in the header, fresh salt/key/ciphertext per backup, wrong password, legacy unsalted file and version 1 envelope refused, tampering (salt, costs, version, algorithm, ciphertext, AAD) |
 | `pkg/pwimport/*_test.go` | KDBX/CSV/XML parsers |
 | `pkg/pwimport/importer_test.go` | The importer: format detection, duplicates, overwrite, preview, target folder |
 | `pkg/pwimport/importer_test.go` | The OATH accounts of an import: created and counted, invalid URL, existing account kept, store error not quoted, no account store |
-| `test/integration/password/` | The CLI end to end (`integration` tag) |
+| `test/integration/password/` | The CLI end to end (`integration` tag); the `vault_*_test.go` files also need the `passwordvault` tag |
 
 Run them through the Makefile:
 

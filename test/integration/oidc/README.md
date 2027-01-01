@@ -4,7 +4,7 @@ This directory contains integration tests for the Xkey OIDC functionality using 
 
 ## Overview
 
-The OIDC integration tests drive the `xkey oidc` command against a real OpenID Connect provider (ORY Hydra). These tests ensure compatibility with the OIDC specification and proper integration with real-world OIDC providers.
+The OIDC integration tests drive the `xkey oidc` command against a real OpenID Connect provider (ORY Hydra). Only `TestOIDC_Login_NoBrowser` and `TestOIDC_FullWorkflow` need Hydra, and they fail when it is not reachable. The other tests do not contact it.
 
 ## Architecture
 
@@ -38,8 +38,8 @@ make integration-test-oidc
 ```
 
 This runs `docker compose -f test/integration/oidc/docker-compose.yml up --build --abort-on-container-exit --exit-code-from test-runner`, which:
-1. Starts ORY Hydra in dev mode
-2. Builds the `xkey` binary in the test-runner image
+1. Builds the test-runner image, with the `xkey` binary in it
+2. Starts ORY Hydra in dev mode
 3. Creates the test OAuth2 clients
 4. Runs all OIDC integration tests
 5. Stops the containers when the test runner exits, with its exit code
@@ -58,8 +58,8 @@ docker compose up --build --abort-on-container-exit --exit-code-from test-runner
 ### Running Specific Tests
 
 ```bash
-# Inside the test container, or on the host with XKEY_TEST_HYDRA_PUBLIC_URL set to
-# http:// plus the output of `docker compose port hydra 4444`.
+# Set XKEY_TEST_HYDRA_PUBLIC_URL first: http://hydra:4444 inside the test container,
+# or on the host http:// plus the output of `docker compose port hydra 4444`.
 # XKEY_BINARY names a pre-built xkey binary; without it the tests build one.
 go test -v -tags integration ./test/integration/oidc/... -run TestOIDC_FullWorkflow
 ```
@@ -79,14 +79,16 @@ The `setup-hydra.sh` script creates three OAuth2 clients:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | XKEY_TEST_HYDRA_PUBLIC_URL | http://127.0.0.1:4444 | Hydra public API URL |
-| XKEY_TEST_OIDC_CLIENT_ID | (from setup) | OIDC test client ID |
-| XKEY_TEST_OIDC_CLIENT_SECRET | xkey-test-oidc-secret | OIDC test client secret |
+| XKEY_TEST_OIDC_CLIENT_ID | xkey-test-oidc | OIDC test client ID; `setup-hydra.sh` exports the ID Hydra assigns |
+| XKEY_TEST_OIDC_CLIENT_SECRET | xkey-test-oidc-secret | OIDC test client secret; the default applies only when XKEY_TEST_OIDC_CLIENT_ID is unset |
+| XKEY_BINARY | (none: the tests build one) | Path of a pre-built `xkey` binary |
+| HYDRA_PUBLIC_URL | http://127.0.0.1:4444 | Hydra public API URL that `setup-hydra.sh` exports as XKEY_TEST_HYDRA_PUBLIC_URL; the compose file sets `http://hydra:4444` |
+| HYDRA_ADMIN_URL | http://127.0.0.1:4445 | Hydra admin API URL where `setup-hydra.sh` creates the clients; the compose file sets `http://hydra:4445` |
 
 ## Known Limitations
 
 1. **Client Credentials Flow**: Does not return ID tokens (no end-user involved)
 2. **Authorization Code Flow**: Requires interactive login (tested for URL generation only)
-3. **Hydra Dev Mode**: Accepts any username/password for password flow
 
 ## Troubleshooting
 

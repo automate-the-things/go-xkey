@@ -1,6 +1,6 @@
 # BLE Transport — Engineering
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -20,6 +20,8 @@
 | `(*BLETransport).Disconnect()` / `DisconnectAndRemove()` | methods | the latter also removes the BlueZ device object to clear stale GATT handles |
 | `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | nothing outside the tests calls `StatusChannel` or `SetMTU` |
 | `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry before a scan |
+| `(*BLETransport).KeepTrust()` | method | keeps the BlueZ trust granted for this connection; without it `Close` takes the trust back |
+| `phone.XKeyServiceUUID` / `ControlPointUUID` / `ResponseUUID` / `StatusUUID` | vars | the GATT UUIDs (architecture.md "Two roles, one GATT service") |
 
 ### `pkg/phone` — peripheral (`ble_peripheral.go`, build tag `ble`)
 
@@ -30,13 +32,18 @@
 | `phone.NewBLEPeripheral(cfg)` | func | — |
 | `phone.BLEPeripheral` | type | GATT server; advertises `XKeyServiceUUID` |
 | `(*BLEPeripheral).Start(ctx)` / `Stop()` | methods | `Start` is exclusive — a second concurrent `Start` fails (`reserveStart`) |
-| `(*BLEPeripheral).AcceptConnection(ctx)` | method | performs the Noise handshake, then serves requests until disconnect |
+| `(*BLEPeripheral).AcceptConnection(ctx)` | method | performs the Noise handshake, runs the live attestation, then serves requests until the context ends or `Stop` is called |
 | `(*BLEPeripheral).IsConnected()` / `LocalStaticPublicKey()` | methods | — |
 
 ### `pkg/phone` — stubs (`ble_transport_stub.go`, `ble_peripheral_stub.go`, build tag `!ble`)
 
-Same type and method signatures as above; every method returns
-`ErrBLEUnavailable` (transport) or the equivalent peripheral error. This is
+Same type and method signatures as above, but without `ScanWithOptions`,
+`ErrPeripheralInvalidPin` and the UUID variables. The constructors and the
+scan, connect, send, receive, `Start` and `AcceptConnection` methods return
+`ErrBLEUnavailable`. `Disconnect`, `DisconnectAndRemove`, `Close` and `Stop`
+return nil. The accessors return zero values, except `BLETransport.MTU`, which
+returns `DefaultMTU`. The `ErrPeripheral*` sentinels equal `ErrBLEUnavailable`
+here. This is
 what `make test` links against (architecture.md "Where BLE sits in the
 build").
 
@@ -55,7 +62,8 @@ build").
 
 ## Errors
 
-BLE-only sentinels, from `pkg/phone/errors.go`:
+BLE-only sentinels, from `pkg/phone/errors.go`, `ble_peripheral.go` and
+`ble_notify.go`:
 
 | Sentinel | Meaning |
 |---|---|
@@ -64,9 +72,10 @@ BLE-only sentinels, from `pkg/phone/errors.go`:
 | `phone.ErrAdapterDisabled` | Bluetooth adapter disabled |
 | `phone.ErrServiceNotFound` / `ErrCharacteristicNotFound` | xKey GATT service/characteristics not found on the remote device |
 | `phone.ErrDBusStaleObject` | BlueZ D-Bus cache conflict; caller should rescan |
-| `phone.ErrShutdownIncomplete` | `Stop`/`Close` could not confirm every in-flight handler finished — see `OwnsStaticKey` above |
+| `phone.ErrShutdownIncomplete` | `Stop`/`Close` could not confirm every in-flight handler finished, or `Stop` could not take the advertisement down — see `OwnsStaticKey` above |
 | `phone.ErrPeripheralAlreadyRunning` / `ErrPeripheralNotRunning` / `ErrPeripheralStartFailed` | peripheral lifecycle |
-| `phone.ErrClientDisconnected` | the connected phone disconnected mid-session |
+| `phone.ErrClientDisconnected` | declared for a client disconnect; nothing returns it today |
+| `phone.ErrPeripheralInvalidPin` | `ExpectedRemoteStatic` was supplied but is not exactly `NoiseKeySize` bytes |
 | `phone.ErrLiveAttestationUnavailable` | a peripheral or TCP session has no `LiveAttest` verifier, so it refuses the connection |
 | `phone.ErrNotifyUnavailable` | GATT service not registered, or the Response characteristic handle never bound (`ble_notify.go`) |
 | `pairingproto.ErrUSBUnavailable` | **not a BLE error** — "pairing: usb transport not built (build with `-tags usb`)"; the AOA transport's sentinel, listed here only to disambiguate it from BLE (architecture.md "Naming collision to avoid") |
@@ -153,7 +162,7 @@ go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # a go-xkms checkou
 
 `make integration-test-phone` runs
 `./test/integration/phone/...` with `INTEGRATION_TEST_FLAGS` (the
-`integration` tag plus `BUILD_TAGS`). No BLE hardware is involved:
+`integration`, `linux` and `tpm_simulator` tags plus `BUILD_TAGS`). No BLE hardware is involved:
 
 | File | What it covers |
 |------|----------------|

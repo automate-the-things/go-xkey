@@ -8,8 +8,10 @@
 xkey's OIDC has a **local** backend — everything below: providers, browser
 logins, refresh loops and tokens on this host — and, when an xkmsd is
 configured (`--xkmsd-url`, `XKMSD_URL` or the config), a **server** backend:
-the same `xkey oidc` commands then act on the server's OIDC credentials,
-which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+`login`, `token`, `refresh` and `providers` then act on the server's OIDC
+credentials, which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+`import` works only with a server. `logout` is refused without `--local`
+(`ErrOIDCServerLogout`), and `aws`, `status` and `stop` are always local.
 `providers list` shows both; `--local` keeps a command on the local backend.
 Without an xkmsd only the local backend exists. Both run
 on the one OIDC core, `go-xkms/pkg/oidc` from the pinned go-xkms module
@@ -347,7 +349,7 @@ The commands are in [cli.md](cli.md#the-dpop-key-in-the-tpm).
 ### Standard OIDC Authorization Code Flow with PKCE
 
 1. Discovers endpoints via `/.well-known/openid-configuration`, unless manual endpoints are given
-2. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
+2. Generates PKCE code verifier (43 random bytes, 58 base64url characters; the GUI uses 32 bytes, 43 characters) and challenge (SHA-256)
 3. Generates cryptographic state parameter (32 bytes)
 4. Starts the local callback server on `oidc.callback_host` at the redirect URL's port
 5. Opens browser to authorization endpoint

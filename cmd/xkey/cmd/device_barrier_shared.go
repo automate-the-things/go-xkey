@@ -16,6 +16,7 @@ package cmd
 import (
 	"encoding/base64"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"strings"
@@ -156,6 +157,52 @@ func openDeviceBarrier(cmd *cobra.Command) (pairing.NoiseKeyBarrier, func(), err
 func openDeviceBarrierWithPassword(password string) (pairing.NoiseKeyBarrier, func(), error) {
 	return resolveDeviceBarrier(password, true)
 }
+
+// openDeviceLinkKeyStore opens what holds the link keys of this host's
+// pairings (#261): its barrier, as openDeviceBarrier opens it, and its TPM.
+//
+// A host without a barrier or without a TPM gets a store without it, and a
+// store with neither refuses to make a key. A barrier that exists but cannot
+// be opened is an error, also on a host with a TPM. A TPM that exists but
+// cannot be opened is logged, and the store goes on with the barrier.
+//
+// The returned close function releases the barrier and the TPM. After a nil
+// error it is never nil; call it after the last use of the store and its keys.
+func openDeviceLinkKeyStore(cmd *cobra.Command) (*pairing.LinkKeyStore, func(), error) {
+	home, err := resolveInvokingUserHome()
+	if err != nil {
+		return nil, nil, err
+	}
+	dataDir, err := home.EnsureDataDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	barrier, closeBarrier, err := openDeviceBarrier(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	logger := slog.Default()
+	store := &pairing.LinkKeyStore{Barrier: barrier, Logger: logger}
+	tpm, tpmCloser, err := openLinkKeyTPM(logger, dataDir, "")
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			logger.Warn("the TPM could not be opened; link keys need the barrier", slog.String("error", err.Error()))
+		}
+		return store, closeBarrier, nil
+	}
+	store.TPM = tpm
+	return store, func() {
+		if closeErr := tpmCloser.Close(); closeErr != nil {
+			logger.Warn("failed to close the TPM after use", slog.String("error", closeErr.Error()))
+		}
+		closeBarrier()
+	}, nil
+}
+
+// openLinkKeyTPM is openTPMModule, through which openDeviceLinkKeyStore opens
+// the TPM. Only tests replace it, to count what is closed.
+var openLinkKeyTPM = openTPMModule
 
 // resolveDeviceBarrier is the shared core of openDeviceBarrier and
 // openDeviceBarrierWithPassword. When requireInitialized is false, a host

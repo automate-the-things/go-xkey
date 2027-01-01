@@ -1,6 +1,6 @@
 # Setup Wizard — User Guide
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The wizard runs the first time you open xKey. It sets up two PINs and the
@@ -84,10 +84,11 @@ configuration. You have two ways on:
 A computer with no TPM at all does not stop here: setup goes on and warns
 that TPM provisioning was skipped, unless you asked for the TPM.
 
-Setup is complete only when every step succeeded and the configuration was
-saved. If a later step fails, xKey lists the errors and shows the wizard
-again at the next start. The PINs and the encrypted storage that the run
-already made stay, and the next run uses them:
+Setup is complete only when no step reported an error and the configuration
+was saved. If a later step reports an error, xKey lists the errors and shows
+the wizard again at the next start. A step that setup can go on without, such
+as auto-unseal, gives only a warning when it fails. The PINs and the encrypted
+storage that the run already made stay, and the next run uses them:
 
 - Choose manual setup and enter the User PIN, or the master password, of the
   earlier run. Another User PIN is refused. Built-in encryption that does not
@@ -110,6 +111,9 @@ the wizard chose (software or TPM2; `xkey pin status` shows which), and
 refuses rather than falling back to software when that backend cannot be
 reached. `xkey pin set-so` changes this SO PIN, not the FIDO2
 authenticator's SO PIN, which is a separate credential.
+
+A TPM2 PIN store has no SO PIN: setup says so in a warning, and
+`xkey pin set-so` fails there. See [Strategies](cli.md#strategies).
 
 The command line cannot show you the SO PIN either: `xkey password list` and
 `xkey password get` read the password store, and the wizard never puts the
@@ -134,10 +138,14 @@ If you hit the limit, the SO PIN clears it:
 xkey pin reset-lockout
 ```
 
-That puts the count back to 8. `xkey pin set-user` does not help here: on a
+That puts the count back to 8. On a TPM2 PIN store the command needs the
+lockout authorization of the TPM instead. That is the SO PIN only if you chose
+**Set TPM Hierarchy Authorization Passwords** in the wizard.
+
+`xkey pin set-user` does not help here: on a
 software PIN store it refuses when a User PIN already exists. No `xkey pin`
 verb resets a forgotten User PIN with the SO PIN. There is no way to clear the
-limit without the SO PIN — which is the point: see "If you lose the SO PIN"
+limit on a software PIN store without the SO PIN — which is the point: see "If you lose the SO PIN"
 below for what that means if you no longer have it.
 
 ## If you lose the SO PIN
@@ -148,8 +156,8 @@ lockout or factory reset from the app. Treat that
 as the moment to move your credentials off the device while you still
 can. If both PINs are lost, the device has to be re-initialised by removing
 its data directory (`~/.xkey/data/`, or `data/` under `$XKEY_HOME` when that
-is set) and re-running the wizard (below), and everything stored on it is
-lost.
+is set, or `$XKEY_DATA_DIR` when that is set) and re-running the wizard
+(below), and everything stored on it is lost.
 
 ## Re-running the wizard
 
@@ -157,5 +165,4 @@ Set `"setup_complete": false` in `gui.json` in the `xkey` folder of your
 user configuration directory (`~/.config/xkey/gui.json` on Linux) and
 restart xKey.
 Existing data is not touched. Use the PINs and passwords that are already set
-(see "When setup stops"); the wizard offers to override the choices it
-knows about.
+(see "When setup stops").

@@ -37,6 +37,19 @@ func (e *SSHHostKeyMissingHostError) Error() string {
 	return "ssh_hostkey_service: host is required"
 }
 
+// SSHAuthorizedKeyInvalidError indicates the line that is to be added is not a
+// public key in the authorized_keys format. It does not repeat the line.
+type SSHAuthorizedKeyInvalidError struct {
+	Err error
+}
+
+func (e *SSHAuthorizedKeyInvalidError) Error() string {
+	return "ssh_authorizedkey_service: not a valid SSH public key: " + e.Err.Error()
+}
+
+// Unwrap returns why the line was refused.
+func (e *SSHAuthorizedKeyInvalidError) Unwrap() error { return e.Err }
+
 // renameInterruptedError refuses the rename of a password folder, because an
 // earlier rename may have stopped halfway and this process has no record of what
 // that one has moved. It matches errStaticPWRenameInterrupted.

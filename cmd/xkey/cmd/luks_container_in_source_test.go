@@ -14,18 +14,24 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 )
 
@@ -60,9 +66,12 @@ func (v mountingVolume) CopyDataToVolume(source string) error {
 }
 
 // moveFiles moves the directory from to the new directory to, which can be on
-// another file system.
+// another file system. os.CopyFS refuses a name that is not valid UTF-8.
 func moveFiles(from, to string) error {
-	if err := os.CopyFS(to, os.DirFS(from)); err != nil {
+	if err := os.Mkdir(to, 0o700); err != nil {
+		return err
+	}
+	if err := luks.CopyDirExcept(from, to, ""); err != nil {
 		return err
 	}
 	return os.RemoveAll(from)
@@ -405,6 +414,179 @@ func TestImportData_ContainerInTheOldBackupStays(t *testing.T) {
 	assert.Equal(t, "backup_source", importErr.Operation)
 	assert.Equal(t, map[string]string{"xkey.luks": "existing container"}, filesBelow(t, old))
 	assert.Equal(t, plaintextFiles, filesBelow(t, root))
+}
+
+// TestImportData_RefusesALinkToADirectory names the link and ends before the
+// volume is unlocked: nothing is copied and the source stays as it is.
+func TestImportData_RefusesALinkToADirectory(t *testing.T) {
+	for _, link := range []string{"photos", "deep/er/photos"} {
+		t.Run(link, func(t *testing.T) {
+			root, host, files := mountingHome(t)
+			importDataPath = filepath.Join(t.TempDir(), "box")
+			writeTestFile(t, importDataPath, "existing container")
+			target := t.TempDir()
+			writeTestFile(t, filepath.Join(target, "a.jpg"), "photo")
+			require.NoError(t, os.Symlink(target, filepath.Join(root, link)))
+			before := filesBelow(t, root)
+			pipeStdin(t, "pw\n")
+
+			_, err := runLUKSCmd(t, runImportData)
+			var importErr *ImportDataError
+			require.ErrorAs(t, err, &importErr)
+			assert.Equal(t, "copy_data", importErr.Operation)
+			require.ErrorIs(t, err, errLinkToDirectory)
+			assert.ErrorContains(t, err, filepath.Join(root, link))
+			assert.Empty(t, host.calls, "the volume is not touched")
+			assert.Empty(t, filesBelow(t, files))
+			assert.Equal(t, before, filesBelow(t, root))
+			assert.Equal(t, map[string]string{"a.jpg": "photo"}, filesBelow(t, target))
+		})
+	}
+}
+
+// TestImportData_TakesOtherLinks has a source that is itself a link to a
+// directory, and in it a link to a file: the import copies both.
+func TestImportData_TakesOtherLinks(t *testing.T) {
+	root, _, files := mountingHome(t)
+	importDataPath = filepath.Join(t.TempDir(), "box")
+	writeTestFile(t, importDataPath, "existing container")
+	importDataSource = filepath.Join(t.TempDir(), "source")
+	importDataCleanup = false
+	require.NoError(t, os.Symlink(root, importDataSource))
+	require.NoError(t, os.Symlink("data.db", filepath.Join(root, "latest")))
+	pipeStdin(t, "pw\n")
+
+	_, err := runLUKSCmd(t, runImportData)
+	require.NoError(t, err)
+	want := maps.Clone(plaintextFiles)
+	want["latest"] = "data"
+	assert.Equal(t, want, filesBelow(t, files))
+}
+
+// TestImportData_TakesEveryDirectoryName has a directory whose name is not valid
+// UTF-8. The copy takes such a name, so the check before it must take it too. A
+// file system can refuse the name; the source then has a valid one in its place.
+func TestImportData_TakesEveryDirectoryName(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("source is a link %t", linked), func(t *testing.T) {
+			root, _, files := mountingHome(t)
+			name := directoryNotUTF8(t, root)
+			writeTestFile(t, filepath.Join(root, name, "a.txt"), "old name")
+			importDataPath = filepath.Join(t.TempDir(), "box")
+			writeTestFile(t, importDataPath, "existing container")
+			importDataCleanup = false
+			if linked {
+				importDataSource = filepath.Join(t.TempDir(), "source")
+				require.NoError(t, os.Symlink(root, importDataSource))
+			}
+			pipeStdin(t, "pw\n")
+
+			_, err := runLUKSCmd(t, runImportData)
+			require.NoError(t, err)
+			want := maps.Clone(plaintextFiles)
+			want[filepath.Join(name, "a.txt")] = "old name"
+			assert.Equal(t, want, filesBelow(t, files))
+		})
+		t.Run(fmt.Sprintf("link below it, source is a link %t", linked), func(t *testing.T) {
+			root := t.TempDir()
+			name := directoryNotUTF8(t, root)
+			source := root
+			if linked {
+				source = filepath.Join(t.TempDir(), "source")
+				require.NoError(t, os.Symlink(root, source))
+			}
+			require.NoError(t, refuseLinkedDirs(source))
+			require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(root, name, "photos")))
+
+			err := refuseLinkedDirs(source)
+			require.ErrorIs(t, err, errLinkToDirectory)
+			var pathErr *fs.PathError
+			require.ErrorAs(t, err, &pathErr)
+			assert.Equal(t, filepath.Join(source, name, "photos"), pathErr.Path)
+		})
+	}
+}
+
+// directoryNotUTF8 makes a directory in dir and returns its name, which is not
+// valid UTF-8 unless the file system refuses that.
+func directoryNotUTF8(t *testing.T, dir string) string {
+	t.Helper()
+	name := "caf\xe9"
+	if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+		require.True(t, errors.Is(err, unix.EILSEQ) || errors.Is(err, unix.EINVAL), "%v", err)
+		name = "caf\u00e9"
+		require.NoError(t, os.Mkdir(filepath.Join(dir, name), 0o700))
+	}
+	return name
+}
+
+// importWaitingLine is the start of the line that reports the wait of the import.
+const importWaitingLine = "Waiting for a running write to "
+
+// TestImportData_SaysThatItWaits holds the lock of the source until the import
+// says that it waits. The import then goes on, with the file saved meanwhile.
+func TestImportData_SaysThatItWaits(t *testing.T) {
+	root, _, files := mountingHome(t)
+	importDataPath = filepath.Join(t.TempDir(), "box")
+	writeTestFile(t, importDataPath, "existing container")
+	importDataCleanup = false
+	pipeStdin(t, "pw\n")
+	saving, err := datadir.Shared(root)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = saving.Close() })
+
+	out := &lineWriter{line: importWaitingLine, onLine: func() {
+		writeTestFile(t, filepath.Join(root, "late"), "late")
+		assert.NoError(t, saving.Close())
+	}}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	cmd.SetOut(out)
+	require.NoError(t, runImportData(cmd, nil))
+	assert.Equal(t, 1, strings.Count(out.String(), importWaitingLine+root+" to end...\n"), out.String())
+	want := maps.Clone(plaintextFiles)
+	want["late"] = "late"
+	assert.Equal(t, want, filesBelow(t, files))
+}
+
+// TestImportData_WaitEndsWithTheCommand ends the context of the command while
+// the import waits. It must stop and change nothing.
+func TestImportData_WaitEndsWithTheCommand(t *testing.T) {
+	root, host, _ := mountingHome(t)
+	importDataPath = filepath.Join(t.TempDir(), "box")
+	writeTestFile(t, importDataPath, "existing container")
+	pipeStdin(t, "pw\n")
+	saving, err := datadir.Shared(root)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = saving.Close() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	cmd.SetOut(&lineWriter{line: importWaitingLine, onLine: cancel})
+	err = runImportData(cmd, nil)
+	var importErr *ImportDataError
+	require.ErrorAs(t, err, &importErr)
+	assert.Equal(t, "lock_source", importErr.Operation)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, host.calls, "the volume is not touched")
+	assert.Equal(t, plaintextFiles, filesBelow(t, root))
+}
+
+// lineWriter keeps the output of a command and calls onLine for each write that
+// has line in it.
+type lineWriter struct {
+	bytes.Buffer
+	line   string
+	onLine func()
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(w.line)) {
+		w.onLine()
+	}
+	return w.Buffer.Write(p)
 }
 
 // TestRemoveTempMount_KeepsFilesOfAnUnseenMount has a mount check that is wrong:

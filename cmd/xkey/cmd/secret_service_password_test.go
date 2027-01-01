@@ -16,9 +16,12 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"log"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,4 +49,61 @@ func TestSecretServiceUnlockFunc_FileReadFailurePropagates(t *testing.T) {
 	unlock := secretServiceUnlockFunc(cmd)
 	_, err := unlock(context.Background())
 	require.ErrorIs(t, err, ErrSecretServiceUnlockFailed)
+}
+
+// serveWithPasswordFile runs the command on an initialized barrier until
+// SIGTERM, with --barrier-password-file set to path unless that is empty. It
+// returns the output and the warnings the command logged itself.
+func serveWithPasswordFile(t *testing.T, path string) (string, []string) {
+	t.Helper()
+	bus, _ := c704cSecretService(t, "")
+	cmd := newSecretServicePasswordTestCmd()
+	if path != "" {
+		require.NoError(t, setFlagForTest(t, cmd.Flags(), "barrier-password-file", path))
+	}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetContext(t.Context())
+
+	// slog.SetDefault also redirects the standard logger, and setting the old
+	// default again does not undo that. This cleanup runs after the one of
+	// captureDefaultLog.
+	writer, flags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	logs := captureDefaultLog(t)
+
+	out, err := c704cServeUntilSIGTERM(t, func() (string, error) {
+		err := runSecretService(cmd, nil)
+		return buf.String(), err
+	})
+	require.NoError(t, err)
+	require.True(t, bus.started)
+
+	var warnings []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "secret-service: ") {
+			warnings = append(warnings, line)
+		}
+	}
+	return out, warnings
+}
+
+func TestRunSecretService_UnreadablePasswordFileIsLogged(t *testing.T) {
+	out, warnings := serveWithPasswordFile(t, filepath.Join(t.TempDir(), "missing.txt"))
+
+	assert.Contains(t, out, "Sealed: true")
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "starting sealed")
+	assert.Contains(t, warnings[0], "missing.txt")
+	assert.Contains(t, warnings[0], "no such file or directory")
+}
+
+func TestRunSecretService_NoPasswordLogsNoWarning(t *testing.T) {
+	out, warnings := serveWithPasswordFile(t, "")
+
+	assert.Contains(t, out, "Sealed: true")
+	assert.Empty(t, warnings)
 }

@@ -493,22 +493,41 @@ func newPhoneKeyBackend(cfg *PhoneKeyBackendConfig, transport pairingproto.Trans
 	return backend, nil
 }
 
-// acquireSession takes a reference to the live transport and session so they
-// can be used outside mu without Close tearing them down underneath. The
-// release function must be called exactly once; until it is, Close blocks
+// directTransport is the transport of the direct path. It logs the encrypted
+// messages, whose size only the transport sees.
+type directTransport struct {
+	pairingproto.Transport
+	log *slog.Logger
+}
+
+func (t directTransport) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	t.log.Debug("request encrypted", "ciphertext_len", len(message))
+	t.log.Debug("sending request to phone...")
+	response, err := t.Transport.SendAndReceive(ctx, message)
+	if err != nil {
+		return nil, err
+	}
+	t.log.Debug("received response from phone", "ciphertext_len", len(response))
+	return response, nil
+}
+
+// acquireSession takes a reference to the live transport and session, and
+// returns the channel over both, so they can be used outside mu without Close
+// tearing them down underneath. The release function must be called exactly
+// once; until it is, Close blocks
 // rather than clearing the session or destroying an owned key.
 //
 // It reports false once the backend is closed or disconnected.
-func (b *PhoneKeyBackend) acquireSession() (pairingproto.Transport, *bootstrap.NoiseSession, func(), bool) {
+func (b *PhoneKeyBackend) acquireSession() (pairing.Channel, func(), bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.closed.Load() || b.transport == nil || b.session == nil {
-		return nil, nil, nil, false
+		return nil, nil, false
 	}
 
 	b.ops.Add()
-	transport, session := b.transport, b.session
+	channel := pairing.NewNoiseChannel(directTransport{Transport: b.transport, log: b.log}, b.session)
 
 	release := func() {
 		b.mu.Lock()
@@ -516,7 +535,7 @@ func (b *PhoneKeyBackend) acquireSession() (pairingproto.Transport, *bootstrap.N
 
 		b.ops.Done()
 	}
-	return transport, session, release, true
+	return channel, release, true
 }
 
 // Type returns the backend type.
@@ -660,7 +679,7 @@ func (b *PhoneKeyBackend) connectLink(ctx context.Context) error {
 	defer releaseLink()
 
 	// Check if the transport supports BLE-specific operations.
-	bleTransport, isBLE := transport.(BLECapableTransport)
+	bleTransport, isBLE := asBLECapable(transport)
 	if isBLE {
 		return b.connectBLE(ctx, bleTransport)
 	}
@@ -742,9 +761,14 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// Connect to device
 		// The saved address (from pairing config) goes along for the log: it
 		// differs when Android has rotated its RPA
-		if err := b.connectDevice(ctx, bleTransport, address, found); err != nil {
+		if tried, err := b.connectDevice(ctx, bleTransport, address, found); err != nil {
 			b.log.Warn("connection failed", "address", address, "error", err, "attempt", attempt)
 			lastErr = err
+			// No connection was tried, so there is nothing to recover from: a
+			// disconnect could only end a link that this connect did not make.
+			if !tried {
+				continue
+			}
 			if ctx.Err() != nil {
 				return b.abandonConnect(ctx, bleTransport, err)
 			}
@@ -797,7 +821,7 @@ func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapabl
 		// expected key nothing was proved and the transport's Close
 		// revokes the grant.
 		if len(b.cfg.ExpectedRemoteStatic) > 0 {
-			if keeper, ok := bleTransport.(interface{ KeepTrust() }); ok {
+			if keeper, ok := optionalBLE(bleTransport).(interface{ KeepTrust() }); ok {
 				keeper.KeepTrust()
 			}
 		}
@@ -842,14 +866,19 @@ func removeStaleEntry(bleTransport BLECapableTransport, address string) bool {
 }
 
 // connectDevice connects to address. Without a scan match (found is false) that
-// is the saved address, and a transport that can is told to keep its entry.
-func (b *PhoneKeyBackend) connectDevice(ctx context.Context, bleTransport BLECapableTransport, address string, found bool) error {
+// is the saved address, and only an UnconfirmedConnector connects to it: any
+// other transport may remove its entry, so the attempt ends with
+// ErrDeviceNotFound instead. tried reports whether the transport was asked to
+// connect.
+func (b *PhoneKeyBackend) connectDevice(ctx context.Context, bleTransport BLECapableTransport, address string, found bool) (tried bool, err error) {
 	if !found {
-		if connector, ok := bleTransport.(UnconfirmedConnector); ok {
-			return connector.ConnectUnconfirmed(ctx, address)
+		connector, ok := optionalBLE(bleTransport).(UnconfirmedConnector)
+		if !ok {
+			return false, &WrappedError{Msg: "the transport cannot connect without a scan match", Err: ErrDeviceNotFound}
 		}
+		return true, connector.ConnectUnconfirmed(ctx, address)
 	}
-	return bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress)
+	return true, bleTransport.ConnectWithBondedAddress(ctx, address, b.cfg.DeviceAddress)
 }
 
 // recoverDevice clears what a failed connect or handshake left behind. The
@@ -1053,35 +1082,16 @@ func (b *PhoneKeyBackend) proveLiveness(ctx context.Context) error {
 	}
 
 	transport, session := b.link()
-	binding, err := pairingproto.AttestChannelBinding(session)
+	channel := pairing.NewNoiseChannel(transport, session)
+	binding, err := channel.ChannelBinding()
 	if err != nil {
 		return err
 	}
 
-	// The exchange goes straight through the transport and session rather than
-	// SendRequest, which gates on b.connected — and the whole point is that
-	// this runs BEFORE the backend is connected enough to serve anything.
-	exchange := func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
-		plaintext, err := pairingproto.EncodeRequest(req)
-		if err != nil {
-			return nil, err
-		}
-		ciphertext, err := session.Encrypt(plaintext)
-		if err != nil {
-			return nil, err
-		}
-		responseCiphertext, err := transport.SendAndReceive(ctx, ciphertext)
-		if err != nil {
-			return nil, err
-		}
-		responsePlaintext, err := session.Decrypt(responseCiphertext)
-		if err != nil {
-			return nil, err
-		}
-		return pairingproto.DecodeResponse(responsePlaintext)
-	}
-
-	return b.cfg.LiveAttest(ctx, exchange, binding)
+	// The exchange goes straight through the channel rather than SendRequest,
+	// which gates on b.connected — and the whole point is that this runs
+	// BEFORE the backend is connected enough to serve anything.
+	return b.cfg.LiveAttest(ctx, pairing.InlineExchange(channel), binding)
 }
 
 // VerifyUser implements keybackend.UserVerifier (ruling 167): it asks the
@@ -1126,13 +1136,13 @@ func (b *PhoneKeyBackend) VerifyUser(ctx context.Context, rpName string) error {
 	if !up {
 		return userVerificationUnavailable(ErrNotConnected)
 	}
-	_, session, release, ok := b.acquireSession()
+	channel, release, ok := b.acquireSession()
 	if !ok {
 		return userVerificationUnavailable(ErrNotConnected)
 	}
 	defer release()
 
-	binding, err := pairingproto.AttestChannelBinding(session)
+	binding, err := channel.ChannelBinding()
 	if err != nil {
 		return userVerificationUnavailable(err)
 	}
@@ -1261,7 +1271,7 @@ func (b *PhoneKeyBackend) startRouterLocked(handler pairing.RequestHandler) {
 		live.readFailure.Store(&cause)
 		go b.sessionLost(live, cause)
 	}}
-	b.router = pairing.NewMessageRouter(transport, b.session, handler, b.log)
+	b.router = pairing.NewMessageRouter(pairing.NewNoiseChannel(transport, b.session), handler, b.log)
 	b.router.Start()
 }
 
@@ -1335,7 +1345,7 @@ func (b *PhoneKeyBackend) sendOn(ctx context.Context, live *liveSession, req *pa
 	// encrypts through the same session, so a routed sender that skipped the
 	// lease could resume inside MessageRouter.SendRequest after Close had
 	// already freed the key's protected pages.
-	transport, session, release, ok := b.acquireSession()
+	channel, release, ok := b.acquireSession()
 	if !ok {
 		return nil, ErrNotConnected
 	}
@@ -1352,14 +1362,14 @@ func (b *PhoneKeyBackend) sendOn(ctx context.Context, live *liveSession, req *pa
 	if router != nil {
 		return b.sendRouted(ctx, live, router, req)
 	}
-	return b.sendDirect(ctx, live, transport, session, req)
+	return b.sendDirect(ctx, live, channel, req)
 }
 
 // sendDirect runs one exchange on the direct path. A failure of the link or
 // of the encryption ends the session. It is marked lost while the slot is
 // still held, so a request waiting for the slot finds it lost and is not
 // sent; the backend is told afterwards.
-func (b *PhoneKeyBackend) sendDirect(ctx context.Context, live *liveSession, transport pairingproto.Transport, session *bootstrap.NoiseSession, req *pairingproto.Request) (*pairingproto.Response, error) {
+func (b *PhoneKeyBackend) sendDirect(ctx context.Context, live *liveSession, channel pairing.Channel, req *pairingproto.Request) (*pairingproto.Response, error) {
 	select {
 	case b.directSlot <- struct{}{}:
 	case <-live.ctx.Done():
@@ -1368,7 +1378,7 @@ func (b *PhoneKeyBackend) sendDirect(ctx context.Context, live *liveSession, tra
 		return nil, ctx.Err()
 	}
 
-	resp, lossCause, err := b.exchangeInSlot(ctx, live, transport, session, req)
+	resp, lossCause, err := b.exchangeInSlot(ctx, live, channel, req)
 	if lossCause != nil {
 		b.sessionLost(live, lossCause)
 	}
@@ -1377,7 +1387,7 @@ func (b *PhoneKeyBackend) sendDirect(ctx context.Context, live *liveSession, tra
 
 // exchangeInSlot runs one exchange and frees the direct slot its caller took.
 // lossCause is set when the failure means the session is lost.
-func (b *PhoneKeyBackend) exchangeInSlot(ctx context.Context, live *liveSession, transport pairingproto.Transport, session *bootstrap.NoiseSession, req *pairingproto.Request) (resp *pairingproto.Response, lossCause, err error) {
+func (b *PhoneKeyBackend) exchangeInSlot(ctx context.Context, live *liveSession, channel pairing.Channel, req *pairingproto.Request) (resp *pairingproto.Response, lossCause, err error) {
 	defer func() {
 		if lossCause != nil {
 			live.end()
@@ -1412,27 +1422,18 @@ func (b *PhoneKeyBackend) exchangeInSlot(ctx context.Context, live *liveSession,
 	}
 	b.log.Debug("request encoded", "plaintext_len", len(plaintext))
 
-	// Encrypt
-	ciphertext, err := session.Encrypt(plaintext)
-	if err != nil {
-		b.log.Error("failed to encrypt request", "error", err)
-		return nil, nil, err
-	}
-	b.log.Debug("request encrypted", "ciphertext_len", len(ciphertext))
-
-	// Send and receive
-	b.log.Debug("sending request to phone...")
-	responseCiphertext, err := transport.SendAndReceive(ctx, ciphertext)
-	if err != nil {
+	responsePlaintext, err := channel.SendAndReceive(ctx, plaintext)
+	var unsealed *pairing.SealError
+	var unopened *pairing.OpenError
+	switch {
+	case errors.As(err, &unsealed):
+		b.log.Error("failed to encrypt request", "error", unsealed.Err)
+		return nil, nil, unsealed.Err
+	case errors.As(err, &unopened):
+		b.log.Error("failed to decrypt response", "error", unopened.Err)
+		return nil, unopened.Err, unopened.Err
+	case err != nil:
 		b.log.Error("SendAndReceive failed", "error", err)
-		return nil, err, err
-	}
-	b.log.Debug("received response from phone", "ciphertext_len", len(responseCiphertext))
-
-	// Decrypt
-	responsePlaintext, err := session.Decrypt(responseCiphertext)
-	if err != nil {
-		b.log.Error("failed to decrypt response", "error", err)
 		return nil, err, err
 	}
 	b.log.Debug("response decrypted", "plaintext_len", len(responsePlaintext))
@@ -2067,7 +2068,7 @@ func (b *PhoneKeyBackend) IsConnected() bool {
 func (b *PhoneKeyBackend) ConnectedAddress() string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	if bleTransport, ok := b.transport.(BLECapableTransport); ok {
+	if bleTransport, ok := asBLECapable(b.transport); ok {
 		return bleTransport.ConnectedAddress()
 	}
 	return ""

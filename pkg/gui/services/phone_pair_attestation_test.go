@@ -838,7 +838,7 @@ func TestAttestOverTransport_Success(t *testing.T) {
 	ctx, exchangeCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer exchangeCancel()
 
-	result, err := h.svc.attestOverTransport(ctx, transport, session, cfgDevice)
+	result, err := h.svc.attestOverTransport(ctx, pairing.NewNoiseChannel(transport, session), cfgDevice)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Verified, "attestation error: %s", result.ErrorMessage)
@@ -887,7 +887,7 @@ func TestAttestOverTransport_RefusesAMalformedSignature(t *testing.T) {
 	ctx, exchangeCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer exchangeCancel()
 
-	result, err := h.svc.attestOverTransport(ctx, transport, session, cfgDevice)
+	result, err := h.svc.attestOverTransport(ctx, pairing.NewNoiseChannel(transport, session), cfgDevice)
 	require.NoError(t, err, "a failed attestation is reported in the result, not as an error")
 	require.NotNil(t, result)
 	require.False(t, result.Verified)

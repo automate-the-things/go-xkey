@@ -23,17 +23,24 @@ check() { # check DESCRIPTION COMMAND [ARG...]
 }
 not() { ! "$@"; }
 shows() { grep -qF -- "$1" "${out:?}"; }
+in_order() { # in_order FIRST SECOND: the output shows FIRST, and SECOND only after it
+	shown=$(cat "$out")
+	case $shown in *"$1"*"$2"*) ;; *) return 1 ;; esac
+	case ${shown%%"$1"*} in *"$2"*) return 1 ;; esac
+}
 in=/dev/null
 run() { # run SCRIPT: it reads $in, its output goes to $out, its exit code to $rc
 	rc=0
 	PATH="$bin:$PATH" "$work/scripts/$1" >"${out:?}" 2>&1 <"$in" || rc=$?
 }
 
-# curl answers for the mock OAuth2 server and for the callback of xkey.
+# curl answers for the mock OAuth2 server and for the callback of xkey. With
+# FAKE_STEPS set, it notes the callback in the file $FAKE_STEPS.callback.
 cat >"${bin:?}/curl" <<'EOF'
 #!/bin/sh
 case "$*" in
 */callback\?*)
+	[ -z "${FAKE_STEPS:-}" ] || : >"${FAKE_STEPS:?}.callback"
 	case ${FAKE_CALLBACK:-} in
 	fails) echo "fake curl error" >&2; exit 7 ;;
 	refused) echo "fake refusal" ;;
@@ -43,13 +50,21 @@ case "$*" in
 */default/token*) cat "$FAKE_TOKENS" ;;
 esac
 EOF
+# The full flow sleeps once before it reads the URL. It sleeps again only when
+# it noticed a failure and the login still runs: $FAKE_STEPS.noticed notes that.
 cat >"${bin:?}/sleep" <<'EOF'
 #!/bin/sh
+if [ -n "${FAKE_STEPS:-}" ]; then
+	[ ! -e "$FAKE_STEPS.started" ] || : >"${FAKE_STEPS:?}.noticed"
+	: >"${FAKE_STEPS:?}.started"
+fi
 exec /bin/sleep 0.3
 EOF
 chmod +x "$bin/curl" "$bin/sleep"
 
-# test-oidc-full-flow.sh: the exit code of xkey, and its output.
+# test-oidc-full-flow.sh: the exit code of xkey, and its output. With
+# FAKE_XKEY_UNTIL set, xkey runs until that step is noted and then ends by
+# itself; with FAKE_XKEY_LOG set, it takes its log away before it ends.
 cat >"${work:?}/xkey" <<'EOF'
 #!/bin/sh
 echo "${FAKE_XKEY_URL-http://localhost:8080/default/authorize?state=fake-state&x=1}"
@@ -60,10 +75,24 @@ if [ -n "${FAKE_XKEY_HANGS:-}" ]; then
 	printf '%s\n' "$$" "$!" >"${FAKE_PIDS:?}"
 	wait
 fi
+if [ -n "${FAKE_XKEY_UNTIL:-}" ]; then
+	[ -z "${FAKE_PIDS:-}" ] || printf '%s\n' "$$" >"${FAKE_PIDS:?}"
+	tries=0
+	until [ -e "${FAKE_STEPS:?}.$FAKE_XKEY_UNTIL" ]; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 200 ] || exit 99
+		/bin/sleep 0.05
+	done
+fi
 while [ $# -gt 0 ]; do
 	[ "$1" != --token-store ] || store=$2
 	shift
 done
+log=${store%/*}/login-output.txt
+case ${FAKE_XKEY_LOG:-} in
+removed) rm -f -- "${log:?}" ;;
+directory) rm -f -- "${log:?}" && mkdir "$log" ;;
+esac
 [ "$FAKE_XKEY_RC" != 0 ] || echo '{"tokens":[{"issuer":"i","expires_at":"e"}]}' >"${store:?}"
 exit "$FAKE_XKEY_RC"
 EOF
@@ -73,7 +102,9 @@ export FAKE_XKEY_RC=3
 run test-oidc-full-flow.sh
 check "full flow: a failed login fails the script" [ "$rc" -ne 0 ]
 check "full flow: a failed login shows the output of xkey" shows "fake xkey output"
-check "full flow: a failed login shows the exit code" shows "exited with code 3"
+check "full flow: a failed login shows the exit code" shows "Login process exited with code 3"
+check "full flow: a failed login shows the exit code before the output of xkey" \
+	in_order "Login process exited with code 3" "fake xkey output"
 check "full flow: a failed login is not reported as passed" not shows "PASSED"
 
 export FAKE_XKEY_RC=0
@@ -81,7 +112,50 @@ run test-oidc-full-flow.sh
 check "full flow: a login that works passes" [ "$rc" -eq 0 ]
 check "full flow: a login that works says so" shows "PASSED"
 
-# The flow stops while the login still runs, or after it ended by itself.
+# The log of the login cannot be read: before the flow reads the URL in it, or
+# after the callback, when the login ends with a failure or works.
+# These cases run side by side too, each with its own files.
+lost_files() { # lost_files CASE LOG: the files of one run
+	out=$work/lost-$1-$2.out
+	FAKE_STEPS=$work/lost-$1-$2
+	export FAKE_STEPS
+}
+lose() { # lose CASE CODE: run the flow with a login that takes its log away
+	for log in removed directory; do
+		(
+			lost_files "$1" "$log"
+			export FAKE_XKEY_LOG="$log" FAKE_XKEY_RC="$2"
+			run test-oidc-full-flow.sh
+			echo "$rc" >"${out:?}.rc"
+		) &
+	done
+}
+lost() { # lost CASE CODE: the flow failed and said that the log is not available
+	for log in removed directory; do
+		lost_files "$1" "$log"
+		what_ran="full flow: log $log $1, exit code $2"
+		check "$what_ran: the script fails" [ "$(cat "$out.rc")" -ne 0 ]
+		check "$what_ran: the script says so" shows "The login log is not available"
+		check "$what_ran: not reported as passed" not shows "PASSED"
+		check "$what_ran: the exit code is shown first" \
+			in_order "Login process exited with code $2" "The login log is not available"
+	done
+}
+lose "before the URL" 4
+FAKE_XKEY_UNTIL=callback
+export FAKE_XKEY_UNTIL
+lose "after the callback" 5
+lose "after a login that works" 0
+wait
+unset FAKE_XKEY_UNTIL
+lost "before the URL" 4
+lost "after the callback" 5
+lost "after a login that works" 0
+unset FAKE_STEPS
+out=$work/out
+
+# The flow stops while the login still runs, or after it ended by itself. The
+# login "late" still runs when the failure is noticed and then ends by itself.
 # The cases run side by side, each with its own files, and are checked after.
 gone() { # gone: no process of the login of this case is left (a zombie is not)
 	for try in 1 2 3 4 5 6 7 8 9 10; do
@@ -95,22 +169,29 @@ gone() { # gone: no process of the login of this case is left (a zombie is not)
 	echo "process $left is left after try $try"
 	return 1
 }
-states="ended:3 hangs:143 stubborn:137"
+states="ended:3 late:7 hangs:143 stubborn:137"
 files() { # files CASE STATE: the files of one run
 	out=$work/flow-$1-$2.out
 	FAKE_PIDS=$work/flow-$1-$2.pids
-	export FAKE_PIDS
+	FAKE_STEPS=$work/flow-$1-$2
+	export FAKE_PIDS FAKE_STEPS
 }
 start() { # start CASE: run the flow once for each state of the login
 	for state in $states; do
 		(
+			code=${state#*:}
 			state=${state%:*}
 			files "$1" "$state"
 			: >"${FAKE_PIDS:?}"
-			FAKE_XKEY_RC=3
-			FAKE_XKEY_HANGS=$state
-			[ "$state" != ended ] || FAKE_XKEY_HANGS=
-			export FAKE_XKEY_RC FAKE_XKEY_HANGS
+			FAKE_XKEY_RC=$code
+			FAKE_XKEY_HANGS=
+			FAKE_XKEY_UNTIL=
+			case $state in
+			ended) ;;
+			late) FAKE_XKEY_UNTIL=noticed ;;
+			*) FAKE_XKEY_HANGS=$state ;;
+			esac
+			export FAKE_XKEY_RC FAKE_XKEY_HANGS FAKE_XKEY_UNTIL
 			run test-oidc-full-flow.sh
 			echo "$rc" >"${out:?}.rc"
 		) &
@@ -125,8 +206,14 @@ stops() { # stops CASE ERROR: the flow failed with ERROR, in each state of the l
 		check "$what_ran: the script fails" [ "$(cat "$out.rc")" -ne 0 ]
 		check "$what_ran: the error is shown" shows "ERROR: $2"
 		check "$what_ran: the output of xkey is shown" shows "fake xkey output"
-		check "$what_ran: the exit code is shown" shows "exited with code $code"
+		check "$what_ran: the exit code is shown" shows "Login process exited with code $code"
+		check "$what_ran: the exit code is shown before the output of xkey" \
+			in_order "Login process exited with code $code" "fake xkey output"
 		[ "$state" = ended ] || check "$what_ran: the login did run" [ -s "$FAKE_PIDS" ]
+		if [ "$state" = late ]; then
+			check "$what_ran: the login still ran at the failure" [ -e "$FAKE_STEPS.noticed" ]
+			check "$what_ran: the script does not stop the login" not shows "stopping it"
+		fi
 		check "$what_ran: no process is left" gone
 	done
 }
@@ -139,7 +226,7 @@ stops curl-fails "Callback failed: curl exited with code 7"
 stops callback-refused "Callback failed: fake refusal"
 stops no-state "Could not extract state"
 stops no-url "Could not extract authorization URL"
-unset FAKE_CALLBACK FAKE_XKEY_URL
+unset FAKE_CALLBACK FAKE_XKEY_URL FAKE_STEPS
 out=$work/out
 
 # test-aws-oidc-login.sh: the script it tests is the real one, but for the
@@ -228,6 +315,25 @@ for name in access id refresh; do
 	check "exec: another $name token in the payload is named" shows "ERROR: the ${name}_token of the payload"
 	check "exec: another $name token in the payload is not shown" not shows "fake-"
 done
+
+# A token of the payload that is not a string is a mismatch, also when the
+# variable is empty or not set. Only null counts as a missing token.
+saved=$OIDC_REFRESH_TOKEN
+for variable in empty unset; do
+	if [ "$variable" = empty ]; then OIDC_REFRESH_TOKEN=''; else unset OIDC_REFRESH_TOKEN; fi
+	for value in false true 47110815 '[]' '{}'; do
+		printf '%s\n' "$payload" | jq -c --argjson value "$value" '.refresh_token = $value' >"${in:?}"
+		run test-exec.sh
+		check "exec: a refresh token $value, variable $variable, fails the script" [ "$rc" -ne 0 ]
+		check "exec: a refresh token $value, variable $variable, is named" shows "ERROR: the refresh_token of the payload"
+		check "exec: a refresh token $value, variable $variable, is in the summary" shows "refresh_token: not a string"
+		check "exec: a refresh token $value, variable $variable, is not shown" not shows "$value"
+	done
+	printf '%s\n' "$payload" | jq -c '.refresh_token = null' >"${in:?}"
+	run test-exec.sh
+	check "exec: a refresh token null, variable $variable, passes" [ "$rc" -eq 0 ]
+done
+export OIDC_REFRESH_TOKEN="$saved"
 
 # A login without a refresh token: the payload has none, the variable is empty
 # or not set.

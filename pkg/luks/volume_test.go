@@ -129,6 +129,49 @@ func TestNewVolumeWithPaths_MountPointWithDotDot(t *testing.T) {
 	assert.Equal(t, home+"/link", NewVolumeWithPaths("", "~/link").MountPoint, "no \"..\", no change")
 }
 
+// TestNewVolumeWithPaths_RelativeMountPoint has the path that reaches the mount
+// check, and the executor when the volume is locked, for a relative mount point.
+func TestNewVolumeWithPaths_RelativeMountPoint(t *testing.T) {
+	work, archive := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(archive, "sub"), 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(archive, "data"), 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(work, "data"), 0700))
+	require.NoError(t, os.Symlink(filepath.Join(archive, "sub"), filepath.Join(work, "link")))
+	archiveData, err := filepath.EvalSymlinks(filepath.Join(archive, "data"))
+	require.NoError(t, err)
+	workData, err := filepath.EvalSymlinks(filepath.Join(work, "data"))
+	require.NoError(t, err)
+	t.Chdir(work)
+
+	for mountPoint, want := range map[string]string{
+		"link/../data":      archiveData,
+		"data/../data":      workData,
+		"data":              "data",
+		"link":              "link",
+		"gone/../data":      "gone/../data",
+		"link/../data/gone": "link/../data/gone",
+	} {
+		t.Run(mountPoint, func(t *testing.T) {
+			var checked, unmounted string
+			withMountChecks(t, func(path string) (bool, error) {
+				checked = path
+				return true, nil
+			}, func(string) bool { return false })
+			withFakeExecutor(t, &fakeExecutor{
+				unmountFn: func(_ context.Context, cfg *sdkluks.VolumeConfig) error {
+					unmounted = cfg.MountPoint
+					return nil
+				},
+				lockFn: func(context.Context, *sdkluks.VolumeConfig) error { return nil },
+			})
+
+			require.NoError(t, NewVolumeWithPaths("", mountPoint).Lock())
+			assert.Equal(t, want, checked)
+			assert.Equal(t, want, unmounted)
+		})
+	}
+}
+
 func TestConstants(t *testing.T) {
 	assert.Equal(t, "xkey", MapperName)
 }
