@@ -14,18 +14,200 @@
 package cmd
 
 import (
+	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
+
+// useBarrierHome makes a temporary directory the xKey home, with no --config
+// file, and returns it. The test fails if the desktop app's config file, which
+// barrier init never writes, is not byte for byte the same at its end.
+func useBarrierHome(t *testing.T) *xhome.Home {
+	t.Helper()
+	home := &xhome.Home{Root: t.TempDir()}
+	setBarrierFlagForTest(t, &resolvedHome, home)
+	setBarrierFlagForTest(t, &cfgFile, "")
+
+	config.SetConfigDir(t.TempDir())
+	desktop := config.ConfigPath()
+	content := "# the desktop app's file\nlog:\n  level: error\n"
+	require.NoError(t, os.WriteFile(desktop, []byte(content), 0o600))
+	t.Cleanup(func() {
+		config.ResetConfigDir()
+		after, err := os.ReadFile(desktop)
+		require.NoError(t, err)
+		assert.Equal(t, content, string(after), "barrier init changed the desktop app's file")
+	})
+	return home
+}
+
+// startBarrierProcess loads the config as a new xkey process does.
+func startBarrierProcess(t *testing.T) {
+	t.Helper()
+	logger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(logger) })
+	setBarrierFlagForTest(t, &loadedConfig, nil)
+	require.NoError(t, initConfig())
+}
+
+// executeBarrierInit runs barrier init with args as the command line does.
+func executeBarrierInit(t *testing.T, args ...string) error {
+	t.Helper()
+	resetCommandFlagsForTest(t, barrierInitCmd)
+	cmd := &cobra.Command{RunE: runBarrierInit, SilenceErrors: true, SilenceUsage: true}
+	cmd.Flags().AddFlagSet(barrierInitCmd.Flags())
+	cmd.SetOut(io.Discard)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs(args)
+	return cmd.Execute()
+}
+
+// barrierConfigTargets calls test once with the home's config.yaml as the file
+// the CLI reads and once with a --config file. The file holds log.level warn.
+// With --config, the home's config.yaml must stay as it was.
+func barrierConfigTargets(t *testing.T, test func(t *testing.T, target string)) {
+	t.Helper()
+	const content = "log:\n  level: warn\n"
+	t.Run("home", func(t *testing.T) {
+		target := useBarrierHome(t).ConfigPath()
+		require.NoError(t, os.WriteFile(target, []byte(content), 0o600))
+		test(t, target)
+	})
+	t.Run("config flag", func(t *testing.T) {
+		homeFile := useBarrierHome(t).ConfigPath()
+		homeContent := "# the home's file\nlog:\n  level: error\n"
+		require.NoError(t, os.WriteFile(homeFile, []byte(homeContent), 0o600))
+		target := filepath.Join(t.TempDir(), "custom.yaml")
+		require.NoError(t, os.WriteFile(target, []byte(content), 0o600))
+		setBarrierFlagForTest(t, &cfgFile, target)
+
+		test(t, target)
+
+		after, err := os.ReadFile(homeFile)
+		require.NoError(t, err)
+		assert.Equal(t, homeContent, string(after), "--config must leave the home's file alone")
+	})
+}
+
+// TestBarrierInit_SecondProcessBuildsTheCloudStrategy proves that barrier init
+// saves its cloud KMS settings where the next process with the same home and
+// flags reads them, and that a value from the environment reaches the strategy
+// of this run but not the file.
+func TestBarrierInit_SecondProcessBuildsTheCloudStrategy(t *testing.T) {
+	barrierConfigTargets(t, func(t *testing.T, target string) {
+		isolateBarrier(t)
+		var built []config.BarrierAWSKMSConfig
+		errStop := errors.New("strategy settings recorded")
+		withCloudKMSBuilder(t, xkms.StrategyAWSKMS, func(context.Context, string) (xkms.SealingStrategy, io.Closer, error) {
+			built = append(built, *GetConfig().Barrier.CloudKMS.AWSKMS)
+			return nil, nil, errStop
+		})
+		const envEndpoint = "https://env.example.test"
+		t.Setenv("XKEY_BARRIER_CLOUD_KMS_AWS_KMS_ENDPOINT", envEndpoint)
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+
+		startBarrierProcess(t)
+		pipeBarrier(t, "correct-horse", "correct-horse")
+		require.ErrorIs(t, executeBarrierInit(t, "--strategy=aws_kms", "--aws-region=us-west-2"), errStop)
+		require.Len(t, built, 1)
+		assert.Equal(t, "us-west-2", built[0].Region)
+		assert.Equal(t, envEndpoint, built[0].Endpoint, "this run uses the environment")
+
+		saved, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.NotContains(t, string(saved), envEndpoint)
+
+		t.Setenv("XKEY_BARRIER_CLOUD_KMS_AWS_KMS_ENDPOINT", "")
+		t.Setenv("XKEY_LOG_LEVEL", "")
+		startBarrierProcess(t)
+		assert.Equal(t, "warn", loadedConfig.Log.Level, "the other settings of the file stay")
+		_, _, err = buildCloudKMSBarrierStrategy(t.Context(), xkms.StrategyAWSKMS, t.TempDir())
+		require.ErrorIs(t, err, errStop)
+		require.Len(t, built, 2)
+		assert.Equal(t, "us-west-2", built[1].Region)
+		assert.Empty(t, built[1].Endpoint)
+	})
+}
+
+// TestBarrierInit_RequiredSettingFromTheEnvironment proves that a required
+// setting may come from the environment alone, and is then not saved.
+func TestBarrierInit_RequiredSettingFromTheEnvironment(t *testing.T) {
+	home := useBarrierHome(t)
+	t.Setenv("XKEY_BARRIER_CLOUD_KMS_AWS_KMS_REGION", "eu-north-1")
+	startBarrierProcess(t)
+
+	require.NoError(t, persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms"))
+	assert.Equal(t, "eu-north-1", loadedConfig.Barrier.CloudKMS.AWSKMS.Region)
+
+	saved, err := os.ReadFile(home.ConfigPath())
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "eu-north-1")
+}
+
+// TestSaveBarrierConfig_BadBaseFileIsAnError proves that a config file that is
+// damaged or cannot be read stops the save and stays as it was.
+func TestSaveBarrierConfig_BadBaseFileIsAnError(t *testing.T) {
+	change := func(*config.BarrierSection) { t.Error("the change was applied to a file that did not load") }
+
+	t.Run("damaged", func(t *testing.T) {
+		barrierConfigTargets(t, func(t *testing.T, target string) {
+			const damaged = "log: [\n"
+			require.NoError(t, os.WriteFile(target, []byte(damaged), 0o600))
+
+			require.ErrorIs(t, saveBarrierConfig(change), config.ErrConfigLoadFailed)
+
+			after, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(t, damaged, string(after))
+		})
+	})
+
+	t.Run("unreadable", func(t *testing.T) {
+		barrierConfigTargets(t, func(t *testing.T, target string) {
+			// A directory cannot be read as a file by any user, root included.
+			require.NoError(t, os.Remove(target))
+			require.NoError(t, os.Mkdir(target, 0o700))
+
+			require.ErrorIs(t, saveBarrierConfig(change), config.ErrConfigLoadFailed)
+			assert.DirExists(t, target)
+		})
+	})
+}
+
+func TestSaveBarrierConfig_NoHomeIsAnError(t *testing.T) {
+	useBarrierHome(t)
+	setBarrierFlagForTest(t, &resolvedHome, nil)
+
+	require.ErrorIs(t, saveBarrierConfig(func(*config.BarrierSection) {}), errBarrierHomeNotResolved)
+}
+
+// TestPersistBarrierCloudKMSConfig_SaveFailureKeepsTheLoadedConfig proves that
+// settings that could not be saved are not used either.
+func TestPersistBarrierCloudKMSConfig_SaveFailureKeepsTheLoadedConfig(t *testing.T) {
+	home := useBarrierHome(t)
+	// The home is a link to a missing directory, which cannot be created.
+	home.Root = filepath.Join(home.Root, "link")
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), home.Root))
+	setBarrierFlagForTest(t, &loadedConfig, config.DefaultConfig())
+	setBarrierFlagForTest(t, &barrierAWSRegion, "us-west-2")
+
+	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
+	require.ErrorIs(t, err, config.ErrConfigDirCreate)
+	assert.Equal(t, config.DefaultConfig().Barrier, loadedConfig.Barrier)
+}
 
 func TestRunBarrierInit_UnresolvableHomeIsError(t *testing.T) {
 	assertBarrierRunnerReportsUnresolvableHome(t, runBarrierInit)
@@ -79,15 +261,12 @@ func configuredCloudKMS(section config.BarrierCloudKMSConfig) config.BarrierClou
 
 func presetBarrierCloudKMSConfig(t *testing.T, section config.BarrierCloudKMSConfig) string {
 	t.Helper()
-	dir := t.TempDir()
-	config.SetConfigDir(dir)
-	t.Cleanup(config.ResetConfigDir)
+	path := useBarrierHome(t).ConfigPath()
 
 	cfg := config.DefaultConfig()
 	cfg.Barrier.CloudKMS = section
-	require.NoError(t, config.Save(cfg))
+	require.NoError(t, config.SaveToPath(cfg, path))
 
-	path := filepath.Join(dir, "xkey.yaml")
 	loaded, err := config.LoadFromPath(path)
 	require.NoError(t, err)
 	require.Equal(t, section, configuredCloudKMS(loaded.Barrier.CloudKMS), "the preset section must survive a save and a load")
@@ -210,13 +389,8 @@ func TestBarrierInit_KeepsCloudKMSConfig(t *testing.T) {
 			path := presetBarrierCloudKMSConfig(t, tt.preset)
 			pipeBarrier(t, "correct-horse", "correct-horse")
 
-			resetCommandFlagsForTest(t, barrierInitCmd)
-			cmd := &cobra.Command{RunE: runBarrierInit, SilenceErrors: true, SilenceUsage: true}
-			cmd.Flags().AddFlagSet(barrierInitCmd.Flags())
-			cmd.SetOut(io.Discard)
-			cmd.SetContext(t.Context())
-			cmd.SetArgs(append([]string{"--strategy=" + tt.strategy}, tt.args...))
-			require.ErrorContains(t, cmd.Execute(), "built without -tags")
+			err := executeBarrierInit(t, append([]string{"--strategy=" + tt.strategy}, tt.args...)...)
+			require.ErrorContains(t, err, "built without -tags")
 
 			loaded, err := config.LoadFromPath(path)
 			require.NoError(t, err)

@@ -391,9 +391,9 @@ func TestFinal2_FIDO2_DeviceServiceStatus(t *testing.T) {
 func TestFinal2_PIV_GetSlots_NoClient(t *testing.T) {
 	svc := NewPIVService(nil, "software")
 	slots, err := svc.GetSlots()
-	// With no client and no local backend, returns empty slots
-	assert.NoError(t, err)
-	assert.NotNil(t, slots)
+	// With no client and no local backend, the slots are unknown
+	assert.ErrorIs(t, err, ErrPIVClientNotSet)
+	assert.Nil(t, slots)
 }
 
 func TestFinal2_PIV_GetCertificate_NoClient(t *testing.T) {

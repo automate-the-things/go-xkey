@@ -124,6 +124,8 @@ export namespace config {
 	    lock_pairing_application_policy: boolean;
 	    phone_sync_allow_secret_export: boolean;
 	    lock_phone_sync_policy: boolean;
+	    phone_allow_tcp_transport: boolean;
+	    lock_phone_transport_policy: boolean;
 	    organization_name: string;
 	    policy_version: number;
 	
@@ -172,6 +174,8 @@ export namespace config {
 	        this.lock_pairing_application_policy = source["lock_pairing_application_policy"];
 	        this.phone_sync_allow_secret_export = source["phone_sync_allow_secret_export"];
 	        this.lock_phone_sync_policy = source["lock_phone_sync_policy"];
+	        this.phone_allow_tcp_transport = source["phone_allow_tcp_transport"];
+	        this.lock_phone_transport_policy = source["lock_phone_transport_policy"];
 	        this.organization_name = source["organization_name"];
 	        this.policy_version = source["policy_version"];
 	    }
@@ -385,6 +389,9 @@ export namespace ipc {
 	    policy?: AutofillPolicyResult;
 	    saved?: boolean;
 	    exists?: boolean;
+	    password_differs?: boolean;
+	    existing_id?: string;
+	    updated?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AutofillResult(source);
@@ -399,6 +406,9 @@ export namespace ipc {
 	        this.policy = this.convertValues(source["policy"], AutofillPolicyResult);
 	        this.saved = source["saved"];
 	        this.exists = source["exists"];
+	        this.password_differs = source["password_differs"];
+	        this.existing_id = source["existing_id"];
+	        this.updated = source["updated"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -4316,6 +4326,7 @@ export namespace services {
 	    is_expired: boolean;
 	    fingerprint: string;
 	    pem: string;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RemoteCertificateInfo(source);
@@ -4334,6 +4345,7 @@ export namespace services {
 	        this.is_expired = source["is_expired"];
 	        this.fingerprint = source["fingerprint"];
 	        this.pem = source["pem"];
+	        this.error = source["error"];
 	    }
 	}
 	export class RemoteKeyInfo {

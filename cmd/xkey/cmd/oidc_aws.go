@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,7 +31,6 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
-	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/spf13/cobra"
@@ -63,12 +64,24 @@ var (
 	// never be used to refresh credentials.
 	ErrAWSDPoPKeySerializationFailed = errors.New("aws: failed to serialize DPoP key")
 
+	// ErrAWSSessionNotStored indicates a --background login whose session
+	// could not be stored: the worker would load an older session, or none.
+	ErrAWSSessionNotStored = errors.New("aws: background refresh not started, failed to store session")
+
+	// ErrAWSBackgroundNeedsSessionStore indicates a --background refresh
+	// asked for together with an empty --session-store: the worker reads the
+	// session this login stores, and an empty value stores none.
+	ErrAWSBackgroundNeedsSessionStore = errors.New("aws: --background with --auto-refresh needs a session store, --session-store is empty")
+
 	// ErrAWSExpirationParseFailed indicates the AWS token response's
 	// credential expiration could not be parsed.
 	ErrAWSExpirationParseFailed = errors.New("aws: failed to parse credential expiration")
 )
 
-// AWSStoredSession represents a stored AWS session with DPoP key.
+// AWSStoredSession represents a stored AWS session. The session of a software
+// DPoP key carries that key in DPoPKeyPEM. The session of a key held by
+// hardware carries no key: it names the key's kind and holds the reference its
+// holder finds it by. A session without a kind is one of a software key.
 type AWSStoredSession struct {
 	Region       string    `json:"region"`
 	Profile      string    `json:"profile"`
@@ -76,6 +89,10 @@ type AWSStoredSession struct {
 	Expiration   time.Time `json:"expiration"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	DPoPKeyPEM   string    `json:"dpop_key_pem,omitempty"`
+
+	DPoPKeyKind       string `json:"dpop_key_kind,omitempty"`
+	DPoPKeyRef        string `json:"dpop_key_ref,omitempty"`
+	DPoPKeyThumbprint string `json:"dpop_key_thumbprint,omitempty"`
 }
 
 // oidcAWSCmd is the AWS-specific OIDC login command.
@@ -114,6 +131,9 @@ Examples:
   # Output credentials as JSON
   xkey oidc aws --region us-east-1 --output json
 
+  # Keep the key that proves possession of the session in the TPM
+  xkey oidc aws --region us-east-1 --dpop-key tpm
+
   # Auto-refresh credentials (runs in foreground)
   xkey oidc aws --region us-east-1 --auto-refresh 840
 
@@ -138,6 +158,11 @@ func runOIDCAWS(cmd *cobra.Command, args []string) error {
 		return runAWSBackgroundWorker(cmd, args)
 	}
 
+	keyKind, err := awsDPoPKeyFromFlag(cmd)
+	if err != nil {
+		return err
+	}
+
 	region, _ := cmd.Flags().GetString("region")
 	profile, _ := cmd.Flags().GetString("profile")
 	crossDevice, _ := cmd.Flags().GetBool("cross-device")
@@ -155,7 +180,7 @@ func runOIDCAWS(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	return runAWSLogin(cmd, cmd.OutOrStdout(), region, profile, crossDevice, noBrowser, output, credentialsFile, execCmd, autoRefresh, sessionStore, cmd.Flags().Changed("session-store"), background, logFile, "", callback)
+	return runAWSLoginWithKey(cmd, cmd.OutOrStdout(), region, profile, crossDevice, noBrowser, output, credentialsFile, execCmd, autoRefresh, sessionStore, cmd.Flags().Changed("session-store"), background, logFile, "", callback, keyKind)
 }
 
 // writeAWSLoginSummary prints the outcome of a successful AWS login. The
@@ -172,7 +197,12 @@ func writeAWSLoginSummary(out io.Writer, region, profile, accessKeyID string, ex
 	_, _ = fmt.Fprintf(out, "  Time remaining: %s\n", formatDuration(time.Until(expiration)))
 }
 
-// runAWSLogin is the core AWS login implementation that can be called from both
+// runAWSLogin is runAWSLoginWithKey with a software key.
+func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, crossDevice, noBrowser bool, output, credentialsFile, execCmd string, autoRefresh int, sessionStore string, sessionStoreExplicit bool, background bool, logFile, providerName string, callback oidc.Callback) error {
+	return runAWSLoginWithKey(cmd, out, region, profile, crossDevice, noBrowser, output, credentialsFile, execCmd, autoRefresh, sessionStore, sessionStoreExplicit, background, logFile, providerName, callback, aws.KeyKindSoftware)
+}
+
+// runAWSLoginWithKey is the core AWS login implementation that can be called from both
 // the aws subcommand and from provider-based login. The interactive OIDC
 // dance itself (DPoP key, PKCE, callback listener, code exchange) lives in
 // the shared aws.Login; this function is a thin caller that adds the CLI's
@@ -187,9 +217,17 @@ func writeAWSLoginSummary(out io.Writer, region, profile, accessKeyID string, ex
 // the operator actually asked for sessionStore (an --session-store flag set
 // on the command, or a provider's saved AWSSessionStore configuration),
 // false when it is only the flag's or provider's unconfigured default.
-func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, crossDevice, noBrowser bool, output, credentialsFile, execCmd string, autoRefresh int, sessionStore string, sessionStoreExplicit bool, background bool, logFile, providerName string, callback oidc.Callback) error {
+//
+// keyKind says what holds the DPoP key. A login with a hardware key fails when
+// its session cannot be stored, and every such login that fails deletes its key.
+func runAWSLoginWithKey(cmd *cobra.Command, out io.Writer, region, profile string, crossDevice, noBrowser bool, output, credentialsFile, execCmd string, autoRefresh int, sessionStore string, sessionStoreExplicit bool, background bool, logFile, providerName string, callback oidc.Callback, keyKind aws.KeyKind) error {
 	if region == "" {
 		return ErrAWSMissingRegion
+	}
+	// The worker refreshes the session this login stores, so without a store
+	// it would load an older session, or none.
+	if background && autoRefresh > 0 && sessionStore == "" {
+		return ErrAWSBackgroundNeedsSessionStore
 	}
 	sessionStoreOverride := ""
 	if sessionStoreExplicit {
@@ -200,6 +238,12 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 	}
 	if credentialsFile == "" {
 		credentialsFile = handlers.DefaultAWSCredentialsPath
+	}
+	// The login replaces the saved session before it hands out credentials, so
+	// output settings that cannot work are refused before it starts. The
+	// handler made here is not used: making one writes and starts nothing.
+	if _, err := handlers.NewForMode(output, profile, credentialsFile, execCmd); err != nil {
+		return err
 	}
 
 	onAuthURL := func(authURL string) {
@@ -224,10 +268,26 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		_, _ = fmt.Fprintln(out, "Waiting for authorization...")
 	}
 
+	// A hardware login is of no use without its stored session, so its store
+	// is opened before the key is made and before the browser step.
+	var store *awsCLISessionStore
+	var err error
+	if keyKind != aws.KeyKindSoftware && sessionStore != "" {
+		if store, err = openAWSSessionStore(cmd, sessionStoreOverride); err != nil {
+			return &SentinelCauseError{Sentinel: ErrAWSHardwareSessionNotStored, Cause: err}
+		}
+	}
+	loginKey, err := newAWSLoginKey(cmd, keyKind)
+	if err != nil {
+		return err
+	}
+	defer loginKey.close()
+
 	result, err := awsLogin(context.Background(), aws.LoginOptions{
 		Region:      region,
 		CrossDevice: crossDevice,
 		Callback:    callback,
+		KeyHolder:   loginKey.holder,
 	}, onAuthURL)
 	if err != nil {
 		switch {
@@ -243,7 +303,6 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		}
 	}
 	tokenResp := result.TokenResponse
-	dpopKey := result.DPoPKey
 
 	// Convert to token data
 	tokenData, err := tokenResp.ToTokenData(region)
@@ -251,37 +310,60 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		return &WrappedError{Msg: "failed to convert token data", Err: err}
 	}
 
-	// Process output
-	if err := handleAWSOutput(output, tokenData, profile, credentialsFile, execCmd); err != nil {
-		return err
-	}
-
-	// Print success message
 	creds := tokenResp.GetCredentials()
 	expiration, err := tokenResp.GetExpirationTime()
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrAWSExpirationParseFailed, Cause: err}
 	}
-	writeAWSLoginSummary(out, region, profile, creds.AccessKeyID, expiration)
 
-	// Store session for refresh (if refresh token available)
+	// Store session for refresh (if refresh token available). This comes before
+	// any output, so a login refused here hands out no credentials. The
+	// foreground refresh saves to this same store, so a barrier is unsealed only
+	// once; it saves nothing when this login stored no session.
+	var saveRefreshToken func(refreshToken string) error
 	if tokenResp.RefreshToken != "" && sessionStore != "" {
-		dpopKeyPEM, err := dpopKey.SerializePrivateKey()
-		if err != nil {
-			return &SentinelCauseError{Sentinel: ErrAWSDPoPKeySerializationFailed, Cause: err}
-		}
 		session := AWSStoredSession{
 			Region:       region,
 			Profile:      profile,
 			AccessKeyID:  creds.AccessKeyID,
 			Expiration:   expiration,
 			RefreshToken: tokenResp.RefreshToken,
-			DPoPKeyPEM:   dpopKeyPEM,
 		}
-		if err := storeAWSSession(cmd, sessionStoreOverride, session); err != nil {
+		if err := setAWSSessionKey(&session, result); err != nil {
+			return err
+		}
+		if store == nil {
+			store, err = openAWSSessionStore(cmd, sessionStoreOverride)
+		}
+		if err == nil {
+			err = loginKey.save(store, session)
+		}
+		if err != nil {
+			if loginKey.isHardware() {
+				return &SentinelCauseError{Sentinel: ErrAWSHardwareSessionNotStored, Cause: err}
+			}
+			if background && autoRefresh > 0 {
+				return &SentinelCauseError{Sentinel: ErrAWSSessionNotStored, Cause: err}
+			}
+			// A barrier that does not open is a refusal, not a storage fault.
+			if errors.Is(err, ErrBarrierStoreOpenFailed) {
+				return err
+			}
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: failed to store session: %v\n", err)
+		} else {
+			saveRefreshToken = awsRefreshTokenSaver(store, session.RefreshToken)
 		}
 	}
+
+	// Process output. The stored session stays when this fails: it belongs to a
+	// login that succeeded.
+	if err := handleAWSOutput(output, tokenData, profile, credentialsFile, execCmd); err != nil {
+		return err
+	}
+
+	// Print success message
+	writeAWSLoginSummary(out, region, profile, creds.AccessKeyID, expiration)
+	_, _ = fmt.Fprintf(out, "  DPoP key:       %s\n", keyKind)
 
 	// Auto-refresh loop
 	if autoRefresh > 0 {
@@ -306,16 +388,20 @@ func runAWSLogin(cmd *cobra.Command, out io.Writer, region, profile string, cros
 		_, _ = fmt.Fprintln(out, "Press Ctrl+C to stop...")
 		_, _ = fmt.Fprintln(out)
 
-		client, err := awsNewClient(&aws.ClientConfig{
+		refreshKey, err := awsLoginProofKey(result)
+		if err != nil {
+			return err
+		}
+		client, err := newAWSRefreshClient(&aws.ClientConfig{
 			Region:      region,
 			CrossDevice: crossDevice,
 			RedirectURL: callback.AWSRedirectURL(),
-		}, dpopKey)
+		}, refreshKey)
 		if err != nil {
 			return &SentinelCauseError{Sentinel: ErrAWSLoginFailed, Cause: err}
 		}
 
-		return runAWSAutoRefresh(client, tokenResp.RefreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName, time.Duration(autoRefresh)*time.Second)
+		return runAWSAutoRefresh(client, tokenResp.RefreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName, time.Duration(autoRefresh)*time.Second, saveRefreshToken)
 	}
 
 	return nil
@@ -332,10 +418,11 @@ func handleAWSOutput(outputMode string, data *handlers.TokenData, profile, crede
 	return handler.Handle(context.Background(), data)
 }
 
-// runAWSAutoRefresh runs the auto-refresh loop for AWS credentials.
-func runAWSAutoRefresh(client *aws.Client, refreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName string, interval time.Duration) error {
-	return runAWSAutoRefreshWithWriter(client, refreshToken, region, profile,
-		credentialsFile, output, execCmd, sessionStore, providerName, interval, os.Stdout, refreshLoopStop)
+// runAWSAutoRefresh runs the auto-refresh loop for AWS credentials in the
+// foreground. A nil saveRefreshToken saves nothing.
+func runAWSAutoRefresh(client *aws.Client, refreshToken, region, profile, credentialsFile, output, execCmd, sessionStore, providerName string, interval time.Duration, saveRefreshToken func(refreshToken string) error) error {
+	return runAWSAutoRefreshSaving(client, refreshToken, region, profile,
+		credentialsFile, output, execCmd, sessionStore, providerName, interval, os.Stdout, refreshLoopStop, saveRefreshToken)
 }
 
 // runAWSAutoRefreshWithWriter runs the auto-refresh loop for AWS credentials with a custom writer.
@@ -353,28 +440,25 @@ func runAWSAutoRefreshWithWriter(client *aws.Client, refreshToken, region, profi
 // the session in store, where stored is the token the session holds now.
 //
 // The store holds one session, which a new login overwrites and which can be
-// removed while the worker runs. A session that no longer holds the token this
-// worker put there is therefore left as it is.
+// removed while the refresh runs. A session that no longer holds a token this
+// refresh put there is therefore left as it is.
+//
+// After a failed save the function can be called again, with the same token or
+// a newer one. A write that reported an error may still have reached the store,
+// so the tokens of the failed saves are also taken for this refresh's own.
 func awsRefreshTokenSaver(store *awsCLISessionStore, stored string) func(refreshToken string) error {
+	own := []string{stored}
 	return func(refreshToken string) error {
-		if refreshToken == stored {
+		if len(own) == 1 && own[0] == refreshToken {
 			return nil
 		}
-		session, err := store.Load()
-		if errors.Is(err, xkms.ErrStorageNotFound) {
-			return nil
-		}
-		if err != nil {
+		if err := store.ReplaceRefreshToken(own, refreshToken); err != nil {
+			if !slices.Contains(own, refreshToken) {
+				own = append(own, refreshToken)
+			}
 			return err
 		}
-		if session.RefreshToken != stored {
-			return nil
-		}
-		session.RefreshToken = refreshToken
-		if err := store.Save(*session); err != nil {
-			return err
-		}
-		stored = refreshToken
+		own = []string{refreshToken}
 		return nil
 	}
 }
@@ -400,8 +484,24 @@ func runAWSAutoRefreshSaving(client *aws.Client, refreshToken, region, profile, 
 	refreshCount := 0
 	intervalSecs := int(interval.Seconds())
 
-	// Helper to save status
-	updateStatus := func(lastStatus, lastError string) {
+	// saveErr is why the session is not saved after the current round. The
+	// token presented in the round may be spent, so a store that still holds
+	// it is an error of the round, also when its credentials were delivered.
+	var saveErr error
+
+	// Helper to save status. An empty roundError means the credentials were
+	// delivered.
+	updateStatus := func(roundError string) {
+		lastStatus, lastError := "success", roundError
+		if saveErr != nil {
+			if lastError != "" {
+				lastError += "; "
+			}
+			lastError += fmt.Sprintf("failed to save the refreshed session: %v", saveErr)
+		}
+		if lastError != "" {
+			lastStatus = "error"
+		}
 		status := &OIDCRefreshStatus{
 			LastRefresh:  time.Now(),
 			NextRefresh:  time.Now().Add(interval),
@@ -436,43 +536,46 @@ func runAWSAutoRefreshSaving(client *aws.Client, refreshToken, region, profile, 
 
 			// Refresh credentials through the shared refresh step.
 			tokenResp, nextRefreshToken, err := aws.RefreshCredentials(context.Background(), client, refreshToken)
-			if err != nil {
-				log("  Error refreshing: %v\n", err)
-				updateStatus("error", fmt.Sprintf("refresh failed: %v", err))
-				continue
+			if err == nil {
+				refreshToken = nextRefreshToken
 			}
-			refreshToken = nextRefreshToken
 			// The token just presented may be spent, so its replacement is
 			// saved before anything below can fail. A failed save does not
-			// cost this refresh its credentials.
+			// cost this refresh its credentials. A round whose refresh failed
+			// has no new token, but may still have to save an earlier one.
 			if saveRefreshToken != nil {
-				if err := saveRefreshToken(refreshToken); err != nil {
-					log("  Warning: failed to save the refreshed session: %v\n", err)
+				if saveErr = saveRefreshToken(refreshToken); saveErr != nil {
+					log("  Warning: failed to save the refreshed session: %v\n", saveErr)
 				}
+			}
+			if err != nil {
+				log("  Error refreshing: %v\n", err)
+				updateStatus(fmt.Sprintf("refresh failed: %v", err))
+				continue
 			}
 
 			// Convert and output
 			tokenData, err := tokenResp.ToTokenData(region)
 			if err != nil {
 				log("  Error converting: %v\n", err)
-				updateStatus("error", fmt.Sprintf("conversion failed: %v", err))
+				updateStatus(fmt.Sprintf("conversion failed: %v", err))
 				continue
 			}
 
 			if err := handleAWSOutput(output, tokenData, profile, credentialsFile, execCmd); err != nil {
 				log("  Error outputting: %v\n", err)
-				updateStatus("error", fmt.Sprintf("output failed: %v", err))
+				updateStatus(fmt.Sprintf("output failed: %v", err))
 				continue
 			}
 
 			expiration, err := tokenResp.GetExpirationTime()
 			if err != nil {
 				log("  Error determining expiration: %v\n", err)
-				updateStatus("error", fmt.Sprintf("expiration parse failed: %v", err))
+				updateStatus(fmt.Sprintf("expiration parse failed: %v", err))
 				continue
 			}
 			log("  Credentials refreshed. Expires: %s\n", expiration.Format(time.RFC3339))
-			updateStatus("success", "")
+			updateStatus("")
 		}
 	}
 }
@@ -671,7 +774,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Restore DPoP key from stored session
-	dpopKey, err := oidc.DeserializeDPoPKey(session.DPoPKeyPEM)
+	dpopKey, err := awsSessionProofKey(cmd, session)
 	if err != nil {
 		return &WrappedError{Msg: "failed to restore DPoP key", Err: err}
 	}
@@ -686,7 +789,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 		RedirectURL: callback.AWSRedirectURL(),
 	}
 
-	client, err := awsNewClient(clientConfig, dpopKey)
+	client, err := newAWSRefreshClient(clientConfig, dpopKey)
 	if err != nil {
 		return &WrappedError{Msg: "failed to create AWS client", Err: err}
 	}
@@ -716,6 +819,7 @@ func runAWSBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 	_, _ = fmt.Fprintf(logWriter, "  Region: %s\n", region)
 	_, _ = fmt.Fprintf(logWriter, "  Profile: %s\n", profile)
 	_, _ = fmt.Fprintf(logWriter, "  Refresh interval: %d seconds\n", autoRefresh)
+	_, _ = fmt.Fprintf(logWriter, "  DPoP key: %s\n", cmp.Or(session.DPoPKeyKind, string(aws.KeyKindSoftware)))
 	if execCmd != "" {
 		_, _ = fmt.Fprintf(logWriter, "  Exec command: %s\n", execCmd)
 	}
@@ -759,6 +863,7 @@ func init() {
 	oidcAWSCmd.Flags().String("exec", "", "Execute script after login (for --output exec)")
 	oidcAWSCmd.Flags().Int("auto-refresh", 0, "Auto-refresh interval in seconds (0 to disable)")
 	oidcAWSCmd.Flags().String("session-store", "~/.xkey/aws-session", "Directory of an unencrypted AWS session store (bypasses the barrier when set)")
+	registerAWSDPoPKeyFlag(oidcAWSCmd.Flags())
 	oidcAWSCmd.Flags().Bool("background", false, "Run auto-refresh in background (requires --auto-refresh)")
 	oidcAWSCmd.Flags().String("log-file", "", "Log file for background refresh (default: ~/.xkey/logs/aws-{region}.log)")
 

@@ -38,6 +38,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -50,6 +52,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -93,7 +96,7 @@ func recordFIDO2Barriers(t *testing.T) *[]*xkms.BarrierBackend {
 	var opened []*xkms.BarrierBackend
 	saved := openFIDO2BarrierBackend
 	t.Cleanup(func() { openFIDO2BarrierBackend = saved })
-	openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+	openFIDO2BarrierBackend = func(password barrierPassword, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 		backend, err := saved(password, dataDir, tpmDevice)
 		if barrier, ok := backend.(*xkms.BarrierBackend); ok {
 			opened = append(opened, barrier)
@@ -394,7 +397,7 @@ func TestNewFIDO2Device_SealedPairingRefusals(t *testing.T) {
 			prepare: func(_ *testing.T, _ *FIDO2Config, _ string) {
 				viper.Set("xkmsd.enabled", false)
 				open := openFIDO2BarrierBackend
-				openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+				openFIDO2BarrierBackend = func(password barrierPassword, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 					backend, err := open(password, dataDir, tpmDevice)
 					if barrier, ok := backend.(*xkms.BarrierBackend); ok {
 						return failingCloseBarrier{BarrierBackend: barrier, err: errNoClose}, err
@@ -488,6 +491,49 @@ func TestOpenPairingBarrier_NoHome(t *testing.T) {
 		&FIDO2Config{BarrierPassword: fido2TestBarrierPassword}, &devices.Devices[0], nil)
 
 	require.ErrorIs(t, err, ErrDeviceBarrierUnsealFailed)
+	assert.Nil(t, barrier)
+	assert.Empty(t, *barriers)
+}
+
+// sealedPairedDevice is a paired phone with a sealed key.
+var sealedPairedDevice = &PairedDevice{LocalNoisePrivateKey: pairing.NoiseKeySealedPrefix}
+
+// A barrier setup stopped before it put the login store back: the daemon puts
+// it back before it opens the barrier.
+func TestOpenPairingBarrier_RestoresLoginStore(t *testing.T) {
+	dir := filepath.Join(isolateDeviceBarrierHome(t), "data")
+	initDeviceBarrier(t, fido2TestBarrierPassword)
+	aside := dir + ".login-store"
+	require.NoError(t, os.Mkdir(aside, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(aside, "entry"), []byte("aside"), 0o600))
+
+	barrier, err := openPairingBarrier(
+		&FIDO2Config{BarrierPassword: fido2TestBarrierPassword}, sealedPairedDevice, nil)
+
+	require.NoError(t, err)
+	require.NotNil(t, barrier)
+	require.NoError(t, barrier.backend.Close())
+	data, err := os.ReadFile(filepath.Join(dir, xhome.AuthDirName, "entry"))
+	require.NoError(t, err)
+	assert.Equal(t, "aside", string(data))
+	assert.NoDirExists(t, aside)
+}
+
+// A login store that cannot be looked for stops the daemon before it looks for
+// the barrier.
+func TestOpenPairingBarrier_LoginStoreRepairFails(t *testing.T) {
+	root := isolateDeviceBarrierHome(t)
+	// The name fits in a directory entry, the one of its set-aside store does not.
+	long := filepath.Join(root, strings.Repeat("d", 250))
+	require.NoError(t, os.Mkdir(long, 0o700))
+	require.NoError(t, os.Symlink(long, filepath.Join(root, "data")))
+	barriers := recordFIDO2Barriers(t)
+
+	barrier, err := openPairingBarrier(
+		&FIDO2Config{BarrierPassword: fido2TestBarrierPassword}, sealedPairedDevice, nil)
+
+	require.ErrorIs(t, err, ErrDeviceBarrierUnsealFailed)
+	require.ErrorIs(t, err, syscall.ENAMETOOLONG)
 	assert.Nil(t, barrier)
 	assert.Empty(t, *barriers)
 }

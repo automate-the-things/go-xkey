@@ -1,18 +1,19 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import { pairingState, updateDeviceAttestation, updateDeviceConnection, upsertDevice, removeExtensionDevices } from './pairing';
 import type { DeviceAttestation } from './pairing';
-import { addKey, removeKey } from './keys';
-import { addBridgeAuthentication, setBridgeStatus, setCredentials } from './fido2';
+import { keysState } from './keys';
+import { addBridgeAuthentication, bridgeStatus, setBridgeStatus, setCredentials } from './fido2';
 import { addNotification } from './notifications';
-import { setTouchPending, clearTouchPending } from './touch';
+import { setTouchPending, resolveTouch } from './touch';
+import type { TouchRequestInfo } from './touch';
 import { setSetupComplete } from './app';
 import { setProgress } from './wizard';
 import type { SetupProgressStep } from './wizard';
-import type { BridgeStatus, BridgeAuthentication, FIDO2Credential } from './fido2';
+import type { BridgeAuthentication, FIDO2Credential } from './fido2';
 import type { KeyEntry } from './keys';
 import { isWailsAvailable, callBackend } from '$lib/api/backend';
 import * as wailsRuntimeModule from '../../wailsjs/runtime/runtime';
-import type { BackendFIDO2Credential } from '$lib/api/backend';
+import type { BackendBridgeStatus, BackendFIDO2Credential, RemoteKeyInfo } from '$lib/api/backend';
 import { setAuthMode, setPolicyVerified, setTamperDetected } from './auth';
 import type { AuthMode } from '$lib/types/setup';
 
@@ -59,6 +60,59 @@ function on(event: string, callback: EventCallback): void {
   }
 }
 
+/** Shows the bridge state that the backend reported. */
+export function applyBridgeStatus(status: BackendBridgeStatus): void {
+  setBridgeStatus({
+    ...get(bridgeStatus),
+    running: status.running,
+    uptime: status.running ? Math.max(0, Date.now() - Date.parse(status.started_at)) : 0,
+  });
+}
+
+/**
+ * Returns the fields of an event. App.EmitEvent sends a whole events.Event
+ * ({ type, payload, time }); the FIDO2 and app lock emitters send the fields
+ * themselves. An event without a payload gives an object without fields.
+ */
+function eventPayload<T extends object>(data: unknown): Partial<T> {
+  if (typeof data !== 'object' || data === null) return {};
+  const fields = 'payload' in data ? data.payload : data;
+  return typeof fields === 'object' && fields !== null ? (fields as Partial<T>) : {};
+}
+
+/** Reports whether a touch event has both the name and the number of its request. */
+function identifiesTouch<T extends { request?: unknown; order?: unknown }>(
+  payload: T,
+): payload is T & { request: string; order: number } {
+  const { request, order } = payload;
+  return typeof request === 'string' && request !== '' && Number.isFinite(order);
+}
+
+/** The fields of the key events: KeyEventPayload in pkg/gui/events/events.go. */
+interface KeyEventPayload {
+  key_id: string;
+  algorithm: string;
+  backend: string;
+}
+
+/** The time at which the backend sent an event. */
+function eventTime(data: unknown): string {
+  const time = (data as { time?: unknown } | null)?.time;
+  return typeof time === 'string' ? time : new Date().toISOString();
+}
+
+/** Whether an event is about this key; two backends can use the same ID. */
+function isKey(key: KeyEntry, event: Partial<KeyEventPayload>): boolean {
+  return key.id === event.key_id && key.backend === (event.backend ?? '');
+}
+
+function updateKey(event: Partial<KeyEventPayload>, fields: Partial<KeyEntry>): void {
+  keysState.update((s) => ({
+    ...s,
+    keys: s.keys.map((k) => (isKey(k, event) ? { ...k, ...fields } : k)),
+  }));
+}
+
 export async function setupEventListeners(): Promise<void> {
   try {
     wailsRuntime = wailsRuntimeModule as unknown as WailsRuntime;
@@ -70,17 +124,18 @@ export async function setupEventListeners(): Promise<void> {
   }
 
   on('phone:connected', (data) => {
-    const payload = data as { name: string; address: string; securityLevel: string };
+    const payload = eventPayload<{ device_name: string; address: string }>(data);
+    const deviceName = payload.device_name || 'Unknown device';
     pairingState.update((s) => ({
       ...s,
       connected: true,
-      deviceName: payload.name,
-      deviceAddress: payload.address,
-      securityLevel: payload.securityLevel,
+      deviceName,
+      deviceAddress: payload.address || null,
+      securityLevel: null,
       connectedSince: new Date().toISOString(),
     }));
-    updateDeviceConnection(payload.name, true);
-    addNotification('success', `Connected to ${payload.name}`);
+    updateDeviceConnection(deviceName, true);
+    addNotification('success', `Connected to ${deviceName}`);
   });
 
   on('phone:disconnected', (_data) => {
@@ -103,42 +158,49 @@ export async function setupEventListeners(): Promise<void> {
     }
   });
 
-  on('key:created', (data) => {
-    const key = data as KeyEntry;
-    addKey(key);
+  on('key:created', async (data) => {
+    const payload = eventPayload<KeyEventPayload>(data);
+    if (!payload.key_id) return;
+    const key: KeyEntry = {
+      id: payload.key_id,
+      alias: payload.key_id,
+      algorithm: payload.algorithm ?? '',
+      backend: payload.backend ?? '',
+      keyType: '',
+      created: eventTime(data),
+      lastUsed: null,
+      attestationStatus: '',
+    };
+    keysState.update((s) => ({ ...s, keys: [...s.keys.filter((k) => !isKey(k, payload)), key] }));
     addNotification('success', `Key created: ${key.alias}`);
+
+    // The event has no key type. The key can be gone again when the list
+    // arrives, so this only fills in an entry that is still there.
+    const listed = await callBackend<RemoteKeyInfo[]>('KeyService', 'ListKeys', 'local', key.backend);
+    const info = listed?.find((k) => k.key_id === key.id);
+    if (info) updateKey(payload, { keyType: info.key_type, algorithm: info.algorithm || key.algorithm });
   });
 
   on('key:deleted', (data) => {
-    const payload = data as { id: string; alias: string };
-    removeKey(payload.id);
-    addNotification('info', `Key deleted: ${payload.alias}`);
+    const payload = eventPayload<KeyEventPayload>(data);
+    if (!payload.key_id) return;
+    keysState.update((s) => ({ ...s, keys: s.keys.filter((k) => !isKey(k, payload)) }));
+    addNotification('info', `Key deleted: ${payload.key_id}`);
   });
 
   on('key:used', (data) => {
-    const payload = data as { keyAlias: string; operation: string };
-    addNotification('info', `Key used: ${payload.keyAlias} (${payload.operation})`);
+    const payload = eventPayload<KeyEventPayload>(data);
+    if (!payload.key_id) return;
+    updateKey(payload, { lastUsed: eventTime(data) });
+    addNotification('info', `Key used: ${payload.key_id}`);
   });
 
-  on('fido2:bridge_started', (data) => {
-    const status = data as BridgeStatus;
-    setBridgeStatus(status);
-    addNotification('success', 'FIDO2 phone bridge started');
-  });
-
-  on('fido2:bridge_stopped', (_data) => {
-    setBridgeStatus({
-      running: false,
-      deviceName: null,
-      connectionType: null,
-      uptime: 0,
-      recentAuthentications: [],
-    });
-    addNotification('info', 'FIDO2 phone bridge stopped');
-  });
+  // No notification here: the Bridge tab reports the start or stop it asked for.
+  on('fido2:bridge_started', (data) => applyBridgeStatus(eventPayload<BackendBridgeStatus>(data) as BackendBridgeStatus));
+  on('fido2:bridge_stopped', (data) => applyBridgeStatus(eventPayload<BackendBridgeStatus>(data) as BackendBridgeStatus));
 
   on('fido2:authentication', (data) => {
-    const auth = data as BridgeAuthentication;
+    const auth = eventPayload<BridgeAuthentication>(data) as BridgeAuthentication;
     addBridgeAuthentication(auth);
     const statusText = auth.success ? 'successful' : 'failed';
     const type = auth.success ? 'success' : 'error';
@@ -164,8 +226,8 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('server:connected', (data) => {
-    const payload = data as { protocol: string; address: string; version: string };
-    addNotification('success', `Connected to ${payload.address} via ${payload.protocol}`);
+    const payload = eventPayload<{ protocol: string; address: string; version: string }>(data);
+    addNotification('success', `Connected to ${payload.address || 'server'} via ${payload.protocol || 'unknown protocol'}`);
   });
 
   on('server:disconnected', (_data) => {
@@ -173,8 +235,8 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('server:error', (data) => {
-    const payload = data as { message: string; operation: string };
-    addNotification('error', `Server error: ${payload.message}`);
+    const payload = eventPayload<{ message: string; operation: string }>(data);
+    addNotification('error', `Server error: ${payload.message || 'unknown error'}`);
   });
 
   on('fido2:credential_created', async (_data) => {
@@ -199,19 +261,27 @@ export async function setupEventListeners(): Promise<void> {
         })));
       }
     }
-    const payload = _data as { relying_party?: string; user_name?: string };
+    const payload = eventPayload<{ relying_party: string }>(_data);
     const rpName = payload.relying_party || 'Unknown';
     addNotification('success', `New credential registered: ${rpName}`);
   });
 
+  on('fido2:touch_request', (data) => {
+    const payload = eventPayload<TouchRequestInfo>(data);
+    // No name: the request was settled before its prompt could be shown.
+    if (identifiesTouch(payload)) setTouchPending(payload as TouchRequestInfo);
+  });
+
   on('fido2:touch_required', (data) => {
-    const payload = data as { operation: string; rp_id: string; rp_name: string; user_name: string };
-    setTouchPending(payload);
+    const payload = eventPayload<TouchRequestInfo>(data) as TouchRequestInfo;
     addNotification('warning', `Touch required: ${payload.rp_name || payload.rp_id} (${payload.operation})`);
   });
 
-  on('fido2:touch_resolved', (_data) => {
-    clearTouchPending();
+  // The event of an old request can arrive after the prompt of a new one, and
+  // before its own fido2:touch_request; the touch store handles both.
+  on('fido2:touch_resolved', (data) => {
+    const payload = eventPayload<{ request: string; order: number; approved: boolean }>(data);
+    if (identifiesTouch(payload)) resolveTouch(payload.order);
   });
 
   on('setup:progress', (data) => {
@@ -248,14 +318,14 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('auth:mode_changed', (data) => {
-    const payload = data as { mode: string };
+    const payload = eventPayload<{ mode: string }>(data);
     setAuthMode(payload.mode as AuthMode);
   });
 
   on('policy:tamper_detected', (data) => {
-    const payload = data as { fields?: string[] };
+    const payload = eventPayload<{ changed_fields: string[] }>(data);
     setTamperDetected(true);
-    const fieldList = payload.fields?.join(', ') || 'unknown fields';
+    const fieldList = payload.changed_fields?.join(', ') || 'unknown fields';
     addNotification('error', `Policy tamper detected: ${fieldList}`);
   });
 

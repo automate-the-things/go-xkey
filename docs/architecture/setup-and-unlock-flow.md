@@ -10,7 +10,7 @@ This document describes the backend execution flow of the setup wizard, the retu
 
 ## Setup Wizard Backend Execution (ApplySetup)
 
-The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go`). Each step delegates to a dedicated service. Steps 1 and 2 provision the TPM before any xkey state is written: on a host with a TPM, a failure in either ends setup with `*SetupTPMProvisionError` and nothing saved, unless the user chose Passphrase under Data Sealing without `RequireTPM` (setup goes on with a warning). A host with no TPM skips both with a warning, unless the `tpm2` barrier or `RequireTPM` was asked for. Before step 1, an encrypted volume left by an earlier run is opened, and a wrong password stops setup. A volume creation that leaves an unopened container, or a User PIN that differs from the one already set, also stops it. Any other failure in a later step is recorded as a warning or an error, and setup is marked complete only if the barrier initialized and no step reported an error.
+The `SetupWizardService.ApplySetup()` method executes 9 sequential steps (`setupTotalSteps`, `pkg/gui/services/setup_wizard_service.go`). Each step delegates to a dedicated service. Steps 1 and 2 provision the TPM before any xkey state is written: on a host with a TPM, a failure in either ends setup with `*SetupTPMProvisionError` and nothing saved, unless the user chose Passphrase under Data Sealing without `RequireTPM` (setup goes on with a warning). A host with no TPM skips both with a warning, unless the `tpm2` barrier or `RequireTPM` was asked for. Before step 1, an encrypted volume left by an earlier run is opened, and a wrong password stops setup. A volume creation that leaves an unopened container, or a User PIN that differs from the one already set, also stops it. So does a data directory that cannot hold the barrier, a new volume while this process still uses the barrier of an earlier run, or a failed lookup of an earlier barrier. Any other failure in a later step is recorded as a warning or an error, and setup is marked complete only if the barrier initialized and no step reported an error.
 
 ```mermaid
 flowchart TD
@@ -58,7 +58,7 @@ flowchart TD
     end
 
     subgraph S6["Step 6: Initialize Data Directory"]
-        S6A["Create ~/.xkey/data/"] --> S6B[initPINService — ResolvePINBackend picks the PIN strategy]
+        S6A["Barrier open: create ~/.xkey/data/"] --> S6B[initPINService — ResolvePINBackend picks the PIN strategy]
         S6B --> S6C[initializeAuthenticator — PINVerifier wired, already populated]
         S6C --> S6G[postDataDirStartup]
         S6G --> S6D{PIN not set in Step 4?}
@@ -140,8 +140,11 @@ flowchart TD
     PIN2 --> VERIFY[PINService.VerifyUserPIN]
     VERIFY -->|Success| INIT[Initialize a configured barrier that was never initialized]
     INIT --> DONE2([App Unlocked])
-    VERIFY -->|Fail| ERR([ErrAuthFailed])
+    VERIFY -->|Fail| ERR([AppLockAttemptsError])
 ```
+
+When the xKey home is a locked LUKS volume, this flow starts only after the user
+unlocks the volume.
 
 `initPINService` runs inside `initializeDataDir` before
 `initializeAuthenticator` (a returning user's startup also calls it while the

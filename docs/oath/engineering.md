@@ -70,6 +70,7 @@ func NewCompositeStore(defaultStore string) *CompositeStore
 func (c *CompositeStore) Register(backendID string, store Store)
 func (c *CompositeStore) Unregister(backendID string)
 func (c *CompositeStore) SetDefault(backendID string)
+func (c *CompositeStore) AddContext(ctx context.Context, cred *Credential) error // Add that writes nothing once ctx has ended
 
 // backends.go -- one partition per OATH-capable backend (architecture.md)
 const DefaultBackendID = "software"
@@ -97,8 +98,9 @@ func (s *OATHService) SetStore(store oath.Store)
 func (s *OATHService) SetAuditLogger(l audit.Logger)
 func (s *OATHService) ListAccounts() ([]OATHAccount, error)
 func (s *OATHService) AddAccount(uri string) (*OATHAccount, error)
-func (s *OATHService) AddAccountManual(accountName, issuer, secret string) (*OATHAccount, error)
+func (s *OATHService) AddAccountManual(accountName, issuer, secret string, digits, period int, backendID string) (*OATHAccount, error)
 func (s *OATHService) AddAccountFromURI(uri string) (*OATHAccount, error)
+func (s *OATHService) AddScannedAccount(uri, backendID string) (*OATHAccount, error)
 func (s *OATHService) DeleteAccount(id string) error
 func (s *OATHService) GenerateTOTP(id string) (*TOTPCode, error)
 func (s *OATHService) GenerateHOTP(id string) (*HOTPCode, error)
@@ -163,9 +165,9 @@ func ScanScreenForPairing() (string, error)
 - **A credential ID or name is unique across every backend.**
   `CompositeStore.Get`/`Delete` search all partitions, so `Add` refuses a
   duplicate held by any backend with `ErrCredentialExists`
-  (`checkDuplicate`, `pkg/oath/composite_store.go:323`). `Add`
-  (`composite_store.go:88`) takes the lock files of all partitions in the
-  order of their paths (`lockPartitions`, `composite_store.go:283`), reads
+  (`checkDuplicate`, `pkg/oath/composite_store.go:345`). `Add`
+  (`composite_store.go:96`) takes the lock files of all partitions in the
+  order of their paths (`lockPartitions`, `composite_store.go:305`), reads
   the partitions again, then checks and adds. Concurrent adds of one name to
   two backends cannot both succeed, also from two programs. When a partition
   cannot be locked or read, `Add` fails.

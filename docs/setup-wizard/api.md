@@ -96,4 +96,12 @@ In `frontend/src/views/SetupWizard.svelte`, quick-setup step 4:
 | Acknowledgement checkbox | `wizard-so-pin-recorded` | bound to `choices.so_pin_recorded`; Continue is disabled until it is checked |
 
 Calling `GenerateSetupPINs` again (re-entering Quick Setup) resets
-`so_pin_recorded` to `false` and re-masks both values.
+`so_pin_recorded` to `false` and re-masks both values. Entering Quick Setup also
+clears the storage choice, the storage passphrase and the master and barrier
+passwords of the manual setup, with their confirmations, and resets
+`enable_auto_unseal`, `use_user_pin_as_master` and `save_pins_to_store`. It
+resets `server_address` and `server_protocol` in standalone mode, and
+`set_hierarchy_auth` when no TPM was found: the summary does not show them
+then. Choices that the summary shows are kept. When
+`GenerateSetupPINs` or `SkipSetup` fails, the Welcome step shows the error, the
+wizard stays open and the action can be tried again.

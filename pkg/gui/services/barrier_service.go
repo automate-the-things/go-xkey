@@ -17,7 +17,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -30,6 +29,7 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // barrierSubdir is the subdirectory under configDir for barrier storage.
@@ -38,6 +38,30 @@ const barrierSubdir = "barrier"
 
 // barrierRootKeyPath is the storage key for the sealed root key blob.
 const barrierRootKeyPath = "barrier/root_key"
+
+// barrierPINBindingKey is the key of the BarrierPINBinding record. It is in
+// the barrier's own store, not in the base backend that holds
+// barrierRootKeyPath.
+const barrierPINBindingKey = "barrier/pin_binding"
+
+// The two values a BarrierPINBinding record can hold, byte for byte.
+const (
+	barrierPINBindingUserPINRecord     = `{"version":1,"binding":"user-pin"}`
+	barrierPINBindingOwnPasswordRecord = `{"version":1,"binding":"own-password"}`
+)
+
+// BarrierPINBinding says whether the barrier's password is the user PIN. The
+// barrier records it in its own store; the record holds no credential.
+type BarrierPINBinding int
+
+const (
+	// BarrierPINBindingAbsent: the barrier has no record.
+	BarrierPINBindingAbsent BarrierPINBinding = iota
+	// BarrierPINBindingUserPIN: the barrier's password is the user PIN.
+	BarrierPINBindingUserPIN
+	// BarrierPINBindingOwnPassword: the barrier has a password of its own.
+	BarrierPINBindingOwnPassword
+)
 
 // strategyLabels maps strategy IDs to human-readable labels for the frontend.
 var strategyLabels = map[xkms.StrategyID]string{
@@ -90,6 +114,10 @@ type BarrierService struct {
 	// dataDir. Only NewBarrierService sets it.
 	dataDirFn     func() (string, error)
 	baseBackendFn BaseBackendFactory
+
+	// loginStoreClosed, when set, runs a function while the login store in the
+	// storage directory is closed. See SetLoginStoreGuard.
+	loginStoreClosed func(func() error) error
 
 	// tpmSealerFn is called to obtain a TPM2 sealer when probing strategies.
 	// If nil, TPM2 strategy is unavailable.
@@ -185,6 +213,15 @@ func (s *BarrierService) SetExternalStrategyFunc(fn func(strategyID string) (xkm
 // factory when LUKS is the selected storage type.
 func (s *BarrierService) SetBaseBackendFactory(fn BaseBackendFactory) {
 	s.baseBackendFn = fn
+}
+
+// SetLoginStoreGuard registers the function that runs another one while the
+// login store of this process is closed. The barrier's storage is made under
+// it, because the login store is moved out of the way for that.
+func (s *BarrierService) SetLoginStoreGuard(fn func(func() error) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loginStoreClosed = fn
 }
 
 // SetPostUnsealHook registers a callback that runs after every successful
@@ -336,6 +373,10 @@ func (s *BarrierService) Initialize(password, strategyID string) (err error) {
 	// is the atomic PutIfAbsent compare-and-set inside barrier.Initialize,
 	// which returns ErrAlreadyInitialized to the race loser.
 	if _, err := os.Stat(storageDir); err == nil {
+		if err := s.makeStorage(storageDir); err != nil {
+			s.log.Error("barrier: data directory refused", "error", err)
+			return err
+		}
 		base, err := s.createBaseBackend(storageDir)
 		if err != nil {
 			s.log.Error("barrier: createBaseBackend failed (existing dir check)", "error", err)
@@ -947,6 +988,66 @@ func (s *BarrierService) GetBackend() xkms.StorageBackend {
 	return s.barrierBackend
 }
 
+// ReadBarrierPINBinding reads the binding record from store, the store of an
+// unsealed barrier (GetBackend). A missing record is BarrierPINBindingAbsent.
+// Any other read error, and any value but the two WriteBarrierPINBinding
+// writes, is ErrBarrierBindingUnreadable; the returned binding then means
+// nothing.
+func ReadBarrierPINBinding(ctx context.Context, store xkms.StorageBackend) (BarrierPINBinding, error) {
+	value, err := store.Get(ctx, barrierPINBindingKey)
+	if errors.Is(err, xkms.ErrStorageNotFound) {
+		return BarrierPINBindingAbsent, nil
+	}
+	if err != nil {
+		return BarrierPINBindingAbsent, &SentinelCauseError{Sentinel: ErrBarrierBindingUnreadable, Cause: err}
+	}
+	switch string(value) {
+	case barrierPINBindingUserPINRecord:
+		return BarrierPINBindingUserPIN, nil
+	case barrierPINBindingOwnPasswordRecord:
+		return BarrierPINBindingOwnPassword, nil
+	default:
+		return BarrierPINBindingAbsent, &SentinelCauseError{Sentinel: ErrBarrierBindingUnreadable, Cause: xkms.ErrStorageInvalidData}
+	}
+}
+
+// WriteBarrierPINBinding writes the binding record to store, the store of an
+// unsealed barrier (GetBackend), in place of any record there. Only
+// BarrierPINBindingUserPIN and BarrierPINBindingOwnPassword can be written;
+// another binding is xkms.ErrStorageInvalidData.
+func WriteBarrierPINBinding(ctx context.Context, store xkms.StorageBackend, binding BarrierPINBinding) error {
+	switch binding {
+	case BarrierPINBindingUserPIN:
+		return store.Put(ctx, barrierPINBindingKey, []byte(barrierPINBindingUserPINRecord))
+	case BarrierPINBindingOwnPassword:
+		return store.Put(ctx, barrierPINBindingKey, []byte(barrierPINBindingOwnPasswordRecord))
+	default:
+		return xkms.ErrStorageInvalidData
+	}
+}
+
+// pinBinding reads the binding record of the barrier this service holds.
+// With no barrier it is BarrierPINBindingAbsent; a sealed barrier's record is
+// ErrBarrierBindingUnreadable. Like writePINBinding it is unexported because
+// Wails binds every exported service method to the frontend.
+func (s *BarrierService) pinBinding() (BarrierPINBinding, error) {
+	store := s.GetBackend()
+	if store == nil {
+		return BarrierPINBindingAbsent, nil
+	}
+	return ReadBarrierPINBinding(s.context(), store)
+}
+
+// writePINBinding writes the binding record of the barrier this service
+// holds. With no barrier it returns ErrBarrierNotInitialized.
+func (s *BarrierService) writePINBinding(binding BarrierPINBinding) error {
+	store := s.GetBackend()
+	if store == nil {
+		return ErrBarrierNotInitialized
+	}
+	return WriteBarrierPINBinding(s.context(), store, binding)
+}
+
 // storageDir returns the directory used for barrier encrypted data storage.
 // If dataDir has been set via SetDataDir, it is returned. Otherwise, the
 // default configDir/barrier/ path is used.
@@ -1033,7 +1134,7 @@ func (s *BarrierService) probeRootKey(dir string) (bool, error) {
 		// The file engine refuses a directory that holds only files of
 		// others, as plain storage has them: no barrier was made there. Any
 		// other error, a lock held elsewhere among them, proves nothing.
-		if isForeignDirError(err) && holdsNoEngineData(dir) {
+		if xhome.IsForeignDirError(err) && holdsNoEngineData(dir) {
 			return false, nil
 		}
 		// A barrier of this process, sealed or not, keeps its storage open,
@@ -1059,26 +1160,65 @@ const (
 	engineLockFile   = ".qrdb-file-lock"
 )
 
-// foreignDirErrorType is the type of the error with which the go-qrdb file
-// engine refuses a directory that is not empty and has no format file. The SDK
-// does not export it, so it is known by its name: were it renamed, the state of
-// such a directory would be unknown, and never taken for one without a barrier.
-const foreignDirErrorType = "*file.FormatMarkerMissingError"
-
 // ownLockErrorText ends the error of Pebble for a directory that this process
 // has open already. It has no type or sentinel of its own; without a match the
 // state is unknown.
 const ownLockErrorText = "lock held by current process"
 
-// isForeignDirError reports whether err is or wraps the file engine's refusal
-// of a directory it did not make.
-func isForeignDirError(err error) bool {
-	for ; err != nil; err = errors.Unwrap(err) {
-		if fmt.Sprintf("%T", err) == foreignDirErrorType {
-			return true
-		}
+// checkStorage returns the error for a data directory that the storage engine
+// refuses for the entries in it, and changes nothing. Setup calls it before it
+// touches the TPM.
+func (s *BarrierService) checkStorage() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, err := s.barrierDir()
+	if err != nil {
+		return nil // prepareStorage reports it
 	}
-	return false
+	return xhome.CheckStorage(dir, s.engineOpener(dir))
+}
+
+// engineOpener returns a function that opens the storage engine on dir, which
+// makes its storage there, and closes it again. The caller holds s.mu.
+func (s *BarrierService) engineOpener(dir string) func() error {
+	return func() error {
+		base, err := s.createBaseBackend(dir)
+		if err != nil {
+			return err
+		}
+		return base.Close()
+	}
+}
+
+// prepareStorage makes the barrier's storage in the data directory, also when
+// the login store is there, and returns the error for a directory with other
+// entries in it. Setup calls it before it writes a PIN.
+func (s *BarrierService) prepareStorage() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, err := s.barrierDir()
+	if err != nil {
+		return err
+	}
+	return s.makeStorage(dir)
+}
+
+// makeStorage is prepareStorage for the directory dir. A failure of the
+// storage engine that is not about the entries of dir is left to the caller's
+// own use of it: a barrier of this process, for one, can have it open. The
+// caller holds s.mu.
+func (s *BarrierService) makeStorage(dir string) error {
+	open := s.engineOpener(dir)
+	moved := func() error { return xhome.MakeStorage(dir, open) }
+
+	err := open()
+	if !xhome.IsForeignDirError(err) {
+		return nil
+	}
+	if s.loginStoreClosed != nil {
+		return s.loginStoreClosed(moved)
+	}
+	return moved()
 }
 
 // holdsNoEngineData reports whether it is certain that dir has files, but none

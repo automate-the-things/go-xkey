@@ -25,6 +25,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/pivslot"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 var errSlotChoice = errors.New("slot choice: key store failure")
@@ -157,6 +158,62 @@ func TestPIVService_SlotChoice_DeleteWhenKeysCannotBeListed(t *testing.T) {
 	requireSlotChoiceKeys(t, store, "piv-9a")
 	_, err = store.certs.Retrieve("9a")
 	require.ErrorIs(t, err, xkms.ErrPIVCertificateNotFound)
+}
+
+// An invalid slot is refused before a key is listed: the listing would fail
+// here with errSlotChoice.
+func TestPIVService_SlotChoice_DeleteRefusesAnInvalidSlot(t *testing.T) {
+	for _, slot := range []string{"96", "9b", "0x9a"} {
+		t.Run(slot, func(t *testing.T) {
+			piv, store := newSlotChoiceFixture(t)
+			cert := store.fillSlot(t, "9a", "piv-"+slot, "")
+			store.listErr = errSlotChoice
+
+			err := piv.DeleteCertificate(slot)
+			require.ErrorIs(t, err, ErrPIVInvalidSlot)
+			require.NotErrorIs(t, err, errSlotChoice)
+			require.ErrorContains(t, err, slot)
+			requireSlotChoiceKeys(t, store, "piv-"+slot)
+			kept, err := store.certs.Retrieve("9a")
+			require.NoError(t, err)
+			require.True(t, cert.Equal(kept))
+		})
+	}
+}
+
+// deleteCallsClient counts the calls of a delete that reach the server.
+type deleteCallsClient struct {
+	mockPIVClient
+	calls int
+}
+
+func (c *deleteCallsClient) ListKeys(context.Context, string, ...transport.ListOption) (*transport.ListKeysResponse, error) {
+	c.calls++
+	return &transport.ListKeysResponse{}, nil
+}
+
+func (c *deleteCallsClient) DeleteKey(context.Context, string, string) (*transport.DeleteKeyResponse, error) {
+	c.calls++
+	return &transport.DeleteKeyResponse{}, nil
+}
+
+func (c *deleteCallsClient) DeletePIVCertificate(context.Context, *transport.DeletePIVCertificateRequest) error {
+	c.calls++
+	return nil
+}
+
+func TestPIVService_DeleteCertificate_InvalidSlotDoesNotReachTheServer(t *testing.T) {
+	client := &deleteCallsClient{}
+	piv := NewPIVService(client, "software")
+	piv.SetContext(context.Background())
+
+	err := piv.DeleteCertificate("96")
+	require.ErrorIs(t, err, ErrPIVInvalidSlot)
+	require.ErrorContains(t, err, "96")
+	require.Zero(t, client.calls)
+
+	require.NoError(t, piv.DeleteCertificate("95"))
+	require.Equal(t, 2, client.calls)
 }
 
 // slotChoiceBackend changes the type of a key store and its answers.

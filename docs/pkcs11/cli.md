@@ -90,17 +90,16 @@ xkey barrier init --strategy pkcs11 --pkcs11-library /usr/lib/softhsm/libsofthsm
 
 This uses PKCS#11 to seal the barrier's root key, not to store xkms keys —
 see [`../seal/`](../seal/) for the barrier itself. With `--strategy
-pkcs11`, `barrier init` saves the library and token to the config keys
-`barrier.pkcs11.library` and `barrier.pkcs11.token`, then reads the token
-PIN (prompted for, or the first line of piped standard input) and seals it
-to this host's TPM, so every later unseal logs in to the token without
+pkcs11`, `barrier init` reads the token PIN (prompted for, or the first line
+of piped standard input) and seals it to this host's TPM, then saves the
+library and token to the config keys `barrier.pkcs11.library` and
+`barrier.pkcs11.token`. Every later unseal logs in to the token without
 asking again. The PIN is never a flag and never written to the config
 file. The barrier password prompt comes after the PIN.
 
-`barrier init` saves those keys to `~/.config/xkey/xkey.yaml`, the desktop
-app's file, while the CLI reads `~/.xkey/config.yaml`: give `xkey barrier
-unseal` `--config ~/.config/xkey/xkey.yaml`, or copy the `barrier.pkcs11`
-settings across.
+`barrier init` saves those keys to the file the CLI reads: the `--config`
+file, else `~/.xkey/config.yaml` (or `$XKEY_HOME/config.yaml`). `xkey barrier
+unseal` finds them there.
 
 ## `xkey ssh keys generate` — SSH keys on a PKCS#11 token
 

@@ -367,6 +367,29 @@ has "in atomic mode, as the race detector and the join need" " -covermode=atomic
 has "writes the profile the shards hand over" " -coverprofile=build/coverage/coverage.out "
 has "over the packages it is given" " ./x "
 
+# A stand-in go logs each run and writes a profile of one line, so the parts
+# run through the Makefile without the real packages.
+section "coverage-profile and test: parts of a package"
+must mkdir -p "$WORK/bin"
+# shellcheck disable=SC2016 # expands in the stand-in, not here
+must put "$WORK/bin/gotest" '#!/bin/sh' 'echo "$*" >>"$GO_LOG"' \
+	'for a in "$@"; do case $a in -coverprofile=*) printf "mode: atomic\nf.go:1.1,2.2 1 1\n" >"${a#*=}" ;; esac; done'
+must chmod +x "$WORK/bin/gotest"
+export GO_LOG="$WORK/go.log"
+for target in coverage-profile test; do
+	rm -f "${GO_LOG:?}"
+	OUT=$(make --no-print-directory -C "$ROOT" "$target" GO="$WORK/bin/gotest" COVERAGE_DIR="$WORK/cover" \
+		GO_TEST_PKGS='./x m/cmd/xkey/cmd@1/4 ./y m/cmd/xkey/cmd@4/4' 2>&1)
+	eq "$target passes" 0 "$?"
+	OUT=$(grep '^test ' "$GO_LOG")
+	eq "$target: one run for the plain packages, one for each part" 3 "$(printf '%s\n' "$OUT" | wc -l)"
+	eq "$target: every run has the race detector and atomic mode" 3 "$(printf '%s\n' "$OUT" | grep -e ' -race ' | grep -c -e ' -covermode=atomic ')"
+	eq "$target: the plain packages run together" 1 "$(printf '%s\n' "$OUT" | grep -c -e ' ./x ./y$')"
+	eq "$target: part 1 runs a pattern" 1 "$(printf '%s\n' "$OUT" | grep -c -e ' -run [^ ]* m/cmd/xkey/cmd$')"
+	eq "$target: part 4 leaves the patterns out" 1 "$(printf '%s\n' "$OUT" | grep -c -e ' -skip [^ ]* m/cmd/xkey/cmd$')"
+	eq "$target: one profile with one mode line" "$(printf 'mode: atomic\nf.go:1.1,2.2 1 1\nf.go:1.1,2.2 1 1\nf.go:1.1,2.2 1 1')" "$(cat "$WORK/cover/coverage.out")"
+done
+
 # --- make coverage-check -----------------------------------------------------
 
 # Two functions; a profile gives each any number of statements. The profile
@@ -419,6 +442,25 @@ section "coverage-check: a profile with only its mode line"
 must put "$WORK/check.out" 'mode: atomic'
 run_check
 below 0.0
+
+# The parts of one package each name every block of it, from different shards.
+# A block that any part covers is covered, wherever that part comes in the
+# join; one that no part covers is missed, and is counted once.
+fresh "a package in parts: a block is covered when any part covers it"
+for i in 1 2 3; do
+	artifact "$i" 1
+	a=0 b=0
+	[ "$i" -ne 1 ] || a=2
+	[ "$i" -ne 3 ] || b=1
+	must put "$DIR/shard-$i.out" 'mode: atomic' "$SRC:3.10,4.2 80 $a" "$SRC:6.10,7.2 15 $b" "$SRC:8.1,9.2 5 0"
+done
+must put "$SRC" 'package f' '' 'func A() {' '}' '' 'func B() {' '}' 'func C() {' '}'
+join 3
+eq "the join exits 0" 0 "$RC"
+must cp "$CASE/checkout/build/coverage/coverage.out" "$WORK/check.out"
+run_check
+eq "coverage-check passes" 0 "$RC"
+has "95 of 100 statements" "total coverage: 95.0% (threshold 90%)"
 
 section "coverage-check: no total"
 # cover always prints a total, so a stand-in go leaves it out.

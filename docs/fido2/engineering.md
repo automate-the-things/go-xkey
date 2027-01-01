@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This file has two halves. The first documents the exported surface this
@@ -28,7 +28,7 @@ same package; neither repeats the other's tables.
 | `keyBackend` | `keybackend.FIDO2KeyBackend` | Where private keys live |
 | `keyboard` | `*keyboard.Keyboard` | Types stored passwords |
 | `ipcServer` | `*ipc.Server` | The daemon's IPC socket |
-| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password` and browser-extension autofill |
+| `pwStore` | `*localPasswordStore` | Backs `xkey touch --password` and the default password on a bare touch |
 | `socketHandler` | `*presence.SocketHandler` | Turns an IPC `touch` into a CTAP2 presence answer |
 | `notifier` | `notify.Notifier` | Tells a human a touch is pending |
 | `cdpBridge` | `*cdp.Bridge` | Alternative to UHID under `--cdp` |
@@ -79,9 +79,9 @@ which fans out to several without one failure blocking the rest. Selected by
 
 ### `pkg/keyboard`
 
-`Keyboard` (`keyboard.go`), constructed by `New` (real `/dev/uinput`
+`Keyboard` (`keyboard.go`), constructed by `New` (real `/dev/uhid`
 device) or `NewWithDevice` (an injected `DeviceWriter`, for tests). Used by
-the daemon and the GUI to type stored passwords via `xkey touch --password`
+the daemon to type stored passwords via `xkey touch --password`
 and default-password-on-bare-touch.
 
 ### `pkg/gui/services` (GUI device host)
@@ -92,7 +92,7 @@ inside the GUI process:
 | Method | Purpose |
 |---|---|
 | `Start(storage, notifier)` / `Stop()` | Bring the UHID device up or down |
-| `AttachPresenceHandler(notifier)` | Install a `SocketHandler`, saving the authenticator's prior handler in `priorUPHandler` |
+| `AttachPresenceHandler(notifier)` | Install a `SocketHandler` on the shared authenticator for the whole session; the handler it replaces is not kept. `Start` saves the current handler in `priorUPHandler` for `Stop` |
 | `ApproveTouchRequest` / `DenyTouchRequest` / `HasPendingTouch` | Answer a pending presence request from the GUI |
 | `GetStatus() *FIDO2DeviceStatus` | `Running`, `DeviceName`, `VendorID`, `ProductID`, `HasPending`, `Reason`, `RawReason`, `AuthenticatorAvailable` |
 | `GetRequireUserPresence` / `SetRequireUserPresence`, `GetUserIntentCheck` / `SetUserIntentCheck` | The GUI's equivalent of `--require-touch` and the user-intent policy |
@@ -113,16 +113,18 @@ GUI's FIDO2 settings screen — no UHID involvement:
 
 `NativeVirtualDevice` (`native_virtual_device.go`), constructed by
 `NewNativeVirtualDevice`. It is the GUI's equivalent of the CLI daemon's
-`uhidDevice` + `hidHandler` pair: it owns a UHID device and a
-`CTAPHIDHandler`, and exposes `Authenticator() *authenticator.Authenticator`
+`auth` + `hidHandler` pair: it holds an authenticator and a
+`CTAPHIDHandler`, but no UHID device (`FIDO2DeviceService` opens that one), and exposes `Authenticator() *authenticator.Authenticator`
 and `HIDHandler() *authenticator.CTAPHIDHandler` so `FIDO2DeviceService` can
 wire the GUI's authenticator instance to it.
 
 ## Invariants
 
 - **Two hosts, one engine, never both at once against the same store.**
-  Nothing in the code refuses to start a second host — the daemon and the
-  GUI simply each construct their own `authenticator.Authenticator`. Running
+  A second daemon on the same `file` or `barrier` store is refused with
+  `ErrFIDO2StoreInUse` (`fido2_store_lock.go`). The GUI does not take that
+  lock: the daemon and the GUI simply each construct their own
+  `authenticator.Authenticator`. Running
   both against the same data directory produces two authenticators with two
   independent PIN states and no coordination between them.
 - **`Stop` restores the prior presence handler, not a default one.**
@@ -174,8 +176,8 @@ advertises `pinUvAuthProtocols: [2, 1]` — the client picks per request.
 
 Every command that consumes a `pinUvAuthToken` checks, in order: the token's
 lifetime timers, the authenticity of `pinUvAuthParam`, the permission bit the
-command needs (`mc`, `ga`, `cm`, `acfg`), and — if the token is RP-bound — that
-the request's RP ID matches. Any failure returns the same
+command needs (`mc`, `ga`, `cm`, `acfg`, `lbw`), that
+the request's RP ID matches if the token is RP-bound, and the token's `userVerified` flag. Any failure returns the same
 `CTAP2_ERR_PIN_AUTH_INVALID`, so a caller cannot distinguish which check
 refused it (`cmd_clientpin.go`).
 
@@ -192,36 +194,42 @@ the platform must obtain a fresh token for the next one. A silent assertion
 (`up=false`) spends nothing, which is what lets conditional UI keep
 discovering credentials on one token.
 
-### Minting a pinUvAuthToken: PIN only
+<a id="minting-a-pinuvauthtoken-pin-only"></a>
 
-A token comes from exactly one place, `getPinUvAuthTokenUsingPinWithPermissions`
-(subcommand `0x09`, `cmd_clientpin.go`), and every mint goes through
-`beginUsingPinUvAuthTokenLocked` (`cmd_clientpin.go`), which sets the
-token's `userVerified` flag.
+### Minting a pinUvAuthToken
 
-`getPinUvAuthTokenUsingUvWithPermissions` (subcommand `0x06`) is refused with
-`CTAP2_ERR_INVALID_SUBCOMMAND` for every backend (`cmd_clientpin.go`). It
-must not treat a backend's `HandlesUserVerification` capability as an implicit
-successful verification: the phone backend reports that capability
-(`pkg/phone/phone.go`), so any local HID client could then mint a `cm`, `acfg`
-or `lbw` token without anyone being verified, then enumerate or delete
-resident credentials or change configuration. The capability means the backend
-verifies the user *inside its own key operation*: the phone's biometric gates
-`Sign` and `GenerateCredentialKey`. It is not a verification that can be run
-on demand (`go-xkms/pkg/fido2/authenticator/keybackend/keybackend.go`), and the pairing protocol has no
-biometric-gated "verify user" call whose result the authenticator could check.
-Until one exists, the capability sets the UV flag on the `makeCredential` or
-`getAssertion` whose signature the phone produced and nothing else; see the
-next section for how that is decided per credential.
+Three clientPIN subcommands mint a token: `getPinToken` (`0x05`) and
+`getPinUvAuthTokenUsingPinWithPermissions` (`0x09`) after a correct PIN, and
+`getPinUvAuthTokenUsingUvWithPermissions` (`0x06`) after a built-in user
+verification. Every mint goes through `beginUsingPinUvAuthTokenLocked`
+(`cmd_clientpin.go`), which sets the token's `userVerified` flag.
+
+Subcommand `0x06` works only when the key backend implements
+`keybackend.UserVerifier`
+(`go-xkms/pkg/fido2/authenticator/keybackend/keybackend.go`). The token is
+minted only after `VerifyUser` returned nil for that request. Any other
+backend is refused with `CTAP2_ERR_INVALID_SUBCOMMAND`. The phone backend
+implements it (`pkg/phone/phone.go`): it asks the phone for a biometric match
+of its own, outside any key operation; see
+[`phone-hsm/engineering.md`](../phone-hsm/engineering.md#on-demand-user-verification). A
+`CompositeBackend` does not implement it.
+
+The `HandlesUserVerification` capability is a different thing and never mints
+a token. It means the backend verifies the user *inside its own key
+operation*: the phone's biometric gates `Sign` and `GenerateCredentialKey`.
+It sets the UV flag on the `makeCredential` or `getAssertion` whose signature
+the phone produced and nothing else; see the next section for how that is
+decided per credential.
 
 `getInfo` keeps the two consistent. `supportsPinUvAuthToken`
-(`cmd_getinfo.go`) gates `FIDO_2_1`, `credMgmt` and `pinUvAuthToken` on the
-PIN alone. `uv=true` is advertised for a verifying backend only when there is no
-`pinUvAuthToken` surface (`cmd_getinfo.go`), because CTAP 2.1 §6.4 reads
-`uv=true` next to `pinUvAuthToken=true` as a promise that subcommand `0x06`
-works. `xkey fido2` always enables credential management, which forces the PIN
-on (`go-xkms/pkg/fido2/authenticator/config.go`), so the phone daemon reports `uv=false`,
-`pinUvAuthToken=true`: the browser collects the PIN, and the phone still asks
+(`cmd_getinfo.go`) gates `FIDO_2_1`, `credMgmt` and `pinUvAuthToken` on
+credential management and the PIN being enabled. `uv=true` is advertised when
+the backend is a `UserVerifier`, or when it verifies only inside its key
+operations and there is no `pinUvAuthToken` surface (`cmd_getinfo.go`), because
+CTAP 2.1 §6.4 reads `uv=true` next to `pinUvAuthToken=true` as a promise that
+subcommand `0x06` works. `xkey fido2` always enables credential management,
+which forces the PIN on (`go-xkms/pkg/fido2/authenticator/config.go`), so the
+phone daemon reports `uv=true` and `pinUvAuthToken=true`; the phone still asks
 for the biometric on every signature.
 
 ### Backend UP and UV are per credential
@@ -472,7 +480,7 @@ level, never constructed inline: `touch.go` (`ErrTouchDaemonNotRunning`,
 `ErrTouchFailed`), `unlock.go` (`ErrUnlockDaemonNotRunning`,
 `ErrUnlockMissingPIN`, `ErrUnlockFailed`, `ErrUnlockStillLocked`,
 `ErrUnlockIncomplete`), `fido2_status.go` (`ErrFIDO2StatusDaemonNotRunning`,
-`ErrFIDO2StatusFailed`), `fido2_provision_attestation.go` (thirteen
+`ErrFIDO2StatusFailed`), `fido2_provision_attestation.go` (fourteen
 `ErrAttestProvision*` sentinels covering storage, SO auth, CA reachability
 and chain installation), `pkg/gui/services/fido2_device_service.go`
 (`ErrFIDO2DeviceAlreadyRunning`, `ErrFIDO2DeviceNotRunning`,

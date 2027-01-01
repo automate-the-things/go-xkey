@@ -35,6 +35,10 @@ partition.
 The target must not exist yet: for an image file that already exists,
 `create` fails with `ErrImageExists`.
 
+When the FAT32 partition cannot be unmounted, `create` and `update` fail with
+`ErrUnmountFailed`, name the mount directory and delete nothing: the image and
+its files are kept. See [Troubleshooting](#troubleshooting).
+
 Each binary is copied under its own file name, and the `xkey.sh` launcher
 runs only `xkey-linux-amd64`, `xkey-linux-arm64` or `xkey-linux-arm`
 (`pkg/usb/launcher.go`). Without `--binary`, the running program is copied
@@ -192,3 +196,7 @@ sudo kill -TERM $(pgrep -f "xkey usb device start")
 - **`usb create`/`usb update` fail on a real device** — `ValidateBlockDevice`
   refuses a target that looks like a mounted system disk
   (`ErrSystemDisk`); double-check the device path.
+- **`usb: unmount failed`** — the FAT32 partition is still mounted on the
+  directory in the message (`xkey-fat32-*` for `create`, `xkey-update-*` for
+  `update`). Unmount it with `umount`, then remove the empty directory. Do not
+  delete it while it is mounted.

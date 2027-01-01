@@ -24,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -309,6 +310,16 @@ func TestValidatePIVSlot(t *testing.T) {
 			slot:    "95",
 			wantErr: false,
 		},
+		{
+			name:    "valid attestation slot",
+			slot:    "f9",
+			wantErr: false,
+		},
+		{
+			name:    "slot 96 after the last retired slot",
+			slot:    "96",
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -342,6 +353,10 @@ func TestValidatePIVSlot_Invalid(t *testing.T) {
 		{
 			name: "invalid slot 00",
 			slot: "00",
+		},
+		{
+			name: "invalid slot 96",
+			slot: "96",
 		},
 		{
 			name: "invalid slot 99",
@@ -885,6 +900,55 @@ func TestPIVDeleteCmd_Args(t *testing.T) {
 	err = pivDeleteCmd.Args(pivDeleteCmd, []string{"9a", "extra"})
 	if err == nil {
 		t.Error("pivDeleteCmd.Args should reject extra args")
+	}
+}
+
+// storeCertToDelete puts a certificate in slot 9a of a temporary store.
+func storeCertToDelete(t *testing.T) {
+	t.Helper()
+	withFilePIVStorage(t)
+	storage, err := createPIVStorage(mustBuildPIVConfig(t, nil), slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, storage.Store(xkms.PIVSlotAuthentication, pivTestCert(t, "keeper")))
+	require.NoError(t, storage.Close())
+}
+
+// Input that ends or fails before an answer is an error, and the certificate stays.
+func TestPIVDelete_EmptyStdin(t *testing.T) {
+	for name, stdin := range map[string]func(*testing.T){
+		"empty":  func(t *testing.T) { pipeStdin(t, "") },
+		"closed": closeStdin,
+	} {
+		t.Run(name, func(t *testing.T) {
+			storeCertToDelete(t)
+			stdin(t)
+
+			cmd, out := newPIVDeleteTestCmd(t, false)
+			err := runPIVDelete(cmd, []string{"9a"})
+			require.ErrorIs(t, err, ErrPIVDeleteNotConfirmed)
+			require.NotContains(t, out.String(), "Certificate deleted")
+
+			list, err := runDetached(t, runPIVList)
+			require.NoError(t, err)
+			require.Contains(t, list, "keeper")
+		})
+	}
+}
+
+// An empty line is No. An answer without a line end is still an answer.
+func TestPIVDelete_ShortAnswers(t *testing.T) {
+	for answer, want := range map[string]string{
+		"\n":  "Deletion cancelled.",
+		"yes": "Certificate deleted from slot",
+	} {
+		t.Run(want, func(t *testing.T) {
+			storeCertToDelete(t)
+			pipeStdin(t, answer)
+
+			cmd, out := newPIVDeleteTestCmd(t, false)
+			require.NoError(t, runPIVDelete(cmd, []string{"9a"}))
+			require.Contains(t, out.String(), want)
+		})
 	}
 }
 

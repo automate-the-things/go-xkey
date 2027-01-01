@@ -163,6 +163,12 @@ func runTPMPCRs(cmd *cobra.Command, args []string) (err error) {
 		output.Banks = append(output.Banks, bankOutput)
 	}
 
+	// ReadPCRs skips a bank the TPM lacks or has not allocated, so a bank asked
+	// for by name that is not in the result is an error, not empty output.
+	if pcrsBank != "" && len(output.Banks) == 0 {
+		return &DetailError{Err: ErrInvalidPCRBank, Detail: fmt.Sprintf(": the TPM has no %s bank", strings.ToLower(pcrsBank))}
+	}
+
 	// Output based on format
 	switch tpmCfg.outputFormat {
 	case "json":

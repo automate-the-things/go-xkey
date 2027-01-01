@@ -303,6 +303,21 @@ func TestExecHandler_tokenEnvVars(t *testing.T) {
 	}
 }
 
+// TestExecHandler_AWSExpirationUTC covers an expiry with a time zone offset,
+// which is written as the UTC time its "Z" says it is.
+func TestExecHandler_AWSExpirationUTC(t *testing.T) {
+	expiry := time.Date(2026, 1, 2, 10, 0, 0, 0, time.FixedZone("", 2*60*60))
+	env := NewExecHandler("true").tokenEnvVars(&TokenData{AWSCredentials: &AWSCredentials{Expiration: expiry}})
+
+	const want = "AWS_CREDENTIAL_EXPIRATION=2026-01-02T08:00:00Z"
+	for _, entry := range env {
+		if entry == want {
+			return
+		}
+	}
+	t.Errorf("tokenEnvVars() = %v, want an entry %s", env, want)
+}
+
 func TestExecHandler_Fluent(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 

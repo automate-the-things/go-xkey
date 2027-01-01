@@ -140,23 +140,36 @@ type wsFrame struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// consoleWaitLimit bounds the WebSocket handshake and each single read. It is
+// generous for a loaded runner: a wait ends as soon as its message arrives, so
+// only a real failure takes this long.
+const consoleWaitLimit = 3 * time.Minute
+
 // dialConsoleWS connects a WebSocket client to an OpenConsole endpoint URL.
 func dialConsoleWS(t *testing.T, url string) *websocket.Conn {
 	t.Helper()
-	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	dialer := websocket.Dialer{HandshakeTimeout: consoleWaitLimit}
+	conn, _, err := dialer.Dial(url, nil)
 	if err != nil {
 		t.Fatalf("ws dial %s: %v", url, err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	return conn
+}
+
+// readConsoleMessage reads one WebSocket message, with a deadline of its own.
+func readConsoleMessage(conn *websocket.Conn) (int, []byte, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(consoleWaitLimit)); err != nil {
+		return 0, nil, err
+	}
+	return conn.ReadMessage()
 }
 
 // readTextFrame reads WebSocket messages until the next TEXT control frame.
 func readTextFrame(t *testing.T, conn *websocket.Conn) wsFrame {
 	t.Helper()
 	for i := 0; i < 50; i++ {
-		mt, data, err := conn.ReadMessage()
+		mt, data, err := readConsoleMessage(conn)
 		if err != nil {
 			t.Fatalf("ws read: %v", err)
 		}
@@ -181,7 +194,7 @@ func expectEcho(t *testing.T, conn *websocket.Conn, marker string) {
 	}
 	var got strings.Builder
 	for i := 0; i < 50; i++ {
-		mt, data, err := conn.ReadMessage()
+		mt, data, err := readConsoleMessage(conn)
 		if err != nil {
 			t.Fatalf("ws read echo: %v (so far %q)", err, got.String())
 		}

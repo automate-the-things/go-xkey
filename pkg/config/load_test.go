@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
@@ -102,6 +103,31 @@ func TestLoadFromPath_FileNotFound(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrConfigNotFound),
 		"expected ErrConfigNotFound, got %v", err)
+}
+
+// TestLoadFromPath_ReadsTheConfigFileOnce proves that viper and the check of
+// the allow-list as written get the bytes of one read. No file exists at the
+// path, so a second way to read it would fail the load. It must not run in
+// parallel, because it replaces a package variable.
+func TestLoadFromPath_ReadsTheConfigFileOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	var paths []string
+	readConfigBytes = func(name string) ([]byte, error) {
+		paths = append(paths, name)
+		return []byte("log:\n  level: debug\npolicy:\n  pairing_allowed_applications:\n" +
+			"    - package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"), nil
+	}
+	t.Cleanup(func() { readConfigBytes = os.ReadFile })
+
+	cfg, err := LoadFromPath(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{path}, paths, "the config file must be read once")
+	assert.Equal(t, "debug", cfg.Log.Level)
+	assert.Equal(t, []pairing.AllowedApplication{
+		{PackageName: "com.example.app", SigningDigests: []string{allowListDigestA}},
+	}, cfg.Policy.PairingAllowedApplications)
+	_, err = PolicyCanonicalJSON(&cfg.Policy)
+	assert.NoError(t, err, "the allow-list must carry no fault")
 }
 
 func TestLoadFromPath_InvalidYAML(t *testing.T) {
@@ -520,6 +546,68 @@ func TestLoadFromPath_EnvOverride_CompositeLeafIsRejected(t *testing.T) {
 	}
 }
 
+// TestLoadFromPath_EnvOverride_AllowListBesideAFileListIsRejected proves that
+// the variable of the allow-list fails the load when the file gives the list
+// too, and that a load without the environment does not see the variable.
+func TestLoadFromPath_EnvOverride_AllowListBesideAFileListIsRejected(t *testing.T) {
+	entry := "package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"
+	for name, list := range map[string]string{
+		"list":           "    - " + entry,
+		"empty list":     "    []\n",
+		"single mapping": "      " + entry,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xkey.yaml")
+			require.NoError(t, os.WriteFile(path,
+				[]byte("policy:\n  pairing_allowed_applications:\n"+list), 0o600))
+			t.Setenv("XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS", "com.example.other")
+
+			cfg, err := LoadFromPath(path)
+			require.Error(t, err)
+			assert.Nil(t, cfg)
+			assert.ErrorIs(t, err, ErrConfigLoadFailed)
+
+			_, err = LoadFromPathForEdit(path)
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// TestLoadFromPath_ReplacedAllowListErrorIsTrueForEachSource proves that the
+// error for a list of the file that another value replaces names the variable
+// and the second key in the file, whichever of them replaced it.
+func TestLoadFromPath_ReplacedAllowListErrorIsTrueForEachSource(t *testing.T) {
+	list := "policy:\n  pairing_allowed_applications:\n    - package_name: com.example.app\n"
+	for name, tc := range map[string]struct{ content, env, replacedBy string }{
+		"environment variable": {list, "com.example.other", "a string is used"},
+		"section in another case": {
+			list + "Policy:\n  policy_version: 1\n", "", "a []pairing.AllowedApplication is used",
+		},
+		"dotted key": {list + "policy.pairing_allowed_applications: text\n", "", "a string is used"},
+		"mapping in place of the list": {
+			"policy:\n  pairing_allowed_applications:\n    package_name: com.example.app\n",
+			"com.example.other", "a string is used",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xkey.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			if tc.env != "" {
+				t.Setenv("XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS", tc.env)
+			}
+
+			cfg, err := LoadFromPath(path)
+			require.Error(t, err)
+			assert.Nil(t, cfg)
+			assert.ErrorIs(t, err, ErrConfigLoadFailed)
+			assert.Contains(t, err.Error(), tc.replacedBy)
+			assert.Contains(t, err.Error(), "XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS")
+			assert.Contains(t, err.Error(), "second key in the file")
+			assert.NotContains(t, err.Error(), "is a list in the config file")
+		})
+	}
+}
+
 // TestLoadFromPath_PIVEnvOverride proves the piv.* leaves registered by
 // registerConfigKeys are reachable through XKEY_PIV_* the same way every
 // other section is: the environment wins over the file, and a key the file
@@ -745,6 +833,73 @@ func TestLoadForEdit_IgnoresEnvironment(t *testing.T) {
 		require.ErrorIs(t, err, ErrConfigLoadFailed)
 		assert.Nil(t, cfg)
 	})
+}
+
+// TestLoadFromHomeForEdit proves that the loader for the home's config reads
+// the files LoadFromHome reads, without the environment.
+func TestLoadFromHomeForEdit(t *testing.T) {
+	setup := func(t *testing.T) (home *xhome.Home, system string) {
+		t.Helper()
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+		t.Setenv("XKEY_TRUST_STORE_PATH", "/env/trust")
+		return &xhome.Home{Root: t.TempDir()}, useSystemConfig(t)
+	}
+	const relativeStore = "log:\n  level: warn\ntrust:\n  store_path: roots\n"
+
+	t.Run("home file", func(t *testing.T) {
+		home, system := setup(t)
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte(relativeStore), 0o600))
+		require.NoError(t, os.WriteFile(system, []byte("log:\n  level: error\n"), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, "warn", cfg.Log.Level)
+		assert.Equal(t, "roots", cfg.Trust.StorePath)
+	})
+
+	t.Run("system file", func(t *testing.T) {
+		home, system := setup(t)
+		require.NoError(t, os.WriteFile(system, []byte(relativeStore), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, "warn", cfg.Log.Level)
+		assert.Equal(t, filepath.Join(filepath.Dir(system), "roots"), cfg.Trust.StorePath,
+			"the path must name the same directory from the home's file")
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		home, _ := setup(t)
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, DefaultConfig(), cfg)
+	})
+
+	t.Run("damaged file", func(t *testing.T) {
+		home, _ := setup(t)
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte("log: [\n"), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.ErrorIs(t, err, ErrConfigLoadFailed)
+		assert.Nil(t, cfg)
+	})
+}
+
+// TestLoadFromPathForEdit proves that the loader for a named file ignores the
+// environment and refuses a missing file.
+func TestLoadFromPathForEdit(t *testing.T) {
+	t.Setenv("XKEY_LOG_LEVEL", "debug")
+	path := filepath.Join(t.TempDir(), "custom.yaml")
+
+	cfg, err := LoadFromPathForEdit(path)
+	require.ErrorIs(t, err, ErrConfigNotFound)
+	assert.Nil(t, cfg)
+
+	require.NoError(t, os.WriteFile(path, []byte("log:\n  level: warn\n"), 0o600))
+	cfg, err = LoadFromPathForEdit(path)
+	require.NoError(t, err)
+	assert.Equal(t, "warn", cfg.Log.Level)
 }
 
 // TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies proves the same for

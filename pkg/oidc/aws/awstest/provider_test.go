@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -498,19 +499,31 @@ func TestThumbprint_MatchesRFC9449(t *testing.T) {
 	assert.Equal(t, "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I", thumbprint)
 }
 
-// TestThumbprint_RefusesAKeyTheProviderCannotVerify covers another curve and
-// a P-256 key that has no point; no refresh token is issued for either. A point
-// off the curve can only come in a proof: see TestProvider_RefusesAProof.
+// TestThumbprint_RefusesAKeyTheProviderCannotVerify covers a missing key, a key
+// without a curve, another curve, a P-256 key that has no point and a point that
+// is not on P-256; no refresh token is issued for any of them.
 func TestThumbprint_RefusesAKeyTheProviderCannotVerify(t *testing.T) {
 	provider := awstest.NewProvider(t)
 	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	noCurve := p256.PublicKey
+	noCurve.Curve = nil
+	offCurve := ecdsa.PublicKey{
+		Curve: elliptic.P256(),
+		X:     big.NewInt(1), //nolint:staticcheck // a point off the curve is the input under test and a validating constructor would refuse to build it.
+		Y:     big.NewInt(1), //nolint:staticcheck // a point off the curve is the input under test and a validating constructor would refuse to build it.
+	}
 
 	tests := []struct {
 		name string
 		key  *ecdsa.PublicKey
 	}{
+		{name: "nil", key: nil},
+		{name: "no curve", key: &noCurve},
 		{name: "P-384", key: &p384.PublicKey},
+		{name: "off the curve", key: &offCurve},
 		{name: "P-256 without a point", key: &ecdsa.PublicKey{Curve: elliptic.P256()}},
 	}
 	for _, tt := range tests {

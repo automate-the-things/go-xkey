@@ -18,6 +18,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -396,14 +398,6 @@ func (s *PIVService) isLocalEnabled() bool {
 	return s.localEnabled
 }
 
-// getLocalBackend returns the ID of the backend of this computer that is
-// chosen for PIV operations.
-func (s *PIVService) getLocalBackend() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.localBackend
-}
-
 // localXKMSBackend returns the name under which the xkms library knows the
 // backend of this computer that is chosen for PIV operations. It fails when
 // that is a PKCS#11 token and not the connected one.
@@ -484,7 +478,7 @@ func (s *PIVService) GetSlots() ([]PIVSlot, error) {
 	if s.isLocalEnabled() {
 		return s.getLocalSlots()
 	}
-	return s.emptySlots(), nil
+	return nil, &WrappedError{Msg: "piv_service: no PIV backend, the slots are unknown", Err: ErrPIVClientNotSet}
 }
 
 // GetCertificate returns the certificate details for a given slot.
@@ -671,7 +665,7 @@ func (s *PIVService) ExportCertificate(slot string) (string, error) {
 			Format:  "pem",
 		})
 		if err != nil {
-			return "", ErrPIVNoCertificate
+			return "", certificateReadError(slot, err, true)
 		}
 		return string(resp.Certificate), nil
 	}
@@ -686,7 +680,7 @@ func (s *PIVService) ExportCertificate(slot string) (string, error) {
 			Format:  "pem",
 		})
 		if err != nil {
-			return "", ErrPIVNoCertificate
+			return "", certificateReadError(slot, err, false)
 		}
 		return string(resp.Certificate), nil
 	}
@@ -834,6 +828,16 @@ func certificateAbsent(err error, remoteMessage bool) bool {
 	return strings.Contains(err.Error(), xkms.ErrPIVCertificateNotFound.Error())
 }
 
+// certificateReadError returns ErrPIVNoCertificate if err says that the slot
+// has no certificate. Any other failure keeps its cause: a slot that cannot be
+// read is not an empty slot. remoteMessage is as in certificateAbsent.
+func certificateReadError(slot string, err error, remoteMessage bool) error {
+	if certificateAbsent(err, remoteMessage) {
+		return ErrPIVNoCertificate
+	}
+	return &WrappedError{Msg: "piv_service: cannot read the certificate of slot " + slot, Err: err}
+}
+
 // keyListingFailure decides what DeleteCertificate returns when the key listing
 // fails after the certificate step.
 //
@@ -872,12 +876,13 @@ func keyListingFailure(slot string, certNotFound bool, listErr error) error {
 // public-key or CSR output formats), the certificate deletion is a no-op
 // but the underlying key is still removed so the slot becomes fully empty.
 // On this computer pivslot chooses the key: a key that states another slot is
-// never deleted, and when several keys fit, nothing is.
+// never deleted, and when several keys fit, nothing is. An invalid slot is
+// refused before anything is listed or deleted.
 func (s *PIVService) DeleteCertificate(slot string) error {
-	if slot == "" {
-		return ErrPIVInvalidSlot
-	}
 	slot = strings.ToLower(slot)
+	if err := xkms.ValidatePIVSlot(xkms.PIVSlot(slot)); err != nil {
+		return &WrappedError{Msg: fmt.Sprintf("pivcert: delete slot %q", slot), Err: ErrPIVInvalidSlot}
+	}
 
 	if client := s.remoteClient(); client != nil {
 		backend := s.GetBackend()
@@ -1020,7 +1025,7 @@ func (s *PIVService) getRemoteCertificate(client transport.Client, slot string) 
 		Format:  "pem",
 	})
 	if err != nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, err, true)
 	}
 	return parseCertificateResponse(slot, resp.Certificate)
 }
@@ -1046,20 +1051,24 @@ func (s *PIVService) generateRemoteKey(client transport.Client, slot, algorithm 
 
 // --- Local operation methods ---
 
-// getLocalSlots fetches slot status from the local PIV manager.
+// getLocalSlots fetches slot status from the local PIV manager. Slots that
+// cannot be read are an error and never empty slots: a key can be in use there.
+// The connections are held, so that every slot is of the token that was chosen.
 func (s *PIVService) getLocalSlots() ([]PIVSlot, error) {
+	defer s.holdTokens()()
 	backend, name, err := s.chosenXKMSBackend()
-	if errors.Is(err, ErrPIVTokenNotConnected) {
-		return s.emptySlots(), nil
-	}
 	if err != nil {
 		return nil, err
 	}
 	resp, err := xkms.ListPIVSlots(s.ctx, &transport.ListPIVSlotsRequest{Backend: name})
+	if errors.Is(err, xkms.ErrPIVInvalidCertificate) {
+		// One damaged certificate fails the list of the store.
+		slog.Warn("PIV slots are read one by one", "backend", backend, "error", err)
+		resp, err = s.readSlotsOneByOne(name)
+	}
 	if err != nil {
-		slog.Debug("PIV getLocalSlots failed", "backend", backend, "error", err)
-		// Return empty slot metadata in degraded mode.
-		return s.emptySlots(), nil
+		slog.Error("PIV getLocalSlots failed", "backend", backend, "error", err)
+		return nil, &WrappedError{Msg: "piv_service: cannot read the PIV slots of " + backend, Err: err}
 	}
 	// Remap the backend field from xkms category name back to the
 	// frontend-facing local backend ID so filtering works correctly.
@@ -1067,6 +1076,91 @@ func (s *PIVService) getLocalSlots() ([]PIVSlot, error) {
 		resp.Slots[i].Backend = backend
 	}
 	return s.mapTransportSlots(resp), nil
+}
+
+// readSlotsOneByOne returns the status of each slot of the xkms backend name.
+// A slot with a damaged certificate has a certificate without details. Any
+// other failure is an error, as in getLocalSlots.
+func (s *PIVService) readSlotsOneByOne(name string) (*transport.ListPIVSlotsResponse, error) {
+	resp := &transport.ListPIVSlotsResponse{}
+	for _, meta := range pivSlotMeta {
+		status, err := s.readSlot(name, meta.Slot)
+		if err != nil {
+			return nil, err
+		}
+		resp.Slots = append(resp.Slots, status)
+	}
+	return resp, nil
+}
+
+// readSlot returns the status of one slot of the xkms backend name.
+func (s *PIVService) readSlot(name, slot string) (transport.PIVSlotStatus, error) {
+	status := transport.PIVSlotStatus{Slot: slot}
+	resp, err := xkms.GetPIVCertificate(s.ctx, &transport.GetPIVCertificateRequest{
+		Backend: name,
+		Slot:    slot,
+		Format:  "pem",
+	})
+	if certificateAbsent(err, false) {
+		status.Algorithm, err = s.slotKeyAlgorithm(name, slot)
+		return status, err
+	}
+	if err != nil && !errors.Is(err, xkms.ErrPIVInvalidCertificate) {
+		return status, certificateReadError(slot, err, false)
+	}
+
+	status.HasCert = true
+	if err != nil {
+		return status, nil
+	}
+	cert, err := parseCertificateResponse(slot, resp.Certificate)
+	if err != nil {
+		slog.Warn("PIV certificate is damaged", "slot", slot, "error", err)
+		return status, nil
+	}
+	status.Subject = cert.Subject
+	status.Issuer = cert.Issuer
+	status.Algorithm = cert.Algorithm
+	status.KeySize = cert.KeySize
+	status.NotAfter = cert.NotAfter
+	status.Fingerprint = cert.Fingerprint
+	return status, nil
+}
+
+// slotKeyAlgorithm returns the algorithm of the key in a slot of the xkms
+// backend name, or "" if the slot has no key. "Key not found" alone does not
+// say so: the SDK reports other failures to reach a key that way too.
+func (s *PIVService) slotKeyAlgorithm(name, slot string) (string, error) {
+	backend, err := xkms.GetBackend(name)
+	if err != nil {
+		return "", &WrappedError{Msg: "piv_service: cannot read the key of slot " + slot, Err: err}
+	}
+	signer, err := pivslot.BackendSigner(s.ctx, backend, xkms.PIVSlot(slot))
+	switch {
+	case err == nil:
+		return publicKeyAlgorithmName(signer.Public()), nil
+	case errors.Is(err, pivslot.ErrKeyNotFound):
+		return "", nil
+	case errors.Is(err, pivslot.ErrKeyAmbiguous):
+		// Never an empty slot, also when "key not found" is joined to it.
+	case errors.Is(err, xkms.ErrBackendKeyNotFound) && pivslot.StatesNoKey(backend, xkms.PIVSlot(slot)):
+		return "", nil
+	}
+	return "", &WrappedError{Msg: "piv_service: cannot read the key of slot " + slot, Err: err}
+}
+
+// publicKeyAlgorithmName returns the name of the algorithm of a public key.
+func publicKeyAlgorithmName(pub crypto.PublicKey) string {
+	cert := &x509.Certificate{}
+	switch pub.(type) {
+	case *rsa.PublicKey:
+		cert.PublicKeyAlgorithm = x509.RSA
+	case *ecdsa.PublicKey:
+		cert.PublicKeyAlgorithm = x509.ECDSA
+	case ed25519.PublicKey:
+		cert.PublicKeyAlgorithm = x509.Ed25519
+	}
+	return certAlgorithmName(cert)
 }
 
 // getLocalCertificate retrieves a certificate from the local PIV manager.
@@ -1081,7 +1175,7 @@ func (s *PIVService) getLocalCertificate(slot string) (*PIVCertificate, error) {
 		Format:  "pem",
 	})
 	if err != nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, err, false)
 	}
 	return parseCertificateResponse(slot, resp.Certificate)
 }
@@ -1120,23 +1214,6 @@ func (s *PIVService) generateLocalKey(slot, algorithm string) (*PIVGenerateKeyRe
 }
 
 // --- Shared helpers ---
-
-// emptySlots returns the primary PIV slot descriptors without certificate data.
-func (s *PIVService) emptySlots() []PIVSlot {
-	backend := s.getLocalBackend()
-	slots := make([]PIVSlot, 0, len(pivSlotMeta))
-	for _, meta := range pivSlotMeta {
-		slots = append(slots, PIVSlot{
-			Slot:               meta.Slot,
-			Name:               meta.Name,
-			Description:        meta.Description,
-			HasCert:            false,
-			Backend:            backend,
-			BackendDisplayName: s.resolveBackendDisplayName(backend),
-		})
-	}
-	return slots
-}
 
 // mapTransportSlots converts a ListPIVSlotsResponse into the GUI slot model,
 // merging certificate status from the response with static slot metadata.
@@ -1675,15 +1752,17 @@ func (s *PIVService) resolveBackendDisplayName(backendID string) string {
 }
 
 // parseCertificateResponse decodes a PEM certificate response into a PIVCertificate.
+// Data that cannot be decoded is a certificate that cannot be read, and never
+// ErrPIVNoCertificate: the slot is not empty.
 func parseCertificateResponse(slot string, certData []byte) (*PIVCertificate, error) {
 	block, _ := pem.Decode(certData)
 	if block == nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, ErrPIVInvalidPEM, false)
 	}
 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, ErrPIVNoCertificate
+		return nil, certificateReadError(slot, err, false)
 	}
 
 	fingerprint := sha256.Sum256(cert.Raw)

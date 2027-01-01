@@ -150,6 +150,12 @@ func init() {
 		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
+// newServeAppLock creates the app lock of one `extension serve` run. Tests
+// replace it to reach the service after the command returned.
+var newServeAppLock = func(pinSvc *services.PINService, barrierSvc *services.BarrierService) *services.AppLockService {
+	return services.NewAppLockService(pinSvc, barrierSvc)
+}
+
 // runExtensionServe is the entry point for the headless IPC server command.
 func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	// 0. Refuse before touching anything unless the user let other apps
@@ -188,9 +194,12 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	logger.Info("starting headless autofill IPC server",
 		slog.String("home", home.Root))
 
-	// 3. Ensure data directory exists.
+	// 3. Ensure data directory exists, with the login store in it.
 	dataDir, err := home.EnsureDataDir()
 	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
+	}
+	if err := xhome.RestoreLoginStore(dataDir); err != nil {
 		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
 	}
 
@@ -199,7 +208,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	barrierSvc := services.NewBarrierService(home.Root, logger)
 	barrierSvc.SetDataDir(dataDir)
 
-	appLockSvc := services.NewAppLockService(pinSvc, barrierSvc)
+	appLockSvc := newServeAppLock(pinSvc, barrierSvc)
+	defer services.StopAutoLock(appLockSvc)
 	appLockSvc.SetDataDir(dataDir)
 	pinSvc.SetAppLockService(appLockSvc)
 	passwordSvc := services.NewStaticPasswordService(nil)
@@ -903,6 +913,11 @@ func (h *headlessHandler) HandleAutofillPolicy() (*ipc.AutofillResult, error) {
 // HandleAutofillSave implements ipc.AutofillHandler by delegating to AutoFillService.
 func (h *headlessHandler) HandleAutofillSave(domain, username, password, title string) (*ipc.AutofillResult, error) {
 	return h.autofillSvc.HandleAutofillSave(domain, username, password, title)
+}
+
+// HandleAutofillUpdate implements ipc.AutofillHandler by delegating to AutoFillService.
+func (h *headlessHandler) HandleAutofillUpdate(id, domain, username, password string) (*ipc.AutofillResult, error) {
+	return h.autofillSvc.HandleAutofillUpdate(id, domain, username, password)
 }
 
 // HandleAutofillIgnoreDomain implements ipc.AutofillHandler by delegating to AutoFillService.

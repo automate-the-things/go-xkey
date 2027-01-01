@@ -69,6 +69,9 @@ func enterConnection(t *testing.T, p *BLEPeripheral) func() {
 // cancels. Waiting on connWG unconditionally therefore let a third party's
 // stuck handler make Stop never return.
 func TestBLEPeripheral_StopBoundsTheConnectionJoin(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	shrinkPeripheralTimeout(t, 100*time.Millisecond)
 
 	p := newTestPeripheral(t, &echoHandler{}, newCaptureWriter())
@@ -110,6 +113,9 @@ func TestBLEPeripheral_StopBoundsTheConnectionJoin(t *testing.T) {
 // unconditional: a peripheral with nothing in flight must still free its key
 // and report success.
 func TestBLEPeripheral_StopDestroysTheKeyOnACleanJoin(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	shrinkPeripheralTimeout(t, 5*time.Second)
 
 	p := newTestPeripheral(t, &echoHandler{}, newCaptureWriter())
@@ -155,6 +161,9 @@ func TestBLEPeripheral_StopDestroysTheKeyOnACleanJoin(t *testing.T) {
 // already present and stop regenerating. The two fields stay separate, and
 // this test fails if they are merged.
 func TestAdoptedStaticKeyIsSeparateFromTheGeneratedOne(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	key, err := bootstrap.GenerateNoiseStaticKey()
 	if err != nil {
 		t.Fatalf("GenerateStaticKey: %v", err)

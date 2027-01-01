@@ -20,12 +20,14 @@ import (
 	"context"
 	"crypto/fips140"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -38,6 +40,11 @@ import (
 // params object. Handlers run on the read loop goroutine and must not block.
 type EventHandler func(method string, params json.RawMessage)
 
+// callTimeout bounds each exchange with Chrome: connecting to it, one CDP
+// call, and the teardown of a bridge. A Chrome that does not answer within it
+// is treated as not answering at all.
+const callTimeout = 10 * time.Second
+
 // Client connects to Chrome's debugging WebSocket and controls the WebAuthn domain.
 type Client struct {
 	conn         *websocket.Conn
@@ -46,8 +53,31 @@ type Client struct {
 	mu           sync.Mutex
 	pending      map[int64]chan rawResponse
 	done         chan struct{}
-	eventMu      sync.RWMutex
+	eventMu      sync.Mutex
 	eventHandler EventHandler
+
+	// eventOver is closed when the latest call of an event handler returns.
+	// It is nil before the first one, and guarded by eventMu like the handler.
+	eventOver chan struct{}
+
+	// writeTurn holds one value while a call writes: the connection supports
+	// only one writer of messages at a time. It is a channel and not a mutex so
+	// that the wait for the turn can end with the context of the call.
+	writeTurn chan struct{}
+
+	// closeOnce makes only the first disconnect act on the connection.
+	closeOnce sync.Once
+
+	// timeout replaces callTimeout in tests. Zero means callTimeout.
+	timeout time.Duration
+}
+
+// limit is the time one exchange with Chrome may take.
+func (c *Client) limit() time.Duration {
+	if c.timeout > 0 {
+		return c.timeout
+	}
+	return callTimeout
 }
 
 // OnEvent registers a handler for unsolicited CDP events. Passing nil clears
@@ -133,12 +163,21 @@ type addAuthenticatorResult struct {
 
 // NewClient connects to Chrome's debugging port, discovers the WebSocket
 // URL via /json/version, and establishes a persistent WebSocket connection.
+// It fails when Chrome has not answered within callTimeout.
 func NewClient(host string, port int, logger *slog.Logger) (*Client, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	return newClient(ctx, host, port, logger)
+}
+
+// newClient is NewClient within the limit of ctx, which ends with the
+// connection's setup and does not bound the connection itself.
+func newClient(ctx context.Context, host string, port int, logger *slog.Logger) (*Client, error) {
 	if fips140.Enforced() {
 		return nil, ErrCDPFIPSUnsupported
 	}
 
-	wsURL, err := discoverWebSocketURL(host, port)
+	wsURL, err := discoverWebSocketURL(ctx, host, port)
 	if err != nil {
 		return nil, err
 	}
@@ -146,38 +185,44 @@ func NewClient(host string, port int, logger *slog.Logger) (*Client, error) {
 	logger.Info("connecting to Chrome DevTools", slog.String("url", wsURL))
 
 	dialer := websocket.DefaultDialer
-	conn, _, err := dialer.Dial(wsURL, nil)
+	conn, _, err := dialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrCDPConnectionFailed, Cause: err}
 	}
 
-	c := &Client{
-		conn:    conn,
-		logger:  logger,
-		pending: make(map[int64]chan rawResponse),
-		done:    make(chan struct{}),
-	}
+	c := clientOn(conn, logger)
 
 	go c.readLoop()
 
 	return c, nil
 }
 
+// clientOn returns a Client on conn. The caller starts its read loop.
+func clientOn(conn *websocket.Conn, logger *slog.Logger) *Client {
+	return &Client{
+		conn:      conn,
+		logger:    logger,
+		pending:   make(map[int64]chan rawResponse),
+		done:      make(chan struct{}),
+		writeTurn: make(chan struct{}, 1),
+	}
+}
+
 // discoverWebSocketURL discovers a page-level DevTools WebSocket URL from
 // Chrome's /json endpoint. The WebAuthn domain is only available on page
 // targets, not the browser-level target returned by /json/version.
 // If no page targets exist, a new blank tab is created via PUT /json/new.
-func discoverWebSocketURL(host string, port int) (string, error) {
+func discoverWebSocketURL(ctx context.Context, host string, port int) (string, error) {
 	baseURL := fmt.Sprintf("http://%s:%d", host, port)
 
 	// Try to find an existing page target.
-	wsURL, err := findPageTarget(baseURL)
+	wsURL, err := findPageTarget(ctx, baseURL)
 	if err == nil {
 		return wsURL, nil
 	}
 
 	// No page targets found — create a blank tab.
-	wsURL, err = createBlankTarget(baseURL)
+	wsURL, err = createBlankTarget(ctx, baseURL)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrCDPWebSocketURLNotFound,
 			Cause: &WrappedError{Msg: "no page targets and failed to create one", Err: err}}
@@ -187,8 +232,13 @@ func discoverWebSocketURL(host string, port int) (string, error) {
 }
 
 // findPageTarget queries /json for the first available page target.
-func findPageTarget(baseURL string) (string, error) {
-	resp, err := http.Get(baseURL + "/json")
+func findPageTarget(ctx context.Context, baseURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/json", nil)
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: ErrCDPRequestFailed, Cause: err}
+	}
+
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrCDPVersionFetchFailed, Cause: err}
 	}
@@ -215,8 +265,8 @@ func findPageTarget(baseURL string) (string, error) {
 
 // createBlankTarget creates a new blank tab via PUT /json/new and returns
 // its page-level WebSocket URL.
-func createBlankTarget(baseURL string) (string, error) {
-	req, err := http.NewRequest(http.MethodPut, baseURL+"/json/new?about:blank", nil)
+func createBlankTarget(ctx context.Context, baseURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, baseURL+"/json/new?about:blank", nil)
 	if err != nil {
 		return "", &SentinelCauseError{Sentinel: ErrCDPRequestFailed, Cause: err}
 	}
@@ -292,21 +342,41 @@ func (c *Client) readLoop() {
 
 // dispatchEvent forwards an unsolicited CDP event to the registered handler.
 func (c *Client) dispatchEvent(method string, params json.RawMessage) {
-	c.eventMu.RLock()
+	c.eventMu.Lock()
 	handler := c.eventHandler
-	c.eventMu.RUnlock()
+	var over chan struct{}
+	if handler != nil {
+		over = make(chan struct{})
+		c.eventOver = over
+	}
+	c.eventMu.Unlock()
 
 	if handler == nil {
 		c.logger.Debug("CDP event dropped (no handler)", slog.String("method", method))
 		return
 	}
 
+	// eventMu is free during the call: a slow handler blocks only the read loop.
+	defer close(over)
 	handler(method, params)
 }
 
+// detachHandler clears the event handler, after which no new call of it
+// starts. The returned channel closes when the call under way returns; it is
+// nil when there was none.
+func (c *Client) detachHandler() <-chan struct{} {
+	c.eventMu.Lock()
+	defer c.eventMu.Unlock()
+	c.eventHandler = nil
+	return c.eventOver
+}
+
 // send dispatches a CDP method call and waits for the corresponding response.
-// It respects context cancellation for timeout and shutdown.
+// It ends when ctx does, and at the latest after the client's limit.
 func (c *Client) send(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.limit())
+	defer cancel()
+
 	id := c.nextID.Add(1)
 
 	req := cdpRequest{
@@ -328,11 +398,11 @@ func (c *Client) send(ctx context.Context, method string, params interface{}) (j
 
 	c.logger.Debug("CDP send", slog.String("method", method), slog.Int64("id", id))
 
-	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+	if err := c.write(ctx, data); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return nil, &SentinelCauseError{Sentinel: ErrCDPWriteFailed, Cause: err}
+		return nil, err
 	}
 
 	select {
@@ -341,13 +411,85 @@ func (c *Client) send(ctx context.Context, method string, params interface{}) (j
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return nil, &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: ctx.Err()}
-	case resp := <-ch:
+	case resp, ok := <-ch:
+		if !ok {
+			// Close gave up on this call: there is no answer.
+			return nil, ErrCDPConnectionFailed
+		}
 		if resp.Error != nil {
 			return nil, &DetailError{Err: ErrCDPProtocolError, Detail: fmt.Sprintf(": code=%d message=%s", resp.Error.Code, resp.Error.Message)}
 		}
 		return resp.Result, nil
 	case <-c.done:
 		return nil, ErrCDPConnectionFailed
+	}
+}
+
+// write sends one message. It waits for its turn behind the writes of other
+// calls, and then for the connection, no longer than ctx allows, also when ctx
+// is cancelled meanwhile. A call whose time is up before its turn comes writes
+// nothing and leaves the connection usable: only a write that times out or is
+// interrupted makes it unusable.
+func (c *Client) write(ctx context.Context, data []byte) error {
+	select {
+	case c.writeTurn <- struct{}{}:
+		defer func() { <-c.writeTurn }()
+	case <-ctx.Done():
+		return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: ctx.Err()}
+	}
+
+	// The turn can come at the moment ctx ends.
+	if err := ctx.Err(); err != nil {
+		return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: err}
+	}
+	deadline, _ := ctx.Deadline()
+	if err := c.conn.SetWriteDeadline(deadline); err != nil {
+		return &SentinelCauseError{Sentinel: ErrCDPWriteFailed, Cause: err}
+	}
+
+	endInterrupt := c.interruptWrite(ctx)
+	err := c.conn.WriteMessage(websocket.TextMessage, data)
+	endInterrupt()
+
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return &SentinelCauseError{Sentinel: ErrCDPRequestTimeout, Cause: context.Canceled}
+		}
+		return &SentinelCauseError{Sentinel: ErrCDPWriteFailed, Cause: err}
+	}
+	return nil
+}
+
+// interruptWrite ends the write that follows when ctx is cancelled, by moving
+// the deadline of the socket to now. It first gives the write a moment to
+// finish, because an interrupted write leaves the connection unusable, and it
+// repeats the move because the write may set its own deadline after it. The
+// caller has the write turn and calls the returned function after the write.
+func (c *Client) interruptWrite(ctx context.Context) func() {
+	written := make(chan struct{})
+	over := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(over)
+		ticker := time.NewTicker(max(c.limit()/100, time.Millisecond))
+		defer ticker.Stop()
+		for {
+			select {
+			case <-written:
+				return
+			case <-ticker.C:
+				if err := c.conn.NetConn().SetWriteDeadline(time.Now()); err != nil {
+					c.logger.Debug("CDP write interrupt failed", slog.String("error", err.Error()))
+					return
+				}
+			}
+		}
+	})
+	return func() {
+		close(written)
+		if !stop() {
+			// The next write must not meet a deadline moved for this one.
+			<-over
+		}
 	}
 }
 
@@ -464,20 +606,45 @@ func (c *Client) Disable(ctx context.Context) error {
 	return nil
 }
 
+// disconnect says goodbye to Chrome, waiting for that no longer than until
+// deadline, and closes the connection, which ends the read loop. Only the first
+// call does anything.
+func (c *Client) disconnect(deadline time.Time) error {
+	var closeErr error
+	c.closeOnce.Do(func() {
+		// A control message may be written while a call is writing its own.
+		err := c.conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+			deadline,
+		)
+		if err != nil {
+			c.logger.Warn("CDP close write failed", slog.String("error", err.Error()))
+		}
+		closeErr = c.conn.Close()
+	})
+	return closeErr
+}
+
 // Close gracefully shuts down the WebSocket connection and stops the read loop.
+// It waits no longer than the client's limit, and returns an error when the
+// read loop is not over by then because an event handler has not returned. A
+// further Close only waits for the read loop.
 func (c *Client) Close() error {
-	err := c.conn.WriteMessage(
-		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
-	)
-	if err != nil {
-		c.logger.Warn("CDP close write failed", slog.String("error", err.Error()))
+	limit := c.limit()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+
+	// A peer that stops reading leaves the read loop half of the time to end.
+	closeErr := c.disconnect(time.Now().Add(limit / 2))
+
+	var loopErr error
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+		loopErr = &SentinelCauseError{Sentinel: ErrCDPRequestTimeout,
+			Cause: &WrappedError{Msg: "an event handler is still running", Err: ctx.Err()}}
 	}
-
-	closeErr := c.conn.Close()
-
-	// Wait for the read loop to exit.
-	<-c.done
 
 	// Drain any remaining pending requests.
 	c.mu.Lock()
@@ -488,9 +655,9 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 
 	if closeErr != nil {
-		return &SentinelCauseError{Sentinel: ErrCDPConnectionFailed, Cause: closeErr}
+		closeErr = &SentinelCauseError{Sentinel: ErrCDPConnectionFailed, Cause: closeErr}
 	}
-	return nil
+	return errors.Join(closeErr, loopErr)
 }
 
 // MarshalRequest serializes a CDP request to JSON. Exported for testing

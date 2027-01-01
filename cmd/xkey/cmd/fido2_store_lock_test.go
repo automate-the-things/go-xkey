@@ -210,7 +210,7 @@ func TestNewFIDO2Device_SecondFirstStartWhileTheBarrierOpens(t *testing.T) {
 	saved := openFIDO2BarrierBackend
 	t.Cleanup(func() { openFIDO2BarrierBackend = saved })
 	opens := 0
-	openFIDO2BarrierBackend = func(pw, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+	openFIDO2BarrierBackend = func(pw barrierPassword, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 		opens++
 		if opens > 1 {
 			return saved(pw, dataDir, tpmDevice)

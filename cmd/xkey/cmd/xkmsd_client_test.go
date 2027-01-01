@@ -440,6 +440,28 @@ func TestXKMSdEndpoint_Client_SchemeDispatch(t *testing.T) {
 	}
 }
 
+func TestXKMSdEndpointClient_UppercaseUnixScheme(t *testing.T) {
+	tests := []struct {
+		url      string
+		wantAddr string
+	}{
+		{url: "UNIX:///run/XKMS/Xkms.sock", wantAddr: "/run/XKMS/Xkms.sock"},
+		{url: "Unix://XKMS-Data/xkms.sock", wantAddr: "XKMS-Data/xkms.sock"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.url, func(t *testing.T) {
+			client, err := XKMSdEndpoint{URL: test.url}.Client()
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+
+			configured, ok := client.(configuredTransport)
+			require.True(t, ok, "transport should expose its configuration")
+			assert.Equal(t, test.wantAddr, configured.Config().Address)
+		})
+	}
+}
+
 func TestXKMSdEndpoint_Client_ThreadsTokenAndCABundle(t *testing.T) {
 	caFile := writeTestCABundle(t)
 

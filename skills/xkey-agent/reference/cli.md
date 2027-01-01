@@ -1205,6 +1205,58 @@ Report whether the FIDO2 virtual device daemon is running
 
 Usage: `xkey fido2 status`
 
+## xkey git-signing
+
+Sign git commits and tags with an xkey SSH key
+
+Usage: `xkey git-signing`
+
+## xkey git-signing disable
+
+Put back the git configuration that stood before
+
+Usage: `xkey git-signing disable [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--global` | bool | false | the git configuration of the user |
+| `--local` | bool | false | the repository of the working directory |
+
+## xkey git-signing enable
+
+Set git to sign commits and tags with an xkey SSH key
+
+Usage: `xkey git-signing enable --key NAME [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--dry-run` | bool | false | show the changes and make none |
+| `--global` | bool | false | the git configuration of the user |
+| `--key` | string |  | name of the xkey SSH key (required) |
+| `--local` | bool | false | the repository of the working directory |
+| `--local-store` | bool | false | use the SSH store of this machine even when an xkmsd server is configured |
+| `--no-auto-sign` | bool | false | sign only on request (git commit -S, git tag -s) |
+| `--owner` | string |  | owner of the key (default: $USER) |
+| `--principal` | string |  | name of the signer in the list of allowed signers (default: user.email of git) |
+| `--scope` | string | user | scope of the key (tenant, user or service) |
+| `--server` | string |  | xkmsd server that holds the key |
+| `--tls-ca` | string |  | TLS CA certificate file used to verify the server |
+
+## xkey git-signing status
+
+Show where git signs with an xkey SSH key
+
+Usage: `xkey git-signing status [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--global` | bool | false | the git configuration of the user |
+| `--local` | bool | false | the repository of the working directory |
+
 ## xkey key
 
 Key operations on xkmsd
@@ -1512,6 +1564,7 @@ Usage: `xkey oidc aws [flags]`
 | `--callback-port` | int | 0 | Port of the default redirect URL (default: oidc.callback_port, 8085) |
 | `--credentials-file` | string | ~/.aws/credentials | Path to AWS credentials file |
 | `--cross-device` | bool | false | Enable cross-device authentication flow |
+| `--dpop-key` | string | software | What holds the DPoP key of the AWS login: software, tpm or phone (phone is not available yet) |
 | `--exec` | string |  | Execute script after login (for --output exec) |
 | `--log-file` | string |  | Log file for background refresh (default: ~/.xkey/logs/aws-{region}.log) |
 | `--no-browser` | bool | false | Don't open browser, print URL instead |
@@ -1608,6 +1661,7 @@ Usage: `xkey oidc providers add [flags]`
 | `--cross-device` | bool | false | Enable AWS cross-device authentication |
 | `--device-endpoint` | string |  | server credential device authorization endpoint |
 | `--device-style` | string |  | server credential device login protocol: rfc8628 (default) or openai |
+| `--dpop-key` | string | software | What holds the DPoP key of the AWS login: software, tpm or phone (phone is not available yet) |
 | `--exec` | string |  | Script to execute after login |
 | `--issuer` | string |  | OIDC provider issuer URL (required for type=oidc) |
 | `--jwks-uri` | string |  | Manual JWKS URI (skips discovery; requires --authorization-endpoint and --token-endpoint) |
@@ -2233,6 +2287,55 @@ Usage: `xkey secret-service [flags]`
 | `--strategy` | string |  | barrier seal strategy override (default: the strategy the barrier was initialized with) |
 | `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
 
+## xkey share
+
+Manage the Shamir shares you hold
+
+Usage: `xkey share`
+
+## xkey share delete
+
+Delete a share you hold
+
+Usage: `xkey share delete <name> [flags]`
+
+Aliases: rm
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--force`, `-f` | bool | false | Delete without asking |
+
+## xkey share list
+
+List the shares you hold
+
+Usage: `xkey share list [flags]`
+
+Aliases: ls
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+
+## xkey share request
+
+Make the keys and the files that register you as a holder
+
+Usage: `xkey share request <name> [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--csr-file` | string |  | File to write the certificate request to (required) |
+| `--encryption-key-file` | string |  | File to write the public envelope key to (required) |
+| `--kem` | string |  | Suite of the envelope key: dhkem-p256, dhkem-p384, dhkem-x25519, mlkem768-x25519 (default: the hybrid one) |
+| `--key-backend` | string |  | Where the certificate key is made: tpm, piv, pkcs11 or software (default: the TPM, or software without one) |
+| `--piv-slot` | string | 9a | PIV slot for --key-backend piv |
+
 ## xkey ssh
 
 SSH key, host-key, and authorized-key management
@@ -2620,7 +2723,7 @@ Usage: `xkey tpm clear [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--force` | bool | false | Force TPM clear via UEFI PPI (requires root, triggers reboot) |
-| `--hierarchy` | string | lockout | Authorization hierarchy for standard clear (lockout, owner, platform) |
+| `--hierarchy` | string | lockout | Authorization hierarchy for standard clear (only lockout is supported) |
 | `--lockout-auth` | string |  | Lockout hierarchy authorization password |
 | `--yes`, `-y` | bool | false | Skip confirmation prompt |
 
@@ -2699,7 +2802,7 @@ Usage: `xkey tpm iak csr [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm iak export
 
@@ -2761,8 +2864,10 @@ Usage: `xkey tpm idevid csr [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--model` | string |  | Device model name in the request (default: the configured model) |
 | `--output` | string |  | Output file path for CSR |
-| `--subject` | string |  | CSR subject (e.g., 'CN=device-001,O=Example') |
+| `--serial` | string |  | Device serial number in the request (default: the configured serial) |
+| `--subject` | string |  | Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused |
 
 ## xkey tpm idevid csr export
 

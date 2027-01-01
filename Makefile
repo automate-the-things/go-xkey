@@ -493,14 +493,16 @@ UNIT_TEST_PKGS := ./cmd/... ./pkg/... ./internal/... ./test/... ./tools/... ./sc
 GO_TEST_PKGS ?= $(filter-out ./frontend,$(UNIT_TEST_PKGS))
 # Tested packages no CI unit-test job runs, each with the reason (none now).
 GO_TEST_EXEMPT_PKGS ?=
+# unit_tests: go test with the flags $(1) over GO_TEST_PKGS, writing
+# COVERAGE_FILE. A word <import path>@<part>/<parts>, which only
+# scripts/ci-test-shard.sh writes, is a part of a slow package: then
+# scripts/go-test-parts.sh runs the packages and each part (go-xkey #119).
+unit_tests = $(if $(findstring @,$(GO_TEST_PKGS)),./scripts/go-test-parts.sh $(COVERAGE_FILE) $(GOTEST) $(1) -- $(GO_TEST_PKGS),$(GOTEST) $(1) -coverprofile=$(COVERAGE_FILE) -covermode=atomic $(GO_TEST_PKGS))
 test: export XKMS_DENY_HARDWARE_TPM := 1
 test:
 	@echo "$(CYAN)$(BOLD)Running unit tests...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) $(TEST_FLAGS) \
-		-coverprofile=$(COVERAGE_FILE) \
-		-covermode=atomic \
-		$(GO_TEST_PKGS)
+	@$(call unit_tests,$(TEST_FLAGS))
 	@$(GO) tool cover -func=$(COVERAGE_FILE) | tail -1
 	@echo "$(GREEN)Unit tests passed$(RESET)"
 
@@ -760,16 +762,36 @@ integration-test-ble: stage-gomodauth
 	@echo "$(GREEN)BLE integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd
+# $(xkmsd_prebuild) compiles xkmsd and xkmsctl from XKMS_SRC before a suite's
+# go test starts: -timeout counts from the start of the test program, so what
+# TestMain compiles is taken from the tests' time. The tags and flags are those
+# the suites pass to xkmsdtest.Build (go-xkms test/integration/xkmsdtest), so
+# TestMain's own build finds every package in the Go build cache and only
+# links; a different flag would miss it. Go keys the cache on the directory
+# too, and the suite's build sees the one without symlinks, so XKMS_SRC is
+# resolved and exported to the suite as that path.
+xkmsd_prebuild = if [ -z "$${XKMS_SRC:-}" ]; then \
+		echo "$@: XKMS_SRC is not set: set it to a go-xkms checkout at the version go.mod requires; xkmsd and xkmsctl are built from it" >&2; exit 1; fi; \
+	XKMS_SRC="$$(CDPATH= cd -P -- "$$XKMS_SRC" && pwd)" || exit 1; export XKMS_SRC; \
+	(cd -- "$$XKMS_SRC" && GOWORK=off $(GO) build -buildvcs=false -tags 'codec_cbor codec_json codec_msgpack' -o /dev/null ./cmd/xkmsd ./cmd/xkmsctl) || exit 1
+
 ## integration-test-xkmsd: Run the xkey-against-xkmsd api suite go-xkms #2982 handed over against an xkmsd it starts (test/xkmsd/api; needs XKMS_SRC)
 # The suites go-xkms ran against its own xkmsd (go-xkms #2982 moved them
 # here; docs/tests-from-go-xkms-2982.md). Each keeps its go-xkms build tags.
-# The suite's TestMain builds xkmsd and xkmsctl from the go-xkms checkout
-# XKMS_SRC names, starts xkmsd on every transport through xkmsdtest.Start,
-# and sets the KEYSTORE_* environment the harness reads. CI's xkmsd-suites
-# job runs this target.
+# The recipe compiles everything first: xkmsd and xkmsctl into the build cache
+# (xkmsd_prebuild), and xkey, which it names in XKEY_CLI_BIN unless the caller
+# set one. The suite's TestMain then builds xkmsd and xkmsctl from the go-xkms
+# checkout XKMS_SRC names, starts xkmsd on every transport through
+# xkmsdtest.Start, and sets the KEYSTORE_* environment the harness reads. CI's
+# xkmsd-suites job runs this target.
 integration-test-xkmsd:
 	@echo "$(CYAN)$(BOLD)Running xkey-against-xkmsd integration tests...$(RESET)"
-	@$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
+	@$(xkmsd_prebuild); \
+	if [ -z "$${XKEY_CLI_BIN:-}" ]; then \
+		mkdir -p $(BIN_DIR) && $(GO) build -buildvcs=false -tags='codec_json' -o $(BIN_DIR)/xkey-xkmsd-api ./cmd/xkey || exit 1; \
+		XKEY_CLI_BIN=$(CURDIR)/$(BIN_DIR)/xkey-xkmsd-api; export XKEY_CLI_BIN; \
+	fi; \
+	$(GO) test -v -count=1 -tags='integration' -timeout=10m ./test/xkmsd/api/...
 	@echo "$(GREEN)xkey-against-xkmsd integration tests passed$(RESET)"
 
 .PHONY: integration-test-xkmsd-logins
@@ -813,8 +835,12 @@ integration-test-xkmsd-logins:
 # xkmsd and xkmsctl from the go-xkms checkout XKMS_SRC names (go-xkms's
 # replace directives keep them from building from the module cache) and xkey
 # from this module, starts xkmsd on every transport, and needs softhsm2-util.
+# The recipe compiles all three into the build cache first, with the suite's
+# own tags and flags, as integration-test-xkmsd does.
 integration-test-xkmsd-oidc-credentials:
-	@$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
+	@$(xkmsd_prebuild); \
+	$(GO) build -buildvcs=false -tags 'codec_cbor codec_json codec_msgpack pkcs11' -o /dev/null ./cmd/xkey || exit 1; \
+	$(GO) test -v -count=1 -tags='integration codec_cbor codec_json codec_msgpack' -timeout=20m ./test/xkmsd/oidccredentials/...
 
 .PHONY: integration-test-xkmsd-live-pairing
 ## integration-test-xkmsd-live-pairing: Pair xkey with the software phone, sign in to an xkmsd the suite starts, restart the desktop, the phone and xkmsd, and sign in again (test/xkmsd/livepairing; needs XKMS_SRC, softhsm2-util and uhid, runs under sudo)
@@ -864,10 +890,7 @@ coverage-profile: export XKMS_DENY_HARDWARE_TPM := 1
 coverage-profile:
 	@echo "$(CYAN)$(BOLD)Generating aggregate coverage report...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
-	@$(GOTEST) -race \
-		-coverprofile=$(COVERAGE_FILE) \
-		-covermode=atomic \
-		$(GO_TEST_PKGS)
+	@$(call unit_tests,-race)
 
 .PHONY: coverage-check
 ## coverage-check: Write the HTML report of COVERAGE_FILE and fail below COVERAGE_THRESHOLD
@@ -1425,6 +1448,15 @@ secure-analyzer-selftest:
 ## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, pkcs11-test-guards-selftest, assert-tests-in-ci-selftest, ci-test-shard-selftest, ci-join-coverage-selftest, fido2-uhid-check-selftest, licence-inventory-selftest, sudo-with-env-selftest, release-build-selftest, release-sbom-selftest)
 lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest pkcs11-test-guards-selftest assert-tests-in-ci-selftest ci-test-shard-selftest ci-join-coverage-selftest fido2-uhid-check-selftest licence-inventory-selftest sudo-with-env-selftest release-build-selftest release-sbom-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
+
+.PHONY: extension-build-selftest
+## extension-build-selftest: Prove extension/build.sh packs the code in src/ as it is now into the Firefox package and leaves the Chrome build alone; test-web runs it first (stand-ins, needs node, no network)
+# Not one of the lint-gates: their toolchain image has no node, and the job that
+# runs test-web does.
+extension-build-selftest:
+	@./scripts/extension-build.test.sh
+
+test-web: extension-build-selftest
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
 # excluded xkey/, so this is the first gosec gate over this tree.

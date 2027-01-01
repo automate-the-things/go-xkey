@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/spf13/cobra"
 )
@@ -47,6 +48,8 @@ var (
 	idevidSerial         string
 	idevidCSROutput      string
 	idevidCSRSubject     string
+	idevidCSRModel       string
+	idevidCSRSerial      string
 )
 
 // tpmIDevIDCmd represents the tpm idevid command group
@@ -105,8 +108,9 @@ var tpmIDevIDCreateCmd = &cobra.Command{
 This will create a non-restricted signing key suitable for device identity.
 The key will be persisted at the IDevID handle (default: 0x81020000).
 
-The --model and --serial flags identify the device and are included
-in the IDevID certificate subject.
+The --model and --serial flags identify the device in the certificate request
+made with the key. That request is not kept: give the same values to
+'xkey tpm idevid csr', which writes the request for your CA.
 
 Examples:
   # Create IDevID with default settings
@@ -152,8 +156,8 @@ Examples:
   # Generate IDevID CSR
   xkey tpm idevid csr --output idevid.csr
 
-  # Generate IDevID CSR with custom subject
-  xkey tpm idevid csr --output idevid.csr --subject "CN=device-001,O=Example"`,
+  # Name the device in the request
+  xkey tpm idevid csr --output idevid.csr --model "device-01" --serial "ABC123"`,
 	RunE: runIDevIDCSR,
 }
 
@@ -185,7 +189,11 @@ func init() {
 	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSROutput, "output", "",
 		"Output file path for CSR")
 	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSRSubject, "subject", "",
-		"CSR subject (e.g., 'CN=device-001,O=Example')")
+		"Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused")
+	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSRModel, "model", "",
+		"Device model name in the request (default: the configured model)")
+	tpmIDevIDCSRCmd.Flags().StringVar(&idevidCSRSerial, "serial", "",
+		"Device serial number in the request (default: the configured serial)")
 	_ = tpmIDevIDCSRCmd.MarkFlagRequired("output")
 }
 
@@ -294,10 +302,10 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 	}()
 
 	// Check if IDevID already exists
-	_, existsErr := tpm.IDevIDAttributes()
-	idevidExists := existsErr == nil
-	if idevidExists && !idevidCreateForce {
-		return ErrIDevIDExists
+	if !idevidCreateForce {
+		if _, err := tpm.IDevIDAttributes(); err == nil {
+			return ErrIDevIDExists
+		}
 	}
 
 	// Get EK certificate for attestation
@@ -312,22 +320,12 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 		return &WrappedError{Msg: "IAK not found - run 'tpm provision' first", Err: err}
 	}
 
-	// --force replaces the IDevID completely. The key is a primary derived
-	// from the endorsement seed, so CreateIDevID re-derives it and re-persists
-	// it at its handle; the certificate stored for the old one is removed
-	// here, so a forced run leaves the device as a first run does.
-	if idevidExists {
-		if _, certErr := tpm.IDevIDCertificate(); certErr == nil {
-			if err := tpm.DeleteIDevIDCertificate([]byte(tpmCfg.hierarchyAuth)); err != nil {
-				return &SentinelCauseError{Sentinel: ErrIDevIDCertRemove, Cause: err}
-			}
-		}
-	}
-
 	// An explicit --template overrides the configured IDevID suite.
 	if template := explicitDevIDTemplate(cmd, idevidCreateTemplate); template != nil {
 		template.applyIDevID(tpm.Config().IDevID)
 	}
+
+	applyIDevIDIdentity(tpm.Config().IDevID, idevidModel, idevidSerial)
 
 	// Create IDevID
 	_, _ = fmt.Fprintf(out, "Creating IDevID for %s (serial: %s)...\n", idevidModel, idevidSerial)
@@ -336,8 +334,33 @@ func runIDevIDCreate(cmd *cobra.Command, args []string) (err error) {
 		return &WrappedError{Msg: "failed to create IDevID", Err: err}
 	}
 
+	// --force replaces the IDevID completely, so a forced run leaves the
+	// device as a first run does. The key is a primary derived from the
+	// endorsement seed, so CreateIDevID re-derives it and re-persists it at its
+	// handle. The certificate stored for the old one cannot be made again, so it
+	// goes last: a failed create must leave it.
+	if idevidCreateForce {
+		if err := removeReplacedCert(tpm.IDevIDCertificate, tpm.DeleteIDevIDCertificate); err != nil {
+			return &SentinelCauseError{Sentinel: ErrIDevIDCertRemove, Cause: err}
+		}
+	}
+
 	_, _ = fmt.Fprintln(out, "IDevID created successfully")
 	return nil
+}
+
+// applyIDevIDIdentity sets the product model and serial a TCG-CSR-IDEVID
+// carries. An empty value keeps the configured one.
+func applyIDevIDIdentity(config *xkms.IDevIDConfig, model, serial string) {
+	if config == nil {
+		return
+	}
+	if model != "" {
+		config.Model = model
+	}
+	if serial != "" {
+		config.Serial = serial
+	}
 }
 
 func runIDevIDExport(cmd *cobra.Command, args []string) (err error) {
@@ -380,6 +403,10 @@ func runIDevIDExport(cmd *cobra.Command, args []string) (err error) {
 }
 
 func runIDevIDCSR(cmd *cobra.Command, args []string) (err error) {
+	if idevidCSRSubject != "" {
+		return ErrCSRSubjectUnsupported
+	}
+
 	out := cmd.OutOrStdout()
 	tpm, err := openTPM()
 	if err != nil {
@@ -408,6 +435,8 @@ func runIDevIDCSR(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return &WrappedError{Msg: "IDevID not found - create with 'tpm idevid create' first", Err: err}
 	}
+
+	applyIDevIDIdentity(tpm.Config().IDevID, idevidCSRModel, idevidCSRSerial)
 
 	// Create TCG-CSR-IDEVID for IDevID
 	_, _ = fmt.Fprintln(out, "Generating IDevID CSR...")

@@ -155,9 +155,19 @@ func (s *StaticPasswordService) OpenBackupFileDialog() (string, error)
 // (every oath.Store fits), and counts it in TOTPImported only when it was
 // created. When it cannot be created, the password stays imported and the
 // result has an error line for that entry. The error never quotes the URL or
-// its secret. The GUI service sets no account store yet, so it reports 0
-// accounts and ErrNoAccountStore for each such entry whose password it
-// imported. There is no CLI import command.
+// its secret. An account that was created but not recorded in the audit log
+// counts in TOTPImported and has an error line with ErrAccountNotRecorded.
+//
+// The app gives the service its open OATH store with SetImportAccountStore, a
+// function and not a method, so that the window does not bind it. Without a
+// store, the result reports 0 accounts and ErrNoAccountStore for each such
+// entry whose password was imported. There is no CLI import command.
+//
+// When the context of Importer.Import ends, the import stops. The entry it is
+// at and each later one count as failed, with ErrImportStopped. An entry whose
+// password was saved by then counts as imported, and its account is reported as
+// not created. An import stopped before the file is read returns
+// ErrImportStopped and no result.
 func (s *StaticPasswordService) OpenImportFileDialog() (string, error)
 func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPreviewResult, error)
 // ImportPasswords with OverwriteDuplicates replaces an existing entry in place;
@@ -165,6 +175,13 @@ func (s *StaticPasswordService) PreviewImport(params ImportParams) (*ImportPrevi
 // the new one added; when the add fails, the old entry is put back, and when
 // that fails too, the error of that entry says it is missing.
 // SkipDuplicates comes before OverwriteDuplicates.
+//
+// It returns ErrStaticPWImportsShutDown when the app is closing, and
+// ErrStaticPWImportsLocked when the data directory is not the one the stores
+// were opened on: the volume is locked or being locked, or it was created,
+// replaced or wiped. Each write of an import holds the data directory open under
+// the shared lock of internal/datadir. A write that cannot take the lock, or that
+// finds another directory or volume, is refused, and the import stops.
 func (s *StaticPasswordService) ImportPasswords(params ImportParams) (*ImportResult, error)
 func (s *StaticPasswordService) GetSupportedImportFormats() []string
 
@@ -230,6 +247,10 @@ ciphertext (`pkg/gui/services/staticpw_backup.go`):
   unsalted format (raw `nonce||ciphertext` under an unsalted SHA-256 of the
   password) are refused with `ErrRestoreLegacyFormat`, never migrated.
   Re-export them from a store that holds the passwords.
+- A restore skips an entry when the store has one with the same name and
+  folder. An entry that the store refuses does not stop the others: the error
+  then says how many were restored and how many were not, and names each
+  refused entry with its cause.
 
 `StaticPasswordEntry` mirrors `StaticPassword` plus computed fields
 (`IsExpired`, `DaysUntilExpiry`) for the frontend

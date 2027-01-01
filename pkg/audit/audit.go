@@ -182,6 +182,9 @@ const (
 	// Configuration operations.
 	OpConfigUpdated OperationType = "config_updated"
 
+	// Trust store operations.
+	OpTrustPurposeChanged OperationType = "trust_purpose_changed"
+
 	// Sync operations.
 	//
 	// OpSyncApplied records a paired device writing into this host's stores

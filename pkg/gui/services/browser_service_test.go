@@ -20,12 +20,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // fakeExecCommand returns a command factory that records invocations
@@ -665,6 +669,62 @@ func TestBrowserService_SetConfig_SaveFails(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBrowserConfigSave)
 }
 
+// TestBrowserService_SetSaveFailure proves a setting that could not be saved
+// does not change in memory either.
+func TestBrowserService_SetSaveFailure(t *testing.T) {
+	// A regular file where the configuration directory should be: the save
+	// fails for every user, root included.
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+	old := BrowserConfig{DefaultBrowser: BrowserSystem}
+	svc := &BrowserService{
+		configPath:  filepath.Join(blocker, "browser.json"),
+		logger:      testLogger(),
+		execCommand: exec.CommandContext,
+		config:      old,
+	}
+
+	err := svc.SetConfig(BrowserConfig{DefaultBrowser: "firefox", IncludeTrustBundle: true})
+	require.ErrorIs(t, err, ErrBrowserConfigSave)
+	assert.Equal(t, old, svc.GetConfig())
+}
+
+// TestBrowserService_ReapsProcess proves a started program that ends does not
+// stay as a zombie, whichever way the browser is launched and whatever its
+// exit status is.
+func TestBrowserService_ReapsProcess(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config  BrowserConfig
+		program string
+	}{
+		"system browser":   {BrowserConfig{DefaultBrowser: BrowserSystem}, "true"},
+		"custom command":   {BrowserConfig{DefaultBrowser: BrowserSystem, CustomCommand: "launcher {url}"}, "true"},
+		"specific browser": {BrowserConfig{DefaultBrowser: "firefox"}, "true"},
+		"failing program":  {BrowserConfig{DefaultBrowser: "firefox"}, "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var started *exec.Cmd
+			svc := &BrowserService{
+				logger: testLogger(),
+				config: tc.config,
+				execCommand: func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+					started = exec.CommandContext(ctx, tc.program)
+					return started
+				},
+			}
+			require.NoError(t, svc.OpenURL("https://example.com"))
+			require.NotNil(t, started)
+
+			// The kernel keeps the entry of a zombie until its parent waits.
+			entry := filepath.Join("/proc", strconv.Itoa(started.Process.Pid))
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(entry)
+				return os.IsNotExist(err)
+			}, 10*time.Second, 10*time.Millisecond, "the ended program is still in the process table")
+		})
+	}
+}
+
 // --- openCustomCommand with empty fields result ---
 
 func TestBrowserService_OpenURL_CustomCommand_EmptyAfterExpansion(t *testing.T) {
@@ -1067,4 +1127,107 @@ func TestBrowserService_OpenURL_NoTrustSyncWhenDisabled(t *testing.T) {
 
 	require.NoError(t, svc.OpenURL("https://example.com"))
 	assert.Equal(t, 0, syncer.calls, "Rebuild should not run when IncludeTrustBundle is false")
+}
+
+// --- The browser.json shared by the app and the CLI ---
+
+// isolateBrowserConfig points the xKey home and the OS config directory at
+// fresh directories. It returns the shared and the earlier browser.json path.
+func isolateBrowserConfig(t *testing.T) (shared, earlier string) {
+	t.Helper()
+	root := t.TempDir()
+	xhome.SetRoot(root)
+	t.Cleanup(xhome.ResetRoot)
+	cfgBase := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgBase)
+	return filepath.Join(root, "config", "browser.json"), filepath.Join(cfgBase, "xkey", "browser.json")
+}
+
+// writeBrowserConfig writes a browser.json that selects the given browser.
+func writeBrowserConfig(t *testing.T, path, browser string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	data, err := json.Marshal(BrowserConfig{DefaultBrowser: browser})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+}
+
+func TestBrowserConfigPath_FollowsXKeyHome(t *testing.T) {
+	isolateHome(t)
+	root := t.TempDir()
+	t.Setenv(xhome.EnvHome, root)
+
+	path, err := BrowserConfigPath()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(root, "config", "browser.json"), path)
+}
+
+func TestSharedBrowserConfig_UnresolvableHome(t *testing.T) {
+	isolateHome(t)
+	blocked := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
+	t.Setenv(xhome.EnvHome, filepath.Join(blocked, "home"))
+
+	_, err := BrowserConfigPath()
+	require.ErrorIs(t, err, ErrBrowserConfigLoad)
+	_, err = BrowserConfigSource()
+	require.ErrorIs(t, err, ErrBrowserConfigLoad)
+	_, err = NewSharedBrowserService(testLogger())
+	require.ErrorIs(t, err, ErrBrowserConfigLoad)
+}
+
+func TestNewSharedBrowserService_NoFileUsesDefaults(t *testing.T) {
+	shared, _ := isolateBrowserConfig(t)
+
+	source, err := BrowserConfigSource()
+	require.NoError(t, err)
+	assert.Equal(t, shared, source)
+	svc, err := NewSharedBrowserService(testLogger())
+	require.NoError(t, err)
+	assert.Equal(t, BrowserSystem, svc.GetConfig().DefaultBrowser)
+}
+
+func TestNewSharedBrowserService_ReadsEarlierFileAndSavesShared(t *testing.T) {
+	shared, earlier := isolateBrowserConfig(t)
+	writeBrowserConfig(t, earlier, "/usr/bin/earlier")
+	before, err := os.ReadFile(earlier)
+	require.NoError(t, err)
+
+	svc, err := NewSharedBrowserService(testLogger())
+	require.NoError(t, err)
+	config := svc.GetConfig()
+	assert.Equal(t, "/usr/bin/earlier", config.DefaultBrowser)
+	assert.NoFileExists(t, shared, "reading does not write")
+
+	config.DefaultBrowser = "/usr/bin/changed"
+	require.NoError(t, svc.SetConfig(config))
+	assert.FileExists(t, shared)
+	after, err := os.ReadFile(earlier)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "the earlier file is only read")
+
+	svc, err = NewSharedBrowserService(testLogger())
+	require.NoError(t, err)
+	assert.Equal(t, "/usr/bin/changed", svc.GetConfig().DefaultBrowser)
+}
+
+func TestNewSharedBrowserService_SharedFileWins(t *testing.T) {
+	shared, earlier := isolateBrowserConfig(t)
+	writeBrowserConfig(t, shared, "/usr/bin/shared")
+	writeBrowserConfig(t, earlier, "/usr/bin/earlier")
+
+	svc, err := NewSharedBrowserService(testLogger())
+	require.NoError(t, err)
+	assert.Equal(t, "/usr/bin/shared", svc.GetConfig().DefaultBrowser)
+}
+
+func TestNewSharedBrowserService_CorruptFileRefused(t *testing.T) {
+	shared, earlier := isolateBrowserConfig(t)
+	writeBrowserConfig(t, earlier, "/usr/bin/earlier")
+	require.NoError(t, os.MkdirAll(filepath.Dir(shared), 0o700))
+	require.NoError(t, os.WriteFile(shared, []byte("{not json"), 0o600))
+
+	_, err := NewSharedBrowserService(testLogger())
+	require.ErrorIs(t, err, ErrBrowserConfigLoad, "a corrupt shared file is not hidden by the earlier one")
+	assert.FileExists(t, shared)
 }

@@ -593,14 +593,13 @@ func TestPIVService_IsConnected_AfterSetClient(t *testing.T) {
 
 // --- GetSlots ---
 
+// Without a server and without local PIV there is nothing to read slots from.
 func TestPIVService_GetSlots_NilClient_NoLocal(t *testing.T) {
 	svc := NewPIVService(nil, "")
 	slots, err := svc.GetSlots()
-	require.NoError(t, err)
-	assert.Len(t, slots, 5)
-	assert.Equal(t, "9a", slots[0].Slot)
-	assert.Equal(t, "PIV Authentication", slots[0].Name)
-	assert.False(t, slots[0].HasCert)
+	require.ErrorIs(t, err, ErrPIVClientNotSet)
+	assert.Contains(t, err.Error(), "no PIV backend")
+	assert.Nil(t, slots)
 }
 
 func TestPIVService_GetSlots_Success(t *testing.T) {
@@ -667,7 +666,7 @@ func TestPIVService_GetCertificate_NilClient_NoLocal(t *testing.T) {
 
 func TestPIVService_GetCertificate_NoCert(t *testing.T) {
 	client := &mockPIVClient{
-		getPIVCertErr: errors.New("not found"),
+		getPIVCertErr: errors.New("pivcert: Export slot 9a: " + xkms.ErrPIVCertificateNotFound.Error()),
 	}
 	svc := NewPIVService(client, "software")
 	svc.SetContext(context.Background())
@@ -688,7 +687,9 @@ func TestPIVService_GetCertificate_InvalidPEM(t *testing.T) {
 	svc.SetContext(context.Background())
 
 	_, err := svc.GetCertificate("9a")
-	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
+	require.ErrorIs(t, err, ErrPIVInvalidPEM)
+	require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	assert.Contains(t, err.Error(), "cannot read the certificate of slot 9a")
 }
 
 func TestPIVService_GetCertificate_InvalidDER(t *testing.T) {
@@ -708,7 +709,16 @@ func TestPIVService_GetCertificate_InvalidDER(t *testing.T) {
 	svc.SetContext(context.Background())
 
 	_, err := svc.GetCertificate("9a")
-	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	assert.Contains(t, err.Error(), "cannot read the certificate of slot 9a")
+
+	// The cause of the parser is still in the chain.
+	_, parseErr := x509.ParseCertificate([]byte("garbage DER content"))
+	require.Error(t, parseErr)
+	var wrapped *WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Equal(t, parseErr, wrapped.Err)
 }
 
 func TestPIVService_GetCertificate_Success(t *testing.T) {
@@ -908,7 +918,7 @@ func TestPIVService_ExportCertificate_NilClient_NoLocal(t *testing.T) {
 
 func TestPIVService_ExportCertificate_NoCert(t *testing.T) {
 	client := &mockPIVClient{
-		exportPIVCertErr: errors.New("not found"),
+		exportPIVCertErr: errors.New("pivcert: Export slot 9a: " + xkms.ErrPIVCertificateNotFound.Error()),
 	}
 	svc := NewPIVService(client, "software")
 	svc.SetContext(context.Background())
@@ -1264,6 +1274,48 @@ func TestPIVService_LocalExportCertificate_NoCert(t *testing.T) {
 	_, err := svc.ExportCertificate("9d")
 	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
 }
+
+// A device that cannot be read is not an empty slot.
+func TestPIVService_GetCertificate_KeepsCause(t *testing.T) {
+	check := func(t *testing.T, svc *PIVService, cause error) {
+		t.Helper()
+		_, err := svc.GetCertificate("9a")
+		require.ErrorIs(t, err, cause)
+		require.NotErrorIs(t, err, ErrPIVNoCertificate)
+		_, err = svc.ExportCertificate("9a")
+		require.ErrorIs(t, err, cause)
+		require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	}
+
+	t.Run("remote", func(t *testing.T) {
+		cause := errors.New("device error")
+		svc := NewPIVService(&mockPIVClient{getPIVCertErr: cause, exportPIVCertErr: cause}, "software")
+		svc.SetContext(context.Background())
+		check(t, svc, cause)
+	})
+
+	t.Run("local", func(t *testing.T) {
+		cause := errors.New("device error")
+		initTestPIVManager(t)
+		require.NoError(t, xkms.RegisterPIVStore("software", &unreadablePIVStore{cause: cause}))
+		svc := NewPIVService(nil, "software")
+		svc.SetLocalEnabled(true)
+		svc.SetContext(context.Background())
+		check(t, svc, cause)
+	})
+}
+
+// unreadablePIVStore is a certificate store whose device returns an error.
+type unreadablePIVStore struct {
+	xkms.PIVCertificateStorage
+	cause error
+}
+
+func (s *unreadablePIVStore) Export(xkms.PIVSlot, xkms.PIVCertFormat) ([]byte, error) {
+	return nil, s.cause
+}
+
+func (s *unreadablePIVStore) Close() error { return nil }
 
 func TestPIVService_ExportPublicKey_EmptySlot(t *testing.T) {
 	svc := NewPIVService(nil, "")
@@ -1625,8 +1677,8 @@ func TestPIVService_LocalOperations_OtherTokenConnected(t *testing.T) {
 	}
 }
 
-// Without a connected token an operation is refused, and the slot list is
-// empty as it is for any backend that is not there.
+// Without a connected token an operation is refused, and so is the slot list:
+// nobody knows what is in the slots of the token.
 func TestPIVService_LocalOperations_NoTokenConnected(t *testing.T) {
 	svc, token := newTwoTokenPIVService(t)
 	SetPIVRegisteredToken(svc, nil)
@@ -1638,8 +1690,8 @@ func TestPIVService_LocalOperations_NoTokenConnected(t *testing.T) {
 	assert.Zero(t, token.signers)
 
 	slots, err := svc.GetSlots()
-	require.NoError(t, err)
-	assert.Equal(t, svc.emptySlots(), slots)
+	require.ErrorIs(t, err, ErrPIVTokenNotConnected)
+	assert.Nil(t, slots)
 }
 
 // A backend ID that states no slot stands for its module, whose library comes
@@ -1877,6 +1929,66 @@ func TestPIVService_FallbackToLocal(t *testing.T) {
 	assert.NotEqual(t, "CN=Remote", slots[0].Subject)
 }
 
+// A slot list that cannot be read is an error: empty slots would offer to
+// generate a key where one can be in use.
+func TestPIVService_ListSlots_LocalReadError(t *testing.T) {
+	initTestPIVManager(t)
+	svc := NewPIVService(nil, "software")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
+
+	slots, err := svc.GetSlots()
+	require.NoError(t, err)
+	assert.Len(t, slots, 5, "a list that was read and is empty gives the empty slots")
+
+	// The manager stays, and only the listing of its store fails.
+	cause := errors.New("storage is locked")
+	xkms.XKMSResetPIV()
+	require.NoError(t, xkms.InitializePIV(&xkms.PIVManagerConfig{
+		Stores: map[string]xkms.PIVCertificateStorage{"software": unlistablePIVStore{err: cause}},
+	}))
+	slots, err = svc.GetSlots()
+	require.ErrorIs(t, err, cause)
+	assert.Contains(t, err.Error(), "cannot read the PIV slots")
+	assert.Nil(t, slots)
+}
+
+// unlistablePIVStore is a certificate store whose slots cannot be listed.
+type unlistablePIVStore struct {
+	xkms.PIVCertificateStorage
+	err error
+}
+
+func (s unlistablePIVStore) List() ([]xkms.PIVSlotInfo, error) { return nil, s.err }
+
+// Close does nothing: the store holds nothing.
+func (unlistablePIVStore) Close() error { return nil }
+
+// The PIV page offers both on an empty slot F9, so the service must take both.
+func TestPIVService_AttestationSlot_GenerateAndImport(t *testing.T) {
+	for name, write := range map[string]func(svc *PIVService) error{
+		"import": func(svc *PIVService) error {
+			return svc.ImportCertificate("F9", generatePIVCertPEM(t, "attestation"))
+		},
+		"generation": func(svc *PIVService) error {
+			_, err := svc.GenerateKeyAdvanced(PIVGenerateOptions{Slot: "F9", Algorithm: "ECCP256", Subject: "attestation"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initTestPIVManager(t)
+			svc := NewPIVService(nil, "software")
+			svc.SetLocalEnabled(true)
+			svc.SetContext(context.Background())
+
+			require.NoError(t, write(svc))
+			cert, err := svc.GetCertificate("F9")
+			require.NoError(t, err)
+			assert.Contains(t, cert.Subject, "attestation")
+		})
+	}
+}
+
 func TestPIVService_LocalGetSlots_DegradedMode(t *testing.T) {
 	// Do NOT initialize the PIV manager - simulates degraded mode.
 	xkms.XKMSResetPIV()
@@ -1886,13 +1998,10 @@ func TestPIVService_LocalGetSlots_DegradedMode(t *testing.T) {
 	svc.SetLocalEnabled(true)
 	svc.SetContext(context.Background())
 
-	// Should return empty slots without error in degraded mode.
+	// Without the PIV manager the slots are unknown, not empty.
 	slots, err := svc.GetSlots()
-	require.NoError(t, err)
-	assert.Len(t, slots, 5)
-	for _, slot := range slots {
-		assert.False(t, slot.HasCert)
-	}
+	require.Error(t, err)
+	assert.Nil(t, slots)
 }
 
 // --- Algorithm name mapping ---
@@ -2106,8 +2215,11 @@ func TestPIVService_GetSlots_BackendDisplayName_EmptySlots(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// No client and no local — emptySlots path uses localBackend ("software").
+	// The list of the local backend ("software") was read and is empty.
+	initTestPIVManager(t)
 	svc := NewPIVService(nil, "")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
 	svc.SetLocalBackend("software")
 	svc.SetRegistry(reg)
 
@@ -2123,7 +2235,10 @@ func TestPIVService_GetSlots_BackendDisplayName_EmptySlots(t *testing.T) {
 
 func TestPIVService_GetSlots_BackendDisplayName_NoRegistry(t *testing.T) {
 	// Without a registry, BackendDisplayName should be empty.
-	svc := NewPIVService(nil, "")
+	initTestPIVManager(t)
+	svc := NewPIVService(nil, "software")
+	svc.SetLocalEnabled(true)
+	svc.SetContext(context.Background())
 	slots, err := svc.GetSlots()
 	require.NoError(t, err)
 	require.Len(t, slots, 5)

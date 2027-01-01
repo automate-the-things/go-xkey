@@ -26,16 +26,20 @@ in different places:
 | Used by | Path | Role |
 |---------|------|------|
 | CLI | `--config <file>` | When given, the only file read; it must exist |
-| CLI | `$XKEY_HOME/config.yaml`, or `~/.xkey/config.yaml` | The home's config, read first (`LoadFromHome`, `pkg/config/load.go:129-165`) |
-| Desktop app | `~/.config/xkey/xkey.yaml` | Per-user config, read first (`Load`, `load.go:88-110`) |
+| CLI | `$XKEY_HOME/config.yaml`, or `~/.xkey/config.yaml` | The home's config, read first (`LoadFromHome`, `pkg/config/load.go:156-216`) |
+| Desktop app | `~/.config/xkey/xkey.yaml` | Per-user config, read first (`Load`, `load.go:91-125`) |
 | Both | `/etc/xkey/xkey.yaml` | Read only when there is no per-user or home config (`SystemConfigPath`) |
 
-`xkey fido2` and `xkey extension serve` read their `fido2.*` keys in the
-desktop app's order (see
+A file that exists but cannot be loaded is an error, also when it is a symbolic
+link with a missing target.
+
+Without `--config`, `xkey fido2`, `xkey provision` and `xkey extension serve`
+read their `fido2.*` keys in the desktop app's order (see
 [app-configuration.md](app-configuration.md#file-locations)).
 
 `XKEY_`-prefixed environment variables override the file (`XKEY_LOG_LEVEL=debug`).
-The top-level sections are those of `Config` (`pkg/config/config.go:29-49`):
+The setup wizard does not write their values into the file.
+The top-level sections are those of `Config` (`pkg/config/config.go:34-54`):
 `policy`, `backend`, `backends`, `fido2`, `piv`, `oath`, `phone`, `xkmsd`,
 `oidc`, `agent`, `tpm`, `password_protection`, `trust`, `attestation`, `log`,
 `gui`, `state`, `barrier` and `device`. Their keys are in
@@ -80,12 +84,12 @@ typed `*PolicyDeniedError`:
 | Field | Controls |
 |-------|----------|
 | `user_can_configure_auto_unseal` | `AppService.ToggleBarrierAutoUnseal` (also requires `allow_auto_unseal`) |
-| `user_can_configure_theme` | `AppService.SetTheme` (`app_service.go:660`) |
+| `user_can_configure_theme` | `AppService.SetTheme` (`app_service.go:663`) |
 | `user_can_manage_trust_store` | Mutating `TrustService` calls |
 | `user_can_view_audit_log` | `AuditService.GetEntries` / `ExportEntries` (`audit_service.go:155`, `:210`) |
-| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:780`, `:1165`) |
+| `user_can_manage_sealed_data` | `SealService.SealData` / `DeleteBlob` (`seal_service.go:899`, `:1301`) |
 | `user_can_change_own_pin` | `PINService.ChangeUserPIN` (`pin_service.go:359`) |
-| `user_can_toggle_dev_tools` | `AppService.SetDeveloperTools` (`app_service.go:709`; also requires `developer_tools_enabled`) |
+| `user_can_toggle_dev_tools` | `AppService.SetDeveloperTools` (`app_service.go:712`; also requires `developer_tools_enabled`) |
 | `user_can_configure_extension` | `AutoFillService.SetEnabled` / `SetPolicy` / `SetRequireAuthentication` (`autofill_service.go:174`, `:246`, `:281`) |
 
 The full field list, defaults and the requirement checks are in

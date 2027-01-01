@@ -151,7 +151,7 @@ func (h *JSONHandler) awsCredentialOutput(creds *AWSCredentials) map[string]inte
 	}
 
 	if !creds.Expiration.IsZero() {
-		output["Expiration"] = creds.Expiration.Format("2006-01-02T15:04:05Z")
+		output["Expiration"] = creds.Expiration.UTC().Format("2006-01-02T15:04:05Z")
 	}
 
 	return output

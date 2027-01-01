@@ -79,7 +79,7 @@ example, to ask the laptop to re-attest itself). `xkey device listen` uses
 it (`cli.md`).
 
 Both roles expose the same GATT service and three characteristics, defined
-once in `ble_transport.go:33-57` and reused by the peripheral's
+once in `ble_transport.go:34-58` and reused by the peripheral's
 `setupGATTService` (`ble_peripheral.go:564`):
 
 | Characteristic | UUID | Central's use | Peripheral's permission flags |
@@ -183,7 +183,7 @@ implementation must match; a change to any of it is a coordinated,
 wire-compatible change on both sides.
 
 The app is a BLE peripheral (GATT server) that the desktop central finds by
-the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:34`).
+the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:35`).
 The wire contract it must match — GATT UUIDs, fragment header, Noise XX
 session, JSON-RPC methods — is specified in
 [api.md](api.md#phone-wire-protocol) and [engineering.md](engineering.md).

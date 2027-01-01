@@ -69,7 +69,7 @@ Three implementations of the `Store` interface (`Add`, `Get`, `List`,
   `List` across all of them. `Add` refuses an unregistered backend with a
   `*BackendError` naming it (`ErrStoreNotFound`) and refuses an ID or name
   another backend already holds (`checkDuplicate`,
-  `pkg/oath/composite_store.go:323`), because `Get`/`Delete` look a
+  `pkg/oath/composite_store.go:345`), because `Get`/`Delete` look a
   credential up across every backend.
 
 `Get` and `List` return copies, and `Add` and `Update` keep a copy, so a store
@@ -110,12 +110,15 @@ with `ErrInvalidBackendID`; a partition that fails to open is
 one store (barrier or files): a backend partition records where a
 credential belongs; the secret is protected by the barrier, not by the
 named backend's hardware. `CompositeStore.Add`
-(`pkg/oath/composite_store.go:88`) holds the write lock across the
+(`pkg/oath/composite_store.go:96`) holds the write lock across the
 duplicate check and the insertion, so two concurrent adds of one name to
 different backends cannot both succeed: one gets `ErrCredentialExists`. It
 also takes the lock files of the partitions in the order of their paths and
 reads the partitions again, so this holds for two programs that use the lock
 files too. If a partition cannot be locked or read, `Add` fails.
+`AddContext` is `Add` with a context: once the context has ended, no store
+is changed. A password import in the app uses it, so a stopped import also ends
+its lookups in a `BackendStore`.
 
 `openOATHStore` (`cmd/xkey/cmd/oath.go:269`) is the CLI's own decision: an
 explicit `--store` always wins and selects file partitions at that path;
@@ -128,14 +131,14 @@ which supplies the configured backend list. `--backend <id>` of
 (`cmd/xkey/cmd/oath.go:852`) sets `Credential.BackendID`.
 `pkg/gui/services/oath_service.go`'s `OATHService` takes an
 already-constructed `oath.Store` (via `NewOATHService`/`SetStore`); the GUI
-builds the same composite at startup (`initializeDataDir`, `pkg/gui/app.go:967`), and
+builds the same composite at startup (`initializeDataDir`, `pkg/gui/app.go:1243`), and
 `xkey extension serve` does too (`initPlainStores`/`initBarrierStores`,
-`cmd/xkey/cmd/extension_serve.go:785`), so the browser extension sees every
+`cmd/xkey/cmd/extension_serve.go:793`), so the browser extension sees every
 partition.
 
 `xkey backup` reads every partition (`resolveOATHBackupStore`,
-`cmd/xkey/cmd/backup.go:898`; the default source counts as missing only
-when no partition file exists, `oathPartitionsMissing`, `backup.go:942`).
+`cmd/xkey/cmd/backup.go:902`; the default source counts as missing only
+when no partition file exists, `oathPartitionsMissing`, `backup.go:946`).
 The archive records each credential's `backend_id`, and restore adds it back
 to that backend; a backend not configured on the restoring host fails that
 credential with `ErrStoreNotFound` in the restore errors.
