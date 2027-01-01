@@ -45,9 +45,9 @@ var (
 	// ErrShareRequestMake indicates failure to make the keys or the files.
 	ErrShareRequestMake = errors.New("share: failed to make the request")
 
-	// ErrShareTPMUnavailable stops a request whose certificate key belongs in
-	// a TPM that can make none.
-	ErrShareTPMUnavailable = errors.New("share: the TPM can make no key; repair it, or keep the certificate key under the barrier with --key-backend software")
+	// ErrShareTPMUnavailable stops a request on a machine whose TPM has a fault,
+	// and one that names a TPM where there is none.
+	ErrShareTPMUnavailable = errors.New("share: the TPM can make or seal no key; repair it: a request with --key-backend software needs a TPM that works, or a machine without one")
 
 	// ErrSharePIVSlotTaken refuses a PIV slot that holds a key.
 	ErrSharePIVSlotTaken = errors.New("share: the PIV slot holds a key, which is not replaced; name a free one with --piv-slot")
@@ -122,10 +122,23 @@ func runShareRequest(cmd *cobra.Command, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, storage.Close()) }()
+	// A failed close is part of the error until the keys and the files are kept.
+	// From there the request is done, and it is a warning.
+	kept := false
+	closeDevice := func(name string, device io.Closer) {
+		closeErr := device.Close()
+		switch {
+		case closeErr == nil:
+		case kept:
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: the keys and the files are kept, but closing %s failed: %v\n", name, closeErr)
+		default:
+			err = errors.Join(err, closeErr)
+		}
+	}
+	defer closeDevice("the storage", storage)
 
 	tpm := findShareTPM(dataDir)
-	defer func() { err = errors.Join(err, tpm.Close()) }()
+	defer closeDevice("the TPM", tpm)
 	backend, err := chooseShareKeyBackend(commandFlagString(cmd, "key-backend"), tpm)
 	if err != nil {
 		return err
@@ -158,7 +171,7 @@ func runShareRequest(cmd *cobra.Command, args []string) (err error) {
 	if err == nil {
 		err = writeShareRequest(ctx, store, keys, devices.keyUse(), files)
 	}
-	auditErr := newShareAuditLogger().LogKeyOperation(audit.OpKeyCreated, shareAuditBackend, name, err == nil, err, 0)
+	auditErr := newShareAuditLogger(storage, dataDir).LogKeyOperation(audit.OpKeyCreated, shareAuditBackend, name, err == nil, err, 0)
 	if err = errors.Join(err, auditErr); err != nil {
 		err = errors.Join(err, removeShareFiles(files))
 		if keys != nil {
@@ -169,22 +182,20 @@ func runShareRequest(cmd *cobra.Command, args []string) (err error) {
 		return &SentinelCauseError{Sentinel: ErrShareRequestMake, Cause: err}
 	}
 
-	printShareRequest(cmd.OutOrStdout(), keys, tpm, csrPath, keyPath)
+	kept = true
+	printShareRequest(cmd.OutOrStdout(), keys, csrPath, keyPath)
 	return nil
 }
 
 // printShareRequest says where the keys are and what the server needs.
-func printShareRequest(out io.Writer, keys *sharecustody.HolderKeys, tpm shareTPM, csrPath, keyPath string) {
+func printShareRequest(out io.Writer, keys *sharecustody.HolderKeys, csrPath, keyPath string) {
 	class := "classical"
 	if sharecustody.IsHybridSuite(keys.Suite) {
 		class = "hybrid"
 	}
 	place := "under the barrier"
-	switch {
-	case keys.EnvelopeSealed:
+	if keys.EnvelopeSealed {
 		place = "sealed by the TPM, under the barrier"
-	case !errors.Is(tpm.fault, errShareNoTPM):
-		place = "under the barrier, not sealed: " + tpm.fault.Error()
 	}
 	_, _ = fmt.Fprintf(out, "Made the keys of share %q.\n", keys.Name)
 	_, _ = fmt.Fprintf(out, "  Certificate key:      %s\n", shareKeyPlace(keys))
@@ -194,7 +205,7 @@ func printShareRequest(out io.Writer, keys *sharecustody.HolderKeys, tpm shareTP
 	_, _ = fmt.Fprintf(out, "  Public envelope key:  %s\n", keyPath)
 	_, _ = fmt.Fprintf(out, "\nGive both files to the administrator of the server, who registers them with:\n"+
 		"  barrier officer register --csr-file %s --encryption-key-file %s --encryption-kem %s\n",
-		csrPath, keyPath, keys.Suite)
+		shellQuote(csrPath), shellQuote(keyPath), keys.Suite)
 }
 
 // writeShareRequest writes the certificate request and the raw public envelope
@@ -298,7 +309,8 @@ func (t shareTPM) Close() error {
 }
 
 // chooseShareKeyBackend returns the named backend. Without a name it is the
-// TPM, and software only on a machine that has none.
+// TPM, and software only on a machine that has none. No backend goes around a
+// TPM that has a fault.
 func chooseShareKeyBackend(named string, tpm shareTPM) (sharecustody.KeyBackend, error) {
 	backend := sharecustody.KeyBackendTPM
 	if named != "" {
@@ -309,7 +321,8 @@ func chooseShareKeyBackend(named string, tpm shareTPM) (sharecustody.KeyBackend,
 	} else if errors.Is(tpm.fault, errShareNoTPM) {
 		backend = sharecustody.KeyBackendSoftware
 	}
-	if backend == sharecustody.KeyBackendTPM && tpm.fault != nil {
+	// A TPM with a fault refuses every backend: it has to seal the envelope key.
+	if tpm.fault != nil && (backend == sharecustody.KeyBackendTPM || !errors.Is(tpm.fault, errShareNoTPM)) {
 		return "", &SentinelCauseError{Sentinel: ErrShareTPMUnavailable, Cause: tpm.fault}
 	}
 	return backend, nil
