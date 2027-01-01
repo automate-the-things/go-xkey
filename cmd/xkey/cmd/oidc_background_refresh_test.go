@@ -535,6 +535,48 @@ func TestOIDCStop_LeavesAJustStartedWorkerOfAnotherStore(t *testing.T) {
 
 // TestReadLoginWorker_GivesUpOnAnEmptyCommandLine proves that the wait for the
 // arguments of a process ends: one that never shows any is not a worker.
+// TestOIDCStop_ALoginMeanwhileDoesNotSwapTheWorker proves that a stop ends the
+// worker it chose: while it looks at the worker, a login of the default store
+// wants to move that worker to its own PID file and to write its own PID into
+// the shared one.
+func TestOIDCStop_ALoginMeanwhileDoesNotSwapTheWorker(t *testing.T) {
+	workers := runningWorkers(t)
+	stores := storesInOneDirectory(t)
+	oldPID, exited := startOldWorker(t, filepath.Join(getPIDDir(stores[1]), "corp.pid"), stores[1], "corp", "")
+
+	login := make(chan error, 1)
+	var once sync.Once
+	previous := readCommandLine
+	readCommandLine = func(proc string) ([]byte, error) {
+		once.Do(func() {
+			go func() {
+				_, err := startOIDCRefresh(t, stores[0], filepath.Join(t.TempDir(), "refresh.log"))
+				login <- err
+			}()
+			// Time for the login to finish, if nothing holds it back.
+			select {
+			case err := <-login:
+				login <- err
+			case <-time.After(time.Second):
+			}
+		})
+		return previous(proc)
+	}
+	t.Cleanup(func() { readCommandLine = previous })
+
+	cmd, out := storeCommand(t, stores[1])
+	require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+	require.NoError(t, <-login)
+	assert.Contains(t, out.String(), "(PID "+strconv.Itoa(oldPID)+")")
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Errorf("the worker of the store (PID %d) still runs", oldPID)
+	}
+	require.Len(t, workers(), 1)
+	assert.Contains(t, statusOfStore(t, stores[0]), pidLine(workers()[0].Process.Pid), "the login's worker runs on")
+}
+
 func TestReadLoginWorker_GivesUpOnAnEmptyCommandLine(t *testing.T) {
 	dir := t.TempDir()
 	tokenStore := filepath.Join(dir, "tokens")

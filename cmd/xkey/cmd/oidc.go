@@ -1481,9 +1481,10 @@ func runOIDCProvidersRemove(cmd *cobra.Command, args []string) error {
 	}
 
 	// Stop any running background refresh process for this provider
-	pidFile, ok := loginWorkerOf(cmd, name).findPIDFile()
+	worker := loginWorkerOf(cmd, name)
+	pidFile, ok := worker.findPIDFile()
 	if _, running := isProcessRunning(pidFile); ok && running {
-		if err := stopProcess(out, pidFile, name); err != nil {
+		if err := worker.stop(out); err != nil {
 			// Log warning but don't fail the removal
 			fmt.Fprintf(os.Stderr, "Warning: failed to stop background refresh for '%s': %v\n", name, err)
 		} else {
@@ -2904,6 +2905,24 @@ func lockWorkerPIDFile(pidFile string, create int) (release func(), err error) {
 	}, nil
 }
 
+// lockPIDFiles takes the lock of every file that can name w's worker. Like a
+// login, it takes those of the shared files first.
+func (w oidcLoginWorker) lockPIDFiles() (release func(), err error) {
+	releaseShared, err := lockWorkerPIDFiles(w.sharedPIDFiles())
+	if err != nil || !w.tokenStoreSet {
+		return releaseShared, err
+	}
+	releaseOwn, err := lockWorkerPIDFiles(w.ownPIDFiles())
+	if err != nil {
+		releaseShared()
+		return nil, err
+	}
+	return func() {
+		releaseOwn()
+		releaseShared()
+	}, nil
+}
+
 // lockWorkerPIDFiles takes the lock of each of pidFiles, always in the same
 // order, so that two commands never wait for each other. A file whose
 // directory does not exist names no worker and needs no lock.
@@ -3222,11 +3241,14 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 
+		names := make([]string, len(pidFiles))
+		for i, pidFile := range pidFiles {
+			names[i] = strings.TrimSuffix(filepath.Base(pidFile), ".pid")
+		}
+		slices.Sort(names)
 		stopped := 0
-		for _, pidFile := range pidFiles {
-			providerName := strings.TrimSuffix(filepath.Base(pidFile), ".pid")
-
-			if err := stopProcess(out, pidFile, providerName); err != nil {
+		for _, providerName := range slices.Compact(names) {
+			if err := loginWorkerOf(cmd, providerName).stop(out); err != nil {
 				fmt.Fprintf(os.Stderr, "  %s: %v\n", providerName, err)
 			} else {
 				stopped++
@@ -3245,24 +3267,35 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 		return ErrOIDCMissingProviderArg
 	}
 
-	providerName := args[0]
-	pidFile, ok := loginWorkerOf(cmd, providerName).findPIDFile()
-	if !ok {
-		return noWorkerError(providerName)
-	}
-	return stopProcess(out, pidFile, providerName)
+	return loginWorkerOf(cmd, args[0]).stop(out)
 }
 
-// stopProcess stops a process by PID file. A login that replaces the worker
-// meanwhile waits, so the file removed is not that of its new worker.
-func stopProcess(out io.Writer, pidFile, providerName string) error {
-	if _, err := os.Stat(pidFile); err == nil {
-		release, lockErr := lockWorkerPIDFile(pidFile, os.O_CREATE)
-		if lockErr != nil {
-			return lockErr
-		}
-		defer release()
+// stop ends w's background worker. It chooses the PID file and ends the
+// process under the locks that every command which moves or replaces a worker
+// takes, so the worker it ends is the one it chose.
+func (w oidcLoginWorker) stop(out io.Writer) error {
+	files := slices.Concat(w.ownPIDFiles(), w.sharedPIDFiles())
+	exists := func(file string) bool {
+		_, err := os.Stat(file)
+		return err == nil
 	}
+	if !slices.ContainsFunc(files, exists) {
+		return noWorkerError(w.name)
+	}
+	release, err := w.lockPIDFiles()
+	if err != nil {
+		return err
+	}
+	defer release()
+	pidFile, ok := w.findPIDFile()
+	if !ok {
+		return noWorkerError(w.name)
+	}
+	return stopProcess(out, pidFile, w.name)
+}
+
+// stopProcess stops a process by PID file, whose lock the caller holds.
+func stopProcess(out io.Writer, pidFile, providerName string) error {
 	pid, running := isProcessRunning(pidFile)
 	if !running {
 		// Clean up the stale file; a failed removal doesn't change that
