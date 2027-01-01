@@ -666,7 +666,7 @@ func TestPIVService_GetCertificate_NilClient_NoLocal(t *testing.T) {
 
 func TestPIVService_GetCertificate_NoCert(t *testing.T) {
 	client := &mockPIVClient{
-		getPIVCertErr: errors.New("not found"),
+		getPIVCertErr: errors.New("pivcert: Export slot 9a: " + xkms.ErrPIVCertificateNotFound.Error()),
 	}
 	svc := NewPIVService(client, "software")
 	svc.SetContext(context.Background())
@@ -687,7 +687,9 @@ func TestPIVService_GetCertificate_InvalidPEM(t *testing.T) {
 	svc.SetContext(context.Background())
 
 	_, err := svc.GetCertificate("9a")
-	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
+	require.ErrorIs(t, err, ErrPIVInvalidPEM)
+	require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	assert.Contains(t, err.Error(), "cannot read the certificate of slot 9a")
 }
 
 func TestPIVService_GetCertificate_InvalidDER(t *testing.T) {
@@ -707,7 +709,16 @@ func TestPIVService_GetCertificate_InvalidDER(t *testing.T) {
 	svc.SetContext(context.Background())
 
 	_, err := svc.GetCertificate("9a")
-	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	assert.Contains(t, err.Error(), "cannot read the certificate of slot 9a")
+
+	// The cause of the parser is still in the chain.
+	_, parseErr := x509.ParseCertificate([]byte("garbage DER content"))
+	require.Error(t, parseErr)
+	var wrapped *WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Equal(t, parseErr, wrapped.Err)
 }
 
 func TestPIVService_GetCertificate_Success(t *testing.T) {
@@ -907,7 +918,7 @@ func TestPIVService_ExportCertificate_NilClient_NoLocal(t *testing.T) {
 
 func TestPIVService_ExportCertificate_NoCert(t *testing.T) {
 	client := &mockPIVClient{
-		exportPIVCertErr: errors.New("not found"),
+		exportPIVCertErr: errors.New("pivcert: Export slot 9a: " + xkms.ErrPIVCertificateNotFound.Error()),
 	}
 	svc := NewPIVService(client, "software")
 	svc.SetContext(context.Background())
@@ -1263,6 +1274,48 @@ func TestPIVService_LocalExportCertificate_NoCert(t *testing.T) {
 	_, err := svc.ExportCertificate("9d")
 	assert.True(t, errors.Is(err, ErrPIVNoCertificate))
 }
+
+// A device that cannot be read is not an empty slot.
+func TestPIVService_GetCertificate_KeepsCause(t *testing.T) {
+	check := func(t *testing.T, svc *PIVService, cause error) {
+		t.Helper()
+		_, err := svc.GetCertificate("9a")
+		require.ErrorIs(t, err, cause)
+		require.NotErrorIs(t, err, ErrPIVNoCertificate)
+		_, err = svc.ExportCertificate("9a")
+		require.ErrorIs(t, err, cause)
+		require.NotErrorIs(t, err, ErrPIVNoCertificate)
+	}
+
+	t.Run("remote", func(t *testing.T) {
+		cause := errors.New("device error")
+		svc := NewPIVService(&mockPIVClient{getPIVCertErr: cause, exportPIVCertErr: cause}, "software")
+		svc.SetContext(context.Background())
+		check(t, svc, cause)
+	})
+
+	t.Run("local", func(t *testing.T) {
+		cause := errors.New("device error")
+		initTestPIVManager(t)
+		require.NoError(t, xkms.RegisterPIVStore("software", &unreadablePIVStore{cause: cause}))
+		svc := NewPIVService(nil, "software")
+		svc.SetLocalEnabled(true)
+		svc.SetContext(context.Background())
+		check(t, svc, cause)
+	})
+}
+
+// unreadablePIVStore is a certificate store whose device returns an error.
+type unreadablePIVStore struct {
+	xkms.PIVCertificateStorage
+	cause error
+}
+
+func (s *unreadablePIVStore) Export(xkms.PIVSlot, xkms.PIVCertFormat) ([]byte, error) {
+	return nil, s.cause
+}
+
+func (s *unreadablePIVStore) Close() error { return nil }
 
 func TestPIVService_ExportPublicKey_EmptySlot(t *testing.T) {
 	svc := NewPIVService(nil, "")

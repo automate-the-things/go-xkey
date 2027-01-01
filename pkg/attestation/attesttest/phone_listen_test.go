@@ -549,3 +549,46 @@ func TestFrameConn_ReadsReplyAndReportsBrokenFrames(t *testing.T) {
 	_, err = c.SendAndReceive(context.Background(), []byte{0x01})
 	require.Error(t, err)
 }
+
+func TestFrameConn_TellsACutFrameFromACleanClose(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sent []byte
+		want error
+	}{
+		{"closed before a header", nil, io.EOF},
+		{"closed inside the header", []byte{0x00}, io.ErrUnexpectedEOF},
+		{"closed after the header", []byte{0x00, 0x05}, io.ErrUnexpectedEOF},
+		{"closed inside the payload", []byte{0x00, 0x05, 0xAA}, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			near, far := tcpConnPair(t)
+			c := &frameConn{conn: near}
+			defer func() { require.NoError(t, c.Close()) }()
+			// The peer is done before Receive starts, so nothing here
+			// depends on the scheduler.
+			_, err := far.Write(tc.sent)
+			require.NoError(t, err)
+			require.NoError(t, far.Close())
+
+			payload, err := c.Receive(context.Background())
+			require.Equal(t, tc.want, err)
+			require.Nil(t, payload)
+		})
+	}
+}
+
+// tcpConnPair returns the two ends of a loopback TCP connection. Unlike an end
+// of net.Pipe, an end of it still takes a read deadline after its peer closed,
+// and reads what the peer sent before the end of the stream.
+func tcpConnPair(t *testing.T) (near, far net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, ln.Close()) }()
+	far, err = net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	near, err = ln.Accept()
+	require.NoError(t, err)
+	return near, far
+}

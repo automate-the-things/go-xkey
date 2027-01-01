@@ -769,7 +769,7 @@ func TestSocketHandler_OnResolved_Approved(t *testing.T) {
 	h := NewSocketHandler(&mockNotifier{}, newTestLogger())
 	var called atomic.Bool
 	var gotApproved atomic.Bool
-	h.SetOnResolved(func(approved bool) {
+	h.SetOnResolved(func(_ string, _ uint64, approved bool) {
 		gotApproved.Store(approved)
 		called.Store(true)
 	})
@@ -808,7 +808,7 @@ func TestSocketHandler_OnResolved_Timeout(t *testing.T) {
 	var called atomic.Bool
 	var gotApproved atomic.Bool
 	gotApproved.Store(true) // set true so we can verify it changes to false
-	h.SetOnResolved(func(approved bool) {
+	h.SetOnResolved(func(_ string, _ uint64, approved bool) {
 		gotApproved.Store(approved)
 		called.Store(true)
 	})
@@ -839,7 +839,7 @@ func TestSocketHandler_OnResolved_Denied(t *testing.T) {
 	var called atomic.Bool
 	var gotApproved atomic.Bool
 	gotApproved.Store(true) // set true so we can verify it changes to false
-	h.SetOnResolved(func(approved bool) {
+	h.SetOnResolved(func(_ string, _ uint64, approved bool) {
 		gotApproved.Store(approved)
 		called.Store(true)
 	})
@@ -1160,6 +1160,64 @@ func TestSocketHandler_RefusalReachesTheChainAfterRecovery(t *testing.T) {
 	}
 	if err := store.VerifyChain(t.Context()); err != nil {
 		t.Errorf("VerifyChain: %v", err)
+	}
+}
+
+// TestSocketHandler_OrderedRequestFor verifies that the number of a request
+// grows from one request to the next, also over a new handler, and that a prompt
+// that no longer waits has none.
+func TestSocketHandler_OrderedRequestFor(t *testing.T) {
+	t.Parallel()
+
+	var last uint64
+	for range 2 {
+		var h *SocketHandler
+		raised := make(promptCapture, 1)
+		h = NewSocketHandler(raised, newTestLogger())
+		for range 2 {
+			done := runPresence(h, auditTestRequest(time.Hour))
+			prompt := <-raised
+			name, order := h.OrderedRequestFor(prompt)
+			if name == "" || name != h.PendingRequest() || order <= last {
+				t.Errorf("OrderedRequestFor = %q, %d; want %q and more than %d", name, order, h.PendingRequest(), last)
+			}
+			last = order
+			h.Deny()
+			if err := awaitResult(t, done); !errors.Is(err, authenticator.ErrUserPresenceDenied) {
+				t.Fatalf("request error = %v", err)
+			}
+			if name, order := h.OrderedRequestFor(prompt); name != "" || order != 0 {
+				t.Errorf("OrderedRequestFor a settled request = %q, %d", name, order)
+			}
+		}
+	}
+}
+
+// TestSocketHandler_RegisterOrder lets requests take the handler at the same
+// time: the one that ends up current must have the highest number of all.
+func TestSocketHandler_RegisterOrder(t *testing.T) {
+	t.Parallel()
+
+	for range 500 {
+		h := NewSocketHandler(nil, newTestLogger())
+		requests := make([]pendingRequest, 8)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range requests {
+			wg.Go(func() {
+				<-start
+				h.register(&requests[i])
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		current := h.pendingReq.Load()
+		for i := range requests {
+			if requests[i].order > current.order {
+				t.Fatalf("request %d is current, but %d was numbered after it", current.order, requests[i].order)
+			}
+		}
 	}
 }
 

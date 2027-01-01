@@ -196,6 +196,10 @@ type PromptInfo struct {
 	// CreatedAt is when the prompt was created.
 	CreatedAt time.Time
 
+	// ctx is the context of the start that made the prompt. It ends with that
+	// start, so an answer given later changes nothing.
+	ctx context.Context
+
 	// done is closed once Prompt or Dismiss has resolved this prompt, so a
 	// second call is rejected instead of re-running the unlock flow or
 	// re-emitting Completed.

@@ -26,8 +26,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
-	mathrand "math/rand/v2"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -294,9 +295,23 @@ func waitForKeyUse(ctx context.Context, attempt int) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(time.Millisecond + mathrand.N(time.Duration(min(attempt, 19))*time.Millisecond)):
+	case <-time.After(keyUseWait(rand.Reader, attempt)):
 		return nil
 	}
+}
+
+// keyUseWait returns the wait before an attempt after the first: 1 ms and a
+// random part, so that two requests for one key do not repeat in step. The limit
+// of the random part grows by 1 ms with each attempt, up to 19 ms. The wait
+// protects no secret, so a failed read of random data does not end the request:
+// it then waits for the limit.
+func keyUseWait(random io.Reader, attempt int) time.Duration {
+	limit := time.Duration(min(attempt, 19)) * time.Millisecond
+	part, err := rand.Int(random, big.NewInt(int64(limit)))
+	if err != nil {
+		return time.Millisecond + limit
+	}
+	return time.Millisecond + time.Duration(part.Int64())
 }
 
 // signInput is what a signer gets for a sign request.

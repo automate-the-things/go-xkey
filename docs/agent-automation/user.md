@@ -353,7 +353,8 @@ call; give the other two as a file or an environment variable.
 Running it again against an already-provisioned home refuses unless you add
 `--force`, in which case it does whatever is still needed (PIN, FIDO2, PIV)
 and reports the SSH step as skipped. To add an SSH key to such a home, run
-`xkey ssh keys generate` with the barrier password.
+`xkey ssh keys generate`. It takes the barrier password if the barrier needs
+one.
 
 Add `--chrome-profile-dir <dir>` to also pair a Chrome profile in the same
 call, and `--json` for scripting:

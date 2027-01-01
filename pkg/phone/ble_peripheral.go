@@ -784,12 +784,13 @@ func (p *BLEPeripheral) AcceptConnection(ctx context.Context) error {
 	// the bridge on a phone-initiated connection -- unlike a
 	// laptop-initiated one, which PhoneKeyBackend.Connect already proves
 	// liveness on. See BLEPeripheralConfig.LiveAttest.
-	if err := p.performLiveAttestation(ctx, session); err != nil {
+	channel := p.channel()
+	if err := p.performLiveAttestation(ctx, channel); err != nil {
 		return &WrappedError{Msg: "live attestation refused", Err: err}
 	}
 
 	// Handle requests
-	return p.handleRequests(ctx)
+	return p.handleRequests(ctx, channel)
 }
 
 // performLiveAttestation runs the peripheral's configured LiveAttest
@@ -798,32 +799,22 @@ func (p *BLEPeripheral) AcceptConnection(ctx context.Context) error {
 // serving requests with no liveness check (ErrLiveAttestationUnavailable),
 // matching PhoneKeyBackend.proveLiveness's own fail-closed contract for the
 // same proof on the initiator side.
-func (p *BLEPeripheral) performLiveAttestation(ctx context.Context, session *bootstrap.NoiseSession) error {
+func (p *BLEPeripheral) performLiveAttestation(ctx context.Context, channel pairing.Channel) error {
 	if p.cfg.LiveAttest == nil {
 		return ErrLiveAttestationUnavailable
 	}
 
-	channelBinding, err := pairingproto.AttestChannelBinding(session)
+	channelBinding, err := channel.ChannelBinding()
 	if err != nil {
 		return err
 	}
 
+	// The deadline of attestCtx is the only limit on the wait for the answer:
+	// the channel's receive has no timer of its own.
 	attestCtx, cancel := context.WithTimeout(ctx, p.cfg.LiveAttestTimeout)
 	defer cancel()
 
-	exchange := pairing.InlineExchange(session,
-		func(ctx context.Context, ciphertext []byte) error {
-			return p.sendMessage(ctx, ciphertext)
-		},
-		func(ctx context.Context) ([]byte, error) {
-			// attestCtx already carries LiveAttestTimeout as a deadline, so
-			// the receive waits on ctx.Done() rather than a second, redundant
-			// timer of its own.
-			return p.receiveMessageTimeout(ctx, 0)
-		},
-	)
-
-	return p.cfg.LiveAttest(attestCtx, exchange, channelBinding)
+	return p.cfg.LiveAttest(attestCtx, pairing.InlineExchange(channel), channelBinding)
 }
 
 // performHandshake handles the Noise XX handshake as responder.
@@ -945,31 +936,65 @@ func (p *BLEPeripheral) sendMessage(ctx context.Context, data []byte) error {
 	return sender.send(ctx, data)
 }
 
+// channel returns the channel over the peripheral's current session, whose
+// handshake is complete.
+func (p *BLEPeripheral) channel() pairing.Channel {
+	return pairing.NewNoiseChannel(peripheralTransport{p: p}, p.session)
+}
+
+// peripheralTransport carries the messages of a channel over the peripheral's
+// characteristics.
+type peripheralTransport struct {
+	p *BLEPeripheral
+}
+
+func (t peripheralTransport) Send(ctx context.Context, message []byte) error {
+	return t.p.sendMessage(ctx, message)
+}
+
+// Receive waits without a limit of its own: ctx carries the caller's.
+func (t peripheralTransport) Receive(ctx context.Context) ([]byte, error) {
+	return t.p.receiveMessageTimeout(ctx, 0)
+}
+
+func (t peripheralTransport) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	if err := t.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return t.Receive(ctx)
+}
+
+// Close stops the peripheral, which is what ends its link.
+func (t peripheralTransport) Close() error { return t.p.Stop() }
+
 // handleRequests processes incoming requests from the phone. Requests are
 // reassembled from their fragments before they are decrypted: the control
 // point delivers BLE-sized fragments, never whole messages.
-func (p *BLEPeripheral) handleRequests(ctx context.Context) error {
+func (p *BLEPeripheral) handleRequests(ctx context.Context, channel pairing.Channel) error {
 	for {
-		request, err := p.receiveMessageTimeout(ctx, 0)
-		if err != nil {
+		received, err := p.processRequest(ctx, channel)
+		if !received {
 			if errors.Is(err, ErrPeripheralNotRunning) {
 				return nil
 			}
 			return err
 		}
-
-		if err := p.processRequest(ctx, request); err != nil {
+		if err != nil {
 			p.log.Error("failed to process request", slog.String("error", err.Error()))
 		}
 	}
 }
 
-// processRequest handles a single encrypted request.
-func (p *BLEPeripheral) processRequest(ctx context.Context, encryptedData []byte) error {
-	// Decrypt the request
-	plaintext, err := p.session.Decrypt(encryptedData)
+// processRequest receives one request over channel and answers it. received is
+// false when no request arrived, and then err says why.
+func (p *BLEPeripheral) processRequest(ctx context.Context, channel pairing.Channel) (received bool, err error) {
+	plaintext, err := channel.Receive(ctx)
+	var unopened *pairing.OpenError
+	if errors.As(err, &unopened) {
+		return true, &WrappedError{Msg: "decrypt failed", Err: unopened.Err}
+	}
 	if err != nil {
-		return &WrappedError{Msg: "decrypt failed", Err: err}
+		return false, err
 	}
 
 	p.log.Debug("received request",
@@ -990,19 +1015,17 @@ func (p *BLEPeripheral) processRequest(ctx context.Context, encryptedData []byte
 		response = []byte(`{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}`)
 	}
 
-	// Encrypt and send response. The request and response plaintexts can
-	// carry key material (a decrypted plaintext, a derived shared secret),
-	// so both are wiped once Noise has consumed them. The response is
-	// encrypted before the request is wiped in case the handler returned a
-	// slice of the request.
-	encrypted, err := p.session.Encrypt(response)
-	secure.Wipe(response)
+	// The request and response plaintexts can carry key material (a decrypted
+	// plaintext, a derived shared secret), so both are wiped: the response by
+	// the channel as soon as it is encrypted, and the request after that, in
+	// case the handler returned a slice of it.
+	err = channel.Send(ctx, response)
 	secure.Wipe(plaintext)
-	if err != nil {
-		return &WrappedError{Msg: "encrypt response failed", Err: err}
+	var unsealed *pairing.SealError
+	if errors.As(err, &unsealed) {
+		return true, &WrappedError{Msg: "encrypt response failed", Err: unsealed.Err}
 	}
-
-	return p.sendMessage(ctx, encrypted)
+	return true, err
 }
 
 // publishSession installs session as the peripheral's current one and takes

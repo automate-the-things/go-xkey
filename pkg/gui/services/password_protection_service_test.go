@@ -88,6 +88,15 @@ func TestPasswordProtectionService_GetStatus_WithPasswords(t *testing.T) {
 	assert.Equal(t, 1, status.PasswordCount)
 }
 
+func TestPasswordProtectionService_GetStatus_ListError(t *testing.T) {
+	svc := NewPasswordProtectionService(NewStaticPasswordService(&storeListError{}), nil)
+
+	status, err := svc.GetStatus()
+
+	assert.ErrorContains(t, err, "database error")
+	assert.Nil(t, status, "an unreadable store must not be reported as 0 passwords")
+}
+
 // --- ExportPasswordsDecrypted ---
 
 func TestPasswordProtectionService_ExportPasswordsDecrypted_NilStaticPWSvc(t *testing.T) {

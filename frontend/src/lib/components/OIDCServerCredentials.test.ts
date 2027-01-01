@@ -555,6 +555,140 @@ describe('OIDCServerCredentials', () => {
     });
   });
 
+  describe('a late answer to a dialog', () => {
+    type View = {
+      getByTestId: (id: string) => HTMLElement;
+      getByText: (text: string) => HTMLElement;
+      getByRole: (role: string) => HTMLElement;
+      getByLabelText: (text: string) => HTMLElement;
+    };
+    type Dialog = {
+      name: string;
+      method: 'CreateServerCredential' | 'ImportServerTokens' | 'DeleteServerCredential';
+      submit: string;
+      open: (view: View, credential: string) => Promise<void>;
+      expectContent: (view: View, credential: string) => void;
+    };
+
+    function dialogButton(view: View, label: string): HTMLButtonElement {
+      return within(view.getByRole('dialog')).getByText(label).closest('button') as HTMLButtonElement;
+    }
+
+    function successCount(): number {
+      return get(notifications).filter((n) => n.type === 'success').length;
+    }
+
+    const createDialog: Dialog = {
+      name: 'create', method: 'CreateServerCredential', submit: 'Create',
+      open: async (view, credential) => {
+        await fireEvent.click(view.getByText('Add server credential'));
+        await type('server-cred-name', credential);
+      },
+      expectContent: (_view, credential) => {
+        expect(document.getElementById('server-cred-name')).toHaveValue(credential);
+      },
+    };
+    const importDialog: Dialog = {
+      name: 'import', method: 'ImportServerTokens', submit: 'Import',
+      open: async (view, credential) => {
+        await fireEvent.click(view.getByText('Import login'));
+        await type('server-import-name', credential);
+        await type('server-import-access', `token-${credential}`);
+      },
+      expectContent: (_view, credential) => {
+        expect(document.getElementById('server-import-name')).toHaveValue(credential);
+        expect(document.getElementById('server-import-access')).toHaveValue(`token-${credential}`);
+      },
+    };
+    const deleteDialog: Dialog = {
+      name: 'delete', method: 'DeleteServerCredential', submit: 'Delete',
+      open: async (view, credential) => {
+        await fireEvent.click(rowButton(view, credential, 'Delete'));
+      },
+      expectContent: (view, credential) => {
+        expect(view.getByRole('dialog')).toHaveTextContent(`Delete "${credential}" from the server?`);
+      },
+    };
+    const dialogs = [createDialog, importDialog, deleteDialog];
+    const closings: { way: string; close: (view: View) => Promise<void> }[] = [
+      { way: 'Cancel', close: async (view) => { await fireEvent.click(dialogButton(view, 'Cancel')); } },
+      { way: 'Escape', close: async () => { await fireEvent.keyDown(window, { key: 'Escape' }); } },
+      { way: 'the close button', close: async (view) => { await fireEvent.click(view.getByLabelText('Close dialog')); } },
+    ];
+    const closedDialogs = dialogs.flatMap((dialog) => closings.map((closing) => ({ ...dialog, ...closing })));
+
+    /** Opens the dialog for codex and submits it; the test gives the answer. */
+    async function submitted(dialog: Dialog) {
+      const { svc, view } = await renderLoaded();
+      const call = deferred();
+      svc[dialog.method].mockReturnValueOnce(call.promise);
+      await dialog.open(view, 'codex');
+      await fireEvent.click(dialogButton(view, dialog.submit));
+      expect(svc[dialog.method]).toHaveBeenCalledTimes(1);
+      return { svc, view, call };
+    }
+
+    it.each(closedDialogs)('a late $name success keeps the dialog opened after $way', async (dialog) => {
+      const { svc, view, call } = await submitted(dialog);
+      await dialog.close(view);
+      expect(view.queryByRole('dialog')).toBeNull();
+      await dialog.open(view, 'claude');
+
+      call.resolve({ ...active });
+      await waitFor(() => expect(svc.ListServerCredentials).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(successCount()).toBe(1);
+      dialog.expectContent(view, 'claude');
+    });
+
+    it.each(closedDialogs)('a late $name error stays out of the dialog opened after $way', async (dialog) => {
+      const { view, call } = await submitted(dialog);
+      await dialog.close(view);
+      expect(view.queryByRole('dialog')).toBeNull();
+      await dialog.open(view, 'claude');
+
+      call.reject('refused');
+      await waitFor(() => expect(errorMessages()).toEqual(['refused']));
+      await settle();
+      expect(view.queryByRole('alert')).toBeNull();
+      dialog.expectContent(view, 'claude');
+    });
+
+    it.each(dialogs)('a late $name error of a closed dialog is a notification', async (dialog) => {
+      const { view, call } = await submitted(dialog);
+      await fireEvent.click(dialogButton(view, 'Cancel'));
+
+      call.reject('refused');
+      await waitFor(() => expect(errorMessages()).toEqual(['refused']));
+      expect(view.queryByRole('dialog')).toBeNull();
+    });
+
+    it.each(dialogs)('a late $name error after the page is left is a notification', async (dialog) => {
+      const { view, call } = await submitted(dialog);
+      view.unmount();
+
+      call.reject('refused');
+      await waitFor(() => expect(errorMessages()).toEqual(['refused']));
+    });
+
+    it.each(dialogs)('a $name success closes the dialog that is still open', async (dialog) => {
+      const { svc, view, call } = await submitted(dialog);
+
+      call.resolve({ ...active });
+      await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+      await waitFor(() => expect(svc.ListServerCredentials).toHaveBeenCalledTimes(2));
+      expect(successCount()).toBe(1);
+    });
+
+    it.each([createDialog, importDialog])('a $name error shows in the dialog that is still open', async (dialog) => {
+      const { view, call } = await submitted(dialog);
+
+      call.reject('refused');
+      await waitFor(() => expect(within(view.getByRole('dialog')).getByRole('alert')).toHaveTextContent('refused'));
+      expect(errorMessages()).toEqual([]);
+    });
+  });
+
   it('does not poll again when it is left during a poll', async () => {
     const { svc, view } = await renderLoaded();
     vi.useFakeTimers();

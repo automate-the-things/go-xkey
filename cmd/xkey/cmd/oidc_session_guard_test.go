@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,127 @@ func TestOIDCTokenStore_SwapsConditionally(t *testing.T) {
 
 // withRefreshTicks makes the refresh loops tick only when the test sends.
 // A send returns once a loop has taken the tick.
+// heldPutBackend holds back the first write of key: it closes arrived when
+// that write is in and stores it once release is closed.
+type heldPutBackend struct {
+	xkms.StorageBackend
+	key              string
+	arrived, release chan struct{}
+}
+
+func (b *heldPutBackend) Put(ctx context.Context, key string, value []byte) error {
+	if key == b.key {
+		close(b.arrived)
+		<-b.release
+	}
+	return b.StorageBackend.Put(ctx, key, value)
+}
+
+// newFileOIDCStore returns a token store without a barrier in a directory of
+// its own.
+func newFileOIDCStore(t *testing.T) *oidcCLITokenStore {
+	t.Helper()
+	backend, err := xkms.NewFileStorageBackend(t.TempDir())
+	require.NoError(t, err)
+	return &oidcCLITokenStore{backend: backend, key: oidcCLITokenStoreKey}
+}
+
+// refreshOnce runs the refresh loop of session on store for one tick and
+// returns the loop's error, nil when it went on.
+func refreshOnce(t *testing.T, idp *oidcTestIdP, session oidcSession, store *oidcCLITokenStore) error {
+	t.Helper()
+	ticks := withRefreshTicks(t)
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- runAutoRefresh(idp.URL+"/token", session.clientID, "", &session, store,
+			filepath.Join(t.TempDir(), "tokens"), "", "corp", time.Second, &lockedBuffer{}, oidc.TokenEncodingForm, stop)
+	}()
+	sendTick(t, ticks, done)
+	close(stop)
+	return <-done
+}
+
+// TestSaveOIDCLogin_ConcurrentLoginsKeepTheirOwnID proves that a login whose
+// tokens are written after a second login's keeps its own ID beside them, so
+// the worker of the second never refreshes the tokens of the first.
+func TestSaveOIDCLogin_ConcurrentLoginsKeepTheirOwnID(t *testing.T) {
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	store := newFileOIDCStore(t)
+	login := func(access string) *OIDCStoredToken {
+		token := mustOIDCStoredToken(t, "", idp.URL, "client", access, "refresh-of-"+access, "", time.Now().Add(time.Hour), nil)
+		t.Cleanup(token.Destroy)
+		return token
+	}
+
+	held := &heldPutBackend{StorageBackend: store.backend, key: store.key, arrived: make(chan struct{}), release: make(chan struct{})}
+	var first oidcSession
+	saved := make(chan error, 1)
+	tokenA := login("a")
+	go func() {
+		var err error
+		first, err = saveOIDCLogin(&oidcCLITokenStore{backend: held, key: store.key}, tokenA)
+		saved <- err
+	}()
+	<-held.arrived
+	second, err := saveOIDCLogin(store, login("b"))
+	require.NoError(t, err)
+	close(held.release)
+	require.NoError(t, <-saved)
+
+	record, err := loadOIDCSession(store)
+	require.NoError(t, err)
+	defer record.destroy()
+	require.Equal(t, "refresh-of-a", string(record.token.RefreshToken()), "the first login's tokens were written last")
+	assert.Equal(t, first, record.session)
+	assert.NotEqual(t, second, record.session)
+
+	require.ErrorIs(t, refreshOnce(t, idp, second, store), ErrOIDCSessionChanged)
+	assert.Empty(t, idp.tokenRequests(), "the second login's worker sends nothing")
+	require.NoError(t, refreshOnce(t, idp, first, store))
+	require.Len(t, idp.tokenRequests(), 1)
+	assert.Equal(t, "refresh-of-a", idp.tokenRequests()[0].Get("refresh_token"))
+}
+
+// TestLoadOIDCSession_OfAnOlderVersion proves that a session stored with its
+// ID in a separate key, or with none, loads and refreshes under that ID, and
+// that a new login leaves no separate ID that a worker of the older version
+// would take for its own.
+func TestLoadOIDCSession_OfAnOlderVersion(t *testing.T) {
+	for _, id := range []string{"older-session", ""} {
+		t.Run(fmt.Sprintf("id %q", id), func(t *testing.T) {
+			ctx := context.Background()
+			idp, _, _ := newHeldOIDCTestIdP(t, 0)
+			store := newFileOIDCStore(t)
+			require.NoError(t, store.backend.Put(ctx, store.key, []byte(fmt.Sprintf(
+				`{"provider":%[1]q,"issuer":%[1]q,"client_id":"client","access_token":"access-0","refresh_token":"refresh-0","expires_at":"2026-01-02T03:04:05Z"}`,
+				idp.URL))))
+			if id != "" {
+				require.NoError(t, store.backend.Put(ctx, "oidc/session-id", []byte(id)))
+			}
+
+			session := oidcSession{issuer: idp.URL, clientID: "client", id: id}
+			for _, sent := range []string{"refresh-0", "refresh-1"} {
+				record, err := loadOIDCSession(store)
+				require.NoError(t, err)
+				assert.Equal(t, session, record.session)
+				record.destroy()
+
+				require.NoError(t, refreshOnce(t, idp, session, store))
+				requests := idp.tokenRequests()
+				assert.Equal(t, sent, requests[len(requests)-1].Get("refresh_token"))
+			}
+
+			token := mustOIDCStoredToken(t, "", idp.URL, "client", "access", "refresh", "", time.Now().Add(time.Hour), nil)
+			defer token.Destroy()
+			_, err := saveOIDCLogin(store, token)
+			require.NoError(t, err)
+			_, err = store.backend.Get(ctx, "oidc/session-id")
+			require.ErrorIs(t, err, xkms.ErrStorageNotFound)
+			require.ErrorIs(t, refreshOnce(t, idp, session, store), ErrOIDCSessionChanged)
+		})
+	}
+}
+
 func withRefreshTicks(t *testing.T) chan<- time.Time {
 	t.Helper()
 	ticks := make(chan time.Time)
@@ -360,6 +482,115 @@ func TestBackgroundWorker_TakesARotatedSecret(t *testing.T) {
 	sendTick(t, ticks, done)
 	require.Eventually(t, func() bool { return len(idp.tokenRequests()) == 2 }, 20*time.Second, 5*time.Millisecond)
 	assert.Equal(t, "rotated-made-up-secret", idp.tokenRequests()[1].Get("client_secret"))
+}
+
+// changeSavedProviders applies change to the providers saved beside store.
+func changeSavedProviders(t *testing.T, store string, change func(config *OIDCConfig)) {
+	t.Helper()
+	config, err := loadOIDCConfig(getConfigPath(store))
+	require.NoError(t, err)
+	require.Len(t, config.Providers, 1)
+	change(config)
+	require.NoError(t, saveOIDCConfig(getConfigPath(store), *config))
+}
+
+// waitForRefresh waits until the worker of corp has recorded refresh number
+// count and returns the status it recorded.
+func waitForRefresh(t *testing.T, store string, count int) *OIDCRefreshStatus {
+	t.Helper()
+	var status *OIDCRefreshStatus
+	require.Eventually(t, func() bool {
+		var err error
+		status, err = loadRefreshStatus(store, "corp")
+		return err == nil && status.RefreshCount == count
+	}, 20*time.Second, 5*time.Millisecond)
+	return status
+}
+
+// TestBackgroundWorker_StopsWhenItsProviderIsReplacedWhileItRuns proves that
+// a worker that has refreshed sends nothing more, and ends, once the saved
+// provider is another registration or gone.
+func TestBackgroundWorker_StopsWhenItsProviderIsReplacedWhileItRuns(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(config *OIDCConfig, other string)
+	}{
+		{name: "issuer", change: func(c *OIDCConfig, other string) { c.Providers[0].Issuer = other }},
+		{name: "client ID", change: func(c *OIDCConfig, _ string) { c.Providers[0].ClientID = "other-client" }},
+		{name: "token endpoint", change: func(c *OIDCConfig, other string) { c.Providers[0].TokenEndpoint = other + "/token" }},
+		{name: "removed", change: func(c *OIDCConfig, _ string) { c.Providers = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, _, _ := newHeldOIDCTestIdP(t, 0)
+			other, _, _ := newHeldOIDCTestIdP(t, 0)
+			store, worker := loginWithWorker(t, first)
+			ticks := withRefreshTicks(t)
+			done := startWorker(t, worker)
+			sendTick(t, ticks, done)
+			require.Equal(t, "success", waitForRefresh(t, store, 1).LastStatus)
+			want := storedSession(t, store)
+
+			changeSavedProviders(t, store, func(config *OIDCConfig) {
+				config.Providers[0].ClientSecret = "secret-of-the-replacement"
+				tt.change(config, other.URL)
+			})
+			sendTick(t, ticks, done)
+			status := waitForRefresh(t, store, 2)
+			assert.Equal(t, "error", status.LastStatus)
+			assert.Contains(t, status.LastError, ErrOIDCProviderChanged.Error())
+			assert.Len(t, first.tokenRequests(), 2, "only the login's request and the first refresh")
+			assert.Empty(t, other.tokenRequests())
+			assert.Equal(t, want, storedSession(t, store))
+			if !t.Failed() { // a worker that went on would never end
+				require.ErrorIs(t, <-done, ErrOIDCProviderChanged)
+			}
+		})
+	}
+}
+
+// TestBackgroundWorker_TakesASecretRotatedWhileItRuns proves that the worker
+// authenticates each refresh with the secret saved at that time.
+func TestBackgroundWorker_TakesASecretRotatedWhileItRuns(t *testing.T) {
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	store, worker := loginWithWorker(t, idp)
+	ticks := withRefreshTicks(t)
+	done := startWorker(t, worker)
+	for i, secret := range []string{testClientSecret, "rotated-made-up-secret"} {
+		changeSavedProviders(t, store, func(config *OIDCConfig) { config.Providers[0].ClientSecret = secret })
+		sendTick(t, ticks, done)
+		require.Equal(t, "success", waitForRefresh(t, store, i+1).LastStatus)
+		requests := idp.tokenRequests()
+		require.Len(t, requests, i+2)
+		assert.Equal(t, secret, requests[i+1].Get("client_secret"))
+	}
+}
+
+// TestBackgroundWorker_SkipsARefreshWithoutAReadableProvider proves that a
+// provider file the worker cannot read costs it that refresh only: it sends
+// nothing, and goes on once the file is readable.
+func TestBackgroundWorker_SkipsARefreshWithoutAReadableProvider(t *testing.T) {
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	store, worker := loginWithWorker(t, idp)
+	path := getConfigPath(store)
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	ticks := withRefreshTicks(t)
+	done := startWorker(t, worker)
+	sendTick(t, ticks, done)
+	require.Equal(t, "success", waitForRefresh(t, store, 1).LastStatus)
+
+	require.NoError(t, os.WriteFile(path, []byte("{"), 0600))
+	sendTick(t, ticks, done)
+	status := waitForRefresh(t, store, 2)
+	assert.Equal(t, "error", status.LastStatus)
+	assert.Contains(t, status.LastError, ErrOIDCConfigLoadFailed.Error())
+	assert.Len(t, idp.tokenRequests(), 2)
+
+	require.NoError(t, os.WriteFile(path, saved, 0600))
+	sendTick(t, ticks, done)
+	assert.Equal(t, "success", waitForRefresh(t, store, 3).LastStatus)
+	assert.Len(t, idp.tokenRequests(), 3)
 }
 
 // countingServer starts a server that answers with tokens and counts its

@@ -11,11 +11,10 @@
   import StartupErrorBanner from '$lib/components/StartupErrorBanner.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import XKeyBrandIcon from '$lib/components/XKeyBrandIcon.svelte';
-  import TouchButton from '$lib/components/TouchButton.svelte';
+  import TouchPrompt from '$lib/components/TouchPrompt.svelte';
   import LockButton from '$lib/components/LockButton.svelte';
-  import { touchPending } from '$lib/stores/touch';
+  import { touchRequest } from '$lib/stores/touch';
   import { callBackend, callBackendVoid, isWailsAvailable } from '$lib/api/backend';
-  import { addNotification } from '$lib/stores/notifications';
   import SetupWizard from './views/SetupWizard.svelte';
   import AuthLoginGate from '$lib/components/AuthLoginGate.svelte';
   import AdminApp from './views/AdminApp.svelte';
@@ -148,16 +147,6 @@
     if (navId === 'piv' && currentView === 'piv-slot') return true;
     if (navId === 'admin' && currentView === 'admin-backends') return true;
     return false;
-  }
-
-  async function handleTouch(): Promise<void> {
-    const approved = await callBackend<boolean>('FIDO2DeviceService', 'ApproveTouchRequest');
-    if (!approved) {
-      addNotification('error', 'Touch approval failed — is the authenticator running?');
-    }
-    // Do NOT call clearTouchPending() here — the backend emits
-    // fido2:touch_resolved on success, which clears the pending state
-    // via the event listener in events.ts.
   }
 
   // The wizard stays open until it says that it is done. The setup:completed
@@ -424,7 +413,11 @@
       <div class="header-spacer"></div>
       <div class="header-actions">
         <LockButton />
-        <TouchButton pending={$touchPending} onTouch={handleTouch} />
+        <!-- A new request replaces the whole prompt, so that a click that began
+             on the old one cannot end on a button of the new one. -->
+        {#key $touchRequest}
+          <TouchPrompt request={$touchRequest} />
+        {/key}
       </div>
     </div>
     <div class="view-container">
@@ -480,7 +473,8 @@
 </div>
 {/if}
 
-<svelte:window on:mousemove={reportActivity} on:keydown={reportActivity} />
+<!-- Capture: an open Modal stops keydown before it bubbles to the window. -->
+<svelte:window on:mousemove={reportActivity} on:keydown|capture={reportActivity} />
 
 <Toast />
 <AppLockOverlay />

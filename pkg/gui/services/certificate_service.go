@@ -40,6 +40,9 @@ type RemoteCertificateInfo struct {
 	IsExpired   bool   `json:"is_expired"`
 	Fingerprint string `json:"fingerprint"`
 	PEM         string `json:"pem"`
+	// Error is set when the certificates of Backend could not be read. Such
+	// an entry stands for the failed backend, not for a certificate.
+	Error string `json:"error,omitempty"`
 }
 
 // CertificateService exposes certificate listing to the frontend.
@@ -112,7 +115,8 @@ func (s *CertificateService) ListCertificates(backend string) (result []RemoteCe
 	return result2, nil
 }
 
-// ListAllCertificates aggregates certificates from all available backends.
+// ListAllCertificates aggregates certificates from all available backends. A
+// backend that cannot be read adds one entry with Error set.
 func (s *CertificateService) ListAllCertificates() (result []RemoteCertificateInfo, retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -144,6 +148,12 @@ func (s *CertificateService) ListAllCertificates() (result []RemoteCertificateIn
 			s.log.Warn("failed to list certificates for backend",
 				"backend", b.ID,
 				"error", err)
+			// Subject carries the message too: it is the text the list shows.
+			all = append(all, RemoteCertificateInfo{
+				Backend: b.ID,
+				Subject: "Certificates could not be read",
+				Error:   err.Error(),
+			})
 			continue
 		}
 		for _, ci := range certsResp.Certificates {

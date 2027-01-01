@@ -19,7 +19,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -251,6 +254,69 @@ func TestCommandNotifier_NotifyAfterClose(t *testing.T) {
 	err = n.NotifyTouchRequired(req)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrNotifierClosed)
+}
+
+// processGone reports whether no process has the given PID. A child that was
+// killed but not yet waited for still counts as a process.
+func processGone(pid int) bool {
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+// startCommandWithPIDFile runs a shell that writes its PID and then becomes
+// tail, and returns that PID once it is written.
+func startCommandWithPIDFile(t *testing.T, tail string) (*CommandNotifier, int) {
+	t.Helper()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	n, err := NewCommandNotifier(`sh -c 'echo $$ > "$0"; `+tail+`' `+pidFile, slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, n.NotifyTouchRequired(&TouchRequest{Operation: "register", RPID: "example.com"}))
+
+	pid, err := strconv.Atoi(strings.TrimSpace(string(waitForNonEmptyFile(t, pidFile, 5*time.Second))))
+	require.NoError(t, err)
+	return n, pid
+}
+
+// TestCommandNotifier_CloseKillsCommand pins that Close stops a command that
+// does not end by itself, and returns only when its process is gone.
+func TestCommandNotifier_CloseKillsCommand(t *testing.T) {
+	n, pid := startCommandWithPIDFile(t, "exec sleep 60")
+	require.False(t, processGone(pid))
+
+	start := time.Now()
+	require.NoError(t, n.Close())
+
+	assert.Less(t, time.Since(start), 10*time.Second)
+	assert.True(t, processGone(pid), "process %d is still there after Close", pid)
+}
+
+// TestCommandNotifier_NoStartAfterClose pins that a notification racing with
+// Close either ran before Close returned or never starts its command. The
+// shell makes the file itself, without another program: Close waits for the
+// shell, so a file that appears later comes from a command started later.
+func TestCommandNotifier_NoStartAfterClose(t *testing.T) {
+	for range 20 {
+		dir := t.TempDir()
+		n, err := NewCommandNotifier(`sh -c ': > "$0/run.$$"' `+dir, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+
+		var callers sync.WaitGroup
+		for range 4 {
+			callers.Go(func() {
+				if err := n.NotifyTouchRequired(&TouchRequest{Operation: "register"}); err != nil {
+					assert.ErrorIs(t, err, ErrNotifierClosed)
+				}
+			})
+		}
+		require.NoError(t, n.Close())
+		before, err := os.ReadDir(dir)
+		require.NoError(t, err)
+
+		callers.Wait()
+		time.Sleep(20 * time.Millisecond)
+		after, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Len(t, after, len(before), "a command ran after Close")
+	}
 }
 
 // writeArgvDumpScript writes a POSIX shell script to dir that, given an

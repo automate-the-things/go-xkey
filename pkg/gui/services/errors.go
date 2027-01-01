@@ -37,6 +37,19 @@ func (e *SSHHostKeyMissingHostError) Error() string {
 	return "ssh_hostkey_service: host is required"
 }
 
+// SSHAuthorizedKeyInvalidError indicates the line that is to be added is not a
+// public key in the authorized_keys format. It does not repeat the line.
+type SSHAuthorizedKeyInvalidError struct {
+	Err error
+}
+
+func (e *SSHAuthorizedKeyInvalidError) Error() string {
+	return "ssh_authorizedkey_service: not a valid SSH public key: " + e.Err.Error()
+}
+
+// Unwrap returns why the line was refused.
+func (e *SSHAuthorizedKeyInvalidError) Unwrap() error { return e.Err }
+
 // renameInterruptedError refuses the rename of a password folder, because an
 // earlier rename may have stopped halfway and this process has no record of what
 // that one has moved. It matches errStaticPWRenameInterrupted.
@@ -540,6 +553,16 @@ var (
 	// ErrBarrierSealed reports that start-up work was refused because the
 	// barrier is sealed.
 	ErrBarrierSealed = errors.New("barrier_service: barrier is sealed")
+
+	// ErrBarrierCredentialNotVerified reports that a credential change was
+	// stopped because the barrier is bound to the user PIN and the current
+	// credential does not open it.
+	ErrBarrierCredentialNotVerified = errors.New("barrier_service: current credential does not open the barrier")
+
+	// ErrBarrierBindingUnreadable reports that the barrier's record of its
+	// binding to the user PIN cannot be read or holds an unknown value. It
+	// is not the same as a barrier with no record.
+	ErrBarrierBindingUnreadable = errors.New("barrier_service: PIN binding record is unreadable")
 )
 
 // ErrBarrierStrategyUnavailable indicates the selected barrier strategy

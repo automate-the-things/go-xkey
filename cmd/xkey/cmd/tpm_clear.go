@@ -33,9 +33,13 @@ var (
 	ErrTPMClearPPIFailed    = errors.New("tpm: failed to write PPI request")
 	ErrTPMClearCancelled    = errors.New("tpm: clear operation cancelled")
 	ErrTPMClearAuthRequired = errors.New("tpm: lockout authorization required for clear")
-	ErrTPMClearHierarchy    = errors.New("tpm: invalid hierarchy - must be one of: lockout, owner, platform")
+	ErrTPMClearHierarchy    = errors.New("tpm: invalid hierarchy - a standard clear supports only lockout")
 	ErrTPMClearRebootFailed = errors.New("tpm: failed to initiate reboot")
 )
+
+// tpmClearHierarchyLockout is the only hierarchy whose authorization the
+// standard clear uses.
+const tpmClearHierarchyLockout = "lockout"
 
 // tpmClearConfig holds configuration for the clear command
 type tpmClearConfig struct {
@@ -70,7 +74,8 @@ WARNING: This is a destructive operation that cannot be undone!
 Modes:
   Standard clear (default):
     Requires lockout hierarchy authorization. Use --lockout-auth to provide
-    the current lockout password.
+    the current lockout password. Lockout is the only value --hierarchy
+    accepts.
 
   Force clear (--force):
     Uses UEFI Physical Presence Interface (PPI) to schedule a TPM clear
@@ -92,8 +97,8 @@ Examples:
 func init() {
 	tpmClearCmd.Flags().BoolVar(&clearCfg.force, "force", false,
 		"Force TPM clear via UEFI PPI (requires root, triggers reboot)")
-	tpmClearCmd.Flags().StringVar(&clearCfg.hierarchy, "hierarchy", "lockout",
-		"Authorization hierarchy for standard clear (lockout, owner, platform)")
+	tpmClearCmd.Flags().StringVar(&clearCfg.hierarchy, "hierarchy", tpmClearHierarchyLockout,
+		"Authorization hierarchy for standard clear (only lockout is supported)")
 	tpmClearCmd.Flags().BoolVarP(&clearCfg.yes, "yes", "y", false,
 		"Skip confirmation prompt")
 	tpmClearCmd.Flags().StringVar(&clearCfg.lockoutAuth, "lockout-auth", "",
@@ -103,7 +108,25 @@ func init() {
 	tpmCmd.AddCommand(tpmClearCmd)
 }
 
+// checkClearHierarchy refuses a hierarchy that the standard clear does not
+// authorize with. Empty means the default, lockout.
+func checkClearHierarchy(hierarchy string) error {
+	switch hierarchy {
+	case "", tpmClearHierarchyLockout:
+		return nil
+	default:
+		return fmt.Errorf("%w, got %q", ErrTPMClearHierarchy, hierarchy)
+	}
+}
+
 func runTPMClear(cmd *cobra.Command, args []string) error {
+	// The force clear asks the firmware and uses no hierarchy.
+	if !clearCfg.force {
+		if err := checkClearHierarchy(clearCfg.hierarchy); err != nil {
+			return err
+		}
+	}
+
 	out := cmd.OutOrStdout()
 	// Confirmation prompt
 	if !clearCfg.yes {

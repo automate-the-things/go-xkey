@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,6 +68,37 @@ func TestClient_OnEvent_NilHandlerDropped(t *testing.T) {
 
 	// A synchronous round-trip proves the read loop survived the dropped event.
 	require.NoError(t, client.Enable(context.Background()))
+}
+
+// TestClient_Close_LimitsTheWaitForAnEventHandler has a handler that does not
+// return, which holds the read loop.
+func TestClient_Close_LimitsTheWaitForAnEventHandler(t *testing.T) {
+	ps := newPushableServer(t, nil)
+	defer ps.close()
+	client := ps.client(t)
+	client.timeout = 200 * time.Millisecond
+
+	running := make(chan struct{}, 1)
+	release := make(chan struct{})
+	client.OnEvent(func(string, json.RawMessage) {
+		running <- struct{}{}
+		<-release
+	})
+	pushTestCredential(t, ps)
+	receiveWithin(t, running, "the event handler")
+
+	closed := make(chan error, 1)
+	go func() { closed <- client.Close() }()
+	select {
+	case err := <-closed:
+		assert.ErrorIs(t, err, ErrCDPRequestTimeout)
+	case <-bridgeTestTimeout():
+		assert.Fail(t, "Close did not return")
+	}
+
+	close(release)
+	receiveWithin(t, client.done, "the end of the read loop")
+	require.NoError(t, client.Close(), "the read loop is over")
 }
 
 // TestClient_GetCredentials_Success asserts getCredentials parses the response.

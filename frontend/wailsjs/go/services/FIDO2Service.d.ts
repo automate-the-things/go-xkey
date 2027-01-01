@@ -43,6 +43,8 @@ export function SetContext(arg1:context.Context):Promise<void>;
 
 export function SetDefaultBackend(arg1:types.BackendType):Promise<void>;
 
+export function SetEmitFunc(arg1:any):Promise<void>;
+
 export function SetKeyBackend(arg1:keybackend.CompositeBackend):Promise<void>;
 
 export function SetRPPolicy(arg1:services.FIDO2RPPolicy):Promise<void>;

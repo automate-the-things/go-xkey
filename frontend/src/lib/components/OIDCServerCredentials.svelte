@@ -39,6 +39,9 @@
   // Counts the runs of all actions: tells the owner of busy from an older run,
   // also from one of the same action on the same credential.
   let busyRuns = 0;
+  // Counts the openings of each dialog: tells the dialog that sent a request
+  // from one that was opened again before the answer came.
+  const dialogOpenings = { create: 0, import: 0, delete: 0 };
 
   // Create dialog
   let showCreate = false;
@@ -90,6 +93,11 @@
   $: $isServerConnected, refresh();
 
   onDestroy(stopPolling);
+  // Leaving the page takes its dialogs away, so a late error must not go there.
+  onDestroy(() => {
+    dialogOpenings.create++;
+    dialogOpenings.import++;
+  });
 
   function refOf(c: OIDCServerCredentialInfo): OIDCServerCredentialRef {
     return { tenant_id: c.tenant_id ?? '', scope: c.scope, owner: c.owner ?? '', name: c.name };
@@ -111,6 +119,15 @@
         busy = '';
       }
     };
+  }
+
+  /**
+   * trackDialog remembers the current opening of a dialog. The returned
+   * function reports whether that same opening is still on the screen.
+   */
+  function trackDialog(dialog: keyof typeof dialogOpenings, isOpen: () => boolean): () => boolean {
+    const opening = dialogOpenings[dialog];
+    return () => isOpen() && opening === dialogOpenings[dialog];
   }
 
   /** refresh re-checks the connection and reloads the list while connected. */
@@ -168,6 +185,7 @@
     createScopes = '';
     createDeviceEndpoint = '';
     createError = '';
+    dialogOpenings.create++;
     showCreate = true;
   }
 
@@ -188,16 +206,24 @@
       scopes,
       device_authorization_endpoint: createDeviceEndpoint.trim(),
     };
+    const stillOpen = trackDialog('create', () => showCreate);
     const endBusy = startBusy('create');
     const { result, error } = await callBackendWithError<OIDCServerCredentialInfo>(
       SERVICE, 'CreateServerCredential', { scope: createScope, name: createName.trim() }, config,
     );
     endBusy();
     if (error || !result) {
-      createError = error ?? 'Failed to create the credential.';
+      const message = error ?? 'Failed to create the credential.';
+      if (stillOpen()) {
+        createError = message;
+      } else {
+        addNotification('error', message);
+      }
       return;
     }
-    showCreate = false;
+    if (stillOpen()) {
+      showCreate = false;
+    }
     addNotification('success', `Server credential "${result.name}" created; log in or import tokens to activate it`);
     await load();
   }
@@ -212,6 +238,7 @@
     importTemplate = target?.template ?? (importTemplates[0]?.name ?? '');
     clearImportSecrets();
     importError = '';
+    dialogOpenings.import++;
     showImport = true;
   }
 
@@ -250,14 +277,22 @@
       );
     }
     clearImportSecrets();
+    const stillOpen = trackDialog('import', () => showImport);
     const endBusy = startBusy('import');
     const { result, error } = await call;
     endBusy();
     if (error || !result) {
-      importError = error ?? 'Failed to import the login.';
+      const message = error ?? 'Failed to import the login.';
+      if (stillOpen()) {
+        importError = message;
+      } else {
+        addNotification('error', message);
+      }
       return;
     }
-    showImport = false;
+    if (stillOpen()) {
+      showImport = false;
+    }
     addNotification('success', `Login imported into server credential "${result.name}"`);
     await load();
   }
@@ -362,12 +397,14 @@
 
   function openDelete(c: OIDCServerCredentialInfo): void {
     deleteTarget = c;
+    dialogOpenings.delete++;
     showDelete = true;
   }
 
   async function submitDelete(): Promise<void> {
     if (!deleteTarget) return;
     const target = deleteTarget;
+    const stillOpen = trackDialog('delete', () => showDelete);
     const endBusy = startBusy('delete');
     const { ok, error } = await callBackendVoidWithError(SERVICE, 'DeleteServerCredential', refOf(target));
     endBusy();
@@ -375,8 +412,10 @@
       addNotification('error', error ?? `Failed to delete "${target.name}"`);
       return;
     }
-    showDelete = false;
-    deleteTarget = null;
+    if (stillOpen()) {
+      showDelete = false;
+      deleteTarget = null;
+    }
     addNotification('success', `Server credential "${target.name}" deleted`);
     await load();
   }

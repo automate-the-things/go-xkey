@@ -554,6 +554,34 @@ func TestRunPINSetUser_ResetsAppLockAttemptCounter(t *testing.T) {
 	assert.Equal(t, services.AppLockPINMaxAttempts, readAppLockAttempts(t, dir))
 }
 
+// TestPINSetUser_LockoutResetFailure pins what the command reports when the
+// new PIN is active and only the lockout counter could not be reset: the
+// change happened, and the error says so.
+func TestPINSetUser_LockoutResetFailure(t *testing.T) {
+	dir := isolatePIN(t)
+
+	pipePIN(t, "so-pin-one", "so-pin-one")
+	_, err := runPINCmd(t, runPINSetSO)
+	require.NoError(t, err)
+
+	// A directory in the place of the counter file cannot be replaced by it.
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "pin", "unlock_attempts"), 0700))
+
+	pipePIN(t, "so-pin-one", "user-pin-1", "user-pin-1")
+	out, err := runPINCmd(t, runPINSetUser)
+	require.Error(t, err)
+
+	var saveErr *services.AppLockAttemptsSaveError
+	require.ErrorAs(t, err, &saveErr)
+	assert.Contains(t, err.Error(), "the User PIN was changed")
+	assert.Contains(t, err.Error(), "the lockout counter was not reset")
+	assert.NotContains(t, out, "successfully")
+
+	svc, err := openPINService(dir)
+	require.NoError(t, err)
+	require.NoError(t, svc.VerifyUserPIN("user-pin-1"), "the new PIN is active")
+}
+
 // TestRunPINSetUser_WrongSOPINDoesNotResetAppLockAttemptCounter is the
 // control: a failed SO-PIN authorization must not touch the budget either,
 // or the counter would be resettable by guessing.

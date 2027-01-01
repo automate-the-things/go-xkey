@@ -389,6 +389,9 @@ export namespace ipc {
 	    policy?: AutofillPolicyResult;
 	    saved?: boolean;
 	    exists?: boolean;
+	    password_differs?: boolean;
+	    existing_id?: string;
+	    updated?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AutofillResult(source);
@@ -403,6 +406,9 @@ export namespace ipc {
 	        this.policy = this.convertValues(source["policy"], AutofillPolicyResult);
 	        this.saved = source["saved"];
 	        this.exists = source["exists"];
+	        this.password_differs = source["password_differs"];
+	        this.existing_id = source["existing_id"];
+	        this.updated = source["updated"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -4320,6 +4326,7 @@ export namespace services {
 	    is_expired: boolean;
 	    fingerprint: string;
 	    pem: string;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RemoteCertificateInfo(source);
@@ -4338,6 +4345,7 @@ export namespace services {
 	        this.is_expired = source["is_expired"];
 	        this.fingerprint = source["fingerprint"];
 	        this.pem = source["pem"];
+	        this.error = source["error"];
 	    }
 	}
 	export class RemoteKeyInfo {
