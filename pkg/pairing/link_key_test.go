@@ -252,7 +252,7 @@ func TestLinkKey_TPMTooSlowForAHandshakeLeavesItToTheBarrier(t *testing.T) {
 				}
 				record, err := store.Create("")
 				require.NoError(t, err)
-				assert.Equal(t, tc.heldBy, record.HeldBy)
+				require.Equal(t, tc.heldBy, record.HeldBy)
 				if tc.heldBy == LinkKeyHeldByTPM {
 					assert.NotEmpty(t, record.TPMPrivateBlob)
 					assert.Empty(t, record.SealedKey)
