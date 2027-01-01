@@ -867,7 +867,7 @@ func TestPhoneService_Unpair_DisconnectsIfConnected(t *testing.T) {
 	assert.Empty(t, svc.ConnectedDeviceName())
 	// Transport should be nil after unpair.
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 }
 
 // ---------------------------------------------------------------------------
@@ -1613,7 +1613,7 @@ func TestPhoneService_CloseActiveConnectionLocked_NilTransport(t *testing.T) {
 	svc.connMu.Unlock()
 
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 }
 
 // ---------------------------------------------------------------------------
@@ -1632,7 +1632,7 @@ func TestPhoneService_Disconnect_ClearsActiveState(t *testing.T) {
 	assert.False(t, svc.IsConnected())
 	assert.Empty(t, svc.ConnectedDeviceName())
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 }
 
 // ---------------------------------------------------------------------------
@@ -1790,7 +1790,7 @@ func TestPhoneService_PerformAttestation_NilSession(t *testing.T) {
 	svc := NewPhoneService()
 	// Set transport but not session.
 	svc.connMu.Lock()
-	svc.activeSession = nil
+	svc.activeChannel = nil
 	svc.connMu.Unlock()
 
 	device := &phoneConfigDevice{
