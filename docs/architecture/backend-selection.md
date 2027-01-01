@@ -1,6 +1,6 @@
 # Backend Selection Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How xkey picks a default backend and routes GUI views to backends; cross-cutting, no feature folder.
 
 ## Overview

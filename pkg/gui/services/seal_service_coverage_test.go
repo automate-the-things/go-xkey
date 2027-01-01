@@ -982,11 +982,11 @@ func TestSealService_Coverage_SealData_ExplicitStorageType(t *testing.T) {
 	svc.SetClientFunc(func() xkms.Client { return mc })
 
 	req := validSealRequest()
-	req.StorageType = "nvram"
+	req.StorageType = "disk"
 
 	entry, err := svc.SealData(req)
 	require.NoError(t, err)
-	assert.Equal(t, "nvram", entry.StorageType)
+	assert.Equal(t, "disk", entry.StorageType)
 }
 
 func TestSealService_Coverage_SealData_DefaultStorageType(t *testing.T) {

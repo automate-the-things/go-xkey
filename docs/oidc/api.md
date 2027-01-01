@@ -1,6 +1,6 @@
 # OIDC — API
 
-> **Status: NORMATIVE** · Feature: `oidc` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oidc` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 xkey serves no OIDC transport of its own: it is a relying party of the
@@ -40,12 +40,20 @@ Exported surface, invariants and tests: [engineering.md](engineering.md).
 - `KeyKind` (`KeyKindSoftware`, `KeyKindTPM`, `KeyKindPhone`);
   `ParseKeyKind(s string) (KeyKind, error)`, where an empty string is `software`
 - The `KeyHolder` interface (`Kind`, `LoginKey`, `RefreshKey`), which gives out
-  a `HeldKey` (`Key`, `PublicKey`). No holder for `tpm` or `phone` exists yet.
+  a `HeldKey` (`Key`, `PublicKey`). No holder for `phone` exists yet.
   `software` means a `*oidc.DPoPKey` in this process's memory, which `Login`
   checks. `tpm` and `phone` are set by this package where it opens the device, and
   never taken from what a holder or a signer says: `Login` refuses any other
   holder that claims them (`ErrUnknownDPoPKeyKind`) before it asks for a key. A
   `KeyKind` does not prove that the private key cannot be copied
+- `NewTPMKeyHolder(keys TPMKeys) KeyHolder`: the holder of kind `tpm`. It gives
+  each login key a new name, which is the `KeyRef`, and `RefreshKey` finds the key
+  by that name, also in another process. The `TPMKeys` interface (`MakeKey`,
+  `OpenKey`, `DeleteKey`) reaches the TPM; the caller answers for its keys being
+  P-256 signing keys that cannot leave a TPM. Every failure, also one while a
+  proof is signed, is a `*KeyUnavailableError` of kind `tpm`
+- `IsTPMKeyName(name string) bool`: whether a name is one that this holder gives.
+  `RefreshKey` looks up no other name (`ErrNotTPMKeyName`)
 - Every proof is read before the token request. Its header may hold only `typ`
   (`dpop+jwt`), `alg` (`ES256`) and `jwk`, and the `jwk` only `kty`, `crv`, `x` and
   `y` of a public P-256 key. A proof with anything else, also an optional member
@@ -110,6 +118,8 @@ coordinate that is not exactly 32 bytes in unpadded base64url),
 known by: before the browser step for a `software` holder, and before the token
 request of a login for a proof that names another key).
 `KeyUnavailableError` (`Kind`, `Cause`) matches `ErrDPoPKeyUnavailable`.
+`ErrNotTPMKeyName` (a reference that does not name a DPoP key in the TPM) is the
+`Cause` of one.
 
 `pkg/oidc/handlers` sentinels: `ErrExecCommandRequired`,
 `ErrExecCommandFailed`, `ErrJSONMarshalFailed`,

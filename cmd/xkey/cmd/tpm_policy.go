@@ -397,6 +397,16 @@ func runTPMPolicyCreate(cmd *cobra.Command, args []string) error {
 		// Locally the auto-unseal mark comes with the sealed barrier
 		// credential, so it is set by the auto-unseal flow below.
 		markOnCreate := tpmPolicyAutoUnseal && s.local == nil
+		sealLocally := tpmPolicyAutoUnseal && s.local != nil
+		var password string
+		if sealLocally {
+			// Read before the policy exists, so that a password that cannot be
+			// read leaves no policy behind.
+			var err error
+			if password, err = readAutoUnsealPassword(cmd); err != nil {
+				return err
+			}
+		}
 		p, err := s.svc.CreatePolicy(args[0], tpmPolicyDescription, branches, markOnCreate, tpmCfg.hierarchyAuth)
 		if err != nil {
 			return err
@@ -405,9 +415,9 @@ func runTPMPolicyCreate(cmd *cobra.Command, args []string) error {
 			// The policy exists now: a closed stderr does not fail the command.
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), tpmPolicyPCRWarning, p.Name)
 		}
-		if tpmPolicyAutoUnseal && s.local != nil {
-			if err := enableLocalAutoUnseal(cmd, s.local, p.Name); err != nil {
-				return err
+		if sealLocally {
+			if err := enableLocalAutoUnseal(s.local, p.Name, password); err != nil {
+				return fmt.Errorf("policy %q was created, but barrier auto-unseal is not enabled under it: %w", p.Name, err)
 			}
 			p.AutoUnseal = true
 		}
@@ -549,10 +559,14 @@ func runTPMPolicyAutoUnseal(cmd *cobra.Command, args []string) error {
 			_, err := fmt.Fprintln(out, "Barrier auto-unseal disabled")
 			return err
 		case s.local != nil:
-			if err := enableLocalAutoUnseal(cmd, s.local, args[0]); err != nil {
+			password, err := readAutoUnsealPassword(cmd)
+			if err != nil {
 				return err
 			}
-			_, err := fmt.Fprintf(out, "Barrier auto-unseal enabled under TPM policy %q\n", args[0])
+			if err := enableLocalAutoUnseal(s.local, args[0], password); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(out, "Barrier auto-unseal enabled under TPM policy %q\n", args[0])
 			return err
 		case tpmPolicyOff:
 			return clearServerAutoUnseal(s.svc, out)
@@ -567,13 +581,15 @@ func runTPMPolicyAutoUnseal(cmd *cobra.Command, args []string) error {
 	})
 }
 
-// enableLocalAutoUnseal reads the barrier password and seals it in the TPM
-// under the named policy, making it the auto-unseal policy.
-func enableLocalAutoUnseal(cmd *cobra.Command, local *localtpm.Policies, name string) error {
-	password, err := readBarrierPassword(cmd.ErrOrStderr(), "Enter barrier password: ")
-	if err != nil {
-		return err
-	}
+// readAutoUnsealPassword reads the barrier password that local auto-unseal
+// seals in the TPM.
+func readAutoUnsealPassword(cmd *cobra.Command) (string, error) {
+	return readBarrierPassword(cmd.ErrOrStderr(), "Enter barrier password: ")
+}
+
+// enableLocalAutoUnseal seals the barrier password in the TPM under the named
+// policy, making it the auto-unseal policy. Tests replace it.
+var enableLocalAutoUnseal = func(local *localtpm.Policies, name, password string) error {
 	return services.NewBarrierAutoUnsealService(services.WithBarrierAutoUnsealLocal(local)).EnableAutoUnseal(name, password)
 }
 

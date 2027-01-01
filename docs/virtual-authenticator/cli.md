@@ -1,12 +1,12 @@
 # Virtual FIDO2 Authenticator — CLI
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Groups: `fido2` (the daemon, token lifecycle, and per-RP
 policy) and `uhid` (device setup). Sources: `cmd/xkey/cmd/fido2.go`,
 `fido2_init_token.go`, `fido2_provision_attestation.go`, `fido2_policy.go`,
-`uhid.go`.
+`fido2_status.go`, `uhid.go`, `uhid_setup.go`.
 
 ## `xkey fido2` — run the authenticator
 
@@ -140,7 +140,7 @@ empty precisely so an unconfigured `xkey fido2` keeps behaving as this page's
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--pin` | `true` | require a PIN |
+| `--pin` | `true` | enable PIN support |
 | `--set-pin-stdin` | `false` | read the initial PIN to establish from standard input (needs `--pin`; refused if a PIN is already set) |
 | `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN` |
 | `--pin-file` | `""` | read that PIN from a file's first line |
@@ -175,7 +175,7 @@ waits for a touch, which `xkey touch` can supply.
 | `--name` | `xKey (go-xkms)` — the device name the OS shows |
 | `--serial` | generated when empty |
 | `--notify` | `dialog` — `dialog`, `passive`, `log`, `none` |
-| `--notify-command` | `""` — custom command, overrides built-in notifications |
+| `--notify-command` | `""` — custom command, replaces the `dialog` and `passive` notifications; `log` and `none` ignore it |
 | `--socket` | derived from `XKEY_HOME`, else `$XDG_RUNTIME_DIR/xkey/xkey.sock` (a root flag shared by every command) |
 | `--interactive` | `false` |
 

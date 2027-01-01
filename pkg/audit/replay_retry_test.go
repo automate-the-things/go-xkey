@@ -1,10 +1,8 @@
 package audit
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"path/filepath"
 	"testing"
 
@@ -114,12 +112,9 @@ func TestQRDBStore_KeepInMemoryStoresTheRefusal(t *testing.T) {
 
 	store = fullStartupStore(t)
 	store.sink = brokenSink{store.sink}
-	var log bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-	defer slog.SetDefault(previous)
+	logs := captureDefaultLog(t)
 	store.KeepInMemory()
-	require.Contains(t, log.String(), "the refusal of a touch is lost")
+	require.Contains(t, logs.String(), "the refusal of a touch is lost")
 }
 
 // A persistent file sink holds every event it accepts, so the store keeps no

@@ -226,6 +226,15 @@ func runOATHSync(cmd *cobra.Command, args []string) (err error) {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "    Error: %s\n", pushResp.Error.Message)
 				continue
 			}
+			pushResult, decodeErr := pairingproto.DecodeResult[pairingproto.LocalOATHAddResult](pushResp)
+			if decodeErr != nil {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "    Error: failed to decode push result: %v\n", decodeErr)
+				continue
+			}
+			if !pushResult.Success {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "    Error: the phone did not store the credential")
+				continue
+			}
 			pushed++
 		}
 	}
@@ -354,10 +363,11 @@ func runOATHPush(cmd *cobra.Command, args []string) (err error) {
 		return &DetailError{Err: ErrOATHPushFailed, Detail: fmt.Sprintf(": failed to decode push result: %v", err)}
 	}
 
-	if pushResult.Success {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Credential ID: %s\n", pushResult.CredentialID)
+	if !pushResult.Success {
+		return &DetailError{Err: ErrOATHPushFailed, Detail: ": the phone did not store the credential"}
 	}
 
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Credential ID: %s\n", pushResult.CredentialID)
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Credential pushed successfully.")
 

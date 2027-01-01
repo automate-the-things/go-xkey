@@ -1,7 +1,9 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
 import TPMPolicyPanel from './TPMPolicyPanel.svelte';
+import { notificationsState } from '$lib/stores/notifications';
 
 /**
  * TPMPolicyPanel drives TPMPolicyService (and, for local barrier auto-unseal,
@@ -21,6 +23,8 @@ const pinOnly = {
   branches: [{ name: 'branch-1', conditions: [{ type: 'auth_value' }], approved: true }],
   auto_unseal: false, object_count: 0, index: 0x01500001,
 };
+
+const kernel = { ...boot, name: 'kernel', description: 'kernel and initrd', index: 0x01500002 };
 
 function installMock(mode: 'local' | 'server', policies: unknown[] = [platform, boot]) {
   const tpm = {
@@ -206,6 +210,21 @@ describe('TPMPolicyPanel', () => {
     expect(tpm.VerifyPolicy).toHaveBeenCalledWith('boot');
   });
 
+  it('verifies another policy after the X button closed the result', async () => {
+    const { tpm, view } = await renderLoaded('local', [platform, boot, kernel]);
+    tpm.VerifyPolicy.mockImplementation(async (name: string) => ({
+      name, match: true, approved: true, branches: [{ name: `${name}-branch`, match: true, approved: true }],
+    }));
+    await fireEvent.click(within(view.getByTestId('policy-row-boot')).getByText('Verify'));
+    await waitFor(() => expect(view.getByTestId('verify-result')).toHaveTextContent('Branch boot-branch'));
+    await fireEvent.click(view.getByLabelText('Close dialog'));
+    expect(view.queryByTestId('verify-result')).toBeNull();
+
+    await fireEvent.click(within(view.getByTestId('policy-row-kernel')).getByText('Verify'));
+    await waitFor(() => expect(view.getByTestId('verify-result')).toHaveTextContent('Branch kernel-branch'));
+    expect(view.getByRole('dialog', { name: 'Verify kernel' })).toBeInTheDocument();
+  });
+
   it('lists the objects bound to a policy', async () => {
     const { view } = await renderLoaded();
     await fireEvent.click(view.getByLabelText('Objects bound to boot'));
@@ -281,6 +300,19 @@ describe('TPMPolicyPanel details', () => {
     expect(view.queryByLabelText('Reference values for branch recovery')).toBeNull();
   });
 
+  it('opens the details of another policy after the X button closed the dialog', async () => {
+    const { tpm, view } = await renderLoaded('local', [platform, boot, kernel]);
+    tpm.GetPolicy.mockImplementation(async (name: string) => (name === 'kernel' ? kernel : boot));
+    await fireEvent.click(view.getByLabelText('Details of boot'));
+    await waitFor(() => expect(view.getByTestId('policy-details')).toHaveTextContent('firmware and Secure Boot'));
+    await fireEvent.click(view.getByLabelText('Close dialog'));
+    expect(view.queryByTestId('policy-details')).toBeNull();
+
+    await fireEvent.click(view.getByLabelText('Details of kernel'));
+    await waitFor(() => expect(view.getByTestId('policy-details')).toHaveTextContent('kernel and initrd'));
+    expect(view.getByRole('dialog', { name: 'Policy kernel' })).toBeInTheDocument();
+  });
+
   it('updates the named branch from a signed CoRIM and shows its reference', async () => {
     const { tpm, view } = await renderLoaded();
     const current = { name: 'current', conditions: [{ type: 'pcr', bank: 'sha256', pcrs: [0, 7], pcr_values: { 0: 'aa', 7: 'bb' } }], approved: true };
@@ -308,6 +340,27 @@ describe('TPMPolicyPanel details', () => {
     expect(view.getByTestId('policy-details')).toHaveTextContent('approved at epoch 4');
   });
 
+  it('a late branch update does not open the closed details again', async () => {
+    const { tpm, view, answer } = await holdBranchUpdate();
+    await fireEvent.click(view.getByLabelText('Close dialog'));
+    expect(view.queryByTestId('policy-details')).toBeNull();
+
+    answer();
+    await expectBranchUpdateReported(tpm.ListPolicies);
+    expect(view.queryByTestId('policy-details')).toBeNull();
+  });
+
+  it('a late branch update does not replace the details of another policy', async () => {
+    const { tpm, view, answer } = await holdBranchUpdate();
+    await fireEvent.click(view.getByLabelText('Details of kernel'));
+    await waitFor(() => expect(view.getByTestId('policy-details')).toHaveTextContent('kernel and initrd'));
+
+    answer();
+    await expectBranchUpdateReported(tpm.ListPolicies);
+    expect(view.getByTestId('policy-details')).toHaveTextContent('kernel and initrd');
+    expect(view.getByRole('dialog', { name: 'Policy kernel' })).toBeInTheDocument();
+  });
+
   it('keeps the details when the server refuses the reference values', async () => {
     const { tpm, view } = await renderLoaded();
     tpm.UpdateBranch.mockRejectedValue(new Error('tpmpolicy: invalid reference values: verify the signed CoRIM'));
@@ -318,6 +371,21 @@ describe('TPMPolicyPanel details', () => {
     await waitFor(() => expect(tpm.UpdateBranch).toHaveBeenCalledOnce());
     expect(view.getByTestId('policy-details')).toHaveTextContent('approved at epoch 3');
     expect(view.queryByTestId('branch-current-reference')).toBeNull();
+  });
+
+  it('a failed file read clears busy', async () => {
+    const { tpm, view } = await renderLoaded();
+    await fireEvent.click(view.getByLabelText('Details of boot'));
+    const input = await waitFor(() => view.getByLabelText('Reference values for branch current') as HTMLInputElement);
+    const read = vi.fn().mockRejectedValue(new Error('unreadable'));
+    const file = corimFile([]);
+    Object.defineProperty(file, 'arrayBuffer', { value: read });
+    await fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await waitFor(() => expect(get(notificationsState).items.map((n) => n.message)).toContain('Failed to read "boot.corim"'));
+    await waitFor(() => expect(input).not.toBeDisabled());
+    expect(tpm.UpdateBranch).not.toHaveBeenCalled();
   });
 
   it('shows the reference values a verified branch is approved for', async () => {
@@ -333,11 +401,38 @@ describe('TPMPolicyPanel details', () => {
 });
 
 /**
+ * holdBranchUpdate starts an update of branch current of boot from its details
+ * dialog. The backend answers when the test calls answer.
+ */
+async function holdBranchUpdate() {
+  notificationsState.set({ items: [] });
+  const { tpm, view } = await renderLoaded('local', [platform, boot, kernel]);
+  let answer: () => void = () => {};
+  const held = new Promise<unknown>((resolve) => {
+    answer = () => resolve({ ...boot, epoch: 4 });
+  });
+  tpm.GetPolicy.mockImplementation(async (name: string) => (name === 'kernel' ? kernel : boot));
+  tpm.UpdateBranch.mockReturnValue(held);
+  await fireEvent.click(view.getByLabelText('Details of boot'));
+  const input = await waitFor(() => view.getByLabelText('Reference values for branch current') as HTMLInputElement);
+  await fireEvent.change(input, { target: { files: [corimFile([0xd2, 0x84])] } });
+  await waitFor(() => expect(tpm.UpdateBranch).toHaveBeenCalledOnce());
+  return { tpm, view, answer };
+}
+
+/** expectBranchUpdateReported waits for the notification and the second load of the list. */
+async function expectBranchUpdateReported(listPolicies: unknown): Promise<void> {
+  await waitFor(() => expect(listPolicies).toHaveBeenCalledTimes(2));
+  expect(get(notificationsState).items.map((n) => n.message))
+    .toContain('Branch "current" of "boot" updated from signed reference values and re-approved');
+}
+
+/**
  * corimFile is a picked CoRIM file of bytes. Its arrayBuffer is defined
  * explicitly so the tests do not depend on the DOM implementation's Blob.
  */
 function corimFile(bytes: number[]): File {
   const file = new File([new Uint8Array(bytes)], 'boot.corim');
-  Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array(bytes).buffer });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array(bytes).buffer, configurable: true });
   return file;
 }

@@ -51,6 +51,8 @@ let pairingPeerPubKey = null;
 // that gets invoked when the next native message arrives.
 let pendingResolve = null;
 let pendingReject = null;
+/** Settles when the last queued request is done; see sendRequest. */
+let lastRequest = Promise.resolve();
 // ---------------------------------------------------------------------------
 // Tab domain history for SSO/redirect handling
 // ---------------------------------------------------------------------------
@@ -319,10 +321,20 @@ function generateChallenge() {
     return btoa(binary);
 }
 /**
- * Send an encrypted request to the native host and wait for the
- * encrypted response.
+ * Send a request to the native host and wait for its response.
+ *
+ * The protocol answers one request at a time and in order, so a request
+ * waits for the one before it.
  */
-async function sendRequest(request) {
+function sendRequest(request) {
+    const response = lastRequest.then(() => exchange(request));
+    lastRequest = response.catch(() => undefined);
+    return response;
+}
+/**
+ * Send one encrypted request and wait for the encrypted response.
+ */
+async function exchange(request) {
     if (!connected || !port || !sessionCrypto?.ready) {
         throw new Error('Not connected to xKey');
     }
@@ -351,8 +363,11 @@ async function sendRequest(request) {
         pendingReject = reject;
         // Timeout for response.
         const timeout = setTimeout(() => {
-            pendingResolve = null;
-            pendingReject = null;
+            // A disconnect may have ended this request and let the next one start.
+            if (pendingResolve === resolve) {
+                pendingResolve = null;
+                pendingReject = null;
+            }
             reject(new Error('Native host response timeout'));
         }, timeoutMs);
         const handler = (msg) => {
@@ -553,7 +568,7 @@ async function handleMessage(message, _sender) {
                 if (resp.autofill?.fill) {
                     await focusSenderWindow(_sender);
                 }
-                return { type: 'fill_result', data: resp.autofill?.fill };
+                return { type: 'fill_result', data: resp.autofill?.fill, message: resp.error };
             }
             case 'totp': {
                 const resp = await sendRequest({
@@ -585,21 +600,37 @@ async function handleMessage(message, _sender) {
             case 'check_credential': {
                 // Search for any credential matching this domain + username.
                 // Returns exists:true when at least one match is found so the
-                // content script knows not to offer a duplicate save prompt.
+                // content script knows not to offer a duplicate save prompt, and
+                // password_differs when it has another password than the submitted one.
                 const resp = await sendRequest({
                     type: 'autofill',
                     autofill: { action: 'search', domain: message.domain },
                 });
                 const creds = resp.autofill?.credentials ?? [];
                 const exists = creds.some((c) => c.username === message.username);
-                return { type: 'check_result', exists };
+                if (!exists) {
+                    return { type: 'check_result', exists };
+                }
+                // Only xKey can compare the passwords. A save never changes a stored
+                // login: for one that exists it only reports whether they differ.
+                const probe = await sendRequest({
+                    type: 'autofill',
+                    autofill: {
+                        action: 'save',
+                        domain: message.domain,
+                        username: message.username,
+                        password: message.password,
+                    },
+                });
+                return {
+                    type: 'check_result',
+                    exists,
+                    password_differs: probe.autofill?.password_differs === true,
+                    existing_id: probe.autofill?.existing_id,
+                };
             }
             case 'save_credential': {
-                // Forward the save request to the native host.
-                // Extra fields (username, password, title) are sent as top-level
-                // properties on the autofill envelope; the native host reads them
-                // alongside the standard action/domain fields.
-                const saveReq = {
+                const resp = await sendRequest({
                     type: 'autofill',
                     autofill: {
                         action: 'save',
@@ -608,10 +639,32 @@ async function handleMessage(message, _sender) {
                         password: message.password,
                         title: message.title,
                     },
+                });
+                return {
+                    type: 'save_result',
+                    success: resp.autofill?.saved === true,
+                    exists: resp.autofill?.exists === true,
+                    password_differs: resp.autofill?.password_differs === true,
+                    existing_id: resp.autofill?.existing_id,
+                    message: resp.error,
                 };
-                const resp = await sendRequest(saveReq);
-                const success = resp.status === 'ok';
-                return { type: 'save_result', success };
+            }
+            case 'update_credential': {
+                const resp = await sendRequest({
+                    type: 'autofill',
+                    autofill: {
+                        action: 'update',
+                        id: message.id,
+                        domain: message.domain,
+                        username: message.username,
+                        password: message.password,
+                    },
+                });
+                return {
+                    type: 'save_result',
+                    success: resp.autofill?.updated === true,
+                    message: resp.error,
+                };
             }
             case 'ignore_domain': {
                 // Ask the native host to suppress save prompts for this domain.

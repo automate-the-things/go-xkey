@@ -148,6 +148,18 @@ func TestNumDisplays(t *testing.T) {
 	assert.GreaterOrEqual(t, n, 0)
 }
 
+// TestScanScreen_CaptureFailureKeepsTheCause pins that the error of a display
+// that cannot be captured also says why the capture failed.
+func TestScanScreen_CaptureFailureKeepsTheCause(t *testing.T) {
+	withCaptureFailure(t, 1)
+
+	results, err := NewScanner().ScanScreen(0)
+
+	require.ErrorIs(t, err, ErrScreenCaptureFailed)
+	assert.ErrorContains(t, err, "withCaptureFailure: capture failed")
+	assert.Nil(t, results)
+}
+
 func TestScanner_AllowMultiple(t *testing.T) {
 	scanner := NewScanner()
 	scanner.AllowMultiple = true

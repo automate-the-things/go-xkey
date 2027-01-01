@@ -267,7 +267,7 @@ func countFIDO2BarrierUnseals(t *testing.T) *int {
 	count := 0
 	saved := openFIDO2BarrierBackend
 	t.Cleanup(func() { openFIDO2BarrierBackend = saved })
-	openFIDO2BarrierBackend = func(password, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+	openFIDO2BarrierBackend = func(password barrierPassword, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
 		count++
 		return saved(password, dataDir, tpmDevice)
 	}

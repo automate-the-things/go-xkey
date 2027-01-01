@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — API
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The API is CTAP2 over USB HID
@@ -27,7 +27,7 @@ someone else's security key.
 | `authenticatorConfig` | `cmd_config.go` |
 | `authenticatorReset` | `cmd_reset.go` |
 | `authenticatorGetNextAssertion` | `cmd_getassertion.go` |
-| `authenticatorSelection` | `authenticator.go` (always approves, no touch) |
+| `authenticatorSelection` | `authenticator.go`, `selection_presence.go` (waits for a touch) |
 | `authenticatorLargeBlobs` | `cmd_largeblobs.go` |
 
 `authenticatorBioEnrollment` is refused with `ErrCommandNotSupported`: there
@@ -86,11 +86,11 @@ interface.
 
 ## Local IPC
 
-`xkey` exposes an IPC socket (`--socket`, default
-`$XDG_RUNTIME_DIR/xkey/xkey.sock`) used by other `xkey` verbs —
+`xkey` exposes an IPC socket (`--socket`, default derived from `XKEY_HOME`,
+else `$XDG_RUNTIME_DIR/xkey/xkey.sock`) used by other `xkey` verbs —
 `xkey unlock`, `xkey touch` — and by the browser extension's native-messaging
 host. It is a local Unix socket, not a network API, and its access control is
-filesystem permissions.
+filesystem permissions and a check of the peer's user ID.
 
 `go-xkms/sdk/go` reaches this socket through `XKEY_IPC_SOCKET`
 (`go-xkms/sdk/go/options.go`) for its xkey-auth option, which is how an SDK consumer can

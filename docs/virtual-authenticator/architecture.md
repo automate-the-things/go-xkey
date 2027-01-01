@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — Architecture
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -33,7 +33,7 @@ implements the CTAP2 side of that wire:
 | `authenticatorConfig` | `cmd_config.go` |
 | `authenticatorReset` | `cmd_reset.go` |
 | `authenticatorGetNextAssertion` | `cmd_getassertion.go` |
-| `authenticatorSelection` | `authenticator.go` |
+| `authenticatorSelection` | `authenticator.go`, `selection_presence.go` |
 | `authenticatorLargeBlobs` | `cmd_largeblobs.go` |
 
 Extensions: `ext_hmac_secret.go` (the derived-key extension) and

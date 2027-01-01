@@ -826,7 +826,7 @@ func TestVerifyReattestationRefusesAnIncompleteBindingBeforeAsking(t *testing.T)
 	binding := attestation.DeviceBinding{ProtocolVersion: pairingproto.AttestProtocolV2}
 
 	err := attestation.VerifyReattestation(
-		context.Background(), nil, nil, binding, nil, nil)
+		context.Background(), nil, binding, nil, nil)
 
 	require.ErrorIs(t, err, attestation.ErrDeviceBindingIncomplete)
 }
