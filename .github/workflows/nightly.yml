@@ -170,12 +170,29 @@ jobs:
       # suites, and deliberately-dark timing tests that the Test job
       # excludes, and fails for reasons that have nothing to do with FIPS
       # (seen 2026-08-17 on go-frost/go-objstore/go-signal).
-      # CUSTOMIZE (go-xkey): make test's tags and packages (TEST_TAGS,
-      # GO_TEST_PKGS), FIPS env only.
+      # CUSTOMIZE (go-xkey): CI's unit-test tags and package set (TEST_TAGS,
+      # UNIT_TEST_PKGS: print-test-tags, print-test-pkgs), FIPS env only.
+      # The set holds ./frontend, whose test reads the built frontend/dist,
+      # so the frontend is built first, as in ci.yml's image-tests jobs.
+      - name: Node version (tool pins)
+        id: node
+        run: |
+          . scripts/tool-pins.sh
+          echo "version=${NODE_VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - name: make frontend-build
+        run: make frontend-build
+
       - name: Unit tests (FIPS mode)
         env:
           XKMS_DENY_HARDWARE_TPM: '1'
-        run: go test -count=1 -timeout=900s -tags "$(make -s --no-print-directory print-test-tags)" ./cmd/... ./pkg/...
+        run: |
+          # shellcheck disable=SC2046 # print-test-pkgs is a list of patterns
+          go test -count=1 -timeout=900s -tags "$(make -s --no-print-directory print-test-tags)" $(make -s --no-print-directory print-test-pkgs)
 
 
   # v1.9: the repository's lint sweeps (whole-tree, slow lint passes beside
