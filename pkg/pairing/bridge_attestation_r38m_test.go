@@ -18,6 +18,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -175,4 +177,64 @@ func TestEnrollmentHandlers_AuditWriteFailureIsReturned(t *testing.T) {
 			assert.Nil(t, result)
 		})
 	}
+}
+
+// r38mPartialTPM is a TPM the constructor hands back beside its error; only
+// its Close is called.
+type r38mPartialTPM struct {
+	xkms.TrustedPlatformModule
+	closed   bool
+	closeErr error
+}
+
+func (m *r38mPartialTPM) Close() error {
+	m.closed = true
+	return m.closeErr
+}
+
+// TestOpenTPMEnroller_UnreachableDevice proves a TPM path that exists but
+// cannot be used is reported as ErrTPMUnavailable with its cause, not as a
+// host without a TPM, and that a partially opened TPM is closed even when
+// its Close fails.
+func TestOpenTPMEnroller_UnreachableDevice(t *testing.T) {
+	logger := testLogger()
+	device := filepath.Join(t.TempDir(), "tpm0")
+	require.NoError(t, os.WriteFile(device, nil, 0o600))
+
+	t.Run("device path not stat-able", func(t *testing.T) {
+		SetNewEnrollerTPM(t, func(*xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+			t.Fatal("the TPM is not opened when its device cannot be stat'ed")
+			return nil, nil
+		})
+
+		got, err := OpenTPMEnroller(&TPMEnrollerConfig{Device: filepath.Join(device, "child"), Logger: logger})
+
+		require.ErrorIs(t, err, pairingproto.ErrTPMUnavailable)
+		assert.NotErrorIs(t, err, pairingproto.ErrTPMNotConfigured)
+		assert.Nil(t, got)
+	})
+
+	t.Run("partial TPM whose Close fails", func(t *testing.T) {
+		openErr := errors.New("r38m: tpm init failed")
+		partial := &r38mPartialTPM{closeErr: errors.New("r38m: close failed")}
+		SetNewEnrollerTPM(t, func(*xkms.TPMParams) (xkms.TrustedPlatformModule, error) { return partial, openErr })
+
+		got, err := OpenTPMEnroller(&TPMEnrollerConfig{Device: device, Logger: logger})
+
+		require.ErrorIs(t, err, pairingproto.ErrTPMUnavailable)
+		assert.ErrorIs(t, err, openErr)
+		assert.Nil(t, got)
+		assert.True(t, partial.closed, "the partially initialized TPM is closed")
+	})
+
+	t.Run("device opens on a re-probe", func(t *testing.T) {
+		SetNewEnrollerTPM(t, func(*xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+			return nil, xkms.ErrTPMOpeningDevice
+		})
+
+		got, err := OpenTPMEnroller(&TPMEnrollerConfig{Device: device, Logger: logger})
+
+		require.ErrorIs(t, err, pairingproto.ErrTPMUnavailable)
+		assert.Nil(t, got)
+	})
 }
