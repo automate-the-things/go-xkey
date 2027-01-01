@@ -43,7 +43,6 @@ type LinkKeyType string
 // The link key types. Each of them can sign a TLS 1.3 handshake.
 const (
 	LinkKeyECDSAP256 LinkKeyType = "ecdsa-p256"
-	LinkKeyECDSAP384 LinkKeyType = "ecdsa-p384"
 	LinkKeyEd25519   LinkKeyType = "ed25519"
 
 	// DefaultLinkKeyType is the type an empty LinkKeyType stands for.
@@ -314,8 +313,6 @@ func linkKeySpecOf(keyType LinkKeyType) (linkKeySpec, error) {
 	switch keyType {
 	case "", LinkKeyECDSAP256:
 		spec = linkKeySpec{keyType: LinkKeyECDSAP256, curve: elliptic.P256(), hash: crypto.SHA256, approved: true}
-	case LinkKeyECDSAP384:
-		spec = linkKeySpec{keyType: LinkKeyECDSAP384, curve: elliptic.P384(), hash: crypto.SHA384, approved: true}
 	case LinkKeyEd25519:
 		spec = linkKeySpec{keyType: LinkKeyEd25519, approved: true}
 	default:

@@ -40,7 +40,7 @@ func TestLinkKey_HeldByTheTPM(t *testing.T) {
 	// The barrier is there to show that the TPM comes first.
 	store := &LinkKeyStore{TPM: enrollmentTPM(t), Barrier: xorTestBarrier{key: 0x5A}}
 
-	for _, keyType := range []LinkKeyType{LinkKeyECDSAP256, LinkKeyECDSAP384} {
+	for _, keyType := range []LinkKeyType{"", LinkKeyECDSAP256} {
 		t.Run(string(keyType), func(t *testing.T) {
 			record, err := store.Create(keyType)
 			require.NoError(t, err)

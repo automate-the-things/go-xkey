@@ -150,7 +150,6 @@ func TestLinkKey_TypeIsAParameter(t *testing.T) {
 	}{
 		{"", LinkKeyECDSAP256, elliptic.P256()},
 		{LinkKeyECDSAP256, LinkKeyECDSAP256, elliptic.P256()},
-		{LinkKeyECDSAP384, LinkKeyECDSAP384, elliptic.P384()},
 		{LinkKeyEd25519, LinkKeyEd25519, nil},
 	} {
 		t.Run("type "+string(tc.asked), func(t *testing.T) {
@@ -167,11 +166,13 @@ func TestLinkKey_TypeIsAParameter(t *testing.T) {
 		})
 	}
 
-	record, err := store.Create("rsa-1024")
-	require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
-	assert.Nil(t, record)
-	_, err = store.Open(&LinkKeyRecord{Type: "rsa-1024"})
-	require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
+	for _, refused := range []LinkKeyType{"rsa-1024", "ecdsa-p384"} {
+		record, err := store.Create(refused)
+		require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
+		assert.Nil(t, record)
+		_, err = store.Open(&LinkKeyRecord{Type: refused})
+		require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
+	}
 }
 
 func TestLinkKey_FIPSRefusesATypeThatIsNotApproved(t *testing.T) {
