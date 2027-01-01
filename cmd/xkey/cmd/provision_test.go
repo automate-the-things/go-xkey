@@ -287,6 +287,24 @@ func TestRunProvision_RefusesAlreadyInitializedWithoutForce(t *testing.T) {
 	assert.Contains(t, err.Error(), "pass --force to provision it again")
 }
 
+// A PIV backend that cannot generate keys is refused before anything is
+// stored, so the home can still be provisioned with another one.
+func TestRunProvision_RefusesTPM2PIVBeforeStoring(t *testing.T) {
+	home := isolateProvisionEnv(t)
+	config := filepath.Join(home, "config.yaml")
+	require.NoError(t, os.WriteFile(config, []byte("piv:\n  backend: tpm2\n"), 0600))
+
+	_, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	require.ErrorIs(t, err, ErrPIVTPM2KeyGeneration)
+	var stepErr *ProvisionError
+	require.ErrorAs(t, err, &stepErr)
+	require.Equal(t, "piv", stepErr.Step)
+
+	require.NoError(t, os.Remove(config))
+	_, err = runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	require.NoError(t, err)
+}
+
 // TestRunProvision_ForceSkipsSSHOnAlreadyInitializedHome proves --force
 // completes the steps that can still run (PIN, FIDO2, PIV) against an
 // already-initialized home instead of failing the whole command, while
