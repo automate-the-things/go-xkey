@@ -37,11 +37,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1433,78 +1435,142 @@ func assertFixtureBytesEqual(t *testing.T, fixture string, written []byte) {
 	assert.JSONEq(t, string(data), string(written), "the desktop's result must marshal to the phone's %s", fixture)
 }
 
-// The phone's fixtures for a TPM with no EK certificate. The pinned
-// xkey-android revision records only tcgNoEKResultFixture, a successful
-// remote.getTCGCSRIDevID result with ekCert left out, which the Tenant's
-// ruling of 2026-12-17 superseded: the desktop refuses with -32010
-// ATTESTATION_UNSUPPORTED. tcgNoEKErrorFixture is the fixture xkey-android
-// owes for that refusal, the JSON-RPC error object the phone reads.
+// The phone's fixtures for a TPM with no EK certificate: the result it reads
+// when the desktop answers without ekCert, or the JSON-RPC error object it
+// reads when the desktop refuses. xkey-android pins one of the two.
 const (
 	tcgNoEKResultFixture = "remote.getTCGCSRIDevID.result.without-ekCert.json"
 	tcgNoEKErrorFixture  = "remote.getTCGCSRIDevID.error.without-ekCert.json"
 )
 
-// assertNoEKRefusalMatchesPhone compares the desktop's answer to
-// remote.getTCGCSRIDevID on a TPM with no EK certificate with the phone's
-// pinned fixture for that case.
+var (
+	// errPhoneExpectsNoEKResult: the phone's fixture records a result where
+	// the desktop refuses.
+	errPhoneExpectsNoEKResult = errors.New("the phone expects a result without ekCert, the desktop answers with an error")
+	// errPhoneExpectsNoEKError: the phone's fixture records a refusal where
+	// the desktop answers with a result, or another refusal.
+	errPhoneExpectsNoEKError = errors.New("the phone expects a refusal the desktop does not answer with")
+	// errNoEKFixture: the fixtures do not say what the phone expects.
+	errNoEKFixture = errors.New("the phone's fixtures must record exactly one answer for a TPM with no EK certificate")
+)
+
+// compareNoEKAnswer compares the desktop's answer to remote.getTCGCSRIDevID
+// on a TPM with no EK certificate with the one the phone's fixtures in dir
+// record. It returns nil only when both are a result of the same members, or
+// both are the same refusal.
+func compareNoEKAnswer(dir string, resp *tcgWireResponse) error {
+	result, resultErr := os.ReadFile(filepath.Join(dir, tcgNoEKResultFixture))
+	refusal, refusalErr := os.ReadFile(filepath.Join(dir, tcgNoEKErrorFixture))
+	for _, err := range []error{resultErr, refusalErr} {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if (resultErr == nil) == (refusalErr == nil) {
+		return errNoEKFixture
+	}
+
+	if refusalErr == nil {
+		var want tcgwiretest.Error
+		if err := json.Unmarshal(refusal, &want); err != nil {
+			return fmt.Errorf("%w: %s: %w", errNoEKFixture, tcgNoEKErrorFixture, err)
+		}
+		if resp.Error == nil {
+			return fmt.Errorf("%w: it answers with a result", errPhoneExpectsNoEKError)
+		}
+		if resp.Error.Code != want.Code || resp.Error.Message != want.Message {
+			return fmt.Errorf("%w: got %d %q, want %d %q", errPhoneExpectsNoEKError,
+				resp.Error.Code, resp.Error.Message, want.Code, want.Message)
+		}
+		return nil
+	}
+
+	if resp.Error != nil {
+		return fmt.Errorf("%w: %d %q", errPhoneExpectsNoEKResult, resp.Error.Code, resp.Error.Message)
+	}
+	var want, got map[string]json.RawMessage
+	if err := json.Unmarshal(result, &want); err != nil {
+		return fmt.Errorf("%w: %s: %w", errNoEKFixture, tcgNoEKResultFixture, err)
+	}
+	if err := json.Unmarshal(resp.Result, &got); err != nil {
+		return err
+	}
+	wantMembers, gotMembers := slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(got))
+	if !slices.Equal(wantMembers, gotMembers) {
+		return fmt.Errorf("the desktop's result has the members %v, the phone's %v", gotMembers, wantMembers)
+	}
+	return nil
+}
+
+// TestCompareNoEKAnswer proves the comparison fails when one side expects a
+// result and the other a refusal, in both directions, and passes only when
+// they agree. The result is the phone's pinned fixture; the refusals are
+// inputs made up for this test, since xkey-android pins none.
+func TestCompareNoEKAnswer(t *testing.T) {
+	pinned, err := os.ReadFile(filepath.Join(tcgFixtureDir, tcgNoEKResultFixture))
+	require.NoError(t, err)
+	withEK, err := os.ReadFile(filepath.Join(tcgFixtureDir, "remote.getTCGCSRIDevID.result.json"))
+	require.NoError(t, err)
+	refusal := []byte(`{"code":-32010,"message":"no EK"}`)
+	answerResult := &tcgWireResponse{Result: pinned}
+	answerRefusal := &tcgWireResponse{Error: &tcgwiretest.Error{Code: -32010, Message: "no EK"}}
+
+	for _, tt := range []struct {
+		name            string
+		result, refusal []byte
+		resp            *tcgWireResponse
+		wantErr         error
+	}{
+		{"phone expects a result, desktop answers with one", pinned, nil, answerResult, nil},
+		{"phone expects a result, desktop refuses", pinned, nil, answerRefusal, errPhoneExpectsNoEKResult},
+		{"phone expects the refusal, desktop refuses", nil, refusal, answerRefusal, nil},
+		{"phone expects a refusal, desktop answers with a result", nil, refusal, answerResult, errPhoneExpectsNoEKError},
+		{"phone expects another code", nil, []byte(`{"code":-32009,"message":"no EK"}`), answerRefusal, errPhoneExpectsNoEKError},
+		{"phone expects another message", nil, []byte(`{"code":-32010,"message":"other"}`), answerRefusal, errPhoneExpectsNoEKError},
+		{"no fixture", nil, nil, answerRefusal, errNoEKFixture},
+		{"both fixtures", pinned, refusal, answerRefusal, errNoEKFixture},
+		{"refusal fixture is not JSON", nil, []byte("x"), answerRefusal, errNoEKFixture},
+		{"result fixture is not JSON", []byte("x"), nil, answerResult, errNoEKFixture},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.result != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tcgNoEKResultFixture), tt.result, 0o600))
+			}
+			if tt.refusal != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tcgNoEKErrorFixture), tt.refusal, 0o600))
+			}
+			err := compareNoEKAnswer(dir, tt.resp)
+			if tt.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+
+	t.Run("desktop's result has an ekCert the phone's has not", func(t *testing.T) {
+		require.Error(t, compareNoEKAnswer(tcgFixtureDir, &tcgWireResponse{Result: withEK}))
+	})
+}
+
+// assertNoEKRefusalMatchesPhone checks the desktop's refusal of
+// remote.getTCGCSRIDevID on a TPM with no EK certificate, and compares it
+// with the phone's fixture for that case.
 //
-// The refusal itself is checked here; the comparison with the phone's
-// tcgNoEKErrorFixture is a subtest, skipped until xkey-android pins it.
+// The two sides do not agree today: the ruling of 2026-12-17 makes the
+// desktop refuse with -32010 ATTESTATION_UNSUPPORTED, and the pinned
+// xkey-android revision still records a result. The comparison therefore has
+// to report exactly that difference. It fails on any other one, and as soon
+// as xkey-android's refusal is pinned: then require no error here.
 func assertNoEKRefusalMatchesPhone(t *testing.T, resp *tcgWireResponse, codes map[string]int) {
 	t.Helper()
 	require.NotNil(t, resp.Error, "a TPM with no EK certificate must be refused")
 	assert.Empty(t, resp.Result, "a refusal carries no result")
 	assert.Equal(t, codes["ATTESTATION_UNSUPPORTED"], resp.Error.Code,
 		"the refusal must be the phone's ATTESTATION_UNSUPPORTED")
-
-	// The comparison with the phone's fixture is its own subtest, so the
-	// missing fixture skips it, visibly, rather than passing it.
-	t.Run("matches "+tcgNoEKErrorFixture, func(t *testing.T) {
-		compareNoEKRefusalWithFixture(t, resp)
-	})
-}
-
-// compareNoEKRefusalWithFixture compares the desktop's no-EK refusal with
-// the phone's pinned tcgNoEKErrorFixture. Until xkey-android pins it, the
-// comparison cannot be made: the test is skipped, never passed, after
-// checking the superseded success fixture the phone pins in its place.
-func compareNoEKRefusalWithFixture(t *testing.T, resp *tcgWireResponse) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(tcgFixtureDir, tcgNoEKErrorFixture))
-	if err == nil {
-		var want struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		}
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.DisallowUnknownFields()
-		require.NoError(t, dec.Decode(&want), "%s must be a JSON-RPC error object", tcgNoEKErrorFixture)
-		assert.Equal(t, want.Code, resp.Error.Code, "the desktop's refusal must carry the code of the phone's %s", tcgNoEKErrorFixture)
-		if want.Message != "" {
-			assert.Equal(t, want.Message, resp.Error.Message, "the desktop's refusal must carry the message of the phone's %s", tcgNoEKErrorFixture)
-		}
-		return
-	}
-	require.ErrorIs(t, err, os.ErrNotExist, "reading %s", tcgNoEKErrorFixture)
-
-	withEK := loadTCGFixture(t, "remote.getTCGCSRIDevID.result.json")
-	withoutEK := loadTCGFixture(t, tcgNoEKResultFixture)
-	require.Contains(t, withEK, "ekCert")
-	assert.NotContains(t, withoutEK, "ekCert", "the phone's %s must be the result with ekCert left out", tcgNoEKResultFixture)
-	var wantMembers, gotMembers []string
-	for member := range withEK {
-		if member != "ekCert" {
-			wantMembers = append(wantMembers, member)
-		}
-	}
-	for member := range withoutEK {
-		gotMembers = append(gotMembers, member)
-	}
-	assert.ElementsMatch(t, wantMembers, gotMembers,
-		"the phone's %s must differ from its result by ekCert alone", tcgNoEKResultFixture)
-	t.Skipf("fixture %s is not pinned yet (xkey-android owes it): the desktop's refusal %d cannot be compared with the phone's; "+
-		"its pinned %s records a result where the desktop refuses",
-		tcgNoEKErrorFixture, resp.Error.Code, tcgNoEKResultFixture)
+	require.ErrorIs(t, compareNoEKAnswer(tcgFixtureDir, resp), errPhoneExpectsNoEKResult,
+		"the known difference between the phone's fixture and the desktop has changed")
 }
 
 // tcgEnrollmentTPM is enrollmentTPM for the external test package: a
