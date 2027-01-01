@@ -88,6 +88,7 @@ func (quoteOnlyEnroller) Quote(_ []uint, nonce []byte) (xkms.Quote, error) {
 	return xkms.Quote{Quoted: []byte("quoted"), Signature: []byte("signature"), Nonce: nonce}, nil
 }
 func (quoteOnlyEnroller) EKCertificate() (*x509.Certificate, error)       { return nil, nil }
+func (quoteOnlyEnroller) IAKCertificate() (*x509.Certificate, error)      { return nil, nil }
 func (quoteOnlyEnroller) FixedProperties() (*xkms.PropertiesFixed, error) { return nil, nil }
 func (quoteOnlyEnroller) Close() error                                    { return nil }
 
