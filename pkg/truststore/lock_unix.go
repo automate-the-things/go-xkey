@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -59,8 +60,8 @@ func lockFileAs(
 	if err != nil {
 		openErr := &os.PathError{Op: "open", Path: path, Err: err}
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, fmt.Errorf("%w: the lock file must belong to the owner of its directory; run as root: chown -h %d:%d %q",
-				openErr, owner.Uid, owner.Gid, path)
+			return nil, fmt.Errorf("%w: the lock file must belong to the owner of its directory; run as root: chown -h %d:%d %s",
+				openErr, owner.Uid, owner.Gid, shellQuote(path))
 		}
 		return nil, openErr
 	}
@@ -70,6 +71,11 @@ func lockFileAs(
 	}
 	// Closing the only descriptor of the lock releases it.
 	return f.Close, nil
+}
+
+// shellQuote returns path as one word that a POSIX shell reads as exactly path.
+func shellQuote(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 // prepareLock checks the open lock file, gives it the owner of its directory
