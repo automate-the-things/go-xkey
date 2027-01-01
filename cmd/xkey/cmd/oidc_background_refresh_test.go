@@ -165,7 +165,12 @@ func TestStartBackgroundRefresh_ReplacesTheRunningWorker(t *testing.T) {
 	assert.Contains(t, out, "Background refresh started for 'corp'")
 
 	var exitErr *exec.ExitError
-	require.ErrorAs(t, <-exited, &exitErr)
+	select {
+	case err := <-exited:
+		require.ErrorAs(t, err, &exitErr)
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the worker of the previous login (PID %d) still runs: the login did not stop it", oldPID)
+	}
 	status, ok := exitErr.Sys().(syscall.WaitStatus)
 	require.True(t, ok)
 	assert.Equal(t, syscall.SIGTERM, status.Signal())
