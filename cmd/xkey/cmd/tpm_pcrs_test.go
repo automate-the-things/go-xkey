@@ -16,7 +16,11 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,4 +66,102 @@ func TestTPMPCRs_UnsupportedBank(t *testing.T) {
 			assert.NotEmpty(t, stdout)
 		})
 	}
+}
+
+// pcrProfileTable is table 1 of section 3.3.4 of the TCG PC Client Platform
+// Firmware Profile, Version 1.06 Revision 52, register by register.
+var pcrProfileTable = map[int]string{
+	0:  "the firmware's root of trust, BIOS, host platform extensions, embedded option ROMs and PI drivers",
+	1:  "the host platform's configuration",
+	2:  "UEFI drivers and applications: their code",
+	3:  "UEFI drivers and applications: their configuration and data",
+	4:  "the UEFI boot manager's code and the boot attempts",
+	5:  "the boot manager's configuration and data, and the partition table",
+	6:  "specific to the maker of the host platform",
+	7:  "the Secure Boot policy",
+	8:  "defined by the operating system",
+	9:  "defined by the operating system",
+	10: "defined by the operating system",
+	11: "defined by the operating system",
+	12: "defined by the operating system",
+	13: "defined by the operating system",
+	14: "defined by the operating system",
+	15: "defined by the operating system",
+	16: "debug",
+	17: "the dynamic root of trust and what it starts",
+	18: "the dynamic root of trust and what it starts",
+	19: "the dynamic root of trust and what it starts",
+	20: "the dynamic root of trust and what it starts",
+	21: "the dynamic root of trust and what it starts",
+	22: "the dynamic root of trust and what it starts",
+	23: "application support",
+}
+
+// pcrLinuxTable is what Linux does with the operating system's registers.
+var pcrLinuxTable = map[int]string{
+	9:  "the files the boot loader or the kernel's stub loads",
+	10: "the kernel's integrity measurements",
+	11: "the unified kernel image",
+	12: "the kernel's command line and configuration",
+}
+
+// pcrLinuxHeading separates the profile's list from the uses Linux chose.
+const pcrLinuxHeading = "PCR 8-15 are the operating system's choice, not the profile's. Linux uses:"
+
+var (
+	pcrHelpLine = regexp.MustCompile(`(?m)^  - PCR (\d+)(?:-(\d+))?: +(.+)$`)
+	pcrDocsLine = regexp.MustCompile(`(?m)^\| (\d+)(?: to (\d+))? \| (.+) \|$`)
+)
+
+// pcrList reads the lines of text that match line into a use per register.
+func pcrList(t *testing.T, line *regexp.Regexp, text string) map[int]string {
+	t.Helper()
+	list := map[int]string{}
+	for _, match := range line.FindAllStringSubmatch(text, -1) {
+		first, err := strconv.Atoi(match[1])
+		require.NoError(t, err)
+		last := first
+		if match[2] != "" {
+			last, err = strconv.Atoi(match[2])
+			require.NoError(t, err)
+		}
+		for register := first; register <= last; register++ {
+			require.NotContains(t, list, register, "register listed twice")
+			list[register] = match[3]
+		}
+	}
+	return list
+}
+
+// TestTPMPCRs_HelpListsProfileRegisters: the help gives each register the use
+// the firmware profile defines, and names the profile.
+func TestTPMPCRs_HelpListsProfileRegisters(t *testing.T) {
+	profile, _, _ := strings.Cut(tpmPCRsCmd.Long, pcrLinuxHeading)
+
+	assert.Equal(t, pcrProfileTable, pcrList(t, pcrHelpLine, profile))
+	assert.Contains(t, strings.Join(strings.Fields(profile), " "),
+		"TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1")
+}
+
+// TestTPMPCRs_HelpMarksLinuxRegisters: the help names what Linux does with
+// registers 9 to 12 apart from the list, as the operating system's choice.
+func TestTPMPCRs_HelpMarksLinuxRegisters(t *testing.T) {
+	_, linux, found := strings.Cut(tpmPCRsCmd.Long, pcrLinuxHeading)
+
+	require.True(t, found, "the help does not mark the Linux uses as the operating system's choice")
+	assert.Equal(t, pcrLinuxTable, pcrList(t, pcrHelpLine, linux))
+}
+
+// TestTPMPCRs_DocsMatchHelp: docs/seal/tpm.md gives the same two lists and
+// the same source as the help.
+func TestTPMPCRs_DocsMatchHelp(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "seal", "tpm.md"))
+	require.NoError(t, err)
+	profile, linux, found := strings.Cut(string(page), "the operating system's choice")
+
+	require.True(t, found, "the page does not mark the Linux uses as the operating system's choice")
+	assert.Equal(t, pcrProfileTable, pcrList(t, pcrDocsLine, profile))
+	assert.Equal(t, pcrLinuxTable, pcrList(t, pcrDocsLine, linux))
+	assert.Contains(t, strings.Join(strings.Fields(profile), " "),
+		"TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1")
 }

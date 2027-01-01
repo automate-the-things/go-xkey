@@ -68,6 +68,34 @@ xkey tpm pcrs --output json
 `--bank` takes `sha1`, `sha256`, `sha384` or `sha512`; `--indices` takes
 commas and ranges from 0 to 23. A bank the TPM does not have gives no PCR values.
 
+What a PC's firmware measures into each register, by the TCG PC Client Platform
+Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1:
+
+| Register | Holds |
+|---|---|
+| 0 | the firmware's root of trust, BIOS, host platform extensions, embedded option ROMs and PI drivers |
+| 1 | the host platform's configuration |
+| 2 | UEFI drivers and applications: their code |
+| 3 | UEFI drivers and applications: their configuration and data |
+| 4 | the UEFI boot manager's code and the boot attempts |
+| 5 | the boot manager's configuration and data, and the partition table |
+| 6 | specific to the maker of the host platform |
+| 7 | the Secure Boot policy |
+| 8 to 15 | defined by the operating system |
+| 16 | debug |
+| 17 to 22 | the dynamic root of trust and what it starts |
+| 23 | application support |
+
+Registers 8 to 15 are the operating system's choice, not the profile's. Linux
+uses:
+
+| Register | Holds on Linux |
+|---|---|
+| 9 | the files the boot loader or the kernel's stub loads |
+| 10 | the kernel's integrity measurements |
+| 11 | the unified kernel image |
+| 12 | the kernel's command line and configuration |
+
 `xkey tpm quote` signs PCR values with the IAK, so run `install` first:
 
 ```bash
