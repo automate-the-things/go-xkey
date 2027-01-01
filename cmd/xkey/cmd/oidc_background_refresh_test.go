@@ -673,6 +673,98 @@ func TestBackgroundWorkers_OfAnOlderVersionAreFound(t *testing.T) {
 	})
 }
 
+// linkedStore returns a token store and a symbolic link to it that is in
+// another directory.
+func linkedStore(t *testing.T) (store, link string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	store, link = filepath.Join(dir, "data", "tokens"), filepath.Join(dir, "links", "work")
+	require.NoError(t, os.MkdirAll(store, 0700))
+	require.NoError(t, os.Mkdir(filepath.Dir(link), 0700))
+	require.NoError(t, os.Symlink(store, link))
+	return store, link
+}
+
+// TestBackgroundWorkers_ALinkNamesTheSameStore proves that a login, a status
+// and a stop find the worker of a store through a symbolic link to it.
+func TestBackgroundWorkers_ALinkNamesTheSameStore(t *testing.T) {
+	workers := runningWorkers(t)
+	store, link := linkedStore(t)
+	_, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+	require.NoError(t, err)
+	require.Len(t, workers(), 1)
+	oldPID := workers()[0].Process.Pid
+
+	newPID := longStandInWorker(t)
+	out, err := startOIDCRefresh(t, link, filepath.Join(t.TempDir(), "refresh.log"))
+	require.NoError(t, err)
+	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+
+	for _, path := range []string{store, link} {
+		status := statusOfStore(t, path)
+		assert.Contains(t, status, "Background Refresh Processes (1):", path)
+		assert.Contains(t, status, pidLine(newPID()), path)
+	}
+	cmd, _ := storeCommand(t, store)
+	require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+	assert.Contains(t, statusOfStore(t, link), "No background refresh processes running.")
+}
+
+// TestBackgroundWorkers_OfAnEarlierLinkAreFound proves that the worker an
+// earlier version recorded beside the link, not beside the store, is still
+// listed, stopped and replaced.
+func TestBackgroundWorkers_OfAnEarlierLinkAreFound(t *testing.T) {
+	for _, place := range []string{"work.store", ""} {
+		start := func(t *testing.T) (link, pidFile string, pid int) {
+			t.Helper()
+			_, link = linkedStore(t)
+			pidFile = filepath.Join(filepath.Dir(link), "pids", place, "corp.pid")
+			pid, _ = startOldWorker(t, pidFile, link, "corp", "")
+			return link, pidFile, pid
+		}
+		t.Run("status and stop "+place, func(t *testing.T) {
+			link, pidFile, pid := start(t)
+			assert.Contains(t, statusOfStore(t, link), pidLine(pid))
+			cmd, out := storeCommand(t, link)
+			require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+			assert.Contains(t, out.String(), "(PID "+strconv.Itoa(pid)+")")
+			assert.NoFileExists(t, pidFile)
+		})
+		t.Run("login "+place, func(t *testing.T) {
+			link, pidFile, pid := start(t)
+			newPID := longStandInWorker(t)
+			out, err := startOIDCRefresh(t, link, filepath.Join(t.TempDir(), "refresh.log"))
+			require.NoError(t, err)
+			assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(pid)+")")
+			assert.NoFileExists(t, pidFile)
+			recorded, running := isProcessRunning(getPIDFile(link, "corp"))
+			assert.True(t, running)
+			assert.Equal(t, newPID(), recorded)
+		})
+	}
+}
+
+// TestCanonicalStorePath proves that every way to write the path of a token
+// store leads to one path, before the store exists too.
+func TestCanonicalStorePath(t *testing.T) {
+	store, link := linkedStore(t)
+	dir := filepath.Dir(link)
+	require.NoError(t, os.Symlink("../data/later", filepath.Join(dir, "dangling")))
+	require.NoError(t, os.Symlink(filepath.Dir(store), filepath.Join(dir, "data")))
+	require.NoError(t, os.Symlink("loop", filepath.Join(dir, "loop")))
+	later := filepath.Join(filepath.Dir(store), "later")
+
+	assert.Equal(t, store, canonicalStorePath(link))
+	assert.Equal(t, store, canonicalStorePath(link+"/"))
+	assert.Equal(t, later, canonicalStorePath(later))
+	assert.Equal(t, later, canonicalStorePath(filepath.Join(dir, "data", "later")))
+	assert.Equal(t, later, canonicalStorePath(filepath.Join(dir, "dangling")))
+	assert.Equal(t, filepath.Join(dir, "loop"), canonicalStorePath(filepath.Join(dir, "loop")))
+	t.Chdir(filepath.Dir(store))
+	assert.Equal(t, store, canonicalStorePath("tokens"))
+}
+
 func TestStartBackgroundRefresh_ReportsUnusableDirectories(t *testing.T) {
 	t.Run("log directory", func(t *testing.T) {
 		dir := t.TempDir()

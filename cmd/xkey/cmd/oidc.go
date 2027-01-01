@@ -32,6 +32,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1849,6 +1850,39 @@ func expandPath(path string) string {
 	return path
 }
 
+// maxStoreLinks bounds the symbolic links followed from one path of a token
+// store, so that links in a circle end.
+const maxStoreLinks = 40
+
+// canonicalStorePath returns the one path that stands for the token store at
+// path, however the user wrote it: absolute and without symbolic links. What
+// does not exist yet resolves through its directory.
+func canonicalStorePath(path string) string {
+	return resolveStorePath(filepath.Clean(expandPath(path)), maxStoreLinks)
+}
+
+// resolveStorePath resolves the absolute path, following at most links
+// symbolic links whose targets do not exist yet.
+func resolveStorePath(path string, links int) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path
+	}
+	dir = resolveStorePath(dir, links)
+	path = filepath.Join(dir, filepath.Base(path))
+	target, err := os.Readlink(path)
+	if err != nil || links == 0 {
+		return path
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(dir, target)
+	}
+	return resolveStorePath(target, links-1)
+}
+
 // getConfigPath returns the OIDC config path based on the token store path.
 func getConfigPath(tokenStore string) string {
 	path := expandPath(tokenStore)
@@ -2384,25 +2418,55 @@ func getPIDDir(tokenStore string) string {
 	return filepath.Join(dir, "pids")
 }
 
+// pidDir returns the directory of the PID files of w's token store. Every path
+// to a store the user gave leads to the same one.
+func (w oidcLoginWorker) pidDir() string {
+	if !w.tokenStoreSet {
+		return canonicalStorePath(getPIDDir(w.tokenStore))
+	}
+	return filepath.Join(filepath.Dir(canonicalStorePath(w.tokenStore)), "pids")
+}
+
 // pidFile returns the file that holds the PID of w's background worker.
 func (w oidcLoginWorker) pidFile() string {
+	return w.ownPIDFiles()[0]
+}
+
+// ownPIDDirs returns the directories for the PID files of w's token store
+// alone. Other stores in the same directory have their own, and the default
+// store uses the shared ones. The second directory, if any, is the one that
+// earlier versions used for a store given as a symbolic link.
+func (w oidcLoginWorker) ownPIDDirs() []string {
 	if !w.tokenStoreSet {
-		return w.sharedPIDFile()
+		return w.sharedPIDDirs()
 	}
-	return filepath.Join(w.ownPIDDir(), cmp.Or(w.name, "default")+".pid")
+	given := canonicalStorePath(getPIDDir(w.tokenStore))
+	return slices.Compact([]string{
+		filepath.Join(w.pidDir(), filepath.Base(canonicalStorePath(w.tokenStore))+".store"),
+		filepath.Join(given, filepath.Base(expandPath(w.tokenStore))+".store"),
+	})
 }
 
-// ownPIDDir returns the directory for the PID files of a store the user gave.
-// Other stores in the same directory have their own.
-func (w oidcLoginWorker) ownPIDDir() string {
-	return filepath.Join(getPIDDir(w.tokenStore), filepath.Base(expandPath(w.tokenStore))+".store")
+// sharedPIDDirs returns the directories whose PID files earlier versions used
+// for every token store beside them. The default store still uses them, and so
+// do the workers of `oidc aws`.
+func (w oidcLoginWorker) sharedPIDDirs() []string {
+	return slices.Compact([]string{w.pidDir(), canonicalStorePath(getPIDDir(w.tokenStore))})
 }
 
-// sharedPIDFile returns the PID file that earlier versions used for every
-// token store in a directory. The default store still uses it, and so do the
-// workers of `oidc aws`.
-func (w oidcLoginWorker) sharedPIDFile() string {
-	return filepath.Join(getPIDDir(w.tokenStore), cmp.Or(w.name, "default")+".pid")
+// ownPIDFiles returns the PID files of w's provider in ownPIDDirs.
+func (w oidcLoginWorker) ownPIDFiles() []string { return w.filesIn(w.ownPIDDirs()) }
+
+// sharedPIDFiles returns the PID files of w's provider in sharedPIDDirs.
+func (w oidcLoginWorker) sharedPIDFiles() []string { return w.filesIn(w.sharedPIDDirs()) }
+
+// filesIn returns the PID file of w's provider in each of dirs.
+func (w oidcLoginWorker) filesIn(dirs []string) []string {
+	files := make([]string, len(dirs))
+	for i, dir := range dirs {
+		files[i] = filepath.Join(dir, cmp.Or(w.name, "default")+".pid")
+	}
+	return files
 }
 
 // loginWorkerOf returns the worker of provider name in the token store that
@@ -2427,7 +2491,7 @@ func (w oidcLoginWorker) ofAnotherStore(pidFile string) bool {
 // shared one when an earlier version started the worker. ok is false when the
 // file names a worker of another store instead.
 func (w oidcLoginWorker) findPIDFile() (pidFile string, ok bool) {
-	for _, file := range []string{w.pidFile(), w.sharedPIDFile()} {
+	for _, file := range slices.Concat(w.ownPIDFiles(), w.sharedPIDFiles()) {
 		if _, running := isProcessRunning(file); running && !w.ofAnotherStore(file) {
 			return file, true
 		}
@@ -2438,9 +2502,9 @@ func (w oidcLoginWorker) findPIDFile() (pidFile string, ok bool) {
 // listPIDFiles returns the PID files of every provider of w's token store,
 // without those of login workers that use another store.
 func (w oidcLoginWorker) listPIDFiles() ([]string, error) {
-	dirs := []string{getPIDDir(w.tokenStore)}
+	dirs := w.sharedPIDDirs()
 	if w.tokenStoreSet {
-		dirs = append(dirs, w.ownPIDDir())
+		dirs = append(dirs, w.ownPIDDirs()...)
 	}
 	var files []string
 	for _, dir := range dirs {
@@ -2483,10 +2547,28 @@ func moveSharedPIDFile(shared string) error {
 	if newer, running := isProcessRunning(own); running && isBackgroundWorker(newer, worker) {
 		return nil
 	}
-	if err := os.Rename(shared, own); err != nil {
+	if err := movePIDFile(shared, own); err != nil {
 		return &WrappedError{Msg: "failed to move the PID file of a worker", Err: err}
 	}
 	return nil
+}
+
+// movePIDFile moves the PID file from to the path to, which a symbolic link
+// to the store can place in another file system. The file keeps its time, as
+// that says when the worker started.
+func movePIDFile(from, to string) error {
+	info, err := os.Stat(from)
+	if err != nil {
+		return err
+	}
+	pid, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(to, pid, 0600); err != nil {
+		return err
+	}
+	return errors.Join(os.Chtimes(to, info.ModTime(), info.ModTime()), os.Remove(from))
 }
 
 // getStatusFile returns the status file path for a provider.
@@ -2629,19 +2711,21 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 	cmd.Stdout = logFileHandle
 	cmd.Stderr = logFileHandle
 
-	// The shared file is always locked before a store's own one.
-	shared := self.sharedPIDFile()
-	release, err := lockWorkerPIDFile(shared, os.O_CREATE)
+	// The shared files are always locked before a store's own ones.
+	shared := self.sharedPIDFiles()
+	release, err := lockWorkerPIDFiles(shared)
 	if err != nil {
 		return errors.Join(err, logFileHandle.Close())
 	}
-	if err := moveSharedPIDFile(shared); err != nil {
-		release()
-		return errors.Join(err, logFileHandle.Close())
+	for _, file := range shared {
+		if err := moveSharedPIDFile(file); err != nil {
+			release()
+			return errors.Join(err, logFileHandle.Close())
+		}
 	}
-	if pidFile != shared {
+	if self.tokenStoreSet {
 		release()
-		release, err = lockWorkerPIDFile(pidFile, os.O_CREATE)
+		release, err = lockWorkerPIDFiles(self.ownPIDFiles())
 		if err != nil {
 			return errors.Join(err, logFileHandle.Close())
 		}
@@ -2658,8 +2742,14 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 
 	// This login replaced the stored session, so a worker of the login before
 	// it has nothing left to refresh.
-	if err := stopPreviousWorker(out, pidFile, self); err != nil {
-		return errors.Join(err, logFileHandle.Close())
+	for _, file := range self.ownPIDFiles() {
+		stopped, err := stopPreviousWorker(out, file, self)
+		if err == nil && stopped && file != pidFile {
+			err = os.Remove(file)
+		}
+		if err != nil {
+			return errors.Join(err, logFileHandle.Close())
+		}
 	}
 
 	// Start the process
@@ -2814,36 +2904,60 @@ func lockWorkerPIDFile(pidFile string, create int) (release func(), err error) {
 	}, nil
 }
 
+// lockWorkerPIDFiles takes the lock of each of pidFiles, always in the same
+// order, so that two commands never wait for each other. A file whose
+// directory does not exist names no worker and needs no lock.
+func lockWorkerPIDFiles(pidFiles []string) (release func(), err error) {
+	var releases []func()
+	release = func() {
+		for _, unlock := range slices.Backward(releases) {
+			unlock()
+		}
+	}
+	for _, pidFile := range slices.Sorted(slices.Values(pidFiles)) {
+		unlock, err := lockWorkerPIDFile(pidFile, os.O_CREATE)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			release()
+			return nil, err
+		}
+		releases = append(releases, unlock)
+	}
+	return release, nil
+}
+
 // previousWorkerStopTimeout bounds the wait for a replaced worker to exit.
 const previousWorkerStopTimeout = 2 * time.Second
 
-// stopPreviousWorker ends the background worker the PID file names, if there
-// is one. A PID can belong to an unrelated process by now, so only a process
+// stopPreviousWorker ends the background worker the PID file names, and
+// reports whether there is one. A PID can belong to an unrelated process by now, so only a process
 // whose arguments are those of the worker for this name is signaled. A worker
 // in the middle of a request exits after it; it cannot store the result over
 // the new login's session, so the new worker does not wait longer for it.
-func stopPreviousWorker(out io.Writer, pidFile string, worker oidcLoginWorker) error {
+func stopPreviousWorker(out io.Writer, pidFile string, worker oidcLoginWorker) (bool, error) {
 	pid, running := isProcessRunning(pidFile)
 	if !running || !isBackgroundWorker(pid, worker) {
-		return nil
+		return false, nil
 	}
 	process, err := os.FindProcess(pid)
 	if err != nil {
-		return &WrappedError{Msg: "failed to find the previous background worker", Err: err}
+		return false, &WrappedError{Msg: "failed to find the previous background worker", Err: err}
 	}
 	if err := process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return &WrappedError{Msg: "failed to stop the previous background worker", Err: err}
+		return false, &WrappedError{Msg: "failed to stop the previous background worker", Err: err}
 	}
 	deadline := time.Now().Add(previousWorkerStopTimeout)
 	for isBackgroundWorker(pid, worker) {
 		if time.Now().After(deadline) {
 			_, _ = fmt.Fprintf(out, "The worker of the previous login (PID %d) stops after its current refresh\n", pid)
-			return nil
+			return true, nil
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	_, _ = fmt.Fprintf(out, "Stopped the worker of the previous login (PID %d)\n", pid)
-	return nil
+	return true, nil
 }
 
 // workerExecutable returns the path of the program a worker runs. Tests
@@ -2885,14 +2999,7 @@ func (w oidcLoginWorker) sameStore(other oidcLoginWorker) bool {
 	if !w.tokenStoreSet || !other.tokenStoreSet {
 		return w.tokenStoreSet == other.tokenStoreSet
 	}
-	first, second := expandPath(w.tokenStore), expandPath(other.tokenStore)
-	if first == second {
-		return true
-	}
-	// One of the two may lead through a symbolic link.
-	firstInfo, firstErr := os.Stat(first)
-	secondInfo, secondErr := os.Stat(second)
-	return firstErr == nil && secondErr == nil && os.SameFile(firstInfo, secondInfo)
+	return canonicalStorePath(w.tokenStore) == canonicalStorePath(other.tokenStore)
 }
 
 // readLoginWorker reads from the command line of process pid which login it
