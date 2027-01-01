@@ -34,6 +34,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
@@ -512,16 +513,28 @@ func TestUSBRefusal_GitSigningEnable(t *testing.T) {
 	}
 }
 
+// TestUSBRefusal_TrustFetchBeforeFetch has a server with a valid bundle and the
+// pin of that server, so that only the refusal keeps the command from it.
 func TestUSBRefusal_TrustFetchBeforeFetch(t *testing.T) {
-	isolateUSBRefusal(t)
-	target := newLoginTarget(t, "{}")
-	t.Setenv(envXKMSdURL, "usb://")
+	_, bundle := makeFetchCA(t)
+	for name, shared := range map[string]string{"usb address": "usb://", "no shared address": ""} {
+		t.Run(name, func(t *testing.T) {
+			isolateUSBRefusal(t)
+			configureTrustStorePath(t)
+			srv, requests := startCountingFetchServer(t, bundle)
+			t.Setenv(envXKMSdURL, shared)
 
-	err := executeRoot(t, "trust", "fetch", target.srv.URL)
-	requireUSBRefusal(t, err, "trust fetch", usbTCPRoute)
-	target.mu.Lock()
-	defer target.mu.Unlock()
-	assert.Empty(t, target.seen, "the server got a request")
+			err := executeRoot(t, "trust", "fetch", srv.URL+xkms.TrustFetcherDefaultBundlePath,
+				"--spki-pin", tlsServerPin(t, srv))
+			if shared == "" {
+				require.NoError(t, err)
+				assert.Equal(t, int32(1), requests.Load())
+				return
+			}
+			requireUSBRefusal(t, err, "trust fetch", usbTCPRoute)
+			assert.Zero(t, requests.Load(), "the server got a request")
+		})
+	}
 }
 
 func TestUSBRefusal_AccessMode(t *testing.T) {
