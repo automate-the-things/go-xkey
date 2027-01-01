@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -71,6 +72,10 @@ var (
 	// ErrLinkKeyTPMRequired is returned when a record's key is held by a TPM
 	// and none is open.
 	ErrLinkKeyTPMRequired = errors.New("pairing: the link key is held by the TPM, which is not available")
+
+	// ErrLinkKeyTPMLoadFailed is returned when the TPM does not load the key
+	// of a record: its blobs are damaged, or another TPM made them.
+	ErrLinkKeyTPMLoadFailed = errors.New("pairing: the TPM did not load the link key; it is damaged, or another TPM made it")
 
 	// ErrLinkKeyTypeUnsupported is returned for an unknown key type.
 	ErrLinkKeyTypeUnsupported = errors.New("pairing: unsupported link key type")
@@ -124,6 +129,13 @@ type LinkKeyTPM interface {
 
 	// CreateECDSA makes a key in the TPM and saves its blobs to backend.
 	CreateECDSA(attrs *xkms.KeyAttributes, backend xkms.TPMKeyBackend, overwrite bool) (*ecdsa.PublicKey, error)
+
+	// LoadKeyPair loads the key whose blobs backend has. The caller flushes
+	// the handle.
+	LoadKeyPair(attrs *xkms.KeyAttributes, session *gotpm2.Session, backend xkms.TPMKeyBackend) (*gotpm2.LoadResponse, error)
+
+	// Flush removes a loaded key from the TPM's memory.
+	Flush(handle gotpm2.TPMHandle)
 
 	// Sign signs a digest with the key that opts, a *xkms.TPMSignerOpts, names.
 	Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
@@ -495,10 +507,16 @@ func openLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec, record *LinkKeyRecord) (
 	if err != nil {
 		return nil, invalidLinkKeyRecord(err)
 	}
-	return &tpmLinkKey{
-		tpm: tpm, spec: spec, parent: parent, pub: pub,
-		blobs: linkKeyBlobs{linkKeyPrivateBlob: private, linkKeyPublicBlob: public},
-	}, nil
+	blobs := linkKeyBlobs{linkKeyPrivateBlob: private, linkKeyPublicBlob: public}
+
+	// The TPM loads the key again for each signature. This load only proves
+	// that it can, so that a key it refuses does not fail in a handshake.
+	loaded, err := tpm.LoadKeyPair(spec.tpmAttributes(parent, spec.hash), nil, blobs)
+	if err != nil {
+		return nil, &pairingproto.SentinelCauseError{Sentinel: ErrLinkKeyTPMLoadFailed, Cause: err}
+	}
+	tpm.Flush(loaded.ObjectHandle)
+	return &tpmLinkKey{tpm: tpm, spec: spec, parent: parent, pub: pub, blobs: blobs}, nil
 }
 
 // tpmAttributes describes the key to the TPM.

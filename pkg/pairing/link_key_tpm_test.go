@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -84,6 +85,68 @@ func TestLinkKey_HeldByTheTPM(t *testing.T) {
 		record, err := store.Create(LinkKeyEd25519)
 		require.NoError(t, err)
 		assert.Equal(t, LinkKeyHeldByBarrier, record.HeldBy)
+	})
+}
+
+// loadedTPMKeys returns the handles of the keys in the TPM's memory.
+func loadedTPMKeys(t *testing.T, tpm xkms.TrustedPlatformModule) []gotpm2.TPMHandle {
+	t.Helper()
+	response, err := gotpm2.GetCapability{
+		Capability:    gotpm2.TPMCapHandles,
+		Property:      uint32(gotpm2.TPMHTTransient) << 24,
+		PropertyCount: 64,
+	}.Execute(tpm.Transport())
+	require.NoError(t, err)
+	handles, err := response.CapabilityData.Data.Handles()
+	require.NoError(t, err)
+	return handles.Handle
+}
+
+func TestLinkKey_OpenLeavesNoKeyLoaded(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	store := &LinkKeyStore{TPM: tpm}
+	record, err := store.Create("")
+	require.NoError(t, err)
+
+	before := loadedTPMKeys(t, tpm)
+	openTestLinkKey(t, store, record)
+	assert.Equal(t, before, loadedTPMKeys(t, tpm))
+}
+
+func TestLinkKey_OpenRefusesADamagedPrivateBlob(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	store := &LinkKeyStore{TPM: tpm}
+	record, err := store.Create("")
+	require.NoError(t, err)
+	private, err := base64.StdEncoding.DecodeString(record.TPMPrivateBlob)
+	require.NoError(t, err)
+	private[len(private)-1] ^= 0x01
+	record.TPMPrivateBlob = base64.StdEncoding.EncodeToString(private)
+
+	before := loadedTPMKeys(t, tpm)
+	key, err := store.Open(record)
+	require.ErrorIs(t, err, ErrLinkKeyTPMLoadFailed)
+	assert.Nil(t, key)
+	assert.Equal(t, before, loadedTPMKeys(t, tpm))
+}
+
+func TestLinkKey_OpenRefusesAKeyOfAnotherTPM(t *testing.T) {
+	// Only one simulator can be open, so each TPM has its own subtest.
+	var record *LinkKeyRecord
+	t.Run("the TPM that makes the key", func(t *testing.T) {
+		var err error
+		record, err = (&LinkKeyStore{TPM: enrollmentTPM(t)}).Create("")
+		require.NoError(t, err)
+		require.Equal(t, LinkKeyHeldByTPM, record.HeldBy)
+	})
+	t.Run("another TPM", func(t *testing.T) {
+		require.NotNil(t, record)
+		tpm := enrollmentTPM(t)
+		before := loadedTPMKeys(t, tpm)
+		key, err := (&LinkKeyStore{TPM: tpm}).Open(record)
+		require.ErrorIs(t, err, ErrLinkKeyTPMLoadFailed)
+		assert.Nil(t, key)
+		assert.Equal(t, before, loadedTPMKeys(t, tpm))
 	})
 }
 
