@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — Architecture
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -10,7 +10,7 @@ machine into its trust boundary. Two, quite different, second machines land
 here:
 
 - a **phone**, whose TEE/StrongBox becomes a hardware key backend reachable
-  over BLE, USB or TCP; and
+  over BLE or TCP; and
 - a **remote agent**, another host that wants to reuse this host's xkmsd
   backends over the network.
 
@@ -23,7 +23,7 @@ unrelated and are owned by different documents.
 
 | | Phone pairing | Agent enrollment |
 |---|---|---|
-| Verbs | `pair`, `scan`, `list`, `unpair`, `status`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `enroll-phone`, `share`, `share-policy`, `import`, `sync*`; and the phone verbs under `xkey oath` and `xkey piv` | `enroll`, `connect` |
+| Verbs | `pair`, `scan`, `list`, `unpair`, `status`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `enroll-phone`, `share`, `share-policy`, `import`, `sync*`; and the phone verbs under `xkey oath`, `xkey piv` and `xkey backup` | `enroll`, `connect` |
 | Trust primitive | Noise XX mutual handshake (`pkg/pairing`) | X.509 client certificate signed by the xkmsd CA |
 | Where the record lives | `devices.yaml` (`pairing.PairedDevice`) | PEM files under the agent certificate directory (`agent-key.pem`, `agent-cert.pem`, `ca-cert.pem`) |
 | Build gate | `ble` build tag (`cmd/xkey/cmd/device_pair.go:14` `//go:build ble`), except `list`, `unpair`, `status`, `relay` and `share-policy` | none — always compiled |
@@ -61,8 +61,9 @@ device that runs `enroll` to obtain a certificate and `connect` to use it.
 ## Rejected: a unified device-type record
 
 One record type for phones, agents, desktops and USB devices is rejected:
-agents and phones enrol by different protocols and share no fields. `usb` is
-a transport for phone pairing (USB AOA), not a device kind. See
+agents and phones enrol by different protocols and share no fields. `usb` names
+a transport to a phone (USB AOA), not a device kind, and no xkey command opens a
+phone over it. See
 [engineering.md](engineering.md) for `PairedDevice`.
 
 ## `device relay` serves a paired device only
@@ -88,11 +89,11 @@ command: `list`, `unpair`, `status`, `relay`, `enroll`, `connect` and
 `device_enroll.go`, `device_share_policy.go`) carry no `ble` build
 constraint. Most phone-pairing verbs compile instead from a `//go:build !ble`
 stub (`cmd/xkey/cmd/device_pair_stub.go` and its siblings) that registers the
-same flags — so `--help` looks identical either way — and returns
+same flags — so `--help` lists the same flags either way — and returns
 `ErrDeviceBLEUnavailable` when run. `attest-device` and `enroll-phone` have no
 stub: a binary built without the tag does not have them. This is a compile-time capability split,
-not a runtime feature flag: there is no way to detect at runtime which set a
-given `xkey` binary was built with other than trying the command.
+not a runtime feature flag. `go version -m <binary>` prints the `-tags` a
+binary was built with.
 
 ## Trust boundaries
 
@@ -119,7 +120,7 @@ given `xkey` binary was built with other than trying the command.
   master's side only. Phone pairing does have one: the GUI's
   `services.PhoneService` (`pkg/gui/services/phone_service.go`, bound in
   `pkg/gui/app.go`) lists, scans, pairs, unpairs and attests phones against
-  the same `devices.yaml`; see [ble/api.md](../ble/api.md).
+  the same `devices.yaml`; see [phone/api.md](../phone/api.md).
   `pkg/gui/services/pairing_service.go`'s `PairingService` is the
   browser-extension native-messaging pairing service, an unrelated feature
   that shares the word "pairing".
