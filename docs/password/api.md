@@ -1,6 +1,6 @@
 # Static Passwords — API
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Two separate transports, matching the "store location vs. session state"
@@ -29,14 +29,17 @@ symbols)`; folders `ListFolders`, `CreateFolder`, `ListPasswordsByFolder`,
 `UnlockWithPasskey`, `RecoverWithPasskey`, `EnrollKeyFactor`,
 `RecoverWithKeyFactor`, `UnlockWithKeyFactor`, `BrowserUnlockWithKeyFactor`,
 `ApproveBrowserVaultRequest`, `DenyBrowserVaultRequest`. No view of the app
-calls `GetPassword`, `SearchPasswords`, `ListPasswordsByFolder`,
-`MovePassword`, `GetSupportedImportFormats`, `GetStoreStatus` or
-`SetAccessMode`.
+calls `GetPassword`, `DeletePasswordForce`, `SearchPasswords`,
+`ListPasswordsByFolder`, `MovePassword`, `GetSupportedImportFormats`,
+`GetStoreStatus`, `SetAccessMode` or `BrowserUnlockWithKeyFactor`; the app's
+IPC handler calls the last one.
 
 `xkey touch` and `xkey password type` talk to the running `xkey fido2`
 daemon over a local Unix domain socket (mode `0600`), the same IPC server
 documented in [autofill/api.md](../autofill/api.md) (`touch`,
-`type_password` message types). `xkey password list --source
+`type_password` message types). With the app running instead, `touch`
+approves a request waiting in the app, and `type_password` is refused.
+`xkey password list --source
 daemon|auto` and `xkey password status --source daemon|auto` use the same
 socket to ask the daemon for its live view of its store
 (`ipc.Client.StatePasswordList`/`StatePasswordStore`) — read-only, no
