@@ -217,7 +217,9 @@ func sshLineFingerprint(line string) string {
 // alone. A text holds a key when it is a line in the authorized_keys format, or
 // when one of its words is the base64 form of a key.
 func redactSSHKeys(texts ...string) *strings.Replacer {
-	var whole, blobs []string
+	type replacement struct{ text, fingerprint string }
+	var whole []replacement
+	var blobs []string
 	for _, text := range texts {
 		var fingerprint string
 		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(text)); err == nil {
@@ -242,11 +244,21 @@ func redactSSHKeys(texts ...string) *strings.Replacer {
 		if fingerprint != "" {
 			quoted := strconv.Quote(text)
 			trimmed := strings.TrimSpace(text)
-			whole = append(whole, text, fingerprint, quoted[1:len(quoted)-1], fingerprint, trimmed, fingerprint)
+			whole = append(whole,
+				replacement{text, fingerprint},
+				replacement{quoted[1 : len(quoted)-1], fingerprint},
+				replacement{trimmed, fingerprint})
 		}
 	}
-	// Of two strings that match at one place the replacer takes the first.
-	return strings.NewReplacer(append(whole, blobs...)...)
+	// Of two strings that match at one place the replacer takes the first. The
+	// longest goes first: one text can be the start of another, as a key line
+	// without its comment is.
+	slices.SortStableFunc(whole, func(a, b replacement) int { return cmp.Compare(len(b.text), len(a.text)) })
+	pairs := make([]string, 0, 2*len(whole)+len(blobs))
+	for _, r := range whole {
+		pairs = append(pairs, r.text, r.fingerprint)
+	}
+	return strings.NewReplacer(append(pairs, blobs...)...)
 }
 
 // notBase64 reports whether r is no digit of the base64 alphabet.
