@@ -26,8 +26,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -150,7 +153,6 @@ func TestLinkKey_TypeIsAParameter(t *testing.T) {
 	}{
 		{"", LinkKeyECDSAP256, elliptic.P256()},
 		{LinkKeyECDSAP256, LinkKeyECDSAP256, elliptic.P256()},
-		{LinkKeyECDSAP384, LinkKeyECDSAP384, elliptic.P384()},
 		{LinkKeyEd25519, LinkKeyEd25519, nil},
 	} {
 		t.Run("type "+string(tc.asked), func(t *testing.T) {
@@ -167,11 +169,13 @@ func TestLinkKey_TypeIsAParameter(t *testing.T) {
 		})
 	}
 
-	record, err := store.Create("rsa-1024")
-	require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
-	assert.Nil(t, record)
-	_, err = store.Open(&LinkKeyRecord{Type: "rsa-1024"})
-	require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
+	for _, refused := range []LinkKeyType{"rsa-1024", "ecdsa-p384"} {
+		record, err := store.Create(refused)
+		require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
+		assert.Nil(t, record)
+		_, err = store.Open(&LinkKeyRecord{Type: refused})
+		require.ErrorIs(t, err, ErrLinkKeyTypeUnsupported)
+	}
 }
 
 func TestLinkKey_FIPSRefusesATypeThatIsNotApproved(t *testing.T) {
@@ -199,6 +203,81 @@ func TestLinkKey_TPMThatCannotMakeItLeavesItToTheBarrier(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, LinkKeyHeldByBarrier, record.HeldBy)
 	assert.Contains(t, log.String(), errBrokenLinkKeyTPM.Error())
+}
+
+// softwareLinkKeyTPM stands in for a TPM and takes signs for one signature.
+type softwareLinkKeyTPM struct {
+	LinkKeyTPM
+	signs time.Duration
+	key   *ecdsa.PrivateKey
+}
+
+func (*softwareLinkKeyTPM) SSRKAttributes() (*xkms.KeyAttributes, error) {
+	return &xkms.KeyAttributes{}, nil
+}
+
+func (p *softwareLinkKeyTPM) CreateECDSA(attrs *xkms.KeyAttributes, backend xkms.TPMKeyBackend, overwrite bool) (*ecdsa.PublicKey, error) {
+	key, err := ecdsa.GenerateKey(attrs.ECCAttributes.Curve, rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	p.key = key
+	return &key.PublicKey, errors.Join(
+		backend.Save(attrs, []byte("private"), linkKeyPrivateBlob, overwrite),
+		backend.Save(attrs, []byte("public"), linkKeyPublicBlob, overwrite))
+}
+
+func (p *softwareLinkKeyTPM) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	time.Sleep(p.signs)
+	return p.key.Sign(rand, digest, opts)
+}
+
+func TestLinkKey_TPMTooSlowForAHandshakeLeavesItToTheBarrier(t *testing.T) {
+	for name, tc := range map[string]struct {
+		signs  time.Duration
+		heldBy LinkKeyHolder
+	}{
+		"fast":         {signs: 100 * time.Millisecond, heldBy: LinkKeyHeldByTPM},
+		"at the limit": {signs: linkKeySignatureLimit, heldBy: LinkKeyHeldByTPM},
+		"slow":         {signs: linkKeySignatureLimit + time.Millisecond, heldBy: LinkKeyHeldByBarrier},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The clock of the bubble is not the host's, so nothing waits.
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+				store := &LinkKeyStore{
+					TPM:     &softwareLinkKeyTPM{signs: tc.signs},
+					Barrier: xorTestBarrier{key: 0x5A},
+					Logger:  slog.New(slog.NewTextHandler(&log, nil)),
+				}
+				record, err := store.Create("")
+				require.NoError(t, err)
+				require.Equal(t, tc.heldBy, record.HeldBy)
+				if tc.heldBy == LinkKeyHeldByTPM {
+					assert.NotEmpty(t, record.TPMPrivateBlob)
+					assert.Empty(t, record.SealedKey)
+					assert.Empty(t, log.String())
+					return
+				}
+				assert.Empty(t, record.TPMPrivateBlob)
+				assert.Empty(t, record.TPMPublicBlob)
+				assert.Contains(t, log.String(), tc.signs.String(), "the log says how long the TPM took")
+				openTestLinkKey(t, store, record)
+			})
+		})
+	}
+
+	t.Run("slow without a barrier", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tpm := &softwareLinkKeyTPM{signs: linkKeySignatureLimit + time.Millisecond}
+			record, err := (&LinkKeyStore{TPM: tpm}).Create("")
+			require.ErrorIs(t, err, ErrLinkKeyBarrierRequired)
+			var slow *slowLinkKeyTPMError
+			require.ErrorAs(t, err, &slow)
+			assert.Equal(t, tpm.signs, slow.took)
+			assert.Nil(t, record)
+		})
+	})
 }
 
 func TestLinkKey_FailedSealLeavesNoKey(t *testing.T) {

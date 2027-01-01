@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -43,7 +44,6 @@ type LinkKeyType string
 // The link key types. Each of them can sign a TLS 1.3 handshake.
 const (
 	LinkKeyECDSAP256 LinkKeyType = "ecdsa-p256"
-	LinkKeyECDSAP384 LinkKeyType = "ecdsa-p384"
 	LinkKeyEd25519   LinkKeyType = "ed25519"
 
 	// DefaultLinkKeyType is the type an empty LinkKeyType stands for.
@@ -72,6 +72,10 @@ var (
 	// ErrLinkKeyTPMRequired is returned when a record's key is held by a TPM
 	// and none is open.
 	ErrLinkKeyTPMRequired = errors.New("pairing: the link key is held by the TPM, which is not available")
+
+	// ErrLinkKeyTPMLoadFailed is returned when the TPM does not load the key
+	// of a record: its blobs are damaged, or another TPM made them.
+	ErrLinkKeyTPMLoadFailed = errors.New("pairing: the TPM did not load the link key; it is damaged, or another TPM made it")
 
 	// ErrLinkKeyTypeUnsupported is returned for an unknown key type.
 	ErrLinkKeyTypeUnsupported = errors.New("pairing: unsupported link key type")
@@ -103,6 +107,21 @@ var (
 	errLinkKeyNoSuchBlob         = errors.New("no such blob")
 )
 
+// linkKeySignatureLimit is the longest that a TPM may take for one signature of
+// a link key. A TLS 1.3 handshake needs one, and package phone gives up a
+// handshake after this time: DefaultHandshakeTimeout for the whole of it over
+// TCP, and the same time for each message of it over Bluetooth. A key that
+// signs more slowly than this can never complete one.
+const linkKeySignatureLimit = 30 * time.Second
+
+// slowLinkKeyTPMError is a TPM that took longer than linkKeySignatureLimit.
+type slowLinkKeyTPMError struct{ took time.Duration }
+
+// Error implements error.
+func (e *slowLinkKeyTPMError) Error() string {
+	return "the TPM took " + e.took.String() + " for one signature, and a handshake leaves it " + linkKeySignatureLimit.String()
+}
+
 // LinkKeyTypeError is a refused link key type. It unwraps to the reason,
 // ErrLinkKeyTypeUnsupported or ErrLinkKeyTypeNotApproved.
 type LinkKeyTypeError struct {
@@ -125,6 +144,13 @@ type LinkKeyTPM interface {
 
 	// CreateECDSA makes a key in the TPM and saves its blobs to backend.
 	CreateECDSA(attrs *xkms.KeyAttributes, backend xkms.TPMKeyBackend, overwrite bool) (*ecdsa.PublicKey, error)
+
+	// LoadKeyPair loads the key whose blobs backend has. The caller flushes
+	// the handle.
+	LoadKeyPair(attrs *xkms.KeyAttributes, session *gotpm2.Session, backend xkms.TPMKeyBackend) (*gotpm2.LoadResponse, error)
+
+	// Flush removes a loaded key from the TPM's memory.
+	Flush(handle gotpm2.TPMHandle)
 
 	// Sign signs a digest with the key that opts, a *xkms.TPMSignerOpts, names.
 	Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
@@ -168,9 +194,10 @@ type LinkKeyStore struct {
 	Logger *slog.Logger
 }
 
-// Create makes the key of one pairing. The TPM makes it where it can, and the
-// record's HeldBy says whether it did. Without a TPM that can and without a
-// barrier the error is ErrLinkKeyBarrierRequired.
+// Create makes the key of one pairing. The TPM makes it where it can and signs
+// fast enough for a handshake, and the record's HeldBy says whether it did.
+// Without such a TPM and without a barrier the error is
+// ErrLinkKeyBarrierRequired.
 func (s *LinkKeyStore) Create(keyType LinkKeyType) (*LinkKeyRecord, error) {
 	spec, err := linkKeySpecOf(keyType)
 	if err != nil {
@@ -314,8 +341,6 @@ func linkKeySpecOf(keyType LinkKeyType) (linkKeySpec, error) {
 	switch keyType {
 	case "", LinkKeyECDSAP256:
 		spec = linkKeySpec{keyType: LinkKeyECDSAP256, curve: elliptic.P256(), hash: crypto.SHA256, approved: true}
-	case LinkKeyECDSAP384:
-		spec = linkKeySpec{keyType: LinkKeyECDSAP384, curve: elliptic.P384(), hash: crypto.SHA384, approved: true}
 	case LinkKeyEd25519:
 		spec = linkKeySpec{keyType: LinkKeyEd25519, approved: true}
 	default:
@@ -443,7 +468,8 @@ func openLinkKeyUnderBarrier(barrier NoiseKeyBarrier, spec linkKeySpec, record *
 
 // createLinkKeyInTPM makes a key in the TPM. Its parent is the Shared Storage
 // Root Key and it has no PCR policy, so a firmware or kernel update does not
-// end a pairing.
+// end a pairing. A key whose first signature, the one of its certificate, takes
+// longer than linkKeySignatureLimit is given up.
 func createLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec) (*LinkKeyRecord, error) {
 	if spec.curve == nil {
 		return nil, errLinkKeyNotForTPM
@@ -457,9 +483,13 @@ func createLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec) (*LinkKeyRecord, error
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
 	cert, err := selfSignedLinkCertificate(&tpmLinkKey{tpm: tpm, spec: spec, parent: parent, blobs: blobs, pub: pub})
 	if err != nil {
 		return nil, err
+	}
+	if took := time.Since(start); took > linkKeySignatureLimit {
+		return nil, &slowLinkKeyTPMError{took: took}
 	}
 	return &LinkKeyRecord{
 		Type:           spec.keyType,
@@ -498,10 +528,16 @@ func openLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec, record *LinkKeyRecord) (
 	if err != nil {
 		return nil, invalidLinkKeyRecord(err)
 	}
-	return &tpmLinkKey{
-		tpm: tpm, spec: spec, parent: parent, pub: pub,
-		blobs: linkKeyBlobs{linkKeyPrivateBlob: private, linkKeyPublicBlob: public},
-	}, nil
+	blobs := linkKeyBlobs{linkKeyPrivateBlob: private, linkKeyPublicBlob: public}
+
+	// The TPM loads the key again for each signature. This load only proves
+	// that it can, so that a key it refuses does not fail in a handshake.
+	loaded, err := tpm.LoadKeyPair(spec.tpmAttributes(parent, spec.hash), nil, blobs)
+	if err != nil {
+		return nil, &pairingproto.SentinelCauseError{Sentinel: ErrLinkKeyTPMLoadFailed, Cause: err}
+	}
+	tpm.Flush(loaded.ObjectHandle)
+	return &tpmLinkKey{tpm: tpm, spec: spec, parent: parent, pub: pub, blobs: blobs}, nil
 }
 
 // tpmAttributes describes the key to the TPM.

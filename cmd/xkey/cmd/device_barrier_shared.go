@@ -14,12 +14,15 @@
 package cmd
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/spf13/cobra"
@@ -28,6 +31,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 )
 
 // Device barrier errors (#42). The Noise static private key is sealed under
@@ -129,14 +133,22 @@ func resolveDeviceBarrierPassword(cmd *cobra.Command) (string, error) {
 //     This DOES refuse: the operator chose to protect this key.
 //   - A barrier exists and opened: (barrier, closeFn, nil).
 //
-// The returned close function seals the barrier again; call it via defer
-// unconditionally after a nil error (it is a safe no-op in the first case).
+// A barrier of the tpm2 strategy needs a password only when it was made with
+// one.
+//
+// The returned close function seals the barrier again and closes its storage,
+// and the TPM of a tpm2 barrier; call it via defer unconditionally after a nil
+// error (it is a safe no-op in the first case).
 func openDeviceBarrier(cmd *cobra.Command) (pairing.NoiseKeyBarrier, func(), error) {
 	password, pwErr := resolveDeviceBarrierPassword(cmd)
 	if pwErr != nil {
 		return nil, nil, pwErr
 	}
-	return resolveDeviceBarrier(password, false)
+	opened, err := resolveDeviceBarrier(password, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return opened.barrier, opened.close, nil
 }
 
 // openDeviceBarrierWithPassword is openDeviceBarrier's password-only half,
@@ -155,7 +167,11 @@ func openDeviceBarrier(cmd *cobra.Command) (pairing.NoiseKeyBarrier, func(), err
 // honour SUDO_USER, and would put the barrier it opens at a different path
 // than the devices.yaml these commands read or write under sudo.
 func openDeviceBarrierWithPassword(password string) (pairing.NoiseKeyBarrier, func(), error) {
-	return resolveDeviceBarrier(password, true)
+	opened, err := resolveDeviceBarrier(password, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	return opened.barrier, opened.close, nil
 }
 
 // openDeviceLinkKeyStore opens what holds the link keys of this host's
@@ -164,10 +180,12 @@ func openDeviceBarrierWithPassword(password string) (pairing.NoiseKeyBarrier, fu
 // A host without a barrier or without a TPM gets a store without it, and a
 // store with neither refuses to make a key. A barrier that exists but cannot
 // be opened is an error, also on a host with a TPM. A TPM that exists but
-// cannot be opened is logged, and the store goes on with the barrier.
+// cannot be opened is logged, and the store goes on with the barrier. A
+// barrier of the tpm2 strategy and the store share one connection to the TPM.
 //
-// The returned close function releases the barrier and the TPM. After a nil
-// error it is never nil; call it after the last use of the store and its keys.
+// The returned close function seals the barrier, closes its storage and then
+// the TPM. After a nil error it is never nil; call it after the last use of the
+// store and its keys.
 func openDeviceLinkKeyStore(cmd *cobra.Command) (*pairing.LinkKeyStore, func(), error) {
 	home, err := resolveInvokingUserHome()
 	if err != nil {
@@ -177,81 +195,191 @@ func openDeviceLinkKeyStore(cmd *cobra.Command) (*pairing.LinkKeyStore, func(), 
 	if err != nil {
 		return nil, nil, err
 	}
-	barrier, closeBarrier, err := openDeviceBarrier(cmd)
+	password, err := resolveDeviceBarrierPassword(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened, err := resolveDeviceBarrier(password, false)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	logger := slog.Default()
-	store := &pairing.LinkKeyStore{Barrier: barrier, Logger: logger}
+	store := &pairing.LinkKeyStore{Barrier: opened.barrier, Logger: logger}
+	if opened.tpm != nil {
+		store.TPM = opened.tpm
+		return store, opened.close, nil
+	}
 	tpm, tpmCloser, err := openLinkKeyTPM(logger, dataDir, "")
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			logger.Warn("the TPM could not be opened; link keys need the barrier", slog.String("error", err.Error()))
 		}
-		return store, closeBarrier, nil
+		return store, opened.close, nil
 	}
 	store.TPM = tpm
 	return store, func() {
-		if closeErr := tpmCloser.Close(); closeErr != nil {
-			logger.Warn("failed to close the TPM after use", slog.String("error", closeErr.Error()))
-		}
-		closeBarrier()
+		opened.close()
+		closeDeviceTPM(logger, tpmCloser)
 	}, nil
 }
 
-// openLinkKeyTPM is openTPMModule, through which openDeviceLinkKeyStore opens
-// the TPM. Only tests replace it, to count what is closed.
+// openLinkKeyTPM is openTPMModule, through which the device commands open the
+// TPM, for the link keys and for a barrier of the tpm2 strategy. Only tests
+// replace it, to count what is closed.
 var openLinkKeyTPM = openTPMModule
+
+// openDeviceBarrierStorage opens the storage of the barrier with the engine
+// that the barrier service uses by default. Only tests replace it, to look at
+// the storage after it was closed.
+var openDeviceBarrierStorage = func(dir string) (xkms.StorageBackend, error) {
+	return xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: xkms.StorageEngineFile, Path: dir})
+}
+
+// closeDeviceTPM closes the TPM after its last use.
+func closeDeviceTPM(logger *slog.Logger, tpm io.Closer) {
+	if err := tpm.Close(); err != nil {
+		logger.Warn("failed to close the TPM after use", slog.String("error", err.Error()))
+	}
+}
+
+// openedDeviceBarrier is what resolveDeviceBarrier opened.
+type openedDeviceBarrier struct {
+	barrier pairing.NoiseKeyBarrier // nil when the host has none
+
+	// tpm is the TPM that the barrier was unsealed with, for other uses while
+	// the barrier is open. It is nil when no TPM was needed.
+	tpm xkms.TrustedPlatformModule
+
+	// close releases everything that was opened, once. It is never nil.
+	close func()
+}
+
+// unsealDeviceTPM2Barrier unseals a barrier of the tpm2 strategy in the order
+// of unsealTPM2BarrierService: by the TPM's auto-unseal policy, else directly,
+// with the password only when the barrier was made with one. Unlike that
+// function it returns the TPM it used and its closer, which the caller closes
+// after the barrier. After an error nothing stays open.
+func unsealDeviceTPM2Barrier(barrierSvc *services.BarrierService, dataDir, password string) (xkms.TrustedPlatformModule, io.Closer, error) {
+	logger := slog.Default()
+	given := barrierPassword{given: func() bool { return password != "" }}
+
+	unsealed, closer, autoErr := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, xkms.StrategyTPM2, "")
+	if unsealed {
+		warnUnusedBarrierPassword(logger, given)
+		host, ok := closer.(*localtpm.Host)
+		if !ok {
+			return nil, closer, nil
+		}
+		return host.TPM(), closer, nil
+	}
+	if autoErr != nil {
+		logger.Warn("barrier TPM-policy auto-unseal failed, falling back to direct TPM unseal", slog.String("error", autoErr.Error()))
+	}
+
+	needsPassword := tpm2BarrierHasPassword(logger, dataDir)
+	if needsPassword && password == "" {
+		// The TPM would count it as a failed authorisation.
+		return nil, nil, ErrDeviceBarrierPasswordRequired
+	}
+	tpm, closer, err := openLinkKeyTPM(logger, dataDir, "")
+	if err != nil {
+		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed,
+			Cause: &SentinelCauseError{Sentinel: ErrBarrierStoreTPMUnavailable, Cause: err}}
+	}
+	barrierSvc.SetTPMSealerFunc(func() xkms.Sealer { return tpm })
+
+	used := ""
+	if needsPassword {
+		used = password
+	}
+	if err := barrierSvc.Unseal(used, string(xkms.StrategyTPM2)); err != nil {
+		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: errors.Join(err, closer.Close())}
+	}
+	if !needsPassword {
+		warnUnusedBarrierPassword(logger, given)
+	}
+	return tpm, closer, nil
+}
 
 // resolveDeviceBarrier is the shared core of openDeviceBarrier and
 // openDeviceBarrierWithPassword. When requireInitialized is false, a host
-// with no barrier ever initialized returns (nil, no-op close, nil) rather
+// with no barrier ever initialized gets a nil barrier and a no-op close rather
 // than ErrDeviceBarrierNotInitialized.
-func resolveDeviceBarrier(password string, requireInitialized bool) (pairing.NoiseKeyBarrier, func(), error) {
+func resolveDeviceBarrier(password string, requireInitialized bool) (*openedDeviceBarrier, error) {
 	home, homeErr := resolveInvokingUserHome()
 	if homeErr != nil {
-		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: homeErr}
+		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: homeErr}
 	}
 	dataDir, dataDirErr := home.EnsureDataDir()
 	if dataDirErr != nil {
-		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: dataDirErr}
+		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: dataDirErr}
 	}
 	if restoreErr := xhome.RestoreLoginStore(dataDir); restoreErr != nil {
-		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: restoreErr}
+		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: restoreErr}
 	}
 
 	if !barrierRootKeyExists(dataDir) {
 		if requireInitialized {
-			return nil, nil, ErrDeviceBarrierNotInitialized
+			return nil, ErrDeviceBarrierNotInitialized
 		}
-		return nil, func() {}, nil
+		return &openedDeviceBarrier{close: func() {}}, nil
 	}
-	if password == "" {
-		return nil, nil, ErrDeviceBarrierPasswordRequired
+	if password == "" && barrierNeedsPassword(dataDir) {
+		return nil, ErrDeviceBarrierPasswordRequired
 	}
 
 	strategy, strategyErr := readBarrierStrategy(dataDir)
 	if strategyErr != nil {
-		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: strategyErr}
+		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: strategyErr}
 	}
 
-	barrierSvc := services.NewBarrierService(home.Root, slog.Default())
+	logger := slog.Default()
+	barrierSvc := services.NewBarrierService(home.Root, logger)
 	barrierSvc.SetDataDir(dataDir)
-	if unsealErr := barrierSvc.Unseal(password, string(strategy)); unsealErr != nil {
-		return nil, nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: unsealErr}
+	// The service has no function that closes the storage of an open barrier,
+	// so the storage is opened here, with the service's own default engine. An
+	// unseal looks for the root key first, and closes what it opened for that;
+	// the last storage it opens is the one the barrier keeps.
+	var barrierStorage xkms.StorageBackend
+	barrierSvc.SetBaseBackendFactory(func(dir string) (xkms.StorageBackend, error) {
+		opened, err := openDeviceBarrierStorage(dir)
+		if err == nil {
+			barrierStorage = opened
+		}
+		return opened, err
+	})
+
+	var tpm xkms.TrustedPlatformModule
+	var tpmCloser io.Closer
+	if strategy == xkms.StrategyTPM2 {
+		var unsealErr error
+		if tpm, tpmCloser, unsealErr = unsealDeviceTPM2Barrier(barrierSvc, dataDir, password); unsealErr != nil {
+			return nil, unsealErr
+		}
+	} else if unsealErr := barrierSvc.Unseal(password, string(strategy)); unsealErr != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrDeviceBarrierUnsealFailed, Cause: unsealErr}
 	}
 
+	release := sync.OnceFunc(func() {
+		if sealErr := barrierSvc.Seal(); sealErr != nil {
+			logger.Warn("failed to reseal barrier after use", slog.String("error", sealErr.Error()))
+		}
+		if barrierStorage != nil {
+			if closeErr := barrierStorage.Close(); closeErr != nil {
+				logger.Warn("failed to close the barrier storage after use", slog.String("error", closeErr.Error()))
+			}
+		}
+		if tpmCloser != nil {
+			closeDeviceTPM(logger, tpmCloser)
+		}
+	})
 	barrier := barrierSvc.GetBarrier()
 	if barrier == nil {
-		return nil, nil, &DetailError{Err: ErrDeviceBarrierUnsealFailed, Detail: ": barrier unavailable after unseal"}
+		release()
+		return nil, &DetailError{Err: ErrDeviceBarrierUnsealFailed, Detail: ": barrier unavailable after unseal"}
 	}
-
-	return barrier, func() {
-		if sealErr := barrierSvc.Seal(); sealErr != nil {
-			slog.Default().Warn("failed to reseal barrier after use", "error", sealErr)
-		}
-	}, nil
+	return &openedDeviceBarrier{barrier: barrier, tpm: tpm, close: release}, nil
 }
 
 // sealOrWarnLocalNoiseKey mirrors PhoneService.sealOrWarnLocalNoiseKey for
