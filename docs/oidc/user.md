@@ -104,7 +104,10 @@ environment variables (`OIDC_ACCESS_TOKEN`, `OIDC_REFRESH_TOKEN`,
 it keeps its own session store (`--session-store`) holding the refresh token
 and the DPoP private key. When the TPM holds the key, the session still holds
 the refresh token. In place of the private key it holds the kind of the key, the
-reference that finds it and the thumbprint of its public key.
+reference that finds it and the thumbprint of its public key. Every session also
+holds the region, the profile, the access key ID and the expiry time of the
+credentials from the login. It does not hold the secret access key or the session
+token.
 The store follows the identical barrier-or-fallback
 behavior described above: barrier-encrypted when `xkey barrier init` has
 been run, an unencrypted file with one warning otherwise, and an explicit
