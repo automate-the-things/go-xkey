@@ -66,7 +66,10 @@ Secret Service daemon started
 ```
 
 On `SIGINT`/`SIGTERM` it prints `Shutting down Secret Service daemon...`
-and exits.
+and exits. It first waits for changes of the store that are still in progress,
+for 10 seconds at most. If a change takes longer, the command returns an error.
+The bus name stays taken until that change is over, and is freed at the latest
+when the process ends.
 
 `Sealed: true` at startup is not an error — no password was configured up
 front, or it was wrong (a warning is logged, not fatal); every collection
