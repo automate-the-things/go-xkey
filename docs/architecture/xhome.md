@@ -79,8 +79,22 @@ Returns the home `Resolve` would return, but creates nothing: a missing
 `XKEY_HOME`, or a missing `~/.xkey/` that `Resolve` could create, is returned
 as it would be once created. Unlike `ResolveExisting`, a missing `~/.xkey/`
 does not yield to `/etc/xkey/`. An `XKEY_HOME` that `Resolve` could not create
-is an error. A command that only inspects the active
-home's configuration uses it.
+is an error. The desktop app uses it to find the home without creating it.
+
+### Login store helpers
+
+```go
+func MakeStorage(dataDir string, open func() error) error
+func CheckStorage(dataDir string, open func() error) error
+func RestoreLoginStore(dataDir string) error
+func IsForeignDirError(err error) bool
+```
+
+`MakeStorage` makes the storage in a data directory that already holds the login
+store. `CheckStorage` reports the `ForeignEntriesError` that `MakeStorage` would
+return, and moves nothing. `RestoreLoginStore` puts back a login store that an
+interrupted `MakeStorage` left beside the data directory. `IsForeignDirError`
+reports whether the storage engine refused a directory it did not make.
 
 ### Constants
 
@@ -140,9 +154,11 @@ func ResetRoot()           // Clear the override
 
 The `xkey` CLI never hard-codes `~/.xkey/data`. The command groups in the second
 table below resolve the data directory through one chain in
-`cmd/xkey/cmd/datadir.go`, then append their own feature segment. `xkey fido2
---storage barrier` does not use the chain for its barrier: it opens the one in
-`Home.DataDir()`.
+`cmd/xkey/cmd/datadir.go`, then append their own feature segment. Some commands do not
+use the chain and open their storage in `Home.DataDir()`, so `XKEY_DATA_DIR` does
+not move it: `xkey fido2 --storage barrier` (its barrier), `xkey extension
+serve`, `xkey ssh` on its local store, and the `xkey device` commands that open the
+barrier for a pairing key.
 
 | Priority | Source | Notes |
 |----------|--------|-------|
@@ -165,16 +181,16 @@ data.
 | Group | Location | Variant |
 |-------|----------|---------|
 | `pin` | `<dataDir>/pin` | creating for `set-*`, existing for reads |
-| `barrier` | `<dataDir>` | creating |
+| `barrier`, `secret-service` | `<dataDir>` | creating |
 | `extension` | `<dataDir>/extension/pairing.json` | creating for `host`, existing for `unpair` / `pair-status` |
 | `trust` (and `browser launch`) | `<dataDir>/trust` (`trustStoreDir`), unless the config key `trust.store_path` names another directory | creating (the store creates itself on open) |
-| `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open) |
+| `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open); existing when another command looks up a stored login |
 | `agent` / `device enroll` | `<dataDir>/agent` | creating |
 | `backup` / `device sync` | `<dataDir>` | creating |
 | `password` (and the FIDO2 password store) | `<dataDir>/staticpw` | creating |
 | `fido2` | `<dataDir>/fido2` | creating |
 | `piv` | `<dataDir>/piv` | creating |
-| `tpm` | `<dataDir>/tpm` | creating |
+| `tpm`, `acme enroll`, `acme endorse` | `<dataDir>/tpm` | creating |
 | `oath`, the OIDC token and AWS session stores | the secret-store backend opened over `<dataDir>` (`resolveSecretStoreBackend`) | creating |
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
