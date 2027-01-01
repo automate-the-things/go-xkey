@@ -107,6 +107,21 @@ var (
 	errLinkKeyNoSuchBlob         = errors.New("no such blob")
 )
 
+// linkKeySignatureLimit is the longest that a TPM may take for one signature of
+// a link key. A TLS 1.3 handshake needs one, and package phone gives up a
+// handshake after this time: DefaultHandshakeTimeout for the whole of it over
+// TCP, and the same time for each message of it over Bluetooth. A key that
+// signs more slowly than this can never complete one.
+const linkKeySignatureLimit = 30 * time.Second
+
+// slowLinkKeyTPMError is a TPM that took longer than linkKeySignatureLimit.
+type slowLinkKeyTPMError struct{ took time.Duration }
+
+// Error implements error.
+func (e *slowLinkKeyTPMError) Error() string {
+	return "the TPM took " + e.took.String() + " for one signature, and a handshake leaves it " + linkKeySignatureLimit.String()
+}
+
 // LinkKeyTypeError is a refused link key type. It unwraps to the reason,
 // ErrLinkKeyTypeUnsupported or ErrLinkKeyTypeNotApproved.
 type LinkKeyTypeError struct {
@@ -179,9 +194,10 @@ type LinkKeyStore struct {
 	Logger *slog.Logger
 }
 
-// Create makes the key of one pairing. The TPM makes it where it can, and the
-// record's HeldBy says whether it did. Without a TPM that can and without a
-// barrier the error is ErrLinkKeyBarrierRequired.
+// Create makes the key of one pairing. The TPM makes it where it can and signs
+// fast enough for a handshake, and the record's HeldBy says whether it did.
+// Without such a TPM and without a barrier the error is
+// ErrLinkKeyBarrierRequired.
 func (s *LinkKeyStore) Create(keyType LinkKeyType) (*LinkKeyRecord, error) {
 	spec, err := linkKeySpecOf(keyType)
 	if err != nil {
@@ -452,7 +468,8 @@ func openLinkKeyUnderBarrier(barrier NoiseKeyBarrier, spec linkKeySpec, record *
 
 // createLinkKeyInTPM makes a key in the TPM. Its parent is the Shared Storage
 // Root Key and it has no PCR policy, so a firmware or kernel update does not
-// end a pairing.
+// end a pairing. A key whose first signature, the one of its certificate, takes
+// longer than linkKeySignatureLimit is given up.
 func createLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec) (*LinkKeyRecord, error) {
 	if spec.curve == nil {
 		return nil, errLinkKeyNotForTPM
@@ -466,9 +483,13 @@ func createLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec) (*LinkKeyRecord, error
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
 	cert, err := selfSignedLinkCertificate(&tpmLinkKey{tpm: tpm, spec: spec, parent: parent, blobs: blobs, pub: pub})
 	if err != nil {
 		return nil, err
+	}
+	if took := time.Since(start); took > linkKeySignatureLimit {
+		return nil, &slowLinkKeyTPMError{took: took}
 	}
 	return &LinkKeyRecord{
 		Type:           spec.keyType,
