@@ -107,7 +107,8 @@ func TestLoadFromPath_FileNotFound(t *testing.T) {
 
 // TestLoadFromPath_ReadsTheConfigFileOnce proves that viper and the check of
 // the allow-list as written get the bytes of one read. No file exists at the
-// path, so a second way to read it would fail the load.
+// path, so a second way to read it would fail the load. It must not run in
+// parallel, because it replaces a package variable.
 func TestLoadFromPath_ReadsTheConfigFileOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "xkey.yaml")
 	var paths []string
@@ -568,6 +569,41 @@ func TestLoadFromPath_EnvOverride_AllowListBesideAFileListIsRejected(t *testing.
 
 			_, err = LoadFromPathForEdit(path)
 			assert.NoError(t, err)
+		})
+	}
+}
+
+// TestLoadFromPath_ReplacedAllowListErrorIsTrueForEachSource proves that the
+// error for a list of the file that another value replaces names the variable
+// and the second key in the file, whichever of them replaced it.
+func TestLoadFromPath_ReplacedAllowListErrorIsTrueForEachSource(t *testing.T) {
+	list := "policy:\n  pairing_allowed_applications:\n    - package_name: com.example.app\n"
+	for name, tc := range map[string]struct{ content, env, replacedBy string }{
+		"environment variable": {list, "com.example.other", "a string is used"},
+		"section in another case": {
+			list + "Policy:\n  policy_version: 1\n", "", "a []pairing.AllowedApplication is used",
+		},
+		"dotted key": {list + "policy.pairing_allowed_applications: text\n", "", "a string is used"},
+		"mapping in place of the list": {
+			"policy:\n  pairing_allowed_applications:\n    package_name: com.example.app\n",
+			"com.example.other", "a string is used",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xkey.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			if tc.env != "" {
+				t.Setenv("XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS", tc.env)
+			}
+
+			cfg, err := LoadFromPath(path)
+			require.Error(t, err)
+			assert.Nil(t, cfg)
+			assert.ErrorIs(t, err, ErrConfigLoadFailed)
+			assert.Contains(t, err.Error(), tc.replacedBy)
+			assert.Contains(t, err.Error(), "XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS")
+			assert.Contains(t, err.Error(), "second key in the file")
+			assert.NotContains(t, err.Error(), "is a list in the config file")
 		})
 	}
 }

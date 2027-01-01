@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -252,7 +254,7 @@ func requireAllowListRefused(t *testing.T, loaded *Config, want string) {
 	// only reason verification can fail.
 	sealed := DefaultConfig()
 	sealed.Policy = loaded.Policy
-	sealed.Policy.ReplacePairingAllowedApplications(loaded.Policy.PairingAllowedApplications)
+	sealed.Policy.allowList = nil
 	configDir := sealPolicy(t, sealed, testSOPIN)
 	vp, err := LoadVerifiedPolicy(loaded, configDir, testSOPIN)
 	require.Error(t, err, "verification must refuse the allow-list")
@@ -329,8 +331,8 @@ func TestPairingAllowedApplications_EmptyScalarDigestsAreRefused(t *testing.T) {
 
 // TestPairingAllowedApplications_FaultySaveKeepsWhatWasWritten: saving a
 // config whose allow-list was refused writes the list back as written, so a
-// save of an unrelated setting neither repairs nor drops it; a caller that
-// replaces the whole list clears the fault.
+// save of an unrelated setting neither repairs nor drops it; loading the
+// corrected file clears the fault.
 func TestPairingAllowedApplications_FaultySaveKeepsWhatWasWritten(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "xkey.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(`policy:
@@ -345,9 +347,16 @@ func TestPairingAllowedApplications_FaultySaveKeepsWhatWasWritten(t *testing.T) 
 	again := saveAndReload(t, loaded)
 	requireAllowListRefused(t, again, `"note"`)
 
-	again.Policy.ReplacePairingAllowedApplications([]pairing.AllowedApplication{
+	require.NoError(t, os.WriteFile(path, []byte(`policy:
+  pairing_allowed_applications:
+    - package_name: com.automatethethings.xkey
+      signing_digests: [`+allowListDigestA+`]
+`), 0o600))
+	again, err = LoadFromPath(path)
+	require.NoError(t, err)
+	assert.Equal(t, []pairing.AllowedApplication{
 		{PackageName: "com.automatethethings.xkey", SigningDigests: []string{allowListDigestA}},
-	})
+	}, again.Policy.PairingAllowedApplications)
 	_, err = PolicyCanonicalJSON(&again.Policy)
 	require.NoError(t, err)
 	fixed := saveAndReload(t, again)
@@ -424,7 +433,7 @@ func TestPairingAllowedApplications_CaseOnlyConflictIsRefused(t *testing.T) {
 
 // TestPairingAllowedApplications_EditKeepsAnotherEntrysFault: a refused
 // entry decodes as an empty placeholder, so an edit elsewhere in the list
-// does not repair it. The fault stays until the whole list is replaced, and
+// does not repair it. The fault stays until the corrected file is loaded, and
 // the edited list cannot be saved over the refused entry's original data.
 func TestPairingAllowedApplications_EditKeepsAnotherEntrysFault(t *testing.T) {
 	loaded, path := loadAllowList(t, "  pairing_allowed_applications:\n"+
@@ -441,7 +450,9 @@ func TestPairingAllowedApplications_EditKeepsAnotherEntrysFault(t *testing.T) {
 
 	err = SaveToPath(loaded, path)
 	require.Error(t, err, "an edited list must not be saved over a refused entry")
-	assert.Contains(t, err.Error(), "ReplacePairingAllowedApplications")
+	assert.ErrorIs(t, err, ErrConfigInvalid)
+	assert.Contains(t, err.Error(), "pairing_allowed_applications was edited")
+	assert.Contains(t, err.Error(), "correct the list in the file and load it again")
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, string(written), string(after))
@@ -518,15 +529,18 @@ func TestPairingAllowedApplications_DigestEditedInPlaceIsRefusedOnSave(t *testin
 
 // TestPairingAllowedApplications_FaultWithNoDecodedEntrySavesBackAsWritten
 // proves that a refused list that decodes to no entry does not stop the save
-// of another setting, and is written back as it was.
+// of another setting, and is written back as it was. The list viper holds here
+// has another length than the list as written.
 func TestPairingAllowedApplications_FaultWithNoDecodedEntrySavesBackAsWritten(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "xkey.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("policy.pairing_allowed_applications:\n"+
-		"  - package_name: com.example.app\n    signing_digests: ["+allowListDigestA+"]\n"), 0o600))
-	loaded, err := LoadFromPath(path)
+	written := "policy:\n  pairing_allowed_applications:\n" +
+		"    - package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"
+	v := newFileViperInstance()
+	require.NoError(t, v.ReadConfig(strings.NewReader(written+"    - package_name: com.example.other\n")))
+	loaded, err := unmarshalFileAndValidate(v, []byte(written))
 	require.NoError(t, err)
 	require.Empty(t, loaded.Policy.PairingAllowedApplications)
-	requireAllowListRefused(t, loaded, "not found as written")
+	requireAllowListRefused(t, loaded, "the list changed while the config file was loaded")
 
 	loaded.Log.Level = "debug"
 	require.NoError(t, SaveToPath(loaded, path))
@@ -549,4 +563,122 @@ func TestPairingAllowedApplications_EmptyDigestListIsNotAnEdit(t *testing.T) {
 	again := saveAndReload(t, loaded)
 	assert.Equal(t, "debug", again.Log.Level)
 	requireAllowListRefused(t, again, `entry 2: entry has unknown key "note"`)
+}
+
+// TestPairingAllowedApplications_ListNotFoundAsWrittenStaysRefused proves that
+// a refused list which the load has only in the form viper gives it does not
+// come back as an accepted one when another setting is saved.
+func TestPairingAllowedApplications_ListNotFoundAsWrittenStaysRefused(t *testing.T) {
+	entry := "package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"
+	section := "policy:\n  pairing_allowed_applications:\n    - " + entry
+	for name, tc := range map[string]struct{ content, want string }{
+		"two top-level keys": {
+			section + "Policy:\n  pairing_allowed_applications:\n    - " + entry, "written more than once",
+		},
+		"two list keys": {
+			section + "  Pairing_Allowed_Applications:\n    - " + entry, "written more than once",
+		},
+		"dotted key": {
+			"policy.pairing_allowed_applications:\n    - " + entry, "not found as written",
+		},
+		"dotted key beside a mapping": {
+			"policy:\n  pairing_allowed_applications:\n      " + entry +
+				"policy.pairing_allowed_applications:\n    - " + entry, "want a list",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xkey.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			loaded, err := LoadFromPath(path)
+			require.NoError(t, err)
+			requireAllowListRefused(t, loaded, tc.want)
+
+			loaded.Log.Level = "debug"
+			err = SaveToPath(loaded, path)
+			after, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
+			again, loadErr := LoadFromPath(path)
+			require.NoError(t, loadErr)
+			requireAllowListRefused(t, again, tc.want)
+
+			require.Error(t, err, "the list cannot be written back as the file gave it")
+			assert.ErrorIs(t, err, ErrConfigSaveFailed)
+			assert.ErrorIs(t, err, ErrConfigInvalid)
+			assert.Contains(t, err.Error(), "correct the list in the file and load it again")
+			assert.Equal(t, tc.content, string(after))
+		})
+	}
+}
+
+// TestPairingAllowedApplications_ClearedFaultyListIsRefusedOnSave proves that
+// setting a refused list to nil is an edit like any other: it is not saved, and
+// the list does not disappear from the file.
+func TestPairingAllowedApplications_ClearedFaultyListIsRefusedOnSave(t *testing.T) {
+	loaded, path := loadAllowList(t, "  pairing_allowed_applications:\n"+
+		"    - package_name: com.example.bad\n      signing_digests: ["+allowListDigestA+"]\n      note: kept\n")
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	loaded.Policy.PairingAllowedApplications = nil
+	err = SaveToPath(loaded, path)
+	after, readErr := os.ReadFile(path)
+	require.NoError(t, readErr)
+	assert.Equal(t, string(written), string(after))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrConfigSaveFailed)
+	assert.ErrorIs(t, err, ErrConfigInvalid)
+	assert.Contains(t, err.Error(), "pairing_allowed_applications was edited")
+}
+
+// TestPolicySection_HasNoExportedAllowListRepair proves that no method of a
+// section clears the fault of a refused list: only a new load does.
+func TestPolicySection_HasNoExportedAllowListRepair(t *testing.T) {
+	typ := reflect.TypeOf(&PolicySection{})
+	require.Positive(t, typ.NumMethod())
+	for i := range typ.NumMethod() {
+		method := typ.Method(i)
+		t.Run(method.Name, func(t *testing.T) {
+			loaded, _ := loadAllowList(t, "  pairing_allowed_applications:\n"+
+				"    - package_name: com.example.bad\n      note: kept\n")
+			args := []reflect.Value{reflect.ValueOf(&loaded.Policy)}
+			for j := 1; j < method.Type.NumIn(); j++ {
+				args = append(args, reflect.Zero(method.Type.In(j)))
+			}
+			if method.Type.IsVariadic() {
+				method.Func.CallSlice(args)
+			} else {
+				method.Func.Call(args)
+			}
+			_, err := PolicyCanonicalJSON(&loaded.Policy)
+			require.Error(t, err, "%s clears the fault", method.Name)
+			assert.Contains(t, err.Error(), `"note"`)
+		})
+	}
+}
+
+// TestPairingAllowedApplications_CorrectedFileClearsTheFault proves the way to
+// repair a refused list: after the file is corrected and loaded again, the list
+// can be edited, saved, sealed and verified.
+func TestPairingAllowedApplications_CorrectedFileClearsTheFault(t *testing.T) {
+	entry := "    - package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"
+	loaded, path := loadAllowList(t, "  pairing_allowed_applications:\n"+entry+"      note: kept\n")
+	requireAllowListRefused(t, loaded, `"note"`)
+
+	require.NoError(t, os.WriteFile(path, []byte("policy:\n  pairing_allowed_applications:\n"+entry), 0o600))
+	corrected, err := LoadFromPath(path)
+	require.NoError(t, err)
+	corrected.Policy.PairingAllowedApplications = append(corrected.Policy.PairingAllowedApplications,
+		pairing.AllowedApplication{PackageName: "com.example.new", SigningDigests: []string{allowListDigestB}})
+	want := []pairing.AllowedApplication{
+		{PackageName: "com.example.app", SigningDigests: []string{allowListDigestA}},
+		{PackageName: "com.example.new", SigningDigests: []string{allowListDigestB}},
+	}
+	saved := saveAndReload(t, corrected)
+	assert.Equal(t, want, saved.Policy.PairingAllowedApplications)
+
+	configDir := sealPolicy(t, saved, testSOPIN)
+	vp, err := LoadVerifiedPolicy(saveAndReload(t, saved), configDir, testSOPIN)
+	require.NoError(t, err)
+	require.NotNil(t, vp)
+	assert.Equal(t, want, vp.Policy.PairingAllowedApplications)
 }

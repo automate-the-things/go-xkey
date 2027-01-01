@@ -788,6 +788,77 @@ function showReconnectingHint(): void {
   setTimeout(() => host.remove(), 5000);
 }
 
+/**
+ * Show a short message about a refused save, update or fill.
+ * Auto-dismisses after 5 seconds.
+ */
+function showMessageHint(title: string, message: string): void {
+  // The newest message replaces an older one.
+  document.getElementById('xkey-message-hint')?.remove();
+
+  const host = document.createElement('div');
+  host.id = 'xkey-message-hint';
+  host.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;pointer-events:auto;';
+  const shadow = host.attachShadow({ mode: 'closed' });
+
+  const card = document.createElement('div');
+  card.style.cssText = 'background:#FEF3C7;border:1px solid #FCD34D;border-radius:8px;padding:12px 16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:300px;box-shadow:0 4px 12px rgba(0,0,0,0.15);';
+
+  const titleEl = document.createElement('div');
+  titleEl.style.cssText = 'font-size:14px;font-weight:600;color:#92400E;margin-bottom:4px;';
+  titleEl.textContent = title;
+
+  const body = document.createElement('div');
+  body.style.cssText = 'font-size:12px;color:#78350F;';
+  body.textContent = message;
+
+  card.append(titleEl, body);
+  shadow.appendChild(card);
+  document.body.appendChild(host);
+
+  setTimeout(() => host.remove(), 5000);
+}
+
+/** Reasons xKey gives for a refusal, and what the page shows for each. */
+const REFUSAL_MESSAGES: Array<[RegExp, string]> = [
+  [/denied/, 'The request was denied in xKey.'],
+  [/timed out|timeout/, 'xKey got no approval in time. Try again.'],
+  [/too many/, 'Too many requests. Wait a minute, then try again.'],
+  [/ignored list/, 'This site is on the ignored list in xKey.'],
+  [/not found/, 'xKey has no such login for this site.'],
+  [/read-only/, 'This login is read-only and cannot be changed.'],
+];
+
+/** The part of a background response that says why a request was refused. */
+interface RefusedResponse {
+  type?: string;
+  message?: string;
+}
+
+/**
+ * Tell the user why xKey refused a request. `refused` is the background's
+ * response, or the error of a rejected sendMessage.
+ */
+function showRefusal(title: string, refused: unknown): void {
+  const response = (refused ?? {}) as RefusedResponse;
+  if (response.type === 'pairing_status') {
+    showPairingHint();
+    return;
+  }
+
+  const reason = (response.message ?? '').toLowerCase();
+  if (reason.includes('disabled')) {
+    showDisabledHint();
+  } else if (reason.includes('app is locked') || reason.includes('sealed')) {
+    showLockedHint();
+  } else if (/not connected|disconnected|handshake/.test(reason)) {
+    showReconnectingHint();
+  } else {
+    const known = REFUSAL_MESSAGES.find(([pattern]) => pattern.test(reason));
+    showMessageHint(title, known?.[1] ?? 'xKey could not complete the request.');
+  }
+}
+
 function showWaitingIndicator(): () => void {
   const host = document.createElement('div');
   host.id = 'xkey-waiting-host';
@@ -945,6 +1016,8 @@ async function requestCredentials(
   }
 }
 
+const FILL_REFUSED_TITLE = 'xKey: Not filled';
+
 /**
  * Fill a specific credential into the first detected form on the page.
  *
@@ -960,22 +1033,21 @@ async function fillCredential(id: string): Promise<void> {
   // Show the waiting indicator while the user authenticates.
   const dismissWaiting = showWaitingIndicator();
 
-  let response: { type: string; data?: XKeyFillResult; message?: string };
+  let response: { type: string; data?: XKeyFillResult; message?: string } | undefined;
   try {
     response = await chrome.runtime.sendMessage({ type: 'fill', id });
   } catch (err) {
     dismissWaiting();
     console.error('[xKey] Failed to fill credential:', err);
-    const errMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    if (errMsg.includes('not connected') || errMsg.includes('disconnected') || errMsg.includes('handshake')) {
-      showReconnectingHint();
-    }
+    showRefusal(FILL_REFUSED_TITLE, err);
     return;
   }
 
   dismissWaiting();
 
-  if (response.type === 'fill_result' && response.data) {
+  if (response?.type !== 'fill_result' || !response.data) {
+    showRefusal(FILL_REFUSED_TITLE, response);
+  } else {
     const forms = detectForms();
     if (forms.length > 0) {
       const form = forms[0];
@@ -1195,9 +1267,40 @@ function escKeyHandler(e: KeyboardEvent): void {
 /** Auto-dismiss timeout for the save prompt in milliseconds. */
 const SAVE_PROMPT_DISMISS_MS = 30000;
 
+/** The background's answer to `save_credential` and `update_credential`. */
+interface SaveResponse {
+  type: string;
+  success?: boolean;
+  exists?: boolean;
+  password_differs?: boolean;
+  existing_id?: string;
+  message?: string;
+}
+
+/** Send an accepted save or update, and tell the user when it is refused. */
+async function sendSave(
+  request: Record<string, string>,
+  refusedTitle: string,
+): Promise<SaveResponse | null> {
+  let response: SaveResponse | undefined;
+  try {
+    response = await chrome.runtime.sendMessage(request);
+  } catch (err) {
+    console.error('[xKey] Failed to save credential:', err);
+    showRefusal(refusedTitle, err);
+    return null;
+  }
+  if (response?.type === 'save_result' && (response.success || response.exists)) {
+    return response;
+  }
+  showRefusal(refusedTitle, response);
+  return null;
+}
+
 /**
  * Show a fixed banner at the top of the page asking the user whether
- * they want to save the submitted credentials in xKey.
+ * they want to save the submitted credentials in xKey, or to update the
+ * password of the login xKey already has.
  *
  * Uses Shadow DOM for style isolation (same pattern as the other hint
  * banners in this file).
@@ -1207,12 +1310,15 @@ const SAVE_PROMPT_DISMISS_MS = 30000;
  * @param password - The password captured from the form.
  * @param pageTitle - The document title at submission time (used as the
  *   credential title suggestion).
+ * @param existingID - The stored login whose password differs from the
+ *   submitted one. The prompt then offers to update it.
  */
 function showSavePrompt(
   domain: string,
   username: string,
   password: string,
   pageTitle: string,
+  existingID?: string,
 ): void {
   // Only one save prompt at a time.
   if (document.getElementById('xkey-save-prompt')) return;
@@ -1236,11 +1342,13 @@ function showSavePrompt(
 
   const title = document.createElement('div');
   title.style.cssText = 'font-size:14px;font-weight:600;color:#166534;margin-bottom:6px;';
-  title.textContent = 'xKey: Save password?';
+  title.textContent = existingID ? 'xKey: Update password?' : 'xKey: Save password?';
 
   const body = document.createElement('div');
   body.style.cssText = 'font-size:12px;color:#14532D;margin-bottom:10px;word-break:break-all;';
-  body.textContent = `Save credentials for ${username} on ${domain}?`;
+  body.textContent = existingID
+    ? `xKey has another password for ${username} on ${domain}. Update it?`
+    : `Save credentials for ${username} on ${domain}?`;
 
   const btnRow = document.createElement('div');
   btnRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
@@ -1261,20 +1369,25 @@ function showSavePrompt(
     'font-weight:600',
     'cursor:pointer',
   ].join(';');
-  saveBtn.textContent = 'Save';
-  saveBtn.addEventListener('click', () => {
+  saveBtn.textContent = existingID ? 'Update password' : 'Save';
+  saveBtn.addEventListener('click', async () => {
     dismiss();
-    chrome.runtime
-      .sendMessage({
-        type: 'save_credential',
-        domain,
-        username,
-        password,
-        title: pageTitle || domain,
-      })
-      .catch((err) => {
-        console.error('[xKey] Failed to save credential:', err);
-      });
+    if (existingID) {
+      await sendSave(
+        { type: 'update_credential', id: existingID, domain, username, password },
+        'xKey: Password not updated',
+      );
+      return;
+    }
+    const saved = await sendSave(
+      { type: 'save_credential', domain, username, password, title: pageTitle || domain },
+      'xKey: Password not saved',
+    );
+    // The login was stored since the check, or under another spelling of the
+    // username. A save never changes it, so ask.
+    if (saved?.password_differs && saved.existing_id) {
+      showSavePrompt(domain, username, password, pageTitle, saved.existing_id);
+    }
   });
 
   const neverBtn = document.createElement('button');
@@ -1360,13 +1473,17 @@ function captureFormCredentials(
   };
 }
 
+/** True while a check runs: one submission raises up to three signals. */
+let saveCheckRunning = false;
+
 /**
  * Check whether xKey already has a credential for this domain + username,
- * then show a save prompt if it does not.
+ * then show a save prompt if it does not, or an update prompt if it has one
+ * with another password.
  *
  * Sends a `check_credential` message to the background and waits for a
- * `check_result` response.  Falls back to showing the prompt on any error
- * so that a communication failure doesn't silently swallow the save offer.
+ * `check_result` response. Shows nothing when the check fails: the user did
+ * not ask for anything yet.
  */
 async function maybeOfferSave(
   domain: string,
@@ -1374,22 +1491,32 @@ async function maybeOfferSave(
   password: string,
   pageTitle: string,
 ): Promise<void> {
-  let response: { type: string; exists?: boolean } | undefined;
+  if (saveCheckRunning) return;
+  saveCheckRunning = true;
+
+  let response:
+    | { type: string; exists?: boolean; password_differs?: boolean; existing_id?: string }
+    | undefined;
   try {
     response = await chrome.runtime.sendMessage({
       type: 'check_credential',
       domain,
       username,
+      password,
     });
   } catch {
     // Background not reachable — don't block the user, silently skip.
     return;
+  } finally {
+    saveCheckRunning = false;
   }
 
   if (!response || response.type !== 'check_result') return;
-  if (response.exists) return; // Already saved — nothing to do.
-
-  showSavePrompt(domain, username, password, pageTitle);
+  if (!response.exists) {
+    showSavePrompt(domain, username, password, pageTitle);
+  } else if (response.password_differs && response.existing_id) {
+    showSavePrompt(domain, username, password, pageTitle, response.existing_id);
+  }
 }
 
 /**

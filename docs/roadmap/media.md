@@ -1,6 +1,6 @@
 # Media Signing for Deep Fake Prevention
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: an unbuilt plan. Every phase below is open: no `pkg/mediasign/`, `pkg/contactstore/`, `xkey media` or `xkey contact` command, or media/contact GUI service exists.
 
 ## Context
@@ -153,11 +153,11 @@ pkg/gui/services/       # XKEY-SPECIFIC: Wails GUI service wrappers
   contact_service.go         # Wails-bound contact service
 
 cmd/xkey/cmd/           # CLI commands
-  media.go                   # `xkey media` parent command
+  media.go                   # `xkey media` parent command; its init() adds it to RootCmd
   media_sign.go              # `xkey media sign <file>`
   media_verify.go            # `xkey media verify <file>`
   media_list.go              # `xkey media list <file>`
-  contact.go                 # `xkey contact` parent command
+  contact.go                 # `xkey contact` parent command; its init() adds it to RootCmd
   contact_add.go             # `xkey contact add`
   contact_list.go            # `xkey contact list`
   contact_remove.go          # `xkey contact remove <id>`
@@ -213,7 +213,7 @@ type Store interface {
 5. User optionally draws a rectangle region (photo) or selects time segment (video)
 6. User selects signing key (default: PIV 9C, or any signing key; `KeyService` has no `ListSigningKeys` yet)
 7. Backend constructs SigningPayload, serializes to deterministic CBOR, hashes with SHA-256
-8. Backend calls `KeyService.SignData(source, backend, keyID, algorithm, data)` (`pkg/gui/services/key_service.go:507`) to get signature
+8. Backend calls `KeyService.SignData(source, backend, keyID, algorithm, data)` (`pkg/gui/services/key_service.go:507`) to get signature. `data` is base64, and `algorithm` names the hash that signing applies to it; `NONE` signs a digest as it is, so the hash of step 7 is not applied twice
 9. Backend creates MediaSignature entry with public key, region/segment, and signature bytes
 10. Backend appends signature to bundle (or creates new bundle), embeds into media file
 
@@ -342,7 +342,6 @@ The original file is copied to `<name>.original.<ext>` before the first signing 
 | `pkg/gui/app.go` | Add mediaSignService + contactService fields, construction, SetContext, bindings, store init |
 | `frontend/src/App.svelte` | Add nav items and view routing |
 | `frontend/src/lib/api/backend.ts` | TypeScript interfaces for new services |
-| `cmd/xkey/cmd/root.go` | Register media and contact parent commands |
 
 ## Key Reuse Points
 

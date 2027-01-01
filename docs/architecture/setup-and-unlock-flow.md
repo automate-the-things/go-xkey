@@ -3,7 +3,7 @@
 
 # Setup Wizard and Unlock Flow
 
-> **Status: REFERENCE** · Last verified: 2026-12-24
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Backend sequence of setup, startup unlock and app lock; the [setup-wizard](../setup-wizard/) feature folder is normative for setup.
 
 This document describes the backend execution flow of the setup wizard, the returning user startup/unlock process, and the component architecture that ties them together.
@@ -41,10 +41,13 @@ flowchart TD
     end
 
     subgraph S4["Step 4: Configure PINs"]
+        S4P{Barrier of an earlier run?}
+        S4P -->|No| S4A
+        S4P -->|Yes| S4E
         S4A[PINService.SetSOPIN, unless the backend has no SO PIN] --> S4B[PINService.SetUserPIN]
         S4B --> S4C{Both set?}
         S4C -->|Yes| S4D[Done]
-        S4C -->|No| S4E[Retry in Step 6]
+        S4C -->|No| S4E[Set in Step 6]
     end
 
     subgraph S5["Step 5: Initialize Barrier"]
@@ -54,15 +57,16 @@ flowchart TD
         S5B & S5C --> S5D[BarrierService.Initialize]
         S5D --> S5E{SealerBackend: chosen, else BestSealer, else passphrase}
         S5E -->|tpm2| S5F[TPM2 strategy — auto-unseal]
+        S5E -->|pkcs11| S5H[PKCS#11 strategy]
         S5E -->|passphrase| S5G[Passphrase strategy]
     end
 
     subgraph S6["Step 6: Initialize Data Directory"]
-        S6A["Barrier open: create ~/.xkey/data/"] --> S6B[initPINService — ResolvePINBackend picks the PIN strategy]
+        S6A["Barrier open: create the data directory"] --> S6B[initPINService — ResolvePINBackend picks the PIN strategy]
         S6B --> S6C[initializeAuthenticator — PINVerifier wired, already populated]
         S6C --> S6G[postDataDirStartup]
         S6G --> S6D{PIN not set in Step 4?}
-        S6D -->|Yes| S6E[Retry SetSOPIN + SetUserPIN]
+        S6D -->|Yes| S6E[SetSOPIN + SetUserPIN]
         S6D -->|No| S6F[Skip]
     end
 
@@ -212,7 +216,7 @@ flowchart TD
     D -->|Software| H[go-qrdb software PIN backend]
     H --> I[Argon2id hash comparison]
     I -->|Match| OK
-    I -->|No match| FAIL
+    I -->|No match| FAIL2([pin.ErrPINInvalid])
 ```
 
 ## Component Architecture

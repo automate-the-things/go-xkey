@@ -1,6 +1,6 @@
 # Headless WebAuthn — Architecture
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -64,11 +64,11 @@ xkey product surface.
 ## Data flow
 
 ```
-xkey auth register --server https://kms.example.com:8443 --spki-pin …
+xkey auth register --server https://kms.example.com:8443 --spki-pin … --email …
    → SDK transport: BeginRegistration (/api/v1/webauthn/sdk/registration/begin)
      → HardwareAdapter.MakeCredential  (presence satisfied locally)
    → SDK transport: FinishRegistration (/api/v1/webauthn/sdk/registration/finish)
-   ← credential stored, token returned
+   ← credential stored; token kept when the server returns one
 
 xkey auth login --server … --email …
    → BeginAuthentication → HardwareAdapter.GetAssertion → FinishAuthentication

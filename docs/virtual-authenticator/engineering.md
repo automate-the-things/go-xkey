@@ -88,7 +88,7 @@ Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
 | `OnCredentialCreated` | `func(cred *StoredCredential)` | callback after `MakeCredential` stores a new credential |
 | `OnAssertionCompleted` | `func(rpID string)` | callback after a successful `GetAssertion`; used by AutoFill to suppress refiring |
 | `UnifiedPIN` | `bool` | propagates the host PIN service's user PIN to this authenticator's CTAP2 PIN hash on set/change/verify |
-| `PolicyIntegrityProvider` | `PolicyIntegrityProvider` | HMAC-signs and verifies RP policy integrity |
+| `PolicyIntegrityProvider` | `PolicyIntegrityProvider` | HMAC-signs and verifies the policy fields the Security Officer controls (`PolicyFields`) |
 | `RPPolicyStore` | `RPPolicyStore` | per-RP policy storage |
 | `Transports` | `[]string` | transports advertised in `getInfo` |
 | `EnableEnterpriseAttestation` | `bool` | enables enterprise attestation |
@@ -220,7 +220,12 @@ sentinel to CTAP2 status byte for every one of them.
 | `StatusUVInvalid` | `ErrUVInvalid` |
 | `StatusCredentialExcluded` | `ErrCredentialExcluded` |
 | `StatusUnsupportedExtension` | `ErrUnsupportedExtension` |
-| `StatusMissingParameter` | `ErrMissingClientDataHash`, `ErrMissingRP`, `ErrMissingRPID`, `ErrMissingUser`, `ErrMissingUserID`, `ErrMissingPubKeyCredParams`, `ErrMissingCredentialID`, `ErrMissingRPIDHash`, `ErrMissingUserInfo` |
+| `StatusMissingParameter` | `ErrMissingClientDataHash`, `ErrMissingRP`, `ErrMissingRPID`, `ErrMissingUser`, `ErrMissingUserID`, `ErrMissingPubKeyCredParams`, `ErrMissingCredentialID`, `ErrMissingRPIDHash`, `ErrMissingUserInfo`, `ErrLargeBlobsMissingPinUvAuthProtocol` |
+| `StatusInvalidCommand` | `ErrInvalidCommand`, `ErrCommandNotSupported`, `ErrCredMgmtNotEnabled` |
+| `StatusInvalidSubcommand` | `ErrInvalidSubcommand` |
+| `StatusInvalidCBOR` | `ErrCBORDecodingFailed` |
+| `StatusInvalidParameter` | `ErrInvalidParameter` (wrapped by `ErrHMACSecretInvalidInput` and `ErrHMACSecretInvalidSalt`), `ErrUnsupportedPINProtocol`, `ErrLargeBlobsGetSetConflict`, `ErrLargeBlobsMissingOffset`, `ErrLargeBlobsMissingLength`, `ErrLargeBlobsSetExceedsLength`, `ErrLargeBlobsInvalidOffset` |
+| `StatusInvalidLength` | `ErrLargeBlobsInvalidLength` |
 | `StatusKeyStoreFull` | `ErrResidentKeyLimitReached`, `ErrCredentialLimitReached` |
 | `StatusLimitExceeded` / `StatusUnsupportedAlgorithm` | `ErrLimitExceeded` / `ErrUnsupportedCryptoAlgorithm`, `ErrNoSupportedAlgorithm` |
 | `StatusLargeBlobStorageFull` / `StatusInvalidSeq` | `ErrLargeBlobsStorageFull` / `ErrLargeBlobsInvalidSeq` |
@@ -240,7 +245,7 @@ Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 | `--serial` | `""` | device serial; generated when empty |
 | `--pin` | `true` | enable PIN support |
 | `--set-pin-stdin` | `false` | read the initial PIN to establish from standard input (needs `--pin`; refused if a PIN is already set) |
-| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input (`srkUserPINSource`, `pin_input.go`; else `--pin-file`, then `XKEY_PIN`) |
+| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input (`srkUserPINSource`, `pin_input.go`; else `--pin-file`, then `XKEY_PIN`, then a terminal prompt) |
 | `--pin-file` | `""` | read that PIN from a file's first line |
 | `--interactive` | `false` | ask for the touch at the terminal instead of over the IPC socket |
 | `--require-touch` | `true` | require a touch even after a verified PIN |
@@ -511,7 +516,7 @@ material through `keybackend` to software, TPM or phone. RP policies are
 
 `--notify` selects how the user-presence prompt reaches a human: `dialog`
 (interactive), `passive` (desktop notification), `log`, or `none`.
-**`--notify none` combined with `--require-touch true` produces an
+**`--notify none` combined with `--require-touch=true` produces an
 authenticator that waits silently for a touch nobody was asked for** — the
 symptom is a browser that hangs until the timeout. `--notify-command` replaces
 the `dialog` and `passive` notifications with a custom command.

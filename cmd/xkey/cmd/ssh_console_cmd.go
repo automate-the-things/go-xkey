@@ -68,13 +68,14 @@ type sshConsoleResolved struct {
 	local                       bool
 
 	// alias is the ssh_config(5) Host alias the target came from, for a
-	// profile without a host; it selects the local key.
+	// profile without a host of its own; it selects the local key.
 	alias string
 }
 
 // resolveSSHConsole resolves the console flags and the saved profile named
 // by target (if any) into the target, key and key source. A profile with an
-// alias and no host is resolved from the local ssh configuration.
+// alias and no host, or with the alias as its host, is resolved from the local
+// ssh configuration.
 func resolveSSHConsole(cmd *cobra.Command, target string) (sshConsoleResolved, error) {
 	if err := refuseSSHStdinConflict(cmd, "ssh console, whose session reads standard input"); err != nil {
 		return sshConsoleResolved{}, err
@@ -98,7 +99,8 @@ func resolveSSHConsole(cmd *cobra.Command, target string) (sshConsoleResolved, e
 	}
 	if ok {
 		host = p.Host
-		if p.Host == "" && p.SSHConfigAlias != "" {
+		// A profile added with only an alias stores the alias as its host too.
+		if p.SSHConfigAlias != "" && (p.Host == "" || p.Host == p.SSHConfigAlias) {
 			alias = p.SSHConfigAlias
 			hc, err := sshConfigHost(alias)
 			if err != nil {

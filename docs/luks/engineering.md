@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — Engineering
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 > `pkg/luks.Volume`'s `Create`/`Unlock`/`Lock` delegate to a
@@ -37,6 +37,9 @@
 | Symbol | Kind | Notes |
 |---|---|---|
 | `pkg/luks.Volume` | type | satisfies `xkms.LUKSVolumeOperator` structurally; `NewVolume()`, `NewVolumeFromHome(h)`, `NewVolumeWithPaths(luksPath, mountPoint)` |
+| `pkg/luks.IsLUKSVolume`, `IsMounted`, `IsLUKSOpen`, `ExpandPath`, `ChownToCallingUser`, `EnsureKeyringAvailable`; `MapperName` | funcs; const | detection, path, ownership and keyring helpers; the device-mapper name |
+| `pkg/luks.Wipe`, `WipeOptions`, `WipePattern`, `WipeStandard` (`StandardCustom`, `StandardNIST`, `StandardDoD3Pass`, `StandardDoD7Pass`; methods `GetPatternSequence`, `String`; patterns `PatternZeros`, `PatternOnes`, `PatternRandom`) | func, types, consts, methods | the secure wipe |
+| `pkg/luks.ErrVolumeNotFound`, `ErrVolumeLookupFailed`, `ErrVolumeAlreadyExists`, `ErrVolumeNotMounted`, `ErrVolumeAlreadyMounted`, `ErrPassphraseMismatch`, `ErrPermissionDenied`, `ErrKeyringUnavailable`; `KeyringError`, `MessageError`, `WrappedError` | sentinels; error types | errors of `pkg/luks` |
 | `pkg/gui/services.StorageService` | type | GUI-facing; Wails-bound (see `api.md`) |
 | `(*StorageService).RequireUnlocked() error` | method | the gate; see below |
 | `cmd/xkey/cmd.checkLUKSVolume() error` | func (unexported) | the CLI's `PersistentPreRunE` gate |
@@ -101,11 +104,13 @@ Order of operations, each gated on the previous one succeeding:
 6. Only now: `os.RemoveAll(dataDir)` deletes the plaintext source, followed
    by `os.RemoveAll(tmpDir)` to drop the now-redundant staging copy.
 
-If any of steps 2–6 fails, the function returns before deleting the source
-or the staging copy: the staging directory is left on disk and its path is
+If any of steps 2–5 fails, the function returns before deleting the source
+or the staging copy. If the removal of the source in step 6 fails, part of the
+source can be gone, and the staging copy is kept. In both cases the staging directory is left on disk and its path is
 written to `out` (`"Migration failed: staged copy preserved at %s"`, followed
 by a warning that the directory holds an unencrypted copy of the secrets and
-should be securely deleted once what is needed has been copied out); on a copy or verify
+should be securely deleted once what is needed has been copied out). A failed
+removal of the staging copy in step 6 is only a warning. On a copy or verify
 failure a best-effort `vol.Lock()` is attempted and any failure of that is
 also reported. The source directory is never removed before step 6, so a
 failure at any earlier step leaves both the original plaintext *and* the
@@ -125,14 +130,15 @@ code is unaffected.
 
 ### `import-data` (`cmd/xkey/cmd/import_data.go`)
 
-`runImportData` first takes the exclusive lock on the source directory with
-`datadir.Exclusive` and holds it until the command ends, so also during the
+`runImportData` checks that the source directory holds data and that the
+container exists, and reads the passphrase. It then takes the exclusive lock on
+the source directory with `datadir.Exclusive` and holds it until the command ends, so also during the
 clean-up. When the lock cannot be taken, it returns an `ImportDataError` with
 the operation `lock_source`. The directory that `--cleanup` leaves is a new one,
 which password imports of the running app refuse.
 
 It then unlocks the volume at a temporary mount point
-(`os.MkdirTemp("", "xkey-import-")`), copies the source directory into it,
+(`makeTempMount("xkey-import-")`), copies the source directory into it,
 and locks it again — all via `importDataToVolume`, which takes an
 `importDataVolume` interface (`Unlock/Lock/CopyDataToVolume/IsMounted`) for
 the same fault-injection reason as `migrateVolume` above.
@@ -141,7 +147,7 @@ The temporary mount point is removed by a deferred call to
 `removeTempMount`, never by an unconditional `os.RemoveAll`:
 
 ```go
-defer removeTempMount(cmd.OutOrStdout(), vol, tmpMount)
+defer removeTempMount(cmd.OutOrStdout(), ops, tmpMount)
 ```
 
 `removeTempMount` calls `vol.IsMounted()` first. If the volume is still
@@ -160,8 +166,8 @@ assume the deferred cleanup handled it.
 
 ## Errors
 
-All sentinels are typed values from `go-xkms/pkg/storage/luks`, re-exported
-by `go-xkms/sdk/go` — never re-declared locally in xkey:
+The sentinels of the lock gate are values from `go-xkms/pkg/storage/luks`,
+re-exported by `go-xkms/sdk/go` — never re-declared locally in xkey:
 
 | Sentinel | Meaning |
 |---|---|

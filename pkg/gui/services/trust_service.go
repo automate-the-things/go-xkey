@@ -28,6 +28,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +52,10 @@ const TagBrowserExport = "browser-export"
 // PEM bundle to enable fast staleness detection.
 const browserBundleManifestFile = "trust-bundle.manifest.json"
 
+// osLabelFingerprintLen is the number of characters of a fingerprint in the
+// label of a certificate in the OS trust store.
+const osLabelFingerprintLen = 16
+
 // bundleManifest records the fingerprints of certificates included in the
 // most recent browser trust bundle export, along with the generation time.
 type bundleManifest struct {
@@ -71,6 +76,14 @@ var (
 	// ErrCertPurposeNotApplied indicates that a recorded purpose change is not
 	// what the store holds.
 	ErrCertPurposeNotApplied = errors.New("trust: certificate purpose was not changed")
+
+	// ErrCertPurposeOutcomeUnknown indicates a recorded purpose change of a
+	// certificate whose purpose was changed again since.
+	ErrCertPurposeOutcomeUnknown = errors.New("trust: outcome of the certificate purpose change is not known")
+
+	// ErrFingerprintTooShort indicates a fingerprint with fewer characters
+	// than the label of a certificate in the OS trust store takes from it.
+	ErrFingerprintTooShort = errors.New("trust: certificate fingerprint is too short")
 
 	// ErrNoAuditLog indicates a change that has to be recorded, without an
 	// audit log to record it in.
@@ -135,6 +148,11 @@ type TrustService struct {
 	onMutate func() // called after trust store mutations (add/remove/import)
 
 	auditLog atomic.Pointer[audit.Logger]
+
+	// viewMu is held while update changes the store and while a reader takes
+	// the purpose and the tags of the certificates. It is taken after the lock
+	// of the store, so a reader never waits for a writer in another process.
+	viewMu sync.Mutex
 
 	// policy is the enterprise policy section whose UserCanManageTrustStore
 	// field gates every mutating operation below. nil in personal mode.
@@ -681,11 +699,13 @@ func (s *TrustService) SetCertificatePurpose(fingerprint, expected, purpose stri
 }
 
 // The states of a purpose change in the audit log. A pending entry and its
-// outcome carry the same change_id.
+// outcome carry the same change_id. The outcome is unknown when the process
+// stopped before it recorded one and the purpose was changed again since.
 const (
 	purposeChangePending   = "pending"
 	purposeChangeCommitted = "committed"
 	purposeChangeFailed    = "failed"
+	purposeChangeUnknown   = "unknown"
 )
 
 // changePurpose makes one recorded purpose change in store, whose lock the
@@ -782,8 +802,11 @@ func closePurposeChanges(store truststore.TrustStore, log audit.Logger) error {
 			state, cause = purposeChangeFailed, err
 		case err != nil:
 			return err
-		case string(meta.Purpose) != change["new_purpose"]:
+		case string(meta.Purpose) == change["new_purpose"]:
+		case string(meta.Purpose) == change["old_purpose"]:
 			state, cause = purposeChangeFailed, fmt.Errorf("%w: the store holds %q", ErrCertPurposeNotApplied, meta.Purpose)
+		default:
+			state, cause = purposeChangeUnknown, fmt.Errorf("%w: the store holds %q", ErrCertPurposeOutcomeUnknown, meta.Purpose)
 		}
 		if err := auditPurposeChange(log, change, state, cause); err != nil {
 			return err
@@ -830,9 +853,14 @@ func shareTrustStore(store truststore.TrustStore) truststore.TrustStore {
 }
 
 // update runs fn on the reloaded store, apart from every other writer. fn
-// changes only the store it gets: a write through s.store would wait for ever.
+// changes only the store it gets: a write through s.store, or a call of
+// bundleCertificates, would wait for ever.
 func (s *TrustService) update(fn func(store truststore.TrustStore) error) error {
-	return xkeytrust.Share(s.store, "").Update(fn)
+	return xkeytrust.Share(s.store, "").Update(func(store truststore.TrustStore) error {
+		s.viewMu.Lock()
+		defer s.viewMu.Unlock()
+		return fn(store)
+	})
 }
 
 // ExportBrowserTrustBundle writes all browser-exported certificates as a PEM
@@ -1076,7 +1104,10 @@ func (s *TrustService) IsSystemInstalled(fingerprint string) (bool, error) {
 		return false, nil
 	}
 
-	label := "xkey-" + fingerprint[:16]
+	if len(fingerprint) < osLabelFingerprintLen {
+		return false, ErrFingerprintTooShort
+	}
+	label := "xkey-" + fingerprint[:osLabelFingerprintLen]
 
 	osCertStore, err := truststore.NewOSCertStore()
 	if err != nil {
@@ -1095,6 +1126,14 @@ func (s *TrustService) AllCertificates() ([]*x509.Certificate, error) {
 	return s.store.Certificates()
 }
 
+// tlsPurposes are the purposes that allow a certificate to anchor a TLS server
+// chain.
+var tlsPurposes = []truststore.CertPurpose{
+	truststore.PurposeUserCA,
+	truststore.PurposeBootstrapCA,
+	truststore.PurposeGeneral,
+}
+
 // tlsAnchors returns the certificates whose purpose allows them to anchor a TLS
 // server chain. A synced certificate is absent until the operator reclassifies
 // it, and the attestation purposes are absent because they vouch for devices.
@@ -1108,11 +1147,7 @@ func (s *TrustService) tlsAnchors() ([]*x509.Certificate, error) {
 		return nil, err
 	}
 	var anchors []*x509.Certificate
-	for _, purpose := range []truststore.CertPurpose{
-		truststore.PurposeUserCA,
-		truststore.PurposeBootstrapCA,
-		truststore.PurposeGeneral,
-	} {
+	for _, purpose := range tlsPurposes {
 		certs, err := s.store.CertificatesByPurpose(purpose)
 		if err != nil {
 			return nil, err
@@ -1126,18 +1161,31 @@ func (s *TrustService) tlsAnchors() ([]*x509.Certificate, error) {
 // bundle: the bootstrap CAs, and the other TLS anchors tagged browser-export.
 // The tag alone does not qualify a certificate, because the bundle anchors TLS
 // server chains in the program that loads it.
+//
+// The store is reloaded first, and each certificate is judged by one metadata
+// record: a change made meanwhile counts for its purpose and its tags, or for
+// neither.
 func (s *TrustService) bundleCertificates() ([]*x509.Certificate, error) {
-	anchors, err := s.tlsAnchors()
+	if s.store == nil {
+		return nil, ErrNilTrustStore
+	}
+	s.viewMu.Lock()
+	defer s.viewMu.Unlock()
+	if err := s.store.Reload(); err != nil {
+		return nil, err
+	}
+	held, err := s.store.Certificates()
 	if err != nil {
 		return nil, err
 	}
 	var certs []*x509.Certificate
-	for _, cert := range anchors {
+	for _, cert := range held {
 		meta, metaErr := s.store.Metadata(truststore.Fingerprint(cert))
 		if metaErr != nil {
 			continue
 		}
-		if meta.Purpose == truststore.PurposeBootstrapCA || slices.Contains(meta.Tags, TagBrowserExport) {
+		if meta.Purpose == truststore.PurposeBootstrapCA ||
+			slices.Contains(tlsPurposes, meta.Purpose) && slices.Contains(meta.Tags, TagBrowserExport) {
 			certs = append(certs, cert)
 		}
 	}

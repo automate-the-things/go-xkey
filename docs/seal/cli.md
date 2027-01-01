@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — CLI
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every flag below is verified against `xkey <group> <verb> --help` built from
@@ -439,8 +439,9 @@ most other commands that keep state in the data directory (`resolveDataDir`):
 3. `data_dir` in the config file
 4. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
 
-`extension serve` uses only step 4, and so do `fido2`, `xkey device` pairing,
-software PIV keys and password vault key factors when they open the barrier.
+`extension serve` uses only step 4, and so do `fido2` and `xkey device` pairing
+when they open the barrier. Software PIV keys and password vault key factors
+use steps 2 to 4.
 `ssh` keeps its store in the step 4 directory, or in `~/.xkey-store` when no
 xKey home was resolved.
 
@@ -451,9 +452,12 @@ xKey home was resolved.
 | `initialized` | Whether the data directory's storage engine holds a sealed root key |
 | `sealed` | Whether the barrier is currently sealed |
 | `strategy` | Which sealing strategy protects the root key: `software` for a passphrase barrier, otherwise the raw ID (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`); the cloud KMS IDs differ from the `--strategy` names `aws_kms`, `gcp_kms`, `azure_kv` |
-| `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware |
-| `data_dir` | Path to the data directory (the go-qrdb file engine's root) |
-| `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir` |
+| `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware or an external key-management service; true for `tpm2`, `pkcs11` and the cloud KMS strategies |
+| `data_dir` | Path to the data directory (the go-qrdb file engine's root); only set when the state is read from disk |
+| `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir`; only set when the state is read from disk |
+| `source` | What answered: `daemon` or `data directory` |
+| `source_location` | The daemon's socket path, or the data directory |
+| `source_reason` | Why the data directory was read, for example `no daemon running`; omitted when empty |
 
 On a fresh data directory run `xkey barrier init` before `xkey tpm` or
 `xkey pin`: the file engine only claims an empty directory.
@@ -488,7 +492,9 @@ printf '%s\n' "$BARRIER_PASSWORD" | xkey tpm policy auto-unseal boot-policy
 # From then on, an agent's unseal needs no password
 xkey barrier unseal --auto
 
-# ...and neither does a headless daemon
+# ...and neither does a headless daemon. It refuses to start until local app
+# access is on, which is off by default
+xkey app-access enable
 xkey extension serve --socket /run/xkey/xkey.sock
 ```
 
@@ -514,12 +520,18 @@ xkey tpm policy verify boot-policy   # after the update: reports a change, non-z
 
 A key or sealed object bound to a PCR policy cannot be used after the PCR values change, for example by a firmware update, unless a branch of the policy was set to the new values before. On a host without a reference signer no branch can be set, so there every such change ends the use of the policy's objects. `xkey tpm policy create --pcrs` prints this as a warning on stderr.
 
-The way back is a new policy over the new values, with each object created or sealed again under it. For the barrier, unseal with the password, then seal the password under the new policy:
+The way back is a new policy over the new values, with each object created or sealed again under it. For the barrier, unseal with the password, then seal the password under the new policy. Run each command that asks for the password on its own:
 
 ```bash
 xkey barrier unseal                                    # asks for the barrier password
+```
+
+```bash
 xkey tpm policy create boot-policy-2 --pcrs 0,2,4,7    # captures the new values
 xkey tpm policy auto-unseal boot-policy-2              # asks for the password and seals it again
+```
+
+```bash
 xkey tpm policy delete boot-policy                     # the old policy, when nothing else is bound to it
 ```
 

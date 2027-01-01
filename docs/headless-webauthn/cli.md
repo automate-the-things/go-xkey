@@ -1,10 +1,10 @@
 # Headless WebAuthn — CLI
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs a running
-`xkey fido2` daemon to hold the credential — see
+Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs an attached
+security key or a running `xkey fido2` daemon to hold the credential — see
 [`../virtual-authenticator/cli.md`](../virtual-authenticator/cli.md).
 Server entries and tokens are stored under `auth/` in the xKey data directory,
 encrypted at rest when a barrier is active (`cmd/xkey/cmd/auth.go:324`).
@@ -53,14 +53,16 @@ xkey auth register \
 | you have both a CA file and a pin | `--tls-ca` and `--spki-pin` | the chain **and** the pin, on top of each other |
 
 The trust store anchors only the certificates whose purpose is `user-ca`,
-`bootstrap-ca` or `general` (`cmd/xkey/cmd/trust.go:990`). The attestation
-purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`) anchor
-device attestation chains, not a session to a server, and `synced`
+`bootstrap-ca` or `general` (`authTrustStoreCertificates`, `cmd/xkey/cmd/auth.go:307`). The attestation
+purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`,
+`vm-vendor`) anchor device and VM attestation chains, not a session to a server, and `synced`
 certificates, received from a paired device, anchor nothing. Each CA source
 adds to verification; none bypasses it. The pin is recorded on the server
-entry, so it is passed once: later `register` and `login` runs reuse it.
+entry when the server is first registered, so it is passed once: later
+`register` and `login` runs reuse it.
 
-The trust store is read on every `auth` connection, so a CA added with
+The trust store is read on every `auth` connection that has no pin or that
+passes `--tls-ca`, so a CA added with
 `xkey trust add ca-chain.crt --purpose user-ca` is enough on its own — pinning
 is not the only route to a server whose CA you already trust.
 
@@ -72,9 +74,9 @@ store cannot break a working pinned invocation.
 yet.** It verifies the server before a credential is created for it.
 
 **Pass `--email`.** It is the canonical login key the server resolves the
-account by, and it has no default. There is no `--username` flag: a guessed
-default, such as the current OS user, would be looked up as an email and
-miss.
+account by, and it has no default. There is no `--username` flag: a value
+that is not an email address, such as an OS user name, is refused before any
+connection.
 
 ### Supplying the authenticator's CTAP2 PIN
 
@@ -111,8 +113,9 @@ printf '%s' "$PIN" | xkey auth login --pin-stdin \
 continuing silently would fail later inside the authenticator with a CTAP error
 that names neither the PIN nor the flag.
 
-`login --piv` takes no PIN — possession of the slot key is the credential, and
-no authenticator ceremony runs.
+`login --piv` takes no CTAP2 PIN — possession of the slot key is the credential,
+and no authenticator ceremony runs. With `--backend pkcs11`, the token's own PIN
+comes from the `XKEY_PIV_PKCS11_PIN` environment variable.
 
 ### When the PIN is missing or wrong
 
@@ -120,7 +123,8 @@ no authenticator ceremony runs.
 |---|---|
 | the key has a PIN and none was supplied | `this authenticator requires a PIN; supply it with --pin-stdin …` |
 | the PIN was wrong | `invalid PIN (N attempts remaining before lockout)` |
-| the attempts ran out | `PIN blocked` — the key needs a power cycle or a reset |
+| too many wrong PINs in a row | `pinUvAuthParam blocked; power-cycle the authenticator` — the key needs a power cycle |
+| the attempts ran out | `PIN blocked` — the key needs a reset, which destroys its credentials |
 | the key has no PIN but one was supplied | `no PIN is set on this authenticator` |
 
 The remaining-attempts count comes from the authenticator's own counter, so it
@@ -151,15 +155,15 @@ xkey auth login --server https://kms.example.com:8443 --piv --slot 9a --backend 
 ```
 
 `login` reuses the SPKI pin recorded at registration as the server's trust
-anchor, and reads the same CA sources `register` does — so a server registered
-by pin can later be reached by CA trust, and the reverse. The same applies to
+anchor, and reads the same CA sources `register` does. A recorded pin stays in
+force: with `--tls-ca`, the chain is verified as well as the pin. The same applies to
 `login --piv`, `auth refresh` and `auth logout`: a server registered without a
 pin is verified against the trust store rather than the system store alone.
 `login --piv` also accepts a server that was never registered. `auth refresh`
 and `auth logout` do not: for a session with a refresh token they need the
 exact URL of the registration, and fail with `ErrAuthServerLookupFailed`
-otherwise. When the URL differs only in case or in a trailing slash, the
-message names the registered one. Both take `--tls-ca` too.
+otherwise. When the registered URL differs only in a trailing slash, or is
+the lower-case form of the one given, the message names it. Both take `--tls-ca` too.
 
 `--piv` is a different route, not a fallback: mTLS with a slot certificate
 rather than a WebAuthn assertion. Useful where the relying party already trusts
@@ -222,11 +226,11 @@ Registered Servers (2):
   Protocol:       rest
   Registered:     2025-06-15T10:30:00Z
   Last Connected: 2025-06-15T14:22:00Z
-  Token:          valid (webauthn, expires in 23h45m)
+  Token:          valid (fido2, expires in 23h45m)
   Refreshable:    no (re-run xkey auth login when it expires)
 
-  Server:         grpc://kms-dev.example.com:9090
-  Protocol:       grpc
+  Server:         https://kms-dev.example.com:8443
+  Protocol:       rest
   Registered:     2025-06-10T08:00:00Z
   Last Connected: never
   Token:          none
@@ -278,7 +282,7 @@ PIN as `XKEY_PIN`, which the `tpm2` backend reads as the SRK PIN).
 ## Exit codes
 
 `0` on success. Non-zero for an SPKI mismatch, an unreachable server, a missing
-authenticator daemon, a server that does not accept new accounts, a missing or
+authenticator, a server that does not accept new accounts, a missing or
 wrong CTAP2 PIN, or a failed ceremony.
 
 An SPKI mismatch is the one to stop on rather than retry.

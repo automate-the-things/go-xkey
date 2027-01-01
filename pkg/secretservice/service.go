@@ -490,6 +490,11 @@ func (d *Daemon) Start() error {
 		// the close, and must not block Start.
 		changesErr := d.endChanges()
 		d.disconnect()
+		// After a failed endChanges a change is still in progress, and
+		// disconnect keeps the connection until it is over: waiting here would
+		// only add a second stopLimit. The next Start returns
+		// ErrChangeInProgress until then, and after that calls waitReleased
+		// itself before it dials.
 		if changesErr == nil {
 			d.waitReleased()
 		}
