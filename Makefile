@@ -790,6 +790,23 @@ coverage-check:
 	fi
 	@echo "$(GREEN)Coverage report: $(COVERAGE_HTML)$(RESET)"
 
+# coverage_run_ok: the shell test coverage-full gives each of its test runs.
+# $(1) is tee's status (the pipeline's, under /bin/sh without pipefail),
+# $(2) the file the test process wrote its own status to, $(3) the run's
+# name. A run passes only when tee succeeded, so its log is whole, and the
+# recorded status is exactly 0: a missing or empty file, or anything else in
+# it, fails. coverage-status-selftest drives it.
+coverage_run_ok = \
+	if [ "$(1)" != "0" ]; then \
+		echo "$(RED)✗ $(3): tee failed (status $(1)); the test log is incomplete$(RESET)"; \
+		exit 1; \
+	fi; \
+	run_status=$$(cat $(2) 2>/dev/null); \
+	if [ "$$run_status" != "0" ]; then \
+		echo "$(RED)✗ $(3): test status '$$run_status' is not 0$(RESET)"; \
+		exit 1; \
+	fi
+
 .PHONY: coverage-full
 ## coverage-full: Generate comprehensive coverage (unit + integration tests)
 coverage-full:
@@ -802,23 +819,23 @@ coverage-full:
 	@rm -f $(COVERAGE_DIR)/unit.exit; \
 		{ $(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
 		$(UNIT_TEST_PKGS) 2>&1; echo $$? > $(COVERAGE_DIR)/unit.exit; } | tee $(COVERAGE_DIR)/unit.log; \
-		unit_exit=$$(cat $(COVERAGE_DIR)/unit.exit 2>/dev/null || echo 1); \
+		tee_status=$$?; \
+		$(call coverage_run_ok,$$tee_status,$(COVERAGE_DIR)/unit.exit,unit tests); \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
 			echo "$(RED)✗ Unit test coverage profile missing or empty$(RESET)"; \
 			exit 1; \
-		fi; \
-		if [ $$unit_exit -ne 0 ]; then exit $$unit_exit; fi
+		fi
 	@echo "$(CYAN)Step 2: Running integration tests with coverage...$(RESET)"
 	@rm -f $(COVERAGE_DIR)/integration.exit; \
 		{ $(GO) test $(INTEGRATION_TEST_FLAGS) -race \
 		-coverprofile=$(COVERAGE_DIR)/integration.out -covermode=atomic \
 		./test/integration/... 2>&1; echo $$? > $(COVERAGE_DIR)/integration.exit; } | tee $(COVERAGE_DIR)/integration.log; \
-		integration_exit=$$(cat $(COVERAGE_DIR)/integration.exit 2>/dev/null || echo 1); \
+		tee_status=$$?; \
+		$(call coverage_run_ok,$$tee_status,$(COVERAGE_DIR)/integration.exit,integration tests); \
 		if [ ! -f "$(COVERAGE_DIR)/integration.out" ] || [ ! -s "$(COVERAGE_DIR)/integration.out" ]; then \
 			echo "$(RED)✗ Integration test coverage profile missing or empty$(RESET)"; \
 			exit 1; \
-		fi; \
-		if [ $$integration_exit -ne 0 ]; then exit $$integration_exit; fi
+		fi
 	@echo "$(CYAN)Step 3: Merging coverage profiles...$(RESET)"
 	@echo "mode: atomic" > $(COVERAGE_FILE)
 	@tail -n +2 $(COVERAGE_DIR)/unit.out >> $(COVERAGE_FILE) 2>/dev/null || true
@@ -1228,6 +1245,22 @@ secure-analyzer:
 build-tags-selftest:
 	@./scripts/xkey-build-tags.test.sh
 
+.PHONY: coverage-status-selftest
+## coverage-status-selftest: Prove coverage-full's run check fails on a failed tee and on any recorded test status but exactly 0
+coverage-status-selftest:
+	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; \
+	echo 0 > $$d/pass.exit; echo 1 > $$d/fail.exit; : > $$d/empty.exit; echo "0 0" > $$d/garbage.exit; \
+	echo log | tee $$d >/dev/null 2>&1; tee_failed=$$?; \
+	if [ "$$tee_failed" = "0" ]; then echo "$(RED)✗ selftest: tee into a directory did not fail$(RESET)"; exit 1; fi; \
+	for c in "$$tee_failed pass" "0 fail" "0 empty" "0 garbage" "0 missing"; do \
+		set -- $$c; \
+		if ( $(call coverage_run_ok,$$1,$$d/$$2.exit,selftest) ) >/dev/null 2>&1; then \
+			echo "$(RED)✗ selftest: accepted tee status $$1 with test status '$$2'$(RESET)"; exit 1; \
+		fi; \
+	done; \
+	( $(call coverage_run_ok,0,$$d/pass.exit,selftest) ) >/dev/null || { echo "$(RED)✗ selftest: refused a passing run$(RESET)"; exit 1; }; \
+	echo "$(GREEN)coverage-status-selftest: ok$(RESET)"
+
 .PHONY: secure-analyzer-selftest
 ## secure-analyzer-selftest: Prove the secure-analyzer gate goes red on a planted violation and green on its clean counterpart
 secure-analyzer-selftest:
@@ -1237,8 +1270,8 @@ secure-analyzer-selftest:
 # job in the toolchain image with no network: none starts a container, calls
 # sudo or installs a tool.
 .PHONY: lint-gates
-## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest)
-lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest
+## lint-gates: Run the gates beside lint (fmt-check, vet, check-skill-reference, secure-analyzer-selftest, secure-analyzer, build-tags-selftest, coverage-status-selftest)
+lint-gates: fmt-check vet check-skill-reference secure-analyzer-selftest secure-analyzer build-tags-selftest coverage-status-selftest
 	@echo "$(GREEN)$(BOLD)✓ Lint gates passed$(RESET)"
 
 # gosec exclusions are go-xkms's (each documented there); go-xkms's gosec run
