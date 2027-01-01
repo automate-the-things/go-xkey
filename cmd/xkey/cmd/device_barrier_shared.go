@@ -31,6 +31,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 )
 
 // Device barrier errors (#42). The Noise static private key is sealed under
@@ -228,6 +229,13 @@ func openDeviceLinkKeyStore(cmd *cobra.Command) (*pairing.LinkKeyStore, func(), 
 // replace it, to count what is closed.
 var openLinkKeyTPM = openTPMModule
 
+// openDeviceBarrierStorage opens the storage of the barrier with the engine
+// that the barrier service uses by default. Only tests replace it, to look at
+// the storage after it was closed.
+var openDeviceBarrierStorage = func(dir string) (xkms.StorageBackend, error) {
+	return xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: xkms.StorageEngineFile, Path: dir})
+}
+
 // closeDeviceTPM closes the TPM after its last use.
 func closeDeviceTPM(logger *slog.Logger, tpm io.Closer) {
 	if err := tpm.Close(); err != nil {
@@ -259,9 +267,7 @@ func unsealDeviceTPM2Barrier(barrierSvc *services.BarrierService, dataDir, passw
 	unsealed, closer, autoErr := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, dataDir, xkms.StrategyTPM2, "")
 	if unsealed {
 		warnUnusedBarrierPassword(logger, given)
-		host, ok := closer.(interface {
-			TPM() xkms.TrustedPlatformModule
-		})
+		host, ok := closer.(*localtpm.Host)
 		if !ok {
 			return nil, closer, nil
 		}
@@ -337,7 +343,7 @@ func resolveDeviceBarrier(password string, requireInitialized bool) (*openedDevi
 	// the last storage it opens is the one the barrier keeps.
 	var barrierStorage xkms.StorageBackend
 	barrierSvc.SetBaseBackendFactory(func(dir string) (xkms.StorageBackend, error) {
-		opened, err := xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: xkms.StorageEngineFile, Path: dir})
+		opened, err := openDeviceBarrierStorage(dir)
 		if err == nil {
 			barrierStorage = opened
 		}

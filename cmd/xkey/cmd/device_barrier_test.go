@@ -139,6 +139,23 @@ func TestOpenDeviceBarrier_EnvVarPasswordSucceeds(t *testing.T) {
 
 // failLinkKeyTPM makes every opening of this host's TPM fail with cause, so
 // that no test reaches a real one.
+// recordDeviceBarrierStorage returns the storages that are opened for the
+// device barrier, in order.
+func recordDeviceBarrierStorage(t *testing.T) *[]xkms.StorageBackend {
+	t.Helper()
+	opened := &[]xkms.StorageBackend{}
+	previous := openDeviceBarrierStorage
+	openDeviceBarrierStorage = func(dir string) (xkms.StorageBackend, error) {
+		storage, err := previous(dir)
+		if err == nil {
+			*opened = append(*opened, storage)
+		}
+		return storage, err
+	}
+	t.Cleanup(func() { openDeviceBarrierStorage = previous })
+	return opened
+}
+
 func failLinkKeyTPM(t *testing.T, cause error) {
 	t.Helper()
 	previous := openLocalTPMDevice
@@ -249,6 +266,34 @@ func TestOpenDeviceLinkKeyStore_CloseReleasesBoth(t *testing.T) {
 	assert.Equal(t, 1, closed.closed)
 	_, err = store.Barrier.Encrypt([]byte("data"))
 	require.Error(t, err, "the barrier is sealed again")
+}
+
+
+func TestOpenDeviceLinkKeyStore_CloseReleasesTheStorage(t *testing.T) {
+	isolateDeviceBarrierHome(t)
+	initDeviceBarrier(t, "correct-horse-battery-staple")
+	t.Setenv("XKEY_BARRIER_PASSWORD", "correct-horse-battery-staple")
+	countLinkKeyTPM(t)
+	opened := recordDeviceBarrierStorage(t)
+
+	// The second round opens the same directory at once.
+	for range 2 {
+		*opened = nil
+		store, closeStore, err := openDeviceLinkKeyStore(deviceBarrierCommand(t))
+		require.NoError(t, err)
+		_, err = store.Barrier.Encrypt([]byte("data"))
+		require.NoError(t, err)
+		require.NotEmpty(t, *opened)
+		_, err = (*opened)[len(*opened)-1].Exists(t.Context(), "any")
+		require.NoError(t, err, "the barrier still needs its storage")
+
+		closeStore()
+		closeStore()
+		for _, storage := range *opened {
+			_, err = storage.Exists(t.Context(), "any")
+			require.Error(t, err, "the storage is closed")
+		}
+	}
 }
 
 func TestResolveDeviceBarrierPassword_StdinWinsOverEnv(t *testing.T) {
