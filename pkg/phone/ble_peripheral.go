@@ -28,7 +28,6 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
-	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"tinygo.org/x/bluetooth"
 )
 
@@ -1015,12 +1014,7 @@ func (p *BLEPeripheral) processRequest(ctx context.Context, channel pairing.Chan
 		response = []byte(`{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}`)
 	}
 
-	// The request and response plaintexts can carry key material (a decrypted
-	// plaintext, a derived shared secret), so both are wiped: the response by
-	// the channel as soon as it is encrypted, and the request after that, in
-	// case the handler returned a slice of it.
-	err = channel.Send(ctx, response)
-	secure.Wipe(plaintext)
+	err = sendResponse(ctx, channel, plaintext, response)
 	var unsealed *pairing.SealError
 	if errors.As(err, &unsealed) {
 		return true, &WrappedError{Msg: "encrypt response failed", Err: unsealed.Err}
