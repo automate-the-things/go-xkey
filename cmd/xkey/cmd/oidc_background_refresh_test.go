@@ -72,7 +72,7 @@ func startOIDCRefresh(t *testing.T, tokenStore, logFile string) (string, error) 
 		store:         storeHolding(t, session),
 		tokenEndpoint: "https://idp.example.com/token",
 		tokenStore:    tokenStore,
-		tokenStoreSet: true,
+		tokenStoreSet: tokenStore != defaultOIDCTokenStorePath,
 		logFile:       logFile,
 		autoRefresh:   60,
 	})
@@ -440,6 +440,132 @@ func TestStartBackgroundRefresh_StopsAWorkerWithARelativeStore(t *testing.T) {
 	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
 	require.NoError(t, err)
 	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+}
+
+// storeCommand returns a command whose --token-store is tokenStore, not set
+// for the default one, and the buffer it prints to.
+func storeCommand(t *testing.T, tokenStore string) (*cobra.Command, *bytes.Buffer) {
+	t.Helper()
+	cmd, out := &cobra.Command{Use: "oidc-test"}, &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.Flags().String("token-store", defaultOIDCTokenStorePath, "")
+	cmd.Flags().Bool("all", false, "")
+	if tokenStore != defaultOIDCTokenStorePath {
+		require.NoError(t, cmd.Flags().Set("token-store", tokenStore))
+	}
+	return cmd, out
+}
+
+// statusOfStore returns what `oidc status` prints for tokenStore.
+func statusOfStore(t *testing.T, tokenStore string) string {
+	t.Helper()
+	cmd, out := storeCommand(t, tokenStore)
+	require.NoError(t, runOIDCStatus(cmd, nil))
+	return out.String()
+}
+
+// pidLine is the line of `oidc status` that names process pid.
+func pidLine(pid int) string { return "  PID:          " + strconv.Itoa(pid) + "\n" }
+
+// storesInOneDirectory returns three token stores whose files are in the same
+// directory. The first is the default one, which no --token-store names.
+func storesInOneDirectory(t *testing.T) (stores []string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XKEY_HOME", filepath.Join(home, ".xkey"))
+	return []string{defaultOIDCTokenStorePath, filepath.Join(home, ".xkey", "work"), filepath.Join(home, ".xkey", "tokens")}
+}
+
+// TestBackgroundWorkers_StoresInOneDirectoryStayApart proves that each token
+// store has its own worker for a provider: status lists it, and a stop ends
+// it, for that store only.
+func TestBackgroundWorkers_StoresInOneDirectoryStayApart(t *testing.T) {
+	workers := runningWorkers(t)
+	stores := storesInOneDirectory(t)
+	for _, store := range stores {
+		_, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+		require.NoError(t, err)
+	}
+	started := workers()
+	require.Len(t, started, len(stores))
+
+	for i, store := range stores {
+		status := statusOfStore(t, store)
+		assert.Contains(t, status, "Background Refresh Processes (1):", store)
+		assert.Contains(t, status, pidLine(started[i].Process.Pid), store)
+	}
+
+	cmd, out := storeCommand(t, stores[1])
+	require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+	assert.Contains(t, out.String(), "(PID "+strconv.Itoa(started[1].Process.Pid)+")")
+	cmd, out = storeCommand(t, stores[2])
+	require.NoError(t, cmd.Flags().Set("all", "true"))
+	require.NoError(t, runOIDCStop(cmd, nil))
+	assert.Contains(t, out.String(), "(PID "+strconv.Itoa(started[2].Process.Pid)+")")
+	assert.Contains(t, out.String(), "Stopped 1 background refresh process(es).")
+
+	assert.Contains(t, statusOfStore(t, stores[0]), pidLine(started[0].Process.Pid))
+	assert.Contains(t, statusOfStore(t, stores[1]), "No background refresh processes running.")
+	assert.Contains(t, statusOfStore(t, stores[2]), "No background refresh processes running.")
+}
+
+// TestBackgroundWorkers_OfAnOlderVersionAreFound proves that a worker whose
+// PID is in the file that all stores of a directory shared is still listed,
+// stopped and replaced for its own store, and for no other one.
+func TestBackgroundWorkers_OfAnOlderVersionAreFound(t *testing.T) {
+	start := func(t *testing.T) (stores []string, pid int, exited <-chan error) {
+		t.Helper()
+		stores = storesInOneDirectory(t)
+		pid, exited = startOldWorker(t, filepath.Join(getPIDDir(stores[1]), "corp.pid"), stores[1], "corp", "")
+		return stores, pid, exited
+	}
+	stillRuns := func(t *testing.T, exited <-chan error) {
+		t.Helper()
+		select {
+		case err := <-exited:
+			t.Errorf("the worker was stopped: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+
+	t.Run("status", func(t *testing.T) {
+		stores, pid, _ := start(t)
+		assert.Contains(t, statusOfStore(t, stores[1]), pidLine(pid))
+		assert.NotContains(t, statusOfStore(t, stores[0]), pidLine(pid))
+		assert.NotContains(t, statusOfStore(t, stores[2]), pidLine(pid))
+	})
+	t.Run("stop", func(t *testing.T) {
+		stores, pid, exited := start(t)
+		for _, other := range []string{stores[0], stores[2]} {
+			cmd, _ := storeCommand(t, other)
+			assert.ErrorContains(t, runOIDCStop(cmd, []string{"corp"}), "no running process for 'corp'")
+		}
+		stillRuns(t, exited)
+		cmd, out := storeCommand(t, stores[1])
+		require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+		assert.Contains(t, out.String(), "(PID "+strconv.Itoa(pid)+")")
+	})
+	t.Run("login to its store", func(t *testing.T) {
+		stores, pid, _ := start(t)
+		newPID := longStandInWorker(t)
+		out, err := startOIDCRefresh(t, stores[1], filepath.Join(t.TempDir(), "refresh.log"))
+		require.NoError(t, err)
+		assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(pid)+")")
+		status := statusOfStore(t, stores[1])
+		assert.Contains(t, status, "Background Refresh Processes (1):")
+		assert.Contains(t, status, pidLine(newPID()))
+	})
+	t.Run("login to the default store", func(t *testing.T) {
+		stores, pid, exited := start(t)
+		newPID := longStandInWorker(t)
+		out, err := startOIDCRefresh(t, stores[0], filepath.Join(t.TempDir(), "refresh.log"))
+		require.NoError(t, err)
+		assert.NotContains(t, out, "previous login")
+		stillRuns(t, exited)
+		assert.Contains(t, statusOfStore(t, stores[0]), pidLine(newPID()))
+		assert.Contains(t, statusOfStore(t, stores[1]), pidLine(pid))
+	})
 }
 
 func TestStartBackgroundRefresh_ReportsUnusableDirectories(t *testing.T) {
