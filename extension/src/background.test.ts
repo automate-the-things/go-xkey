@@ -1,7 +1,7 @@
 // Tests of the background worker against a stand-in for the native host.
 // Run with: node --test src/*.test.ts
 
-import { beforeEach, test } from 'node:test';
+import { beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { SessionCrypto } from './crypto.ts';
@@ -22,11 +22,15 @@ type Reply = { status: string; error?: string; autofill?: Record<string, unknown
 type Listener = (message: unknown) => void;
 
 /** What the native host answers, and the requests it got. */
-let answer: (request: AutofillRequest) => Reply;
+let answer: (request: AutofillRequest) => Reply | Promise<Reply>;
 let requests: AutofillRequest[] = [];
+/** How many connections the worker opened and closed. */
+let opened = 0;
+let closed = 0;
 
 /** A native messaging port with a host that answers in order. */
 function connectNative() {
+  opened++;
   const listeners = new Set<Listener>();
   const send: Listener = (message) => {
     for (const listener of [...listeners]) listener(message);
@@ -48,7 +52,7 @@ function connectNative() {
       reply = { status: 'ok', autofill: { policy: { session_timeout_sec: 0 } } };
     } else {
       requests.push(autofill);
-      reply = answer(autofill);
+      reply = await answer(autofill);
     }
     send({ type: 'encrypted', ...(await session.encrypt(JSON.stringify(reply))) });
   }
@@ -62,7 +66,7 @@ function connectNative() {
     postMessage: (message: never) => {
       queue = queue.then(() => receive(message));
     },
-    disconnect: () => undefined,
+    disconnect: () => closed++,
   };
 }
 
@@ -178,4 +182,39 @@ test('requests at the same time each get their own answer', async () => {
   assert.equal((a.data as Array<{ id: string }>)[0].id, 'at a.example');
   assert.equal((fill.data as { password: string }).password, 'of id-1');
   assert.equal((b.data as Array<{ id: string }>)[0].id, 'at b.example');
+});
+
+/** Wait until the worker and the host, which encrypt in the background, got there. */
+async function until(condition: () => boolean) {
+  for (let i = 0; i < 2000 && !condition(); i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(condition(), 'this never happened');
+}
+
+test('a late answer never reaches the next request, which gets a new connection', async () => {
+  await send({ type: 'status' });
+  requests = [];
+  const [openedBefore, closedBefore] = [opened, closed];
+  let answerLate = () => {};
+  answer = ({ domain }) => {
+    const reply = { status: 'ok', autofill: { credentials: [{ ...stored, id: `at ${domain}` }] } };
+    if (domain !== 'a.example') return reply;
+    return new Promise((resolve) => (answerLate = () => resolve(reply)));
+  };
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const a = send({ type: 'search', domain: 'a.example' });
+    const waiting = [send({ type: 'search', domain: 'b.example' }), send({ type: 'search', domain: 'c.example' })];
+    await until(() => requests.length === 1);
+    mock.timers.tick(10_000);
+    assert.deepEqual(await a, { type: 'error', message: 'Native host response timeout' });
+
+    answerLate();
+    const [b, c] = await Promise.all(waiting);
+    assert.equal((b.data as Array<{ id: string }> | undefined)?.[0].id, 'at b.example');
+    assert.equal((c.data as Array<{ id: string }> | undefined)?.[0].id, 'at c.example');
+    assert.deepEqual([opened - openedBefore, closed - closedBefore], [1, 1]);
+  } finally {
+    mock.timers.reset();
+  }
 });

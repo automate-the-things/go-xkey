@@ -147,6 +147,8 @@ function toBase64(bytes: Uint8Array): string {
 let sessionCrypto: SessionCrypto | null = null;
 let port: chrome.runtime.Port | null = null;
 let connected = false;
+/** The session that is being opened, shared by everyone who needs one. */
+let connecting: Promise<void> | null = null;
 let sessionTimer: ReturnType<typeof setTimeout> | null = null;
 let sessionTimeoutSec = 300; // 5 minutes, 0 = no timeout
 
@@ -201,14 +203,26 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // ---------------------------------------------------------------------------
 
 /**
+ * Make sure there is a session with the native host. Callers at the same time
+ * share one attempt, so none of them closes the connection of another.
+ */
+async function connect(): Promise<void> {
+  if (!connecting) {
+    if (connected && port && sessionCrypto?.ready) {
+      return;
+    }
+    connecting = openSession().finally(() => {
+      connecting = null;
+    });
+  }
+  return connecting;
+}
+
+/**
  * Connect to the native messaging host and perform X25519 ECDH handshake
  * with Ed25519 identity binding.
  */
-async function connect(): Promise<void> {
-  if (connected && port && sessionCrypto?.ready) {
-    return;
-  }
-
+async function openSession(): Promise<void> {
   // Clean up any prior state.
   disconnect();
 
@@ -276,9 +290,10 @@ async function connect(): Promise<void> {
   connected = true;
   resetSessionTimer();
 
-  // Fetch policy to update session timeout.
+  // Fetch policy to update session timeout. This goes past the queue: the
+  // request at its head may be the one that waits for this session.
   try {
-    const policyResp = await sendRequest({
+    const policyResp = await exchange({
       type: 'autofill',
       autofill: { action: 'policy' },
     });
@@ -478,10 +493,17 @@ function generateChallenge(): string {
  * Send a request to the native host and wait for its response.
  *
  * The protocol answers one request at a time and in order, so a request
- * waits for the one before it.
+ * waits for the one before it. When that one timed out, its connection is
+ * closed, and this request opens a new session.
  */
 function sendRequest(request: NativeRequest): Promise<NativeResponse> {
-  const response = lastRequest.then(() => exchange(request));
+  const response = lastRequest.then(async () => {
+    // A new session would end a pairing that waits for the user's code.
+    if (!pairingRequired) {
+      await connect();
+    }
+    return exchange(request);
+  });
   lastRequest = response.catch(() => undefined);
   return response;
 }
@@ -493,10 +515,16 @@ async function exchange(request: NativeRequest): Promise<NativeResponse> {
   if (!connected || !port || !sessionCrypto?.ready) {
     throw new Error('Not connected to xKey');
   }
+  // The request, its listener and its answer all belong to this connection.
+  const requestPort = port;
+  const requestCrypto = sessionCrypto;
 
   // Serialize and encrypt.
   const plaintext = JSON.stringify(request);
-  const { nonce, ciphertext } = await sessionCrypto.encrypt(plaintext);
+  const { nonce, ciphertext } = await requestCrypto.encrypt(plaintext);
+  if (port !== requestPort) {
+    throw new Error('Native host disconnected');
+  }
 
   const encMsg: EncryptedMessage = {
     type: 'encrypted',
@@ -521,30 +549,32 @@ async function exchange(request: NativeRequest): Promise<NativeResponse> {
     pendingResolve = resolve;
     pendingReject = reject;
 
-    // Timeout for response.
-    const timeout = setTimeout(() => {
-      // A disconnect may have ended this request and let the next one start.
+    const handler = (msg: unknown) => {
+      clearTimeout(timeout);
+      requestPort.onMessage.removeListener(handler);
       if (pendingResolve === resolve) {
         pendingResolve = null;
         pendingReject = null;
       }
+      resolve(msg);
+    };
+
+    // An answer that comes after the timeout would reach the next request on
+    // this connection, so the connection ends with the request.
+    const timeout = setTimeout(() => {
+      requestPort.onMessage.removeListener(handler);
+      // A disconnect may have ended this request and let the next one start.
+      if (port === requestPort) {
+        disconnect();
+      }
       reject(new Error('Native host response timeout'));
     }, timeoutMs);
 
-    const handler = (msg: unknown) => {
-      clearTimeout(timeout);
-      port?.onMessage.removeListener(handler);
-      const savedResolve = pendingResolve;
-      pendingResolve = null;
-      pendingReject = null;
-      savedResolve?.(msg);
-    };
-
-    port!.onMessage.addListener(handler);
+    requestPort.onMessage.addListener(handler);
   });
 
   // Send the encrypted message.
-  port.postMessage(encMsg);
+  requestPort.postMessage(encMsg);
 
   // Wait for and decrypt response.
   const rawResponse = await responsePromise;
@@ -559,7 +589,7 @@ async function exchange(request: NativeRequest): Promise<NativeResponse> {
     throw new Error('Unexpected response type from native host');
   }
 
-  const decrypted = await sessionCrypto.decrypt(encResp.nonce, encResp.ciphertext);
+  const decrypted = await requestCrypto.decrypt(encResp.nonce, encResp.ciphertext);
   const response: NativeResponse = JSON.parse(decrypted);
 
   if (response.status === 'error') {
