@@ -86,7 +86,7 @@ var usbNoAddressVerbs = map[string]string{ // group: commands
 	"password":            "type",
 	"pin":                 "change-so change-user reset-lockout set-so set-user status verify",
 	"piv":                 "csr delete export generate import list phone-generate phone-list phone-pull-cert phone-push-cert show status store",
-	"share":               "delete list",
+	"share":               "delete list request",
 	"ssh local":           "hosts keys",
 	"ssh profile":         "add list mv remove",
 	"ssh sessions":        "list remove",
