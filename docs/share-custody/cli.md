@@ -114,7 +114,7 @@ xkey share request ops --key-backend piv --piv-slot 9c \
 | `ErrSharePIVSlotTaken` | The PIV slot holds a key. It is not replaced: name a free slot |
 | `ErrKeysExist` | `<name>` has keys already. Use another name, or delete them with `xkey share delete` |
 | `ErrInvalidHolding` | `<name>` is empty, is longer than 128 bytes, starts or ends with a space, or has an invisible character |
-| `ErrShareRequestMake` | A file or a key could not be made. The cause follows: a file exists already, the suite is unknown, or a FIPS build refuses it. It also comes before the last three refusals above |
+| `ErrShareRequestMake` | A file or a key could not be made. The cause follows: a file exists already, the suite is unknown, or a FIPS build refuses it. It also stands before `ErrSharePIVSlotTaken`, `ErrKeysExist` and `ErrInvalidHolding` |
 
 ## `xkey share list`
 
@@ -131,7 +131,7 @@ keys of `xkey share request` is not in the list.
 
 | Refusal | When |
 |---|---|
-| `ErrShareStoreList` | The store cannot be read, or a share in it cannot be read. The shares that can be read are printed, and the error names the others. `xkey share delete` removes them |
+| `ErrShareStoreList` | The store cannot be read, or a share in it cannot be read. The shares that can be read are printed, and the error names the others. `xkey share delete` removes a share that cannot be read |
 
 ## `xkey share delete <name>`
 

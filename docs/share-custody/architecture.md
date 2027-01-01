@@ -100,4 +100,4 @@ The holder gives the two files of `xkey share request` to the administrator.
 
 - [cli.md](cli.md) — the verbs, their flags and their refusals
 - [seal/architecture.md](../seal/architecture.md) — the barrier
-- [SPEC.md](../SPEC.md#features) — the requirements of the whole feature
+- [SPEC.md](../SPEC.md) — the requirements of the whole feature
