@@ -206,7 +206,8 @@ func refuseSharedUSBURL(cmd *cobra.Command) error {
 	if server := strings.TrimSpace(commandFlagString(cmd, "server")); serverWins && server != "" {
 		return refuseUSBURL(cmd, server)
 	}
-	if local, err := commandFlagBool(cmd, localFlag); err == nil && local {
+	// oidc import has the group's --local and uses the server all the same.
+	if local, err := commandFlagBool(cmd, localFlag); err == nil && local && verb != "oidc import" {
 		return nil
 	}
 	return refuseUSBURL(cmd, resolveXKMSdURL())

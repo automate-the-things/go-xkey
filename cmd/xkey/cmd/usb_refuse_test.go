@@ -465,6 +465,22 @@ func TestUSBRefusal_AccessMode(t *testing.T) {
 	assert.Empty(t, shown, "the command asked for something")
 }
 
+// TestUSBRefusal_OIDCImportLocal names a token file that does not exist: a
+// command that reads it first returns the file error.
+func TestUSBRefusal_OIDCImportLocal(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "auth.json")
+	for name, args := range map[string][]string{"with --local": {"--local"}, "without": nil} {
+		t.Run(name, func(t *testing.T) {
+			isolateUSBRefusal(t)
+			t.Setenv(envXKMSdURL, "usb://")
+
+			err := executeRoot(t, append([]string{"oidc", "import", "codex", "--codex-auth", missing}, args...)...)
+			requireUSBRefusal(t, err, "oidc import", usbTCPRoute)
+			assert.NotErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
 // TestUSBRefusal_PhoneBridge has the shared dial and the bridge of device
 // listen and device relay. The ble build has the other users of the dial:
 // TestUSBRefusal_PhoneBridgeUsers.
