@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/notify"
+	"github.com/automate-the-things/go-xkey/pkg/presence"
 )
 
 // sudoRunuserBin is the runuser(1) binary (util-linux) used to run desktop
@@ -57,15 +58,6 @@ func buildSudoDialogArgv(sudoUser string, req *notify.TouchRequest, timeout time
 	}
 }
 
-// buildSudoTouchArgv builds the argv that runs "xkey touch --socket
-// <socketPath>" as sudoUser after a dialog is approved. execPath and
-// socketPath come from the running process (os.Executable, the resolved
-// --socket flag), not from a WebAuthn caller, so there is nothing to
-// substitute or sanitize here.
-func buildSudoTouchArgv(sudoUser, execPath, socketPath string) []string {
-	return []string{sudoRunuserBin, "-u", sudoUser, "--", execPath, "touch", "--socket", socketPath}
-}
-
 // buildSudoPassiveArgv builds the argv that sends a passive notify-send
 // desktop notification as sudoUser. As with buildSudoDialogArgv, req's
 // fields are placed in their own argv elements, never in shell text. The
@@ -81,39 +73,43 @@ func buildSudoPassiveArgv(sudoUser, sudoUID string, req *notify.TouchRequest) []
 }
 
 // sudoDialogNotifier shows an interactive zenity confirmation dialog as the
-// invoking (non-root) user when "xkey fido2" runs under sudo, then runs the
-// touch command as that user if and only if the dialog was approved
-// (zenity exits 0). The approve-then-touch sequencing that used to be a
-// shell "&&" is ordinary Go control flow here: neither step is ever handed
-// to a shell.
+// invoking (non-root) user when "xkey fido2" runs under sudo, then approves the
+// request the dialog was shown for if and only if the dialog was approved
+// (zenity exits 0). It answers the handler in this process instead of running
+// "xkey touch": a touch does not say which request it is for, so a dialog left
+// open could approve a later one.
 type sudoDialogNotifier struct {
-	sudoUser   string
-	execPath   string
-	socketPath string
-	timeout    time.Duration
-	logger     *slog.Logger
-	closed     atomic.Bool
+	sudoUser string
+	handler  *presence.SocketHandler
+	timeout  time.Duration
+	logger   *slog.Logger
+	closed   atomic.Bool
 }
 
-// newSudoDialogNotifier creates a sudoDialogNotifier.
-func newSudoDialogNotifier(sudoUser, execPath, socketPath string, timeout time.Duration, logger *slog.Logger) *sudoDialogNotifier {
+// newSudoDialogNotifier creates a sudoDialogNotifier that answers the requests
+// of handler.
+func newSudoDialogNotifier(sudoUser string, handler *presence.SocketHandler, timeout time.Duration, logger *slog.Logger) *sudoDialogNotifier {
 	return &sudoDialogNotifier{
-		sudoUser:   sudoUser,
-		execPath:   execPath,
-		socketPath: socketPath,
-		timeout:    timeout,
-		logger:     logger,
+		sudoUser: sudoUser,
+		handler:  handler,
+		timeout:  timeout,
+		logger:   logger,
 	}
 }
 
-// NotifyTouchRequired shows the zenity dialog and, on approval, runs the
-// touch command. It runs asynchronously; execution errors and a denied or
-// timed-out dialog are logged but do not block the caller.
+// NotifyTouchRequired shows the zenity dialog and, on approval, approves the
+// request that raised it. It runs asynchronously; execution errors and a
+// denied or timed-out dialog are logged but do not block the caller.
 func (n *sudoDialogNotifier) NotifyTouchRequired(req *notify.TouchRequest) error {
 	if n.closed.Load() {
 		return notify.ErrNotifierClosed
 	}
 
+	request := n.handler.RequestFor(req)
+	if request == "" {
+		n.logger.Info("touch request already settled, no dialog shown")
+		return nil
+	}
 	sanitized := notify.SanitizeTouchRequest(req)
 
 	go func() {
@@ -126,17 +122,25 @@ func (n *sudoDialogNotifier) NotifyTouchRequired(req *notify.TouchRequest) error
 				slog.String("error", err.Error()))
 			return
 		}
-
-		touchArgv := buildSudoTouchArgv(n.sudoUser, n.execPath, n.socketPath)
-		touch := exec.Command(touchArgv[0], touchArgv[1:]...)
-		if err := touch.Run(); err != nil {
-			n.logger.Error("touch approval command failed",
-				slog.String("sudo_user", n.sudoUser),
-				slog.String("error", err.Error()))
-		}
+		n.approve(request)
 	}()
 
 	return nil
+}
+
+// approve approves the named request, the one an approved dialog was shown
+// for. If that request is no longer waiting, nothing is approved.
+func (n *sudoDialogNotifier) approve(request string) {
+	approved, err := n.handler.ApproveRequest(request)
+	switch {
+	case err != nil:
+		n.logger.Error("touch approval failed",
+			slog.String("sudo_user", n.sudoUser),
+			slog.String("error", err.Error()))
+	case !approved:
+		n.logger.Info("touch dialog approved too late, its request is settled",
+			slog.String("sudo_user", n.sudoUser))
+	}
 }
 
 // Close is a no-op for sudoDialogNotifier. Subsequent calls to

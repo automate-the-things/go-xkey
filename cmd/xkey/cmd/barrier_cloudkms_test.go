@@ -16,9 +16,9 @@ package cmd
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -80,7 +80,7 @@ func TestPersistBarrierCloudKMSConfig_NonCloudStrategyIsNoOp(t *testing.T) {
 	defer func() { loadedConfig = saved }()
 
 	for _, s := range []string{"", "software", "tpm2", "pkcs11"} {
-		err := persistBarrierCloudKMSConfig(s)
+		err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, s)
 		require.NoError(t, err, "strategy %q must be a no-op", s)
 	}
 }
@@ -93,7 +93,7 @@ func TestPersistBarrierCloudKMSConfig_NoConfigLoaded(t *testing.T) {
 	loadedConfig = nil
 	defer func() { loadedConfig = saved }()
 
-	err := persistBarrierCloudKMSConfig("aws_kms")
+	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
 	require.ErrorIs(t, err, ErrBarrierConfigNotLoaded)
 }
 
@@ -103,11 +103,9 @@ func TestPersistBarrierCloudKMSConfig_NoConfigLoaded(t *testing.T) {
 // mechanism unseal and headless serve rely on to rebuild the same strategy
 // without repeating the flags.
 func TestPersistBarrierCloudKMSConfig_AWSKMS(t *testing.T) {
-	tmpDir := t.TempDir()
-	config.SetConfigDir(tmpDir)
+	home := useBarrierHome(t)
 	savedCfg := loadedConfig
 	defer func() {
-		config.ResetConfigDir()
 		loadedConfig = savedCfg
 		barrierAWSRegion = ""
 		barrierAWSEndpoint = ""
@@ -119,10 +117,10 @@ func TestPersistBarrierCloudKMSConfig_AWSKMS(t *testing.T) {
 	barrierAWSEndpoint = "https://kms.example.test"
 	barrierAWSKeyID = "arn:aws:kms:us-west-2:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 
-	err := persistBarrierCloudKMSConfig("aws_kms")
+	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
 	require.NoError(t, err)
 
-	loaded, err := config.LoadFromPath(filepath.Join(tmpDir, "xkey.yaml"))
+	loaded, err := config.LoadFromPath(home.ConfigPath())
 	require.NoError(t, err)
 	require.NotNil(t, loaded.Barrier.CloudKMS.AWSKMS)
 	assert.Equal(t, "us-west-2", loaded.Barrier.CloudKMS.AWSKMS.Region)
@@ -152,7 +150,7 @@ func TestPersistBarrierCloudKMSConfig_AWSKMSInvalid(t *testing.T) {
 	loadedConfig = &config.Config{}
 	barrierAWSRegion = ""
 
-	err := persistBarrierCloudKMSConfig("aws_kms")
+	err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, "aws_kms")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, config.ErrBarrierCloudKMSConfigInvalid))
 }
@@ -221,20 +219,17 @@ func TestPersistBarrierCloudKMSConfig_OtherProviders(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.strategy, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			config.SetConfigDir(tmpDir)
-			t.Cleanup(config.ResetConfigDir)
+			configPath := useBarrierHome(t).ConfigPath()
 			saved := loadedConfig
 			t.Cleanup(func() { loadedConfig = saved })
 			loadedConfig = config.DefaultConfig()
-			configPath := filepath.Join(tmpDir, "xkey.yaml")
 
-			err := persistBarrierCloudKMSConfig(tt.strategy)
+			err := persistBarrierCloudKMSConfig(&pflag.FlagSet{}, tt.strategy)
 			require.ErrorIs(t, err, config.ErrBarrierCloudKMSConfigInvalid, "the required flags are unset")
 			assert.NoFileExists(t, configPath, "a refused configuration is never written")
 
 			tt.setFlags(t)
-			require.NoError(t, persistBarrierCloudKMSConfig(tt.strategy))
+			require.NoError(t, persistBarrierCloudKMSConfig(&pflag.FlagSet{}, tt.strategy))
 
 			loaded, err := config.LoadFromPath(configPath)
 			require.NoError(t, err)
@@ -259,4 +254,71 @@ func TestNormalizeAmbientSecret_ConfiguredValuePassesThrough(t *testing.T) {
 	sv := &xkms.SecretValue{Raw: "credential://db-password"}
 	got := normalizeAmbientSecret(sv)
 	require.Same(t, sv, got)
+}
+
+// cloudKMSProviderFake is a cloud KMS backend that already holds the seal key,
+// or that fails to look it up with keyErr. Like the real ones, its Close does
+// not close the storage it was given.
+type cloudKMSProviderFake struct {
+	xkms.KeyProvider
+	keyErr error
+	closes int
+}
+
+func (p *cloudKMSProviderFake) GetSymmetricKey(context.Context, *xkms.KeyAttributes) (xkms.SymmetricKey, error) {
+	return nil, p.keyErr
+}
+
+func (p *cloudKMSProviderFake) GenerateSymmetricKey(context.Context, *xkms.KeyAttributes) (xkms.SymmetricKey, error) {
+	return nil, errors.New("unexpected key generation")
+}
+
+func (p *cloudKMSProviderFake) SymmetricEncrypter(context.Context, *xkms.KeyAttributes) (xkms.SymmetricEncrypter, error) {
+	return nil, errors.New("unexpected encrypter")
+}
+
+func (p *cloudKMSProviderFake) Seal(context.Context, []byte, *xkms.SealOptions) (*xkms.SealedData, error) {
+	return nil, errors.New("unexpected seal")
+}
+
+func (p *cloudKMSProviderFake) Unseal(context.Context, *xkms.SealedData, *xkms.UnsealOptions) ([]byte, error) {
+	return nil, errors.New("unexpected unseal")
+}
+
+func (p *cloudKMSProviderFake) CanSeal() bool { return true }
+
+func (p *cloudKMSProviderFake) Close() error {
+	p.closes++
+	return nil
+}
+
+// TestBuildAWSKMSBarrierStrategy_ClosesMetadataStorage tests the last step of
+// every cloud KMS builder with the AWS KMS strategy: it needs no build tag and
+// no provider.
+func TestBuildAWSKMSBarrierStrategy_ClosesMetadataStorage(t *testing.T) {
+	t.Run("built", func(t *testing.T) {
+		provider := &cloudKMSProviderFake{}
+		storage := &countingStorage{StorageBackend: xkms.NewStorageMemory(), closeErr: errors.New("close failed")}
+
+		strategy, closer, err := assembleCloudKMSStrategy(t.Context(), xkms.StrategyAWSKMS, xkms.StoreAWSKMS, provider, storage)
+		require.NoError(t, err)
+		assert.Equal(t, xkms.StrategyAWSKMS, strategy.ID())
+		assert.Zero(t, storage.closes, "the strategy still needs its storage")
+
+		require.ErrorIs(t, closer.Close(), storage.closeErr)
+		assert.Equal(t, 1, provider.closes)
+		assert.Equal(t, 1, storage.closes)
+	})
+
+	t.Run("not built", func(t *testing.T) {
+		provider := &cloudKMSProviderFake{keyErr: errors.New("access denied")}
+		storage := &countingStorage{StorageBackend: xkms.NewStorageMemory()}
+
+		strategy, closer, err := assembleCloudKMSStrategy(t.Context(), xkms.StrategyAWSKMS, xkms.StoreAWSKMS, provider, storage)
+		require.ErrorIs(t, err, provider.keyErr)
+		assert.Nil(t, strategy)
+		assert.Nil(t, closer)
+		assert.Equal(t, 1, provider.closes)
+		assert.Equal(t, 1, storage.closes)
+	})
 }

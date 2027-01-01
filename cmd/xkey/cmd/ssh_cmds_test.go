@@ -51,6 +51,7 @@ func sshTestCmd(t *testing.T) (*cobra.Command, *bytes.Buffer) {
 	}
 	fs.Int("bits", 0, "")
 	fs.Bool("local", false, "")
+	addBarrierPasswordFlags(cmd)
 
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
@@ -367,6 +368,7 @@ func extractPublicLine(t *testing.T, out string) string {
 
 func TestSSHHandlers_RefuseBarrierEncryptedStore(t *testing.T) {
 	home := withEmbeddedSSHStore(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
 
 	// Simulate an initialized barrier over the SSH store root.
 	dataDir := filepath.Join(home, ".xkey-store")
@@ -389,8 +391,10 @@ func TestSSHHandlers_RefuseBarrierEncryptedStore(t *testing.T) {
 			cmd, _ := sshTestCmd(t)
 			setSSHFlags(t, cmd, tt.flags)
 			err := tt.run(cmd, tt.args)
-			assert.ErrorIs(t, err, ErrSSHStoreBarrierEncrypted,
+			assert.ErrorIs(t, err, ErrBarrierStoreOpenFailed,
 				"the CLI must refuse rather than silently open a plaintext store")
+			assert.ErrorIs(t, err, ErrServeBarrierPasswordRequired)
+			assert.NoDirExists(t, filepath.Join(dataDir, "ssh"), "no plain store is made")
 		})
 	}
 }
@@ -463,7 +467,17 @@ func TestSSHTestCmdFlagsMatchRealCommandFlags(t *testing.T) {
 		sshKeysGenerateCmd, sshKeysImportCmd, sshKeysListCmd, sshKeysGetCmd,
 		sshKeysDeleteCmd, sshKeysExportCmd,
 	} {
+		// A command that ran before has the flags of its parents and cobra's
+		// --help in its set too. LocalFlags leaves the first out, but merges
+		// them into the command for the tests that follow.
+		inherited := map[*pflag.Flag]bool{}
+		sub.VisitParents(func(parent *cobra.Command) {
+			parent.PersistentFlags().VisitAll(func(f *pflag.Flag) { inherited[f] = true })
+		})
 		sub.Flags().VisitAll(func(f *pflag.Flag) {
+			if _, builtIn := f.Annotations[cobra.FlagSetByCobraAnnotation]; builtIn || inherited[f] {
+				return
+			}
 			assert.True(t, defined[f.Name],
 				"%s defines --%s which the test harness does not model", sub.Name(), f.Name)
 		})

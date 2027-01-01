@@ -23,12 +23,12 @@ func TestKeyBackendConfigs_LocalBackends(t *testing.T) {
 	c := &Config{}
 	c.TPM.Device = "/dev/tpmrm0"
 	c.Backends.Local = []LocalBackendConfig{
-		{Category: "tpm2", TPM2: &TPM2BackendConfig{Device: "/dev/tpm1", Simulator: true}},
+		{Category: "tpm2", TPM2: &TPM2BackendConfig{Device: "/dev/tpm1"}},
 		{Category: "pkcs11", PKCS11: &PKCS11BackendConfig{LibraryPath: "/usr/lib/softhsm/libsofthsm2.so", SlotID: 3}},
 		{Category: "software"},
 	}
 	assert.Equal(t, map[string]map[string]interface{}{
-		"tpm2":   {"device": "/dev/tpm1", "use_simulator": true},
+		"tpm2":   {"device": "/dev/tpm1"},
 		"pkcs11": {"library": "/usr/lib/softhsm/libsofthsm2.so", "slot": 3},
 	}, c.KeyBackendConfigs(), "a local TPM 2.0 backend wins over the shared TPM device")
 }

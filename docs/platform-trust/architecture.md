@@ -1,6 +1,7 @@
 # Platform Trust — Architecture
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
+> Conflicts with this document are defects. Fix them here first.
 
 ## The problem
 
@@ -17,7 +18,7 @@ Two halves.
 
 **Bootstrap** — `xkey trust bootstrap` runs the same dispatch library the rest
 of the stack uses, `go-xkms/pkg/trust/bootstrap`
-([`../../../docs/trust-bootstrap/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)),
+([`go-xkms/docs/trust-bootstrap/architecture.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)),
 with `--method dane,noise,spki,direct`. Nothing is reimplemented here; xkey is a
 client of that library, which is the architecture rule between the modules.
 
@@ -37,11 +38,18 @@ client of that library, which is the architecture rule between the modules.
 `--purpose` is a **required** flag on that verb. A certificate without a purpose
 is not a universal trust anchor; it is an unclassified one.
 
+**Local, or the server's.** The CLI keeps this store locally by default. With
+an xkmsd endpoint configured, every `trust` verb that reads or writes it acts
+on the server's trust-root store through xkmsd's `TrustRoot*` RPCs instead
+(`openTrustRoots`, `cmd/xkey/cmd/trust.go`), with the same purposes, and never
+falls back to the local store. On that path `classify` can only quarantine
+(`--purpose synced`), and `install` accepts only a TLS-anchor purpose.
+
 **Sync never chooses a purpose.** Certificates a paired device sends through
 `remote.syncTrustStore`, `xkey device sync`, or CA sync are stored as `synced`
-(`xkey/pkg/sync/service.go`, `QuarantineImportOptions`), never auto-classified: a
+(`pkg/sync/service.go`, `QuarantineImportOptions`), never auto-classified: a
 phone is a peer, not an authority over this host's roots. `synced` is absent
-from the TLS anchor set (`tlsAnchorPurposes`, `pkg/attestation/truststore/import.go`)
+from the TLS anchor set (`tlsAnchorPurposes`, `go-xkms/pkg/attestation/truststore/import.go`)
 and refused by the attestation verifier's pool builder
 (`truststore.IsAnchorPurpose`), so it anchors nothing until the operator
 reclassifies it.
@@ -50,14 +58,14 @@ reclassifies it.
 path — `xkey trust bootstrap`, `xkey trust fetch`/`import-platform`, and the
 GUI's trust-strap import (`TrustService.ImportFromTrustStrap`) — files what it
 fetched under `bootstrap-ca`, sourced `platform:<host>`, through the one helper
-`truststore.BootstrapImportOptions` (`pkg/attestation/truststore/import.go`). The
+`truststore.BootstrapImportOptions` (`go-xkms/pkg/attestation/truststore/import.go`). The
 server chose the bundle; auto-classifying it would let the server choose an
 attestation purpose too. Only `fetch`/`import-platform` take `--purpose`/
 `--source` overrides.
 
 **Restore puts back what was backed up.** `xkey backup restore` files each
 certificate under the purpose, source and tags its archive recorded
-(`recordedImportOptions`, `xkey/pkg/backup/service.go`), never
+(`recordedImportOptions`, `pkg/backup/service.go`), never
 auto-classified — re-classifying would promote a `synced` certificate out of
 quarantine. An archive entry with no recorded purpose, or one that is not a
 trust-store purpose, refuses the whole trust-store restore before anything is
@@ -79,9 +87,9 @@ on a certificate they mint. Another attestation root is filed explicitly:
 shorthand for the whole flow against a platform instance: fetch the bundle
 over SPKI-pinned TLS and (optionally) install it, with **no TOFU**. They do
 **not** go through the bootstrap dispatch library above — they call a
-separate, lower-level go-xkms package, `pkg/trust/fetcher`
+separate, lower-level go-xkms package, `go-xkms/pkg/trust/fetcher`
 (re-exported as `xkms.TrustFetcher*`), a single-method HTTPS client that only
-ever verifies by SPKI pin. `pkg/trust/bootstrap` and `pkg/trust/fetcher` are
+ever verifies by SPKI pin. `go-xkms/pkg/trust/bootstrap` and `go-xkms/pkg/trust/fetcher` are
 two independent packages: the former dispatches across DANE/Noise/SPKI/Direct
 looking for the first method that verifies; the latter has exactly one
 verification method and no fallback.
@@ -103,9 +111,9 @@ Rejected alternatives:
 |---|---|
 | Bootstrap dispatch | `go-xkms/pkg/trust/bootstrap` |
 | SPKI-pinned direct fetch | `go-xkms/pkg/trust/fetcher` |
-| Local truststore | `pkg/attestation/truststore` |
-| OS/NSS trust integration | `xkey/pkg/nssdb` |
-| CLI | `xkey/cmd/xkey/cmd/trust.go`, `xkey/cmd/xkey/cmd/trust_fetch.go` |
+| Local truststore | `go-xkms/pkg/attestation/truststore` |
+| OS/NSS trust integration | `pkg/nssdb` |
+| CLI | `cmd/xkey/cmd/trust.go`, `cmd/xkey/cmd/trust_fetch.go` |
 | Platform CA import | `xkey trust fetch`/`import-platform`, over SPKI-pinned TLS |
 | Attestation anchors | `go-xkms/pkg/attestation/truststore` |
 
@@ -123,15 +131,16 @@ between xkey and any server it bootstraps trust from, in either direction.
 
 ```
 xkey trust bootstrap --method dane,noise,spki --timeout 60s
-   → go-xkms/pkg/trust/bootstrap.Fetch  (first configured method that verifies)
+   → settings from trust.bootstrap in the configuration file; server URLs must be https with a host name
+   → go-xkms/pkg/trust/bootstrap.Fetch, once for each method  (first configured method that verifies; stops at an identity mismatch)
    ← CA bundle
-   → pkg/attestation/truststore: stored under bootstrap-ca, source platform:<host>
+   → go-xkms/pkg/attestation/truststore (or xkmsd's TrustRootImport): stored under bootstrap-ca, source platform:<host>
 
 xkey trust classify <fingerprint> --purpose tpm-manufacturer
    → the certificate becomes an anchor for that purpose only
 
 xkey trust install <fingerprint>
-   → xkey/pkg/nssdb + OS trust store: the system and browsers now trust it
+   → pkg/nssdb + OS trust store: the system and browsers now trust it
 
 xkey trust fetch https://kms.example.com:8443/v1/ca/bootstrap --spki-pin <hex>
 xkey trust import-platform kms.example.com:8443 --spki-pin <hex>
@@ -146,7 +155,11 @@ it also reaches a non-canonical bundle endpoint an operator has configured.
 
 - **The anchor is out of band.** DANE needs a validating resolver; `spki` and
   `noise` need a value handed to you through a channel you already trust;
-  `direct` trusts the public web PKI and nothing more.
+  `direct` trusts the public web PKI and nothing more. For that reason every
+  server URL of `trust bootstrap` must be `https`; any other scheme is refused
+  before a connection is made, and a redirect to `http` ends the command.
+- **A mismatch is final.** A server that contradicts the pin, the TLSA record or
+  the Noise key ends `trust bootstrap`. A weaker method must not vouch for it.
 - **Purpose is enforcement, not a label.** A `general` certificate is not an
   attestation anchor. Classifying broadly to make something work is how
   attestation stops meaning anything.

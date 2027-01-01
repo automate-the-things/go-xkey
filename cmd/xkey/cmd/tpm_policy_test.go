@@ -33,6 +33,8 @@ import (
 	"github.com/automate-the-things/go-xkey/internal/tpmpolicyfake"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // serverTPMPolicies points the tpm policy commands at a fake xkmsd for the
@@ -92,6 +94,39 @@ func TestTPMPolicyCreate_ServerModeCapturesAndRenders(t *testing.T) {
 	assert.Contains(t, out, "Name:         boot")
 	assert.Contains(t, out, "Branch:       name=branch-1;pcr=sha256:7 (approved: yes)")
 	assert.Contains(t, out, "aa")
+}
+
+// create --pcrs says on stderr, not in the output, that a change of the PCR
+// values ends the use of what is bound to the policy.
+func TestTPMPolicyCreate_PCRsWarnThatObjectsAreLostWithTheValues(t *testing.T) {
+	create := func(t *testing.T, stderr io.Writer) (string, error) {
+		serverTPMPolicies(t)
+		cmd := &cobra.Command{}
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(stderr)
+		cmd.SetContext(t.Context())
+		err := runTPMPolicyCreate(cmd, []string{"boot"})
+		return out.String(), err
+	}
+
+	withTPMPolicyFlags(t, "0,7", "sha256", false, false)
+	var stderr bytes.Buffer
+	out, err := create(t, &stderr)
+	require.NoError(t, err)
+	assert.Contains(t, stderr.String(), `Warning: a key or sealed object bound to TPM policy "boot" cannot be used after`)
+	assert.Contains(t, stderr.String(), "created or sealed again")
+	assert.NotContains(t, out, "Warning")
+
+	_, err = create(t, failingWriter{})
+	require.NoError(t, err, "the policy was created")
+
+	withTPMPolicyFlags(t, "", "", false, false)
+	withTPMPolicyBranches(t, []string{"auth_value"}, "")
+	stderr.Reset()
+	_, err = create(t, &stderr)
+	require.NoError(t, err)
+	assert.Empty(t, stderr.String())
 }
 
 func TestTPMPolicyCreate_CompositeBranchesAndDescription(t *testing.T) {
@@ -179,10 +214,13 @@ func TestTPMPolicyGetUpdateRevoke(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "Approved:     yes")
 
+	// A pcr policy is re-approved only from a signed CoRIM: update by name
+	// alone is refused, and the refusal says so.
 	fake.SetPCR(7, []byte{0xbb})
-	out, err = runTPMPolicyCommand(t, runTPMPolicyUpdate, "boot")
-	require.NoError(t, err)
-	assert.Contains(t, out, "bb")
+	_, err = runTPMPolicyCommand(t, runTPMPolicyUpdate, "boot")
+	assert.ErrorIs(t, err, services.ErrTPMPolicyCoRIMRequired)
+	assert.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)
+	assert.Contains(t, err.Error(), "signed CoRIM")
 
 	out, err = runTPMPolicyCommand(t, runTPMPolicyRevoke, "boot")
 	require.NoError(t, err)
@@ -377,9 +415,72 @@ func TestTPMPolicyCreate_RefusesAnExistingName(t *testing.T) {
 	assert.Contains(t, out, "PCRs changed: 7")
 }
 
+// localTPMPolicies points the tpm policy commands at a session that says it is
+// local but keeps its policies in the returned fake, and replaces the sealing
+// of the barrier password with seal: neither touches a TPM.
+func localTPMPolicies(t *testing.T, seal func(name, password string) error) *tpmpolicyfake.Fake {
+	t.Helper()
+	fake := serverTPMPolicies(t)
+	tpmPolicySessionFactory = func(*cobra.Command) (*tpmPolicySession, error) {
+		svc := services.NewTPMPolicyService()
+		svc.SetClient(fake)
+		return &tpmPolicySession{svc: svc, local: &localtpm.Policies{}}, nil
+	}
+	previous := enableLocalAutoUnseal
+	enableLocalAutoUnseal = func(_ *localtpm.Policies, name, password string) error {
+		return seal(name, password)
+	}
+	t.Cleanup(func() { enableLocalAutoUnseal = previous })
+	return fake
+}
+
+// TestEnableLocalAutoUnseal_PasswordError requires a password that cannot be
+// read to leave no policy behind, so that the same command can run again.
+func TestEnableLocalAutoUnseal_PasswordError(t *testing.T) {
+	var sealed []string
+	fake := localTPMPolicies(t, func(name, password string) error {
+		sealed = append(sealed, name+":"+password)
+		return nil
+	})
+	withTPMPolicyFlags(t, "7", "sha256", true, false)
+
+	pipeBarrier(t, "")
+	_, err := runTPMPolicyCommand(t, runTPMPolicyCreate, "boot")
+	require.ErrorIs(t, err, ErrBarrierPasswordEmpty)
+	_, err = fake.TPMPolicyGet(t.Context(), &transport.TPMPolicyRequest{Name: "boot"})
+	require.ErrorIs(t, err, xkms.ErrTPMPolicyNotFound)
+	assert.Empty(t, sealed)
+
+	pipeBarrier(t, "barrier password")
+	out, err := runTPMPolicyCommand(t, runTPMPolicyCreate, "boot")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Auto-unseal:  yes")
+	assert.Equal(t, []string{"boot:barrier password"}, sealed)
+}
+
+// TestEnableLocalAutoUnseal_SealErrorNamesThePolicy requires the error to name
+// the policy that stays when the password cannot be sealed under it.
+func TestEnableLocalAutoUnseal_SealErrorNamesThePolicy(t *testing.T) {
+	sealErr := errors.New("seal failed")
+	fake := localTPMPolicies(t, func(string, string) error { return sealErr })
+	withTPMPolicyFlags(t, "7", "sha256", true, false)
+
+	pipeBarrier(t, "barrier password")
+	_, err := runTPMPolicyCommand(t, runTPMPolicyCreate, "boot")
+	require.ErrorIs(t, err, sealErr)
+	assert.ErrorContains(t, err, `policy "boot" was created`)
+	_, err = fake.TPMPolicyGet(t.Context(), &transport.TPMPolicyRequest{Name: "boot"})
+	require.NoError(t, err)
+
+	// The auto-unseal command reports the same failure as it is.
+	pipeBarrier(t, "barrier password")
+	_, err = runTPMPolicyCommand(t, runTPMPolicyAutoUnseal, "boot")
+	require.ErrorIs(t, err, sealErr)
+}
+
 func TestOpenLocalTPMPolicies_FailsWithoutATPM(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, err := openLocalTPMPolicies(logger, t.TempDir(), filepath.Join(t.TempDir(), "no-such-tpm"), false)
+	_, err := openLocalTPMPolicies(logger, t.TempDir(), filepath.Join(t.TempDir(), "no-such-tpm"))
 	assert.ErrorIs(t, err, ErrLocalTPMPoliciesOpenFailed)
 }
 
@@ -387,7 +488,7 @@ func TestTryBarrierPolicyAutoUnseal_FailsWithoutATPM(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	barrierSvc := services.NewBarrierService(t.TempDir(), logger)
 	unsealed, closer, err := tryBarrierPolicyAutoUnseal(context.Background(), logger, barrierSvc, t.TempDir(),
-		xkms.StrategyPassphrase, filepath.Join(t.TempDir(), "no-such-tpm"), false)
+		xkms.StrategyPassphrase, filepath.Join(t.TempDir(), "no-such-tpm"))
 	assert.False(t, unsealed)
 	assert.Nil(t, closer)
 	assert.ErrorIs(t, err, ErrLocalTPMPoliciesOpenFailed)

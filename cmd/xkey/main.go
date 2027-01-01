@@ -16,21 +16,17 @@ package main
 import (
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
-	"github.com/automate-the-things/go-xkey/frontend"
-	"github.com/automate-the-things/go-xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
+	"github.com/automate-the-things/go-xkey/pkg/gitsigning"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
-
-// guiRun starts the Wails GUI. It is a variable so tests can exercise the
-// GUI dispatch branch of run() without opening a window.
-var guiRun = gui.Run
 
 // cliExecute runs the cobra command tree. It is a variable for the same
 // reason as guiRun.
@@ -40,10 +36,20 @@ var cliExecute = cmd.Execute
 // tests can exercise the GUI dispatch path in builds without the GUI tags.
 var guiBuilt = guiBuildTagPresent
 
+// hardenProcess protects the memory of the process. It is a variable so tests can
+// make it fail.
+var hardenProcess = func() error {
+	_, err := secure.HardenProcess(nil)
+	return err
+}
+
 func main() {
 	// Before anything constructs protected memory: a debugger or a same-user
 	// process must not be able to read it through ptrace or /proc/<pid>/mem.
-	if _, err := secure.HardenProcess(nil); err != nil {
+	if err := hardenProcess(); err != nil {
+		// No command runs, so every command is protected here: a standard error
+		// that nobody reads must not change the exit status.
+		stdio.ProtectPipes()
 		_, _ = fmt.Fprintf(os.Stderr, "xkey: process hardening: %v\n", err)
 		os.Exit(1)
 	}
@@ -56,6 +62,11 @@ func main() {
 // messaging rewrite, error reporting) can be exercised directly.
 func run(argv []string, stderr io.Writer) int {
 	os.Args = argv
+
+	// git calls xkey through a link with this name for each signature.
+	if len(argv) > 0 && filepath.Base(argv[0]) == gitsigning.ProgramName {
+		return cmd.GitSign(argv, stderr)
+	}
 
 	// Chrome launches native messaging hosts as:
 	//   /path/to/xkey chrome-extension://EXTENSION_ID/
@@ -86,28 +97,37 @@ func run(argv []string, stderr io.Writer) int {
 			return 1
 		}
 
-		subFS, err := fs.Sub(frontend.Assets, "dist")
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "failed to load frontend assets: %v\n", err)
-			return 1
-		}
-		gui.Assets = subFS
-		gui.FirmwareVersion = gui.ParseFirmwareVersion(cmd.Version)
-
-		if err := guiRun(); err != nil {
-			_, _ = fmt.Fprintf(stderr, "GUI error: %v\n", err)
-			return 1
-		}
-		return 0
+		return startGUI(stderr)
 	}
 
 	// Strip --no-gui and --gui flags before cobra processes args.
 	os.Args = stripFlags(os.Args, "--no-gui", "--gui")
+	// The daemon logs its audit records to standard error, and a record that
+	// cannot be written must refuse the touch. A failed start must end with its
+	// own exit status, so this covers all of the dispatch and the error line
+	// below.
+	if selectsFIDO2(os.Args[1:]) {
+		stdio.ProtectPipes()
+		defer stdio.StopProtectingPipes()
+	}
 	if err := cliExecute(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
 		return cmd.ExitCode(err)
 	}
 	return 0
+}
+
+// selectsFIDO2 reports whether args (without the program name) run the FIDO2
+// daemon: the fido2 command, or its alias fido2 start.
+func selectsFIDO2(args []string) bool {
+	selected, _, err := cmd.RootCmd.Find(args)
+	if err != nil {
+		return false
+	}
+	if selected.Name() == "start" && selected.HasParent() {
+		selected = selected.Parent()
+	}
+	return selected.Name() == "fido2" && selected.Parent() == cmd.RootCmd
 }
 
 // printGUIBuildHelp explains that the binary lacks Wails GUI support and how
@@ -120,11 +140,11 @@ func printGUIBuildHelp(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "The Wails GUI requires one of the build tags 'production', 'dev', or 'bindings'.")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Rebuild with:")
-	_, _ = fmt.Fprintln(w, "  make -C xkey build-local           # recommended; installs frontend + GUI")
-	_, _ = fmt.Fprintln(w, "  make -C xkey build                 # builds inside the Docker builder image")
+	_, _ = fmt.Fprintln(w, "  make build-local           # recommended; installs frontend + GUI")
+	_, _ = fmt.Fprintln(w, "  make build                 # builds inside the Docker builder image")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Or pass tags directly:")
-	_, _ = fmt.Fprintln(w, "  cd xkey && go build -tags 'ble production codec_json' -o xkey ./cmd/xkey")
+	_, _ = fmt.Fprintln(w, "  go build -tags 'ble production codec_json' -o xkey ./cmd/xkey")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Or run the CLI explicitly with --no-gui.")
 }

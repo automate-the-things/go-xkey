@@ -1,0 +1,49 @@
+# Licence allowlist for the dependencies xKey ships.
+#
+# One SPDX licence identifier per line; `#` starts a comment. The owner
+# allowed these licences (owner rulings 2121 and 2122; handbook
+# software/conventions/sbom-and-licences.md and the SPEC row `sbom`).
+# `make licence-inventory` lists every dependency of the released xkey
+# binaries and the frontend, and marks each `allowed`, `off-list` or
+# `unknown` against this list.
+#
+# MPL-2.0 is allowed file by file: a modified MPL-2.0 file stays under
+# MPL-2.0 and its source is offered, but linking it does not put the rest of
+# xKey under the MPL.
+#
+# Exceptions. A dependency whose licence is not on this list ships only
+# under an exception the owner has approved. Each exception is recorded
+# below, under "Exceptions", as a comment that names:
+#   - the dependency (module or package path and version or, where the owner
+#     approved the module by name, the module path alone),
+#   - its licence (SPDX identifier),
+#   - where it is linked (which release variants and architectures, or the
+#     frontend bundle),
+#   - the reason it is needed,
+#   - the owner's approval (the ruling or message that granted it).
+# An exception covers only the dependency it names. It does not add that
+# dependency's licence to this list.
+
+MIT
+BSD-2-Clause
+BSD-3-Clause
+Apache-2.0
+ISC
+MPL-2.0
+
+# Exceptions
+#
+# go-qrdb
+#   - Dependency: github.com/jeremyhahn/go-qrdb and its SDK module
+#     github.com/jeremyhahn/go-qrdb/sdk/go, from the first version published
+#     under AGPL-3.0 on. The owner approved the modules by name, not one
+#     version of them, so no version is named here. (go.mod has v0.58.7-alpha
+#     of both when this is recorded; that version is still Apache-2.0.)
+#   - Licence: AGPL-3.0, or the commercial licence.
+#   - Linked: both modules, in all four release variants (standard, fips, cli
+#     and cli-fips), on amd64 and arm64.
+#   - Reason: xKey's PIN service and its agent, server and token stores are
+#     built on the SDK, which imports the main module; go-xkms needs both too.
+#   - Approval: owner ruling 2160 (2026-12-23).
+#   This exception covers go-qrdb only. It does not allow AGPL-3.0 in general:
+#   any other AGPL-3.0 dependency needs its own approved exception.

@@ -15,6 +15,8 @@ package cmd
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -28,7 +30,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
@@ -160,6 +164,23 @@ func requireLockState(t *testing.T, client *ipc.Client, want string) {
 	require.Equal(t, want, resp.Action)
 }
 
+// serveRequest sends msg to the daemon at socketPath and returns its response.
+// ipc.Client gives a request ipc.DefaultTimeout, which a PIN attempt passes on
+// a slow disk because the daemon syncs its state before it answers. This wait
+// is bounded by the test's own deadline instead.
+func serveRequest(t *testing.T, socketPath string, msg *ipc.Message) *ipc.Response {
+	t.Helper()
+	bound := daemonWaitBound(t)
+	conn, err := ipc.Dial(socketPath, bound)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, conn.Close()) }()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(bound)))
+	require.NoError(t, json.NewEncoder(conn).Encode(msg))
+	var resp ipc.Response
+	require.NoError(t, json.NewDecoder(conn).Decode(&resp))
+	return &resp
+}
+
 // TestExtensionServe_ReopensAnExistingPassphraseBarrier is the restart path:
 // the first run initializes the barrier, and every later run must unseal that
 // same barrier with the same password -- or refuse to start.
@@ -280,18 +301,26 @@ func TestExtensionServe_LocksAtStartupWhenAUserPINIsSet(t *testing.T) {
 			require.NoError(t, pins.SetUserPIN("so-pin-12345678", "user-pin-1234"))
 
 			socketPath = filepath.Join(privateTempDir(t), "serve.sock")
-			client, _ := startServe(t, serveRunCmd(t, socketPath, noBarrier), socketPath)
-			requireLockState(t, client, ipc.ActionLocked)
+			startServe(t, serveRunCmd(t, socketPath, noBarrier), socketPath)
+			unlock := func(pin string) *ipc.Response {
+				return serveRequest(t, socketPath, &ipc.Message{
+					Type:   ipc.MessageTypeUnlock,
+					Unlock: &ipc.UnlockPayload{PIN: pin},
+				})
+			}
+			requireState := func(want string) {
+				resp := serveRequest(t, socketPath, &ipc.Message{Type: ipc.MessageTypeStatus})
+				require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
+				require.Equal(t, want, resp.Action)
+			}
+			requireState(ipc.ActionLocked)
 
-			resp, err := client.Unlock("not-the-pin")
-			require.NoError(t, err)
-			assert.NotEqual(t, ipc.StatusOK, resp.Status)
-			requireLockState(t, client, ipc.ActionLocked)
+			assert.NotEqual(t, ipc.StatusOK, unlock("not-the-pin").Status)
+			requireState(ipc.ActionLocked)
 
-			resp, err = client.Unlock("user-pin-1234")
-			require.NoError(t, err)
+			resp := unlock("user-pin-1234")
 			require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
-			requireLockState(t, client, ipc.ActionUnlocked)
+			requireState(ipc.ActionUnlocked)
 		})
 	}
 }
@@ -361,5 +390,131 @@ func TestExtensionServe_HonoursTheSealedEnterprisePolicy(t *testing.T) {
 		require.NotNil(t, resp.Autofill)
 		require.NotNil(t, resp.Autofill.Policy)
 		assert.True(t, resp.Autofill.Policy.RequireAuthentication, "--no-auth must not relax a sealed requirement")
+	})
+}
+
+// seedServePassword stores one login for example.com in the plain password
+// store a --no-barrier daemon opens under dataDir.
+func seedServePassword(t *testing.T, dataDir, username, password string) {
+	t.Helper()
+	store, err := openPasswordStore(filepath.Join(dataDir, "staticpw"))
+	require.NoError(t, err)
+	require.NoError(t, store.Add(&staticpw.StaticPassword{
+		Name:     "example",
+		Title:    "example",
+		Username: username,
+		Password: password,
+		URL:      "https://example.com",
+	}))
+	require.NoError(t, store.Close())
+}
+
+// serveCredentialID returns the ID the daemon reports for the one login
+// seedServePassword stored.
+func serveCredentialID(t *testing.T, client *ipc.Client) string {
+	t.Helper()
+	resp, err := client.AutofillSearch("example.com")
+	require.NoError(t, err)
+	require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
+	require.NotNil(t, resp.Autofill)
+	require.Len(t, resp.Autofill.Credentials, 1)
+	return resp.Autofill.Credentials[0].ID
+}
+
+// requireSeededFill asserts resp is a successful fill holding the alice login
+// the test seeded.
+func requireSeededFill(t *testing.T, resp *ipc.Response) {
+	t.Helper()
+	require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
+	require.NotNil(t, resp.Autofill)
+	require.NotNil(t, resp.Autofill.Fill)
+	assert.Equal(t, "alice", resp.Autofill.Fill.Username)
+	assert.Equal(t, "s3cret", resp.Autofill.Fill.Password)
+}
+
+// TestExtensionServe_NoAuthUnderAnEnterprisePolicy proves --no-auth never
+// leaves a daemon running whose fills all fail: an enterprise policy that
+// refuses the flag stops the start with an error that names the policy, while
+// a policy that permits it, or no enterprise policy at all, serves fills with
+// no authentication.
+func TestExtensionServe_NoAuthUnderAnEnterprisePolicy(t *testing.T) {
+	sealOptionalAuthPolicy := func(t *testing.T, userCanConfigure bool) {
+		t.Helper()
+		cfg := config.DefaultConfig()
+		cfg.Policy.ExtensionRequireAuthentication = false
+		cfg.Policy.UserCanConfigureExtension = userCanConfigure
+		sealEnterprisePolicy(t, cfg)
+	}
+
+	t.Run("a policy that forbids extension changes refuses the flag", func(t *testing.T) {
+		isolateServeHome(t)
+		sealOptionalAuthPolicy(t, false)
+		socketPath := filepath.Join(privateTempDir(t), "serve.sock")
+		cmd := serveRunCmd(t, socketPath, true)
+		require.NoError(t, cmd.Flags().Set("no-auth", "true"))
+
+		// Bounded, so a daemon that starts after all fails the assertions
+		// below instead of blocking the test.
+		ctx, cancel := context.WithTimeout(context.Background(), daemonWaitBound(t)/2)
+		defer cancel()
+		err := cmd.ExecuteContext(ctx)
+		require.ErrorIs(t, err, ErrServeNoAuthRefused)
+		assert.Contains(t, err.Error(), "enterprise policy")
+		var denied *services.PolicyDeniedError
+		require.ErrorAs(t, err, &denied)
+		assert.Equal(t, "user_can_configure_extension", denied.Field)
+		assert.NoFileExists(t, socketPath, "no daemon may be left to answer a fill")
+	})
+
+	t.Run("the same policy serves without the flag", func(t *testing.T) {
+		dataDir := isolateServeHome(t)
+		sealOptionalAuthPolicy(t, false)
+		seedServePassword(t, dataDir, "alice", "s3cret")
+		socketPath := filepath.Join(privateTempDir(t), "serve.sock")
+		client, _ := startServe(t, serveRunCmd(t, socketPath, true), socketPath)
+
+		resp, err := client.AutofillGet(serveCredentialID(t, client), "")
+		require.NoError(t, err)
+		assert.NotEqual(t, ipc.StatusOK, resp.Status, "a fill without a challenge must be refused")
+		assert.NotContains(t, resp.Error, services.ErrAutoFillNotConfigured.Error())
+
+		challenge := base64.StdEncoding.EncodeToString([]byte("serve-recovery-challenge-32bytes"))
+		resp, err = client.AutofillGet(serveCredentialID(t, client), challenge)
+		require.NoError(t, err)
+		requireSeededFill(t, resp)
+		assertion := resp.Autofill.Fill.Assertion
+		require.NotNil(t, assertion, "the fill must carry a CTAP2 assertion")
+		assert.NotEmpty(t, assertion.AuthData)
+		assert.NotEmpty(t, assertion.Signature)
+		assert.NotEmpty(t, assertion.CredentialID)
+	})
+
+	t.Run("a policy that permits extension changes serves fills with the flag", func(t *testing.T) {
+		dataDir := isolateServeHome(t)
+		sealOptionalAuthPolicy(t, true)
+		seedServePassword(t, dataDir, "alice", "s3cret")
+		socketPath := filepath.Join(privateTempDir(t), "serve.sock")
+		cmd := serveRunCmd(t, socketPath, true)
+		require.NoError(t, cmd.Flags().Set("no-auth", "true"))
+		client, _ := startServe(t, cmd, socketPath)
+
+		resp, err := client.AutofillGet(serveCredentialID(t, client), "")
+		require.NoError(t, err)
+		requireSeededFill(t, resp)
+		assert.Nil(t, resp.Autofill.Fill.Assertion)
+	})
+
+	t.Run("without an enterprise policy the flag serves fills", func(t *testing.T) {
+		dataDir := isolateServeHome(t)
+		seedServePassword(t, dataDir, "alice", "s3cret")
+		socketPath := filepath.Join(privateTempDir(t), "serve.sock")
+		cmd := serveRunCmd(t, socketPath, true)
+		require.NoError(t, cmd.Flags().Set("no-auth", "true"))
+		client, _ := startServe(t, cmd, socketPath)
+
+		resp, err := client.AutofillGet(serveCredentialID(t, client), "")
+		require.NoError(t, err)
+		requireSeededFill(t, resp)
+		assert.Nil(t, resp.Autofill.Fill.Assertion)
 	})
 }

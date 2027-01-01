@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/stretchr/testify/assert"
@@ -141,6 +142,7 @@ func TestSurgB_OIDCService_ExecuteScript_ExitCodeNonZero(t *testing.T) {
 		Issuer:   "https://example.com",
 		ClientID: "client123",
 	}
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteScript("test", "exit 42")
 	assert.NoError(t, err) // Non-zero exit is not an error, just an exit code.
@@ -326,7 +328,7 @@ func TestSurgB_TrustService_SeedEmbeddedRoots_AddError(t *testing.T) {
 	// Create a writable store first, seed succeeds, then make the store's
 	// directory readonly and try seeding a different purpose.
 	dir := t.TempDir()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: dir})
+	store, err := xkeytrust.Open(dir)
 	require.NoError(t, err)
 	defer store.Close()
 

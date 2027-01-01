@@ -108,6 +108,7 @@ func (c *vaultServerClient) PasswordVaultRecover(ctx context.Context, req *trans
 // test sets reaches a command.
 func newVaultServerClient(t *testing.T) *vaultServerClient {
 	t.Helper()
+	withTempXKEYHome(t)
 	t.Setenv("XKEY_VAULT_PASSPHRASE", "")
 	t.Setenv("XKEY_VAULT_RECOVERY_CODE", "")
 	t.Setenv(pinEnvVar, "")

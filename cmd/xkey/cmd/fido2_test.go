@@ -23,9 +23,11 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
 	"github.com/automate-the-things/go-xkey/pkg/presence"
@@ -448,7 +450,7 @@ func TestCreateNotifier_EmptyCommand(t *testing.T) {
 		NotifyCommand: "",
 	}
 
-	notifier, err := createNotifier(cfg, logger)
+	notifier, err := createNotifier(cfg, logger, nil)
 	if err != nil {
 		t.Fatalf("createNotifier: %v", err)
 	}
@@ -475,7 +477,7 @@ func TestCreateNotifier_WithCommand(t *testing.T) {
 		NotifyCommand: "sh -c 'echo touch for $XKEY_RP_ID'",
 	}
 
-	notifier, err := createNotifier(cfg, logger)
+	notifier, err := createNotifier(cfg, logger, nil)
 	if err != nil {
 		t.Fatalf("createNotifier: %v", err)
 	}
@@ -499,7 +501,7 @@ func TestCreateNotifier_InvalidCommand(t *testing.T) {
 		NotifyCommand: "   ", // whitespace-only is invalid
 	}
 
-	notifier, err := createNotifier(cfg, slog.Default())
+	notifier, err := createNotifier(cfg, slog.Default(), nil)
 	if notifier != nil {
 		t.Fatalf("createNotifier returned %T for an invalid command, want nil", notifier)
 	}
@@ -519,7 +521,7 @@ func TestCreateNotifier_InvalidCommand(t *testing.T) {
 func TestCreateNotifier_CommandWithPlaceholder_Refused(t *testing.T) {
 	cfg := &FIDO2Config{NotifyCommand: "notify-send xKey %u"}
 
-	notifier, err := createNotifier(cfg, slog.Default())
+	notifier, err := createNotifier(cfg, slog.Default(), nil)
 	if notifier != nil {
 		t.Fatalf("createNotifier returned %T, want nil", notifier)
 	}
@@ -535,8 +537,9 @@ func TestCreateNotifier_CommandWithPlaceholder_Refused(t *testing.T) {
 // duration of the test and restores the original stdin afterwards. This lets
 // terminal-gated code paths run in-process on a headless machine without
 // depending on how the test binary was launched. The PTY is private to the
-// process and nothing is written to the host.
-func withPTYStdin(t *testing.T) {
+// process and nothing is written to the host. What the test writes to the returned
+// file is typed at that terminal.
+func withPTYStdin(t *testing.T) *os.File {
 	t.Helper()
 
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
@@ -555,11 +558,15 @@ func withPTYStdin(t *testing.T) {
 		t.Fatalf("failed to resolve pty number: %v", err)
 	}
 
-	pts, err := os.OpenFile(filepath.Join("/dev/pts", strconv.Itoa(ptyN)), os.O_RDWR|unix.O_NOCTTY, 0)
+	// A blocking descriptor, as the real standard input is: with os.OpenFile the
+	// file would wait in the poller where the handler expects "nothing typed".
+	name := filepath.Join("/dev/pts", strconv.Itoa(ptyN))
+	fd, err := unix.Open(name, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		_ = ptmx.Close()
 		t.Fatalf("failed to open pty slave: %v", err)
 	}
+	pts := os.NewFile(uintptr(fd), name)
 
 	orig := os.Stdin
 	os.Stdin = pts
@@ -568,6 +575,7 @@ func withPTYStdin(t *testing.T) {
 		_ = pts.Close()
 		_ = ptmx.Close()
 	})
+	return ptmx
 }
 
 // TestCreateFIDO2UserPresenceHandler_Interactive verifies that interactive mode
@@ -584,7 +592,7 @@ func TestCreateFIDO2UserPresenceHandler_Interactive(t *testing.T) {
 		AttestationFormat: "none",
 	}
 
-	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, audit.NewSlogLogger(logger))
 	if err != nil {
 		t.Fatalf("createFIDO2UserPresenceHandler returned error: %v", err)
 	}
@@ -593,8 +601,12 @@ func TestCreateFIDO2UserPresenceHandler_Interactive(t *testing.T) {
 		t.Fatal("interactive handler is nil")
 	}
 
-	if _, ok := handler.(*authenticator.InteractiveHandler); !ok {
-		t.Fatalf("handler is %T, want *authenticator.InteractiveHandler", handler)
+	audited, ok := handler.(*presence.AuditedHandler)
+	if !ok {
+		t.Fatalf("handler is %T, want *presence.AuditedHandler", handler)
+	}
+	if _, ok := audited.UserPresenceHandler.(*authenticator.InteractiveHandler); !ok {
+		t.Fatalf("handler asks through %T, want *authenticator.InteractiveHandler", audited.UserPresenceHandler)
 	}
 
 	if socketHandler != nil {
@@ -603,6 +615,79 @@ func TestCreateFIDO2UserPresenceHandler_Interactive(t *testing.T) {
 
 	if notifier != nil {
 		t.Error("notifier should be nil in interactive mode")
+	}
+}
+
+// confirmationFaultWriter fails each write of the confirmation of a touch.
+type confirmationFaultWriter struct {
+	bytes.Buffer
+	err error
+}
+
+func (w *confirmationFaultWriter) Write(p []byte) (int, error) {
+	if w.err != nil && bytes.Contains(p, []byte(`"operation":"`+string(audit.OpUserPresenceConfirmed))) {
+		return 0, w.err
+	}
+	return w.Buffer.Write(p)
+}
+
+// TestCreateFIDO2UserPresenceHandler_InteractiveIsAudited answers "y" at the
+// terminal. The touch counts only if the log took its confirmation; otherwise the
+// log holds the refusal.
+func TestCreateFIDO2UserPresenceHandler_InteractiveIsAudited(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want audit.OperationType
+	}{
+		{name: "the log works", want: audit.OpUserPresenceConfirmed},
+		{name: "the log fails", err: errors.New("disk full"), want: audit.OpUserPresenceCancelled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			terminal := withPTYStdin(t)
+			prompt, stdout, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			origStdout := os.Stdout
+			os.Stdout = stdout
+			t.Cleanup(func() {
+				os.Stdout = origStdout
+				_ = stdout.Close()
+				_ = prompt.Close()
+			})
+
+			log := &confirmationFaultWriter{err: tt.err}
+			auditLog := audit.NewSlogLogger(slog.New(slog.NewJSONHandler(log, nil)))
+			handler, _, _, err := createFIDO2UserPresenceHandler(&FIDO2Config{Interactive: true}, discardLogger(), auditLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			typed := make(chan error, 1)
+			go func() {
+				// The handler drops what was typed before it shows its prompt.
+				if _, err := prompt.Read(make([]byte, 1)); err != nil {
+					typed <- err
+					return
+				}
+				_, err := terminal.WriteString("y\n")
+				typed <- err
+			}()
+			result, err := handler.RequestUserPresence(t.Context(), &authenticator.UserPresenceRequest{
+				RPID: "example.com", Operation: "register", Timeout: time.Minute,
+			})
+			if typeErr := <-typed; typeErr != nil {
+				t.Fatal(typeErr)
+			}
+			if approved := result != nil && result.Approved; approved != (tt.err == nil) || !errors.Is(err, tt.err) {
+				t.Errorf("RequestUserPresence() = %+v, %v; the log error is %v", result, err, tt.err)
+			}
+			for _, op := range []audit.OperationType{audit.OpUserPresenceRequested, tt.want} {
+				if !strings.Contains(log.String(), string(op)) {
+					t.Errorf("the log has no %s:\n%s", op, log.String())
+				}
+			}
+		})
 	}
 }
 
@@ -630,7 +715,7 @@ func TestCreateFIDO2UserPresenceHandler_InteractiveNoTerminal(t *testing.T) {
 		AttestationFormat: "none",
 	}
 
-	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, audit.NewSlogLogger(logger))
 	if !errors.Is(err, authenticator.ErrTerminalUnavailable) {
 		t.Fatalf("error = %v, want ErrTerminalUnavailable", err)
 	}
@@ -648,7 +733,7 @@ func TestCreateFIDO2UserPresenceHandler_NonInteractive(t *testing.T) {
 		AttestationFormat: "none",
 	}
 
-	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger)
+	handler, socketHandler, notifier, err := createFIDO2UserPresenceHandler(cfg, logger, audit.NewSlogLogger(logger))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

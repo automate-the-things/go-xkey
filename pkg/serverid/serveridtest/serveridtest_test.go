@@ -48,6 +48,27 @@ func TestNewTLSServer_EachServerIsItsOwnIdentity(t *testing.T) {
 	assert.Equal(t, serverid.Of(a.Certificate()), id)
 }
 
+func TestNewTLSServer_RefusesTLS12(t *testing.T) {
+	srv, caFile := NewTLSServer(t, http.NotFoundHandler())
+	pem, err := os.ReadFile(caFile)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(pem))
+	addr := srv.Listener.Addr().String()
+
+	//nolint:gosec // the client offers TLS 1.2 at most, to prove the server refuses it
+	old := &tls.Config{RootCAs: pool, ServerName: "localhost", MaxVersion: tls.VersionTLS12}
+	if conn, err := tls.Dial("tcp", addr, old); err == nil {
+		_ = conn.Close()
+		t.Fatal("the server completed a TLS 1.2 handshake")
+	}
+
+	conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS13})
+	require.NoError(t, err, "the same client without a version cap completes the handshake")
+	defer conn.Close()
+	assert.Equal(t, uint16(tls.VersionTLS13), conn.ConnectionState().Version)
+}
+
 var errNoEntropy = errors.New("no entropy")
 
 // fatalRecorder is a testing.TB whose Fatalf records the message and ends

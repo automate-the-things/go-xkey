@@ -23,11 +23,11 @@ import (
 // TestACMEEnrollTPMConfig_UsesTheProvisioningIAKHandle checks that the
 // enrollment opener reads the IAK where `xkey tpm provision` creates it.
 func TestACMEEnrollTPMConfig_UsesTheProvisioningIAKHandle(t *testing.T) {
-	provisioning, err := newTPMConfig("/dev/tpmrm0", false, ekCertHandleRSA)
+	provisioning, err := newTPMConfig("/dev/tpmrm0", ekCertHandleRSA)
 	require.NoError(t, err)
 	require.Equal(t, uint32(0x81010002), uint32(provisioning.IAK.Handle))
 
-	enroll, err := acmeEnrollTPMConfig("/dev/tpmrm0", false)
+	enroll, err := acmeEnrollTPMConfig("/dev/tpmrm0")
 	require.NoError(t, err)
 	require.NotNil(t, enroll.IAK)
 	assert.Equal(t, provisioning.IAK.Handle, enroll.IAK.Handle)
@@ -39,7 +39,7 @@ func TestACMEEnrollTPMConfig_UsesTheProvisioningIAKHandle(t *testing.T) {
 // TestACMEEnrollTPMConfig_TCPDevice checks that a tcp:// device is reached
 // through its command address.
 func TestACMEEnrollTPMConfig_TCPDevice(t *testing.T) {
-	enroll, err := acmeEnrollTPMConfig("tcp://127.0.0.1:2321", false)
+	enroll, err := acmeEnrollTPMConfig("tcp://127.0.0.1:2321")
 	require.NoError(t, err)
 	assert.Equal(t, "127.0.0.1:2321", enroll.CommandAddress)
 	assert.Empty(t, enroll.Device)

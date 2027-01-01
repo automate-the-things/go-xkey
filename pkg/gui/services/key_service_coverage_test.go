@@ -75,6 +75,10 @@ type mockRegistry struct {
 	backends []*backendregistry.RegisteredBackend
 }
 
+func (m *mockRegistry) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
+}
+
 func (m *mockRegistry) Register(b *backendregistry.RegisteredBackend) error { return nil }
 func (m *mockRegistry) Unregister(id string) error                          { return nil }
 func (m *mockRegistry) Get(id string) (*backendregistry.RegisteredBackend, error) {

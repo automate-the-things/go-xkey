@@ -244,6 +244,14 @@ func (*srkPINPolicyProbe) IsProvisioned() bool { return true }
 
 func (*srkPINPolicyProbe) IsAuthReady() bool { return false }
 
+// Provisioned answers as IsProvisioned: the probe stands in for an SRK
+// that is present, so SetUserPIN goes on to the policy check.
+func (*srkPINPolicyProbe) Provisioned() (bool, error) { return true, nil }
+
+// CredentialGeneration is constant: the probe holds no credential, so
+// nothing it verifies can change.
+func (*srkPINPolicyProbe) CredentialGeneration() uint64 { return 0 }
+
 // resolveSRKEnrollPINs returns the user PIN (required) and the SO PIN (may
 // be empty) from the non-interactive sources, or prompts at a terminal.
 func resolveSRKEnrollPINs(cmd *cobra.Command) (string, string, error) {

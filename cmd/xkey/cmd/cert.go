@@ -237,7 +237,12 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
+	// Checked with the other flags: PIV setup and the CSR touch the key store.
 	spkiPin, _ := cmd.Flags().GetString("spki-pin")
+	if spkiPin == "" {
+		return ErrCertTrustRequired
+	}
+
 	profile, _ := cmd.Flags().GetString("profile")
 	validityDays, _ := cmd.Flags().GetInt("validity-days")
 
@@ -256,17 +261,12 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 		return errors.Join(ErrCertSignerUnavailable, err)
 	}
 
-	// Step 2: Generate CSR using the PIV slot key via xkms.
+	// Step 2: Generate CSR using the key of the PIV slot.
 	ctx := cmd.Context()
-	csrResp, err := xkms.GeneratePIVCSR(ctx, &transport.GeneratePIVCSRRequest{
-		Backend: string(pivCfg.Backend),
-		Slot:    string(slot),
-		Subject: cn,
-	})
+	csrPEM, err := generatePIVSlotCSR(ctx, pivCfg.Backend, slot, xkms.TrustedCASubject{CommonName: cn}, nil)
 	if err != nil {
 		return errors.Join(ErrCertCSRGenerationFailed, err)
 	}
-	csrPEM := csrResp.CSR
 
 	logger.Info("CSR generated",
 		slog.String("cn", cn),
@@ -274,10 +274,6 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 	)
 
 	// Step 3: Create SDK client with SPKI pin (required for trust establishment)
-	if spkiPin == "" {
-		return ErrCertTrustRequired
-	}
-
 	sdkOpts := []xkms.Option{
 		xkms.WithProtocol(xkms.ProtocolREST),
 		xkms.WithAddress(serverURL),

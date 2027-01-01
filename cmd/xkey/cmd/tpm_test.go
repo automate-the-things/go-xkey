@@ -128,17 +128,12 @@ func TestTPMConfig(t *testing.T) {
 	// Test default config values
 	cfg := &tpmConfig{
 		device:       "/dev/tpmrm0",
-		useSimulator: false,
 		verbose:      false,
 		outputFormat: "text",
 	}
 
 	if cfg.device != "/dev/tpmrm0" {
 		t.Errorf("device = %q, want %q", cfg.device, "/dev/tpmrm0")
-	}
-
-	if cfg.useSimulator {
-		t.Error("useSimulator should be false by default")
 	}
 
 	if cfg.verbose {

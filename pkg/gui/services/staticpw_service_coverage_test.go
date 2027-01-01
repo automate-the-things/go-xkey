@@ -878,7 +878,7 @@ func TestStaticPWService_Coverage_UpdatePassword_AllOptionalFields(t *testing.T)
 		Notes:         "updated notes",
 		FolderPath:    "updated/folder",
 		ExpiresAt:     expiry,
-	})
+	}, entry.UpdatedAt)
 	require.NoError(t, err)
 
 	got, getErr := svc.GetPassword("update-all-renamed")
@@ -895,7 +895,7 @@ func TestStaticPWService_Coverage_UpdatePassword_AllOptionalFields(t *testing.T)
 
 func TestStaticPWService_Coverage_MovePassword_NotFound(t *testing.T) {
 	svc, _ := newTestStaticPWService(t)
-	err := svc.MovePassword("nonexistent-id", "new-folder")
+	err := svc.MovePassword("nonexistent-id", "new-folder", "")
 	assert.Error(t, err)
 }
 
@@ -923,7 +923,7 @@ func TestStaticPWService_Coverage_UpdatePassword_DelegatesToV2(t *testing.T) {
 	entry, err := svc.AddPassword(AddPasswordParams{Name: "compat-update", Password: "pw1", Notes: "notes1"})
 	require.NoError(t, err)
 
-	err = svc.UpdatePassword(UpdatePasswordParams{ID: entry.ID, Name: "renamed", Password: "pw2", Notes: "notes2"})
+	err = svc.UpdatePassword(UpdatePasswordParams{ID: entry.ID, Name: "renamed", Password: "pw2", Notes: "notes2"}, entry.UpdatedAt)
 	require.NoError(t, err)
 
 	got, getErr := svc.GetPassword("renamed")
@@ -1000,7 +1000,7 @@ func TestStaticPWService_Coverage_UpdatePassword_StoreGetError(t *testing.T) {
 	err := svc.UpdatePassword(UpdatePasswordParams{
 		ID:   "some-id",
 		Name: "test",
-	})
+	}, "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "get failed")
 }
@@ -1013,7 +1013,7 @@ func TestStaticPWService_Coverage_DeletePassword_StoreGetError(t *testing.T) {
 	svc := NewStaticPasswordService(&storeGetError{})
 	svc.SetContext(context.Background())
 
-	err := svc.DeletePassword("some-id")
+	err := svc.DeletePassword("some-id", "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "get failed")
 }
@@ -1186,7 +1186,7 @@ func TestStaticPWService_Coverage_DeletePasswordForce_StoreError(t *testing.T) {
 	svc := NewStaticPasswordService(store)
 	svc.SetContext(context.Background())
 
-	err := svc.DeletePasswordForce("some-id")
+	err := svc.DeletePasswordForce("some-id", "")
 	assert.Error(t, err)
 }
 

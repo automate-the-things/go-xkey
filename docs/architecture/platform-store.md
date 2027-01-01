@@ -1,16 +1,16 @@
 # xkey Platform Store
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `xkey platform-store` CLI over xkmsd's named-secret store; the [seal](../seal/) feature folder is normative for sealing.
 
 The Platform Store provides a named-secret API for storing and retrieving sealed credentials on the local machine. Secrets are encrypted at rest by the storage backend the store is built on, typically a sealed backend using the configured sealing strategy (TPM2, PKCS#11, cloud KMS, or passphrase).
 
 ## Overview
 
-The Platform Store operates through the xkmsd service. The xkey CLI and GUI both delegate to xkmsd over the SDK transport, which manages the actual sealing backend. This architecture means any backend supported by xkmsd (TPM2, PKCS#11, AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, passphrase) is available for secret protection.
+The Platform Store operates through the xkmsd service. The xkey CLI delegates to xkmsd over the SDK transport, and xkmsd manages the actual sealing backend. The GUI has no platform-store binding. This architecture means any backend supported by xkmsd (TPM2, PKCS#11, AWS KMS, GCP KMS, Azure Key Vault, HashiCorp Vault, passphrase) is available for secret protection.
 
 ```
-xkey CLI / GUI
+xkey CLI
       |
       | SDK transport (Unix socket, gRPC, REST, QUIC)
       v
@@ -20,7 +20,7 @@ xkey CLI / GUI
  PlatformStore  -->  SealedPlatformStore  -->  storage.Backend (sealed)
 ```
 
-`SealedPlatformStore` (`pkg/seal/platform_store.go:92`) is built by
+`SealedPlatformStore` (`go-xkms/pkg/seal/platform_store.go:92`) is built by
 `NewPlatformStore(backend storage.Backend, logger)` (`platform_store.go:100`);
 the backend supplies the encryption.
 
@@ -30,15 +30,21 @@ All commands require a running xkmsd server.
 
 ### Server selection
 
-The endpoint is resolved once, in `xkey/cmd/xkey/cmd/xkmsd_client.go:179-182`, and shared by
-every command group that talks to xkmsd (`platform-store`, `ca`):
+The endpoint is resolved once, by `resolveXKMSdEndpoint` (`cmd/xkey/cmd/xkmsd_client.go:178-190`), and shared by
+every command group that talks to xkmsd (`platform-store`, `password`, `ssh`,
+`ca`, `trust` and others):
 
 1. `--xkmsd-url`
 2. `XKMSD_URL`, then `XKEY_XKMSD_URL`
-3. the `xkmsd_url` config key
-4. `xkmsd.address` in the xkey config
+3. `xkmsd.address` in the xkey config
 
-The URL scheme selects the SDK transport (`xkmsd_client.go:140-147`):
+The chain also reads the `xkmsd_url` key of the CLI's global viper
+(`cmd/xkey/cmd/xkmsd_client.go:330`), but that key is bound only to `--xkmsd-url`
+(`cmd/xkey/cmd/root.go:251`), so a config file cannot set it: `xkmsd_url` in
+`config.yaml` has no effect. Name the server in a config file with
+`xkmsd.address`.
+
+The URL scheme selects the SDK transport (`xkmsd_client.go:142-149`):
 
 | Scheme | Transport |
 |--------|-----------|
@@ -48,10 +54,13 @@ The URL scheme selects the SDK transport (`xkmsd_client.go:140-147`):
 | `quic://` | HTTP/3 |
 | `mcp://`, `mcps://` | JSON-RPC |
 
-`XKMSD_TOKEN` supplies a bearer token. `--tls-ca`, `XKMSD_TLS_CA`, or
+The bearer token is `XKMSD_TOKEN` when set, otherwise the `xkey auth login`
+stored for that server (`resolveXKMSdToken`, `xkmsd_client.go:239`); a login
+is selected by the server's TLS identity, or on a transport without TLS by
+`XKMSD_SERVER_NAME` / `xkmsd.server_name`. `--tls-ca`, `XKMSD_TLS_CA`, or
 `xkmsd.tls_ca_file` supplies the CA bundle used to verify the TLS-bearing
-transports (`https`, `grpcs`, `quic`, `mcps`); without one the system trust
-store is used.
+transports (`unix`, `https`, `grpcs`, `quic`, `mcps`); without one the system
+trust store is used.
 
 ### `xkey platform-store put <name>`
 
@@ -129,6 +138,10 @@ xkey platform-store reseal --all
 |------|-------------|
 | `--all` | Reseal all secrets at once |
 
+`--all` tries every secret. When some fail, it prints `Resealed N of M
+secret(s).` and returns an error that names each failed one. It is an error too
+when the store holds no secrets.
+
 ### `xkey platform-store status`
 
 Show the current state of the platform store.
@@ -139,10 +152,11 @@ xkey platform-store status
 
 Output includes:
 - **Available** -- Whether the store is accessible
-- **Sealer** -- Active sealing strategy ID
+- **Sealer** -- Active sealing strategy ID; printed only when xkmsd reports one
 - **Secret Count** -- Number of stored secrets
+- **Secrets** -- Names of the stored secrets, when there are any
 
-The commands are defined in `xkey/cmd/xkey/cmd/seal_store.go:102-289`. There
+The commands are defined in `cmd/xkey/cmd/seal_store.go:103-291`. There
 is no GUI binding for the platform store.
 
 ## Well-Known Secret Names
@@ -157,7 +171,7 @@ The following secret names are reserved for platform automation.
 | `platform/tpm2-auth` | TPM 2.0 authorization value |
 | `platform/vault-token` | HashiCorp Vault token |
 
-These names are defined as constants in `pkg/seal/platform_store.go:31-44`:
+These names are defined as the `Secret*` constants in `go-xkms/pkg/seal/platform_store.go`:
 
 ```go
 const (
@@ -172,17 +186,18 @@ const (
 ## Sealing Strategy Selection
 
 There is no implicit preference order. `PlatformSealer.BestStrategy()`
-(`pkg/seal/platform_sealer.go:157`) returns `ErrNoStrategySpecified` unless the
+(`go-xkms/pkg/seal/platform_sealer.go:157`) returns `ErrNoStrategySpecified` unless the
 config sets an explicit `PreferenceOrder`. Strategy IDs are `tpm2`, `pkcs11`,
-`awskms`, `gcpkms`, `azurekv` and `vault` (`pkg/seal/strategy.go:109-124`),
-plus `none`, `passphrase` and `shamir` re-exported from go-qrdb.
+`awskms`, `gcpkms`, `azurekv` and `vault` (`go-xkms/pkg/seal/strategy.go:109-124`),
+plus `none` and `passphrase` (owned by go-quicraft) and `shamir` (owned by
+go-qrdb), aliased into the same `StrategyID` type.
 
 ## Related Packages
 
-- `pkg/seal/platform_store.go` -- SealedPlatformStore implementation
-- `pkg/seal/platform_sealer.go` -- Multi-strategy PlatformSealer
-- `pkg/seal/strategy.go` -- SealingStrategy interface and strategy IDs
-- `xkey/cmd/xkey/cmd/seal_store.go` -- CLI commands
+- `go-xkms/pkg/seal/platform_store.go` -- SealedPlatformStore implementation
+- `go-xkms/pkg/seal/platform_sealer.go` -- Multi-strategy PlatformSealer
+- `go-xkms/pkg/seal/strategy.go` -- SealingStrategy interface and strategy IDs
+- `cmd/xkey/cmd/seal_store.go` -- CLI commands
 
 ## See Also
 

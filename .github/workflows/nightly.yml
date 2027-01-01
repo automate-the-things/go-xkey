@@ -1,4 +1,8 @@
-# nightly-template: v1.14 — the known-red and long-horizon jobs, off the push path.
+# nightly-template: v1.15 — the known-red and long-horizon jobs, off the push path.
+# v1.15 (ci-template v1.91.2): lint-sweeps names its toolchain image by the
+# run's own tag on a pool runner and builds it through ci-image-once.sh, as
+# ci.yml does, so it neither takes the shared tag from another run's jobs nor
+# builds beside one.
 # v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
 # failed job is never silent. The new `failure-issue` job needs every other
 # job and, on every schedule or dispatch run on main on github.com, calls
@@ -104,6 +108,7 @@ permissions:
   security-events: write
 
 env:
+  CI_IMAGE_RUN_TAG: "1"   # v1.15: as in ci.yml v1.91.2
   # Keep in lockstep with ci-template's GO_VERSION — the fips job's setup-go
   # reads ${{ env.GO_VERSION }} and an undeclared value resolves to EMPTY,
   # handing setup-go no version at all (nightly-template v1.2).
@@ -243,9 +248,11 @@ jobs:
           if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
             bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
           fi
-          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
       - name: Trim the CI caches
         if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' }}
@@ -288,15 +295,15 @@ jobs:
       # machine are the same build. Bump .trivy-version, nothing else.
       - name: Resolve pinned trivy version
         id: trivy_version
-        # Read as ONE bare token and FAIL if the file is malformed, matching the
-        # Makefile's parser and install-trivy.sh. The old `tr -d ' \t\n\r'`
+        # scripts/trivy-version.sh is the ONE reader of the pin, shared with
+        # install-trivy.sh: it takes one bare semver and FAILS on anything
+        # else, a NUL byte among it. The old `tr -d ' \t\n\r'`
         # scrubbed all whitespace, so `0.74 .0` normalised to `0.74.0` and fed
         # the trivy-action `version:` inputs a version nobody pinned — CI would
         # not catch what `make install-tools` now refuses (go-blockstore #22).
         run: |
-          version=$(awk '{for(i=1;i<=NF;i++){n++;v=$i}} END{if(n==1)print v}' .trivy-version)
-          if [ -z "$version" ]; then
-            echo "::error::.trivy-version is malformed (empty, whitespace, or multiple tokens); refusing to resolve a scrubbed version"
+          if ! version=$(./scripts/trivy-version.sh .trivy-version); then
+            echo "::error::.trivy-version does not hold one bare version; refusing to resolve a scrubbed version"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

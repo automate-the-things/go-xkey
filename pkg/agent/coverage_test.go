@@ -22,8 +22,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
 // TestEnrollWithCode_CACertError tests the CA certificate retrieval failure
@@ -214,15 +215,10 @@ func TestTrackingUnaryInterceptor_NoPeer(t *testing.T) {
 
 // TestClient_ConnectDisconnectCycle tests multiple connect/disconnect cycles.
 func TestClient_ConnectDisconnectCycle(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
-	defer server.Stop()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = server.Addr()
+	clientCfg := testTLSClientConfig(certs, server.Addr())
 	clientCfg.ReconnectBackoffMax = 0
 
 	for i := 0; i < 3; i++ {
@@ -374,39 +370,34 @@ func TestApproveEnrollment_AlreadyApproved(t *testing.T) {
 // TestClient_ConnectToInvalidServer tests connecting to an address where
 // nothing is listening.
 func TestClient_ConnectToInvalidServer(t *testing.T) {
-	clientCfg := DefaultClientConfig()
 	// Use an address that is unlikely to be in use.
-	clientCfg.MasterAddress = "localhost:19998"
-	clientCfg.ReconnectBackoffMax = 0
+	clientCfg := testTLSClientConfig(generateTestCerts(t), "localhost:19998")
 
 	client, _ := NewClient(clientCfg, testLogger())
 
 	ctx := context.Background()
 	// gRPC NewClient with lazy connections doesn't error on Connect,
 	// but the connection state will be TransientFailure when we try to use it.
-	err := client.Connect(ctx)
-	// Even with an unreachable server, gRPC lazy connect succeeds.
-	if err == nil {
-		defer client.Disconnect()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect to an unreachable server should succeed lazily, got %v", err)
 	}
+	defer client.Disconnect()
 }
 
 // TestClient_IsConnected_AfterServerStop tests that IsConnected reports
 // correctly after the server stops.
 func TestClient_IsConnected_AfterServerStop(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = server.Addr()
+	clientCfg := testTLSClientConfig(certs, server.Addr())
 	clientCfg.ReconnectBackoffMax = 0
 
 	client, _ := NewClient(clientCfg, testLogger())
 	ctx := context.Background()
-	_ = client.Connect(ctx)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
 
 	// Stop the server.
 	server.Stop()
@@ -419,21 +410,19 @@ func TestClient_IsConnected_AfterServerStop(t *testing.T) {
 // TestClient_MonitorConnection tests the reconnection monitor with a
 // real server that stops.
 func TestClient_MonitorConnection(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	clientCfg := DefaultClientConfig()
-	clientCfg.MasterAddress = server.Addr()
+	clientCfg := testTLSClientConfig(certs, server.Addr())
 	clientCfg.ReconnectBackoffMax = 2 * time.Second
 
 	client, _ := NewClient(clientCfg, testLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_ = client.Connect(ctx)
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
 
 	// Stop the server to trigger reconnection logic.
 	server.Stop()
@@ -447,22 +436,21 @@ func TestClient_MonitorConnection(t *testing.T) {
 }
 
 // TestServer_GRPCClientConnection tests a real gRPC client connection to
-// the server.
+// the server: over TLS, an RPC reaches the server and gets an answer.
 func TestServer_GRPCClientConnection(t *testing.T) {
-	serverCfg := DefaultConfig()
-	serverCfg.ListenAddress = "localhost:0"
-	enrollment, _ := testEnrollmentService(t)
-	server, _ := NewServer(serverCfg, enrollment, testLogger())
-	_ = server.Start()
-	defer server.Stop()
+	certs := generateTestCerts(t)
+	server := startTestTLSServer(t, certs)
 
-	// Create a raw gRPC client connection.
-	conn, err := grpc.NewClient(
-		server.Addr(),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	)
+	client, err := NewClient(testTLSClientConfig(certs, server.Addr()), testLogger())
 	if err != nil {
-		t.Fatalf("failed to create gRPC client: %v", err)
+		t.Fatalf("failed to create client: %v", err)
 	}
-	defer conn.Close()
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
+	defer func() { _ = client.Disconnect() }()
+
+	if err := invokeUnknown(t, client.Connection()); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("expected Unimplemented, got %v", err)
+	}
 }

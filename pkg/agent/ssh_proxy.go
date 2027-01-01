@@ -14,6 +14,7 @@
 package agent
 
 import (
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
@@ -236,7 +237,13 @@ func (p *SSHProxy) handleConnection(conn net.Conn) {
 	// to the master address. A more sophisticated approach using gRPC
 	// streaming will be implemented when the agent protocol service
 	// definition is available.
-	masterConn, err := net.Dial("tcp", p.client.config.MasterAddress)
+	tlsConfig, err := p.client.buildTLSConfig()
+	if err != nil {
+		p.logger.Warn("failed to build TLS configuration for master SSH agent",
+			"error", err)
+		return
+	}
+	masterConn, err := tls.Dial("tcp", p.client.config.MasterAddress, tlsConfig)
 	if err != nil {
 		p.logger.Warn("failed to connect to master SSH agent",
 			"error", err)

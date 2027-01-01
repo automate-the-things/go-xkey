@@ -490,7 +490,8 @@ var authTokenCmd = &cobra.Command{
 
 Outputs the raw JWT token to stdout, suitable for piping to other
 commands or setting as an environment variable. Returns an error if
-no token exists or the token has expired.
+no token exists. An expired token is still printed, with exit status 0
+and a warning on standard error.
 
 Flags:
   --server  Server URL (required)
@@ -1064,16 +1065,22 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 		case token.IsExpired():
 			_, _ = fmt.Fprintf(out, "  Token:          expired (was: %s, expired: %s)\n",
 				token.Source, token.ExpiresAt.Format(time.RFC3339))
+		case token.ExpiresAt.IsZero():
+			_, _ = fmt.Fprintf(out, "  Token:          valid (%s, expiry not known)\n", token.Source)
 		default:
 			remaining := time.Until(token.ExpiresAt)
 			_, _ = fmt.Fprintf(out, "  Token:          valid (%s, expires in %s)\n",
 				token.Source, remaining.Truncate(time.Second))
 		}
 		if tokenErr == nil {
-			if token.HasRefreshToken() {
-				_, _ = fmt.Fprintf(out, "  Refreshable:    yes (xkey auth refresh --server %s)\n", server.URL)
-			} else {
+			switch {
+			case !token.HasRefreshToken():
 				_, _ = fmt.Fprintf(out, "  Refreshable:    no (re-run xkey auth login when it expires)\n")
+			case token.ServerID == "":
+				// connectSession refuses such a session.
+				_, _ = fmt.Fprintf(out, "  Refreshable:    no, the session does not record its server: %s\n", unknownServerAdvice(server.URL))
+			default:
+				_, _ = fmt.Fprintf(out, "  Refreshable:    yes (xkey auth refresh --server %s)\n", server.URL)
 			}
 		}
 

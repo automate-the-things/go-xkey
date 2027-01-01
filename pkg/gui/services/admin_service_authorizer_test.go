@@ -16,6 +16,7 @@ package services
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -117,4 +118,49 @@ func TestAdminServiceAuthorizer_EnforcesAuditRead(t *testing.T) {
 		require.ErrorAs(t, err, &denied)
 		assert.Equal(t, "no identity", denied.Reason)
 	})
+}
+
+// TestCheckAuditRead_UID0GrantsNothing states the uid rule of the audit read:
+// no uid grants one, 0 included. The refusals below are the same for every
+// uid, so the test never branches or skips on the uid it logs; run as uid 0 it
+// fails if a uid 0 exception is added.
+func TestCheckAuditRead_UID0GrantsNothing(t *testing.T) {
+	t.Logf("running with uid %d", os.Getuid())
+
+	withIdentity := xkmssdk.QRDBWithIdentity(context.Background(), &auth.Identity{Subject: "root", TenantID: "acme"})
+
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		authorizer xkmssdk.QRDBAuthorizer
+		reason     string
+		cause      error
+	}{
+		{
+			name:   "no authorizer",
+			ctx:    withIdentity,
+			reason: "no authorizer",
+		},
+		{
+			name:       "no identity",
+			ctx:        context.Background(),
+			authorizer: auth.NewAuthorizer(&auditGrantRBAC{grant: auditReadGrant()}),
+			reason:     "no identity",
+		},
+		{
+			name:       "identity denied",
+			ctx:        withIdentity,
+			authorizer: auth.NewAuthorizer(&auditGrantRBAC{grant: "audit:delete"}),
+			reason:     "denied",
+			cause:      errAuditGrantMissing,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkAuditRead(tc.ctx, tc.authorizer)
+			var denied *AuditReadDeniedError
+			require.ErrorAs(t, err, &denied)
+			assert.Equal(t, tc.reason, denied.Reason)
+			require.ErrorIs(t, denied.Err, tc.cause)
+		})
+	}
 }

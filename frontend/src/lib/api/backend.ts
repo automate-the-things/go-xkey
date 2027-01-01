@@ -18,6 +18,7 @@ declare global {
   interface Window {
     go: {
       services: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
+      gui?: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
     };
   }
 }
@@ -50,6 +51,7 @@ export interface AppStatus {
   pin_strategy: string;
   seal_strategy: string;
   hardware_backed: boolean;
+  startup_error?: string;
 }
 
 export interface GUIConfig {
@@ -126,6 +128,7 @@ export interface BackendOATHAccount {
   digits: number;
   period: number;
   counter: number;
+  backend_id: string;
 }
 
 export interface TOTPCode {
@@ -255,7 +258,7 @@ export interface SealedBlobEntry {
   created_at: string;
   category: string;
   backend_id: string;
-  storage_type: string;  // "disk" or "nvram"
+  storage_type: string;  // "disk"; "nvram" appears only on older blobs
 }
 
 export interface SealRequest {
@@ -266,7 +269,7 @@ export interface SealRequest {
   /** Optional password also required to unseal. */
   password: string;
   backend?: string;
-  storage_type?: string;  // "disk" (default) or "nvram"
+  storage_type?: string;  // "disk" (default), the only one for new blobs; "nvram" is refused
 }
 
 export interface SealProtectionStatus {
@@ -1165,6 +1168,8 @@ export interface RemoteCertificateInfo {
   is_expired: boolean;
   fingerprint: string;
   pem: string;
+  /** Set when the backend could not be read: the entry is not a certificate. */
+  error?: string;
 }
 
 // PKCS#11 Token Management Types
@@ -1519,6 +1524,21 @@ export const TeamService = {
 
 export function isWailsAvailable(): boolean {
   return typeof window !== 'undefined' && window.go !== undefined;
+}
+
+/**
+ * getStartupError returns what stopped the services of the data directory from
+ * starting, or an empty string. The backend can fail before the window listens
+ * for events, so the window asks once when it mounts.
+ */
+export async function getStartupError(): Promise<string> {
+  try {
+    const status = (await window.go?.gui?.App?.GetStatus?.()) as AppStatus | undefined;
+    return status?.startup_error ?? '';
+  } catch (err) {
+    console.error('Backend call App.GetStatus failed:', err);
+    return '';
+  }
 }
 
 /**

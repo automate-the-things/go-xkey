@@ -343,6 +343,7 @@ func TestMemoryStore_Close(t *testing.T) {
 }
 
 func TestMemoryStore_Concurrency(t *testing.T) {
+	releaseSecretBuffers(t)
 	store := NewMemoryStore()
 
 	var wg sync.WaitGroup
@@ -838,6 +839,7 @@ func TestFileStore_Persistence(t *testing.T) {
 }
 
 func TestFileStore_Concurrency(t *testing.T) {
+	releaseSecretBuffers(t)
 	tmpDir := t.TempDir()
 	path := filepath.Join(tmpDir, "credentials.json")
 	store, _ := NewFileStore(path)

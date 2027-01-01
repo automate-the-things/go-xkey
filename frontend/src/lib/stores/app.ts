@@ -93,3 +93,37 @@ export function setTPMAvailable(value: boolean): void {
 export function setPIVBackend(backend: string): void {
   appState.update((s) => ({ ...s, pivBackend: backend }));
 }
+
+/** Counts the requests that set or read the PIV backend of the service. */
+let pivChoiceRequests = 0;
+
+/**
+ * Starts a request that sets or reads the PIV backend of the service. The
+ * count is here because a request can outlive the page that made it.
+ */
+export function newPIVChoiceRequest(): number {
+  return ++pivChoiceRequests;
+}
+
+/**
+ * Choices of a PIV backend that the service has not answered yet. While there
+ * is one, the slots can be those of either backend. It is here because a choice
+ * can outlive the page that made it.
+ */
+const pendingPIVChoiceCount = writable(0);
+export const pendingPIVChoices = { subscribe: pendingPIVChoiceCount.subscribe };
+
+/** Runs a choice of a PIV backend, which is pending until choose has ended. */
+export async function trackPIVChoice(choose: () => Promise<void>): Promise<void> {
+  pendingPIVChoiceCount.update((n) => n + 1);
+  try {
+    await choose();
+  } finally {
+    pendingPIVChoiceCount.update((n) => n - 1);
+  }
+}
+
+/** Reports whether no other request started since: only then its answer counts. */
+export function isLatestPIVChoiceRequest(request: number): boolean {
+  return request === pivChoiceRequests;
+}

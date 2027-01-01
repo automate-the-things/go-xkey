@@ -151,7 +151,7 @@ func (m *mockEventCollector) hasEventType(et events.EventType) bool {
 // setupAgentService creates an AgentService with a context and event collector.
 func setupAgentService(t *testing.T) (*AgentService, *mockEventCollector) {
 	t.Helper()
-	svc := NewAgentService()
+	svc := NewAgentService(withTestAgentTLSFiles(t))
 	svc.SetContext(context.Background())
 	collector := &mockEventCollector{}
 	svc.SetEventEmitter(collector.emit)

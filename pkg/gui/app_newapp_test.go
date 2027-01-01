@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -73,6 +74,31 @@ func TestNewApp_ConnectedServerListsRemoteBackends(t *testing.T) {
 	dash := app.appService.GetStatus()
 	assert.True(t, dash.ServerConnected, "the dashboard follows the connection service")
 	assert.Equal(t, srv.Listener.Addr().String(), dash.ServerAddress)
+}
+
+// The server does not say whether a backend has PIV slots, so the page gets no
+// PIV capability for it. PIV.test.ts gives the page the same JSON.
+func TestNewApp_ServerBackendHasNoPIVCapability(t *testing.T) {
+	app := newWiredApp(t)
+	srv := newBackendsServer(t, http.StatusOK,
+		`{"backends":[{"id":"hsm-1","type":"pkcs11","hardware_backed":true,"capabilities":{"Keys":true,"Signing":true}}]}`)
+	connectWiredApp(t, app, srv)
+
+	backends, err := app.adminService.ListBackends()
+	require.NoError(t, err)
+	require.Len(t, backends, 1)
+	got, err := json.Marshal(backends[0])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"id": "hsm-1", "type": "pkcs11", "enabled": true, "connected": false,
+		"key_count": 0, "algorithms": null, "description": "",
+		"capabilities": {
+			"signing": false, "encryption": false, "decryption": false,
+			"key_encapsulation": false, "sealing": false, "attestation": false,
+			"hardware_backed": false, "quantum_signing": false, "fido2": false,
+			"piv": false, "oath": false, "passwords": false
+		}
+	}`, string(got))
 }
 
 func TestNewApp_RemoteBackendFailureFallsBackToLocal(t *testing.T) {

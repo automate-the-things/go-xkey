@@ -26,12 +26,12 @@ export function DeleteFolder(arg1) {
   return window['go']['services']['StaticPasswordService']['DeleteFolder'](arg1);
 }
 
-export function DeletePassword(arg1) {
-  return window['go']['services']['StaticPasswordService']['DeletePassword'](arg1);
+export function DeletePassword(arg1, arg2) {
+  return window['go']['services']['StaticPasswordService']['DeletePassword'](arg1, arg2);
 }
 
-export function DeletePasswordForce(arg1) {
-  return window['go']['services']['StaticPasswordService']['DeletePasswordForce'](arg1);
+export function DeletePasswordForce(arg1, arg2) {
+  return window['go']['services']['StaticPasswordService']['DeletePasswordForce'](arg1, arg2);
 }
 
 export function DenyBrowserVaultRequest(arg1) {
@@ -90,8 +90,8 @@ export function Lock() {
   return window['go']['services']['StaticPasswordService']['Lock']();
 }
 
-export function MovePassword(arg1, arg2) {
-  return window['go']['services']['StaticPasswordService']['MovePassword'](arg1, arg2);
+export function MovePassword(arg1, arg2, arg3) {
+  return window['go']['services']['StaticPasswordService']['MovePassword'](arg1, arg2, arg3);
 }
 
 export function OpenBackupFileDialog() {
@@ -178,8 +178,8 @@ export function UnlockWithPasskey(arg1) {
   return window['go']['services']['StaticPasswordService']['UnlockWithPasskey'](arg1);
 }
 
-export function UpdatePassword(arg1) {
-  return window['go']['services']['StaticPasswordService']['UpdatePassword'](arg1);
+export function UpdatePassword(arg1, arg2) {
+  return window['go']['services']['StaticPasswordService']['UpdatePassword'](arg1, arg2);
 }
 
 export function VaultStatus() {

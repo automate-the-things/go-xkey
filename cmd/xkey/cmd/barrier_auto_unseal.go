@@ -30,16 +30,20 @@ import (
 var ErrLocalTPMPoliciesOpenFailed = errors.New("tpm policy: failed to open the local TPM policy service")
 
 // openLocalTPMPolicies opens the TPM policy service over this host's TPM --
-// the device at the resolved path, or the in-process simulator -- with its
-// registry under dataDir: the same service, over the same stores, as the
-// xKey GUI's local mode.
-func openLocalTPMPolicies(logger *slog.Logger, dataDir, device string, useSimulator bool) (*localtpm.Host, error) {
-	host, err := localtpm.OpenHost(tpmDeviceParams(logger, dataDir, device, useSimulator), openEngineStore)
+// the device at the resolved path -- with its registry under dataDir: the
+// same service, over the same stores, as the xKey GUI's local mode.
+func openLocalTPMPolicies(logger *slog.Logger, dataDir, device string) (*localtpm.Host, error) {
+	host, err := openLocalTPMHost(tpmDeviceParams(logger, dataDir, device), openEngineStore)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrLocalTPMPoliciesOpenFailed, Cause: err}
 	}
 	return host, nil
 }
+
+// openLocalTPMHost is localtpm.OpenHost, through which xkey opens the TPM
+// policy service over this host's TPM. Only tests replace it, to open the
+// in-memory TPM simulator: no flag or setting of xkey selects the simulator.
+var openLocalTPMHost = localtpm.OpenHost
 
 // openEngineStore opens the store rooted at dir with the storage engine the
 // unified config selects ("file" unless state.storage_engine says
@@ -73,8 +77,8 @@ func openEngineStore(dir string) (xkms.StorageBackend, error) {
 // revoked). Callers MUST log err before falling back: a refusal means the
 // platform state changed, which is exactly the event an operator needs to
 // see.
-func tryBarrierPolicyAutoUnseal(ctx context.Context, logger *slog.Logger, barrierSvc *services.BarrierService, dataDir string, strategy xkms.StrategyID, tpmDevice string, tpmSimulator bool) (bool, io.Closer, error) {
-	local, err := openLocalTPMPolicies(logger, dataDir, tpmDevice, tpmSimulator)
+func tryBarrierPolicyAutoUnseal(ctx context.Context, logger *slog.Logger, barrierSvc *services.BarrierService, dataDir string, strategy xkms.StrategyID, tpmDevice string) (bool, io.Closer, error) {
+	local, err := openLocalTPMPolicies(logger, dataDir, tpmDevice)
 	if err != nil {
 		return false, nil, err
 	}

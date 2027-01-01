@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import GradientHeader from '$lib/components/GradientHeader.svelte';
   import ViewToolbar from '$lib/components/ViewToolbar.svelte';
   import Card from '$lib/components/Card.svelte';
@@ -18,10 +18,13 @@
     mdiExport, mdiDelete, mdiContentCopy, mdiDownload, mdiImport,
     mdiFileDocumentOutline, mdiContentSaveOutline,
   } from '$lib/utils/icons';
-  import { appState, pivBackend, setPIVBackend } from '$lib/stores/app';
+  import {
+    appState, pivBackend, setPIVBackend, newPIVChoiceRequest, isLatestPIVChoiceRequest,
+    pendingPIVChoices, trackPIVChoice,
+  } from '$lib/stores/app';
   import { addNotification } from '$lib/stores/notifications';
   import { formatDateTime, formatFingerprint } from '$lib/utils/format';
-  import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type { BackendPIVSlot } from '$lib/api/backend';
   import type { PIVSlot } from '$lib/types';
   import { isHardwareBackend as sharedIsHardwareBackend } from '$lib/utils/backends';
@@ -42,13 +45,29 @@
 
   let slots: PIVSlot[] = [];
 
+  // False until the slots were read. A slot that is not known can hold a key
+  // that is in use, so the page offers no key generation and no import then.
+  let slotsKnown = false;
+  let slotsError = '';
+
   // Generate key dialog state
   let showGenerateDialog = false;
   let generateSlotId = '';
   let generateSlotLabel = '';
+  let generateBackend = '';
+  // A generation runs, or the PEM that it returned is shown
+  let generateBusy = false;
+  // The slots were read again since the dialog was opened
+  let generateStale = false;
 
-  // Active slot for modal operations
+  // Slot of the certificate viewer
   let activeSlot: PIVSlot | null = null;
+
+  // Slot that the open import, delete or CSR request dialog acts on
+  let actionSlot: PIVSlot | null = null;
+
+  // ID of the slot that the shown CSR was made for
+  let csrSlotId = '';
 
   // Modal visibility flags
   let showCertViewer = false;
@@ -77,56 +96,147 @@
     { slotId: 'F9', label: 'Attestation', purpose: 'Device attestation certificate', loaded: false, hasKey: false, algorithm: null, subject: null, issuer: null, serialNumber: null, notBefore: null, notAfter: null, keyUsage: [], fingerprint: null, daysRemaining: null, backend: null, backendDisplayName: null },
   ];
 
-  async function loadSlots(): Promise<void> {
-    if (isWailsAvailable()) {
-      const backendSlots = await callBackend<BackendPIVSlot[]>('PIVService', 'GetSlots');
-      if (backendSlots && backendSlots.length > 0) {
-        slots = backendSlots.map(s => ({
-          slotId: s.slot.toUpperCase(),
-          label: s.name,
-          purpose: s.description,
-          loaded: s.has_cert,
-          hasKey: s.has_key || s.has_cert,
-          algorithm: s.algorithm || null,
-          subject: s.subject || null,
-          issuer: s.issuer || null,
-          serialNumber: null,
-          notBefore: s.not_before || null,
-          notAfter: s.not_after || null,
-          keyUsage: [],
-          fingerprint: s.fingerprint || null,
-          daysRemaining: s.not_after ? Math.floor((new Date(s.not_after).getTime() - Date.now()) / 86400000) : null,
-          backend: s.backend || null,
-          backendDisplayName: s.backend_display_name || null,
-        }));
-        return;
-      }
-    }
-    slots = defaultSlots;
+  /** Counts the loads: only the answer of the newest one is shown. */
+  let slotsRequest = 0;
+
+  function closeGenerateDialog(): void {
+    showGenerateDialog = false;
+    generateSlotId = '';
+    generateSlotLabel = '';
+    generateBackend = '';
+    generateStale = false;
   }
 
-  onMount(async () => {
-    if ($pivBackend && isWailsAvailable()) {
-      await callBackend('PIVService', 'SetBackend', $pivBackend);
+  $: if (generateStale && !generateBusy) closeGenerateDialog();
+
+  /**
+   * Closes every dialog that acts on a slot. It was opened for what the slot
+   * held before, and the slot can hold something else now. A dialog that only
+   * shows a result or a certificate stays, and so does a generation that runs:
+   * its dialog closes when it is done with the slot.
+   */
+  function closeSlotDialogs(): void {
+    if (generateBusy) generateStale = true;
+    else closeGenerateDialog();
+    showImportCertModal = false;
+    importCertPEM = '';
+    showDeleteConfirm = false;
+    showCSRDialog = false;
+    actionSlot = null;
+  }
+
+  /**
+   * Makes the slots unknown: nothing acts on them until they are read again,
+   * and the answer of a load that still runs is not shown.
+   */
+  function forgetSlots(): number {
+    slotsKnown = false;
+    closeSlotDialogs();
+    return ++slotsRequest;
+  }
+
+  async function loadSlots(): Promise<void> {
+    const request = forgetSlots();
+    // The slots can be those of either backend now. The end of the last choice
+    // loads them.
+    if (choicePending) return;
+    if (isWailsAvailable()) {
+      const { result: backendSlots, error } = await callBackendWithError<BackendPIVSlot[]>('PIVService', 'GetSlots');
+      if (request !== slotsRequest) return;
+      if (error !== undefined) {
+        slots = [];
+        slotsError = error || 'unknown error';
+        return;
+      }
+      if (!backendSlots || backendSlots.length === 0) {
+        // The service lists every slot, also the empty ones.
+        slots = [];
+        slotsError = 'the backend returned no slots';
+        return;
+      }
+      slotsError = '';
+      slotsKnown = true;
+      slots = backendSlots.map(s => ({
+        slotId: s.slot.toUpperCase(),
+        label: s.name,
+        purpose: s.description,
+        loaded: s.has_cert,
+        hasKey: s.has_key || s.has_cert,
+        algorithm: s.algorithm || null,
+        subject: s.subject || null,
+        issuer: s.issuer || null,
+        serialNumber: null,
+        notBefore: s.not_before || null,
+        notAfter: s.not_after || null,
+        keyUsage: [],
+        fingerprint: s.fingerprint || null,
+        daysRemaining: s.not_after ? Math.floor((new Date(s.not_after).getTime() - Date.now()) / 86400000) : null,
+        backend: s.backend || null,
+        backendDisplayName: s.backend_display_name || null,
+      }));
+      return;
     }
+    slots = defaultSlots;
+    slotsKnown = true;
+  }
+
+  /** Whether the service has not answered a choice, of this page or an older one. */
+  let choicePending = false;
+  onDestroy(pendingPIVChoices.subscribe((count) => {
+    const wasPending = choicePending;
+    choicePending = count > 0;
+    if (choicePending) forgetSlots();
+    else if (wasPending) loadSlots();
+  }));
+
+  onMount(async () => {
+    // Show the choice that the service keeps, and do not make it again: a
+    // choice takes the token that is connected now. Only the user chooses.
+    await showServiceChoice();
     loadSlots();
   });
 
-  async function handleBackendChange(e: CustomEvent<string>): Promise<void> {
-    const backend = e.detail;
-    setPIVBackend(backend);
-    if (isWailsAvailable() && backend) {
-      await callBackend('PIVService', 'SetBackend', backend);
-      loadSlots();
-    }
+  /** Shows the choice of the service, unless a newer request was made since. */
+  async function showServiceChoice(): Promise<void> {
+    if (!isWailsAvailable()) return;
+    const request = newPIVChoiceRequest();
+    const { result, error } = await callBackendWithError<string>('PIVService', 'GetBackend');
+    if (!error && isLatestPIVChoiceRequest(request)) setPIVBackend(result ?? '');
   }
 
+  async function handleBackendChange(e: CustomEvent<string>): Promise<void> {
+    const backend = e.detail;
+    if (!backend) return;
+    // The end of the last choice loads the slots of the page that is open then.
+    await trackPIVChoice(async () => {
+      const request = newPIVChoiceRequest();
+      const { ok } = await callBackendVoidWithError('PIVService', 'SetBackend', backend);
+      if (ok && isLatestPIVChoiceRequest(request)) {
+        setPIVBackend(backend);
+      } else {
+        // The call failed, or another one ran at the same time: ask which holds.
+        if (!ok) addNotification('error', 'Failed to choose the PIV backend');
+        await showServiceChoice();
+      }
+    });
+  }
+
+  /**
+   * The slots of the page. Only a slot that the selected backend reported is
+   * known to be empty or not, so only that one offers to write to it: another
+   * one, also one filled in here, can hold a key that is in use. While no
+   * backend is selected, because the service did not say which one it uses, the
+   * slots of every backend are shown and none offers a write. Without the app
+   * around it the page has no service, and shows its own slots as empty.
+   */
   $: filteredSlots = (() => {
-    const base = selectedBackend
-      ? slots.filter(s => !s.backend || s.backend === selectedBackend)
-      : slots;
+    const base = slots
+      .filter(s => !selectedBackend || !s.backend || s.backend === selectedBackend)
+      .map(s => ({ ...s, reported: !isWailsAvailable() || (!!selectedBackend && s.backend === selectedBackend) }));
     const slotIds = new Set(base.map(s => s.slotId));
-    const missing = defaultSlots.filter(d => !slotIds.has(d.slotId));
+    const missing = defaultSlots
+      .filter(d => !slotIds.has(d.slotId))
+      .map(d => ({ ...d, reported: false }));
     return [...base, ...missing].sort((a, b) => a.slotId.localeCompare(b.slotId));
   })();
 
@@ -139,14 +249,13 @@
   }
 
   function openGenerateDialog(slot: PIVSlot): void {
-    generateSlotId = slot.slotId;
-    generateSlotLabel = slot.label;
+    // A generation that still runs is shown again: its PEM needs the dialog.
+    if (!generateBusy) {
+      generateSlotId = slot.slotId;
+      generateSlotLabel = slot.label;
+      generateBackend = selectedBackend;
+    }
     showGenerateDialog = true;
-  }
-
-  function handleKeyGenerated(): void {
-    showGenerateDialog = false;
-    loadSlots();
   }
 
   function getCertStatus(slot: PIVSlot): 'connected' | 'warning' | 'error' | 'neutral' {
@@ -267,13 +376,15 @@
   }
 
   function openCSRDialog(slot: PIVSlot): void {
-    activeSlot = slot;
+    actionSlot = slot;
     csrPEM = '';
     showCSRDialog = true;
   }
 
   async function handleGenerateCSR(data: CSRDialogData): Promise<void> {
-    if (!activeSlot) return;
+    if (!actionSlot) return;
+    // A new load clears actionSlot while the call runs.
+    const { slotId } = actionSlot;
     generatingCSR = true;
     showCSRDialog = false;
 
@@ -286,11 +397,12 @@
       locality: data.locality,
     };
 
-    const result = await callBackend<string>('PIVService', 'GenerateCSR', activeSlot.slotId, subject);
+    const result = await callBackend<string>('PIVService', 'GenerateCSR', slotId, subject);
     generatingCSR = false;
 
     if (result) {
       csrPEM = result;
+      csrSlotId = slotId;
       showCSRResult = true;
       addNotification('success', 'CSR generated successfully');
     } else {
@@ -308,8 +420,8 @@
   }
 
   async function handleSaveCSR(): Promise<void> {
-    if (!activeSlot || !csrPEM) return;
-    const suggested = `slot-${activeSlot.slotId.toLowerCase()}-csr.pem`;
+    if (!csrPEM) return;
+    const suggested = `slot-${csrSlotId.toLowerCase()}-csr.pem`;
     const { result, error } = await callBackendWithError<string>('AppService', 'SavePEMFile', suggested, csrPEM);
     if (result) {
       addNotification('success', `Saved to ${result}`);
@@ -319,44 +431,46 @@
   }
 
   function openDeleteConfirm(slot: PIVSlot): void {
-    activeSlot = slot;
+    actionSlot = slot;
     showDeleteConfirm = true;
   }
 
   async function handleDelete(): Promise<void> {
-    if (!activeSlot) return;
+    if (!actionSlot) return;
+    const { slotId } = actionSlot;
     deleting = true;
-    const ok = await callBackendVoid('PIVService', 'DeleteCertificate', activeSlot.slotId);
+    const ok = await callBackendVoid('PIVService', 'DeleteCertificate', slotId);
     deleting = false;
     showDeleteConfirm = false;
 
     if (ok) {
-      addNotification('info', `Slot ${activeSlot.slotId} cleared`);
+      addNotification('info', `Slot ${slotId} cleared`);
       await loadSlots();
     } else {
-      addNotification('error', `Failed to delete key from slot ${activeSlot.slotId}`);
+      addNotification('error', `Failed to delete key from slot ${slotId}`);
     }
   }
 
   function openImportModal(slot: PIVSlot): void {
-    activeSlot = slot;
+    actionSlot = slot;
     importCertPEM = '';
     showImportCertModal = true;
   }
 
   async function handleImportCertificate(): Promise<void> {
-    if (!activeSlot || !importCertPEM.trim()) return;
+    if (!actionSlot || !importCertPEM.trim()) return;
+    const { slotId } = actionSlot;
     importing = true;
-    const ok = await callBackendVoid('PIVService', 'ImportCertificate', activeSlot.slotId, importCertPEM);
+    const ok = await callBackendVoid('PIVService', 'ImportCertificate', slotId, importCertPEM);
     importing = false;
 
     if (ok) {
       showImportCertModal = false;
       importCertPEM = '';
-      addNotification('success', `Certificate imported into slot ${activeSlot.slotId}`);
+      addNotification('success', `Certificate imported into slot ${slotId}`);
       await loadSlots();
     } else {
-      addNotification('error', `Failed to import certificate into slot ${activeSlot.slotId}`);
+      addNotification('error', `Failed to import certificate into slot ${slotId}`);
     }
   }
 
@@ -399,17 +513,27 @@
       selected={$pivBackend}
       showAll={false}
       connectedOnly={false}
+      autoSelect={false}
+      controlled
       on:change={handleBackendChange}
     />
   </ViewToolbar>
 
   <div class="piv-content">
+    {#if slotsError}
+      <div class="piv-slots-error" role="alert" data-testid="piv-slots-error">
+        <span class="text-body-medium">The PIV slots cannot be read, so it is not known which slots hold a key: {slotsError}</span>
+        <Button variant="outline" size="sm" on:click={loadSlots} data-testid="piv-slots-reload">Reload</Button>
+      </div>
+    {:else if !slotsKnown}
+      <p class="text-body-medium" data-testid="piv-slots-loading">Reading the PIV slots…</p>
+    {:else}
     <div class="piv-grid">
       {#each filteredSlots as slot}
         <Card variant={slot.loaded ? 'elevated' : 'outlined'} hoverable on:click={() => viewSlot(slot)}>
           <div class="slot-card" data-testid="piv-slot-card-{slot.slotId}">
             <!-- Overflow action menu in upper-right corner (only for cert / key-only states) -->
-            {#if slot.loaded || slot.hasKey}
+            {#if slot.reported && (slot.loaded || slot.hasKey)}
               <!-- svelte-ignore a11y-click-events-have-key-events -->
               <div class="slot-menu-corner" on:click|stopPropagation role="none">
                 <ActionMenu
@@ -469,16 +593,22 @@
                 <span class="text-body-small slot-key-only-text">Key generated — no certificate</span>
               </div>
 
+            {:else if !slot.reported}
+              <!-- Not reported by the selected backend: it can hold a key -->
+              <div class="slot-empty" data-testid="piv-slot-unknown-{slot.slotId}">
+                <span class="text-body-medium slot-empty-text">Not reported by the backend</span>
+              </div>
+
             {:else}
               <!-- Empty slot -->
               <div class="slot-empty" data-testid="piv-slot-empty-{slot.slotId}">
                 <span class="text-body-medium slot-empty-text">Empty slot</span>
                 <!-- svelte-ignore a11y-click-events-have-key-events -->
                 <div on:click|stopPropagation role="none">
+                  <Button variant="outline" size="sm" icon={mdiPlus} on:click={() => openGenerateDialog(slot)} data-testid="piv-slot-action-{slot.slotId}">Generate Key</Button>
                   {#if slot.slotId === 'F9'}
-                    <Button variant="outline" size="sm" icon={mdiPlus} on:click={() => openGenerateDialog(slot)} data-testid="piv-slot-action-{slot.slotId}">Import Certificate</Button>
-                  {:else}
-                    <Button variant="outline" size="sm" icon={mdiPlus} on:click={() => openGenerateDialog(slot)} data-testid="piv-slot-action-{slot.slotId}">Generate Key</Button>
+                    <!-- The attestation certificate can come from elsewhere -->
+                    <Button variant="outline" size="sm" icon={mdiImport} on:click={() => openImportModal(slot)} data-testid="piv-slot-import-{slot.slotId}">Import Certificate</Button>
                   {/if}
                 </div>
               </div>
@@ -487,15 +617,17 @@
         </Card>
       {/each}
     </div>
+    {/if}
   </div>
 
   <GeneratePIVKeyDialog
     bind:open={showGenerateDialog}
     slotId={generateSlotId}
     slotLabel={generateSlotLabel}
-    backend={selectedBackend}
+    backend={generateBackend}
+    bind:busy={generateBusy}
     onClose={() => (showGenerateDialog = false)}
-    onGenerated={handleKeyGenerated}
+    onGenerated={loadSlots}
   />
 
   <CSRDialog
@@ -565,7 +697,7 @@
   <!-- Delete confirm modal -->
   <Modal bind:open={showDeleteConfirm} title="Delete Key and Certificate?" maxWidth="400px">
     <p class="text-body-medium">
-      This will permanently delete the key and certificate from slot <strong>{activeSlot?.slotId}</strong>.
+      This will permanently delete the key and certificate from slot <strong>{actionSlot?.slotId}</strong>.
       This action cannot be undone.
     </p>
     <svelte:fragment slot="actions">
@@ -578,7 +710,7 @@
   <Modal bind:open={showImportCertModal} title="Import Certificate" maxWidth="560px">
     <div class="import-cert-form">
       <p class="text-body-medium">
-        Paste a PEM-encoded certificate below. The certificate must match the key pair in slot <strong>{activeSlot?.slotId}</strong>.
+        Paste a PEM-encoded certificate below. The certificate must match the key pair in slot <strong>{actionSlot?.slotId}</strong>.
       </p>
       <textarea
         class="pem-textarea text-body-small font-mono"
@@ -601,7 +733,7 @@
   <Modal bind:open={showCSRResult} title="Certificate Signing Request" maxWidth="560px">
     <div class="csr-result">
       <p class="text-body-medium">
-        CSR generated for slot <strong>{activeSlot?.slotId}</strong>. Copy the PEM below and submit it to your certificate authority.
+        CSR generated for slot <strong>{csrSlotId}</strong>. Copy the PEM below and submit it to your certificate authority.
       </p>
       <pre class="csr-pem text-body-small font-mono">{csrPEM}</pre>
     </div>
@@ -628,6 +760,17 @@
     flex: 1;
     overflow-y: auto;
     padding: 24px;
+  }
+
+  .piv-slots-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px;
+    border: 1px solid var(--color-error);
+    border-radius: 8px;
+    color: var(--color-error);
   }
 
   .piv-grid {

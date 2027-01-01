@@ -15,8 +15,11 @@ package pairing
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 
+	enclave "github.com/jeremyhahn/go-enclave"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -261,6 +264,81 @@ func TestBridge_HandleOATHGenerate_EmptyCredentialID(t *testing.T) {
 	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeInvalidParams)
 }
 
+// faultyOATHStore is a store whose Add fails for the account "Unsaved", and
+// whose Get returns an account no code can be made for when asked for "broken".
+type faultyOATHStore struct{ oath.Store }
+
+func (s faultyOATHStore) Add(cred *oath.Credential) error {
+	if cred.Name == "Unsaved" {
+		return errors.New("disk full")
+	}
+	return s.Store.Add(cred)
+}
+
+func (s faultyOATHStore) Get(idOrName string) (*oath.Credential, error) {
+	if idOrName != "broken" {
+		return s.Store.Get(idOrName)
+	}
+	cred, err := s.Store.Get("GitHub")
+	if err == nil {
+		cred.Digits = 3
+	}
+	return cred, err
+}
+
+// TestBridge_OATHRequests_ReleaseTheirCredentials sends many requests of each
+// outcome and checks that none of them keeps protected memory.
+func TestBridge_OATHRequests_ReleaseTheirCredentials(t *testing.T) {
+	const requests = 300
+	store := oath.NewMemoryStore()
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), OATHStore: faultyOATHStore{store}})
+	require.NoError(t, err)
+
+	secret := mustSecretText("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	t.Cleanup(secret.Destroy)
+	add := func(name string, digits int) *pairingproto.Request {
+		return newRemoteRequest(pairingproto.MethodRemoteOATHAdd, pairingproto.RemoteOATHAddParams{
+			Credential: pairingproto.OATHCredentialInfo{Name: name, Secret: secret, Algorithm: "SHA256", Digits: digits},
+		})
+	}
+	generate := func(id string) *pairingproto.Request {
+		return newRemoteRequest(pairingproto.MethodRemoteOATHGenerate, pairingproto.RemoteOATHGenerateParams{CredentialID: id})
+	}
+	decodeResult[pairingproto.RemoteOATHAddResult](t, b.HandleRequest(context.Background(), add("GitHub", 6)))
+	alloc, err := enclave.ProcessAllocator()
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		req  *pairingproto.Request
+		code int // 0 when the request succeeds
+	}{
+		"add":                {add("New", 6), 0},
+		"add twice":          {add("GitHub", 6), pairingproto.ErrorCodeKeyExists},
+		"add invalid":        {add("Invalid", 3), pairingproto.ErrorCodeOATHStore},
+		"add not saved":      {add("Unsaved", 6), pairingproto.ErrorCodeOATHStore},
+		"generate":           {generate("GitHub"), 0},
+		"generate not found": {generate("Missing"), pairingproto.ErrorCodeOATHNotFound},
+		"generate fails":     {generate("broken"), pairingproto.ErrorCodeOATHGenerate},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := alloc.InUse()
+			for range requests {
+				resp := b.HandleRequest(context.Background(), tc.req)
+				if tc.code != 0 {
+					assertErrorResponse(t, resp, tc.req.ID, tc.req.Generation, tc.code)
+					continue
+				}
+				require.Nil(t, resp.Error)
+				if name == "add" {
+					require.NoError(t, store.Delete("New"))
+				}
+			}
+			assert.Equal(t, before, alloc.InUse(), "protected memory in use after the requests")
+		})
+	}
+}
+
 // --- Error mapping tests ---
 
 func TestMapErrorToRPC_OATHCredentialNotFound(t *testing.T) {
@@ -301,4 +379,75 @@ func TestBridge_NilParams_OATHHandlers(t *testing.T) {
 			assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeInvalidParams)
 		})
 	}
+}
+
+// uncountedOATHStore is a store that cannot save a used counter.
+type uncountedOATHStore struct{ oath.Store }
+
+var errCounterNotSaved = errors.New("disk full")
+
+func (uncountedOATHStore) UseCounter(*oath.Credential) error { return errCounterNotSaved }
+
+// newHOTPStore returns a store with one HOTP account and the ID of that
+// account.
+func newHOTPStore(t *testing.T) (oath.Store, string) {
+	t.Helper()
+	store := oath.NewMemoryStore()
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	cred, err := oath.NewCredentialFromManualEntry("alice@example.com", "GitHub", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+	require.NoError(t, err)
+	t.Cleanup(cred.Destroy)
+	cred.Type = oath.TypeHOTP
+	cred.Algorithm = oath.AlgorithmSHA256
+	require.NoError(t, store.Add(cred))
+	return store, cred.ID
+}
+
+// TestBridge_HandleOATHGenerate_HOTPCodesDiffer sends several requests in a
+// row: each gets the code of the next counter.
+func TestBridge_HandleOATHGenerate_HOTPCodesDiffer(t *testing.T) {
+	store, id := newHOTPStore(t)
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), OATHStore: store})
+	require.NoError(t, err)
+	cred, err := store.Get(id)
+	require.NoError(t, err)
+	t.Cleanup(cred.Destroy)
+	gen, err := oath.NewGenerator(cred)
+	require.NoError(t, err)
+
+	for counter := range uint64(3) {
+		cred.Counter = counter
+		want, err := gen.Generate()
+		require.NoError(t, err)
+
+		resp := b.HandleRequest(context.Background(), newRemoteRequest(
+			pairingproto.MethodRemoteOATHGenerate, pairingproto.RemoteOATHGenerateParams{CredentialID: id}))
+
+		result := decodeResult[pairingproto.RemoteOATHGenerateResult](t, resp)
+		assert.Equal(t, want, result.Code, "code of counter %d", counter)
+		assert.Zero(t, result.ExpiresIn)
+		stored, err := store.Get(id)
+		require.NoError(t, err)
+		assert.Equal(t, counter+1, stored.Counter)
+		stored.Destroy()
+	}
+}
+
+// TestBridge_HandleOATHGenerate_CounterNotSaved checks that the phone gets no
+// code when the counter of the code cannot be saved.
+func TestBridge_HandleOATHGenerate_CounterNotSaved(t *testing.T) {
+	store, id := newHOTPStore(t)
+	b, err := NewBridge(&mockTransportClient{}, &BridgeConfig{Logger: testLogger(), OATHStore: uncountedOATHStore{store}})
+	require.NoError(t, err)
+	req := newRemoteRequest(pairingproto.MethodRemoteOATHGenerate, pairingproto.RemoteOATHGenerateParams{CredentialID: id})
+
+	resp := b.HandleRequest(context.Background(), req)
+
+	assertErrorResponse(t, resp, req.ID, req.Generation, pairingproto.ErrorCodeOATHStore)
+	assert.Empty(t, resp.Result)
+	params, err := json.Marshal(req.Params)
+	require.NoError(t, err)
+	_, err = b.handleOATHGenerate(context.Background(), params)
+	require.ErrorIs(t, err, pairingproto.ErrOATHStoreFailed)
+	require.ErrorIs(t, err, errCounterNotSaved)
 }

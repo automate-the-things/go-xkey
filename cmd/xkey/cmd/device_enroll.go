@@ -48,6 +48,15 @@ const (
 	deviceEnrollCAFile   = "ca-cert.pem"
 )
 
+// deviceEnrollBackupSuffix names the copy of a previous enrollment file that
+// exists while a re-enrollment replaces it.
+const deviceEnrollBackupSuffix = ".old"
+
+// deviceEnrollLockFile is the file in the agent certificate directory that an
+// enrollment keeps locked while it replaces the others. It holds no data and
+// stays when the enrollment ends.
+const deviceEnrollLockFile = ".device-enroll.lock"
+
 // deviceEnrollMasterProbeTimeout bounds the post-issuance mTLS handshake
 // against the master.
 const deviceEnrollMasterProbeTimeout = 15 * time.Second
@@ -66,6 +75,14 @@ var (
 
 	// ErrDeviceEnrollServerInvalid indicates --server is not a host:port pair.
 	ErrDeviceEnrollServerInvalid = errors.New("device enroll: --server must be a host:port address")
+
+	// ErrDeviceEnrollNotRegularFile indicates that an enrollment file would
+	// replace something that is not a regular file, such as a symlink.
+	ErrDeviceEnrollNotRegularFile = errors.New("device enroll: refusing to replace a path that is not a regular file")
+
+	// ErrDeviceEnrollInUse indicates that another enrollment is writing to the
+	// same certificate directory. Two at once could mix their files and backups.
+	ErrDeviceEnrollInUse = errors.New("device enroll: another enrollment is writing to this certificate directory; try again when it is done")
 
 	// ErrDeviceEnrollCodeUnsupported indicates a one-time enrollment code was
 	// supplied. Code-based and admin-approved enrollment are decided by the
@@ -105,6 +122,10 @@ var deviceEnrollCAFactory = func(profile string, validityDays int) (deviceEnroll
 // the master that proves the issued certificate is accepted. It is a
 // package-level variable so tests can substitute the network call.
 var deviceEnrollMasterProbe = probeMasterWithClientCert
+
+// deviceEnrollWriteFile writes one file of an enrollment. It is a
+// package-level variable so tests can pause an enrollment inside its writes.
+var deviceEnrollWriteFile = fsutil.WriteFileAtomic
 
 // deviceEnrollCmd enrolls this device with a master xKey instance.
 var deviceEnrollCmd = &cobra.Command{
@@ -251,19 +272,13 @@ func runDeviceEnroll(cmd *cobra.Command, args []string) error {
 	certPath := filepath.Join(certDir, deviceEnrollCertFile)
 	caPath := filepath.Join(certDir, deviceEnrollCAFile)
 
-	for _, artifact := range []struct {
-		path string
-		data []byte
-		mode os.FileMode
-	}{
-		{keyPath, keyPEM, 0600},
-		{csrPath, csrPEM, 0644},
-		{certPath, certPEM, 0644},
-		{caPath, caPEM, 0644},
-	} {
-		if err := fsutil.WriteFileAtomic(artifact.path, artifact.data, artifact.mode); err != nil {
-			return &SentinelCauseError{Sentinel: ErrAgentCertWriteFailed, Cause: err}
-		}
+	if err := replaceDeviceEnrollment(certDir, []deviceEnrollArtifact{
+		{path: keyPath, data: keyPEM, mode: 0600},
+		{path: csrPath, data: csrPEM, mode: 0644},
+		{path: certPath, data: certPEM, mode: 0644},
+		{path: caPath, data: caPEM, mode: 0644},
+	}); err != nil {
+		return &SentinelCauseError{Sentinel: ErrAgentCertWriteFailed, Cause: err}
 	}
 
 	logger.Info("agent certificate issued",
@@ -291,6 +306,115 @@ func runDeviceEnroll(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// deviceEnrollArtifact is one file of an enrollment.
+type deviceEnrollArtifact struct {
+	path string
+	data []byte
+	mode os.FileMode
+
+	// replaces is set once a copy of the previous file is held at
+	// backupPath.
+	replaces bool
+}
+
+// backupPath is where the previous file is kept while the enrollment is
+// being replaced.
+func (a *deviceEnrollArtifact) backupPath() string {
+	return a.path + deviceEnrollBackupSuffix
+}
+
+// backup copies the file the artifact replaces, if there is one, to
+// backupPath. The copy keeps the permissions of the file, so that restore brings
+// them back. It refuses a path that does not hold a regular file.
+func (a *deviceEnrollArtifact) backup() error {
+	info, err := os.Lstat(a.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return &DetailError{Err: ErrDeviceEnrollNotRegularFile, Detail: ": " + a.path}
+	}
+	previous, err := os.ReadFile(a.path)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(a.backupPath(), previous, info.Mode().Perm()); err != nil {
+		return err
+	}
+	a.replaces = true
+	return nil
+}
+
+// restore puts the previous file back, or removes the new one if there was
+// no previous file.
+func (a *deviceEnrollArtifact) restore() error {
+	if a.replaces {
+		return os.Rename(a.backupPath(), a.path)
+	}
+	if err := os.Remove(a.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// replaceDeviceEnrollment writes the files of an enrollment to certDir as the
+// only enrollment there, or fails with ErrDeviceEnrollInUse and changes
+// nothing. The lock covers the backups, the writes and the restore.
+func replaceDeviceEnrollment(certDir string, artifacts []deviceEnrollArtifact) error {
+	file, err := createFIDO2StoreLockFile(filepath.Join(certDir, deviceEnrollLockFile))
+	if err != nil {
+		return err
+	}
+	lock, err := holdLockFile(file, certDir, ErrDeviceEnrollInUse)
+	if err != nil {
+		return err
+	}
+	return errors.Join(writeDeviceEnrollment(artifacts), lock.release())
+}
+
+// writeDeviceEnrollment writes the files of an enrollment as one unit: if one
+// of them cannot be written, the previous files are put back, so a failed
+// re-enrollment leaves the working key pair in place. Every previous file is
+// copied before the first one is replaced, and putting a copy back is a
+// rename, which needs no free disk space.
+func writeDeviceEnrollment(artifacts []deviceEnrollArtifact) error {
+	for i := range artifacts {
+		if err := artifacts[i].backup(); err != nil {
+			return errors.Join(err, removeDeviceEnrollBackups(artifacts))
+		}
+	}
+
+	for i := range artifacts {
+		err := deviceEnrollWriteFile(artifacts[i].path, artifacts[i].data, artifacts[i].mode)
+		if err == nil {
+			continue
+		}
+		// The failed file is included: the write can fail after the new
+		// file is already in place.
+		for j := range artifacts[:i+1] {
+			err = errors.Join(err, artifacts[j].restore())
+			artifacts[j].replaces = false
+		}
+		return errors.Join(err, removeDeviceEnrollBackups(artifacts))
+	}
+
+	return removeDeviceEnrollBackups(artifacts)
+}
+
+// removeDeviceEnrollBackups removes the copies of the previous files.
+func removeDeviceEnrollBackups(artifacts []deviceEnrollArtifact) error {
+	var errs error
+	for i := range artifacts {
+		if artifacts[i].replaces {
+			errs = errors.Join(errs, os.Remove(artifacts[i].backupPath()))
+		}
+	}
+	return errs
+}
+
 // probeMasterWithClientCert opens a mutually authenticated TLS 1.3
 // connection to the master and reports whether the master accepted the
 // client certificate.
@@ -312,6 +436,9 @@ func probeMasterWithClientCert(address string, clientCert tls.Certificate, roots
 		RootCAs:      roots,
 		ServerName:   host,
 		MinVersion:   tls.VersionTLS13,
+		// The master is a gRPC server, which refuses a TLS client that
+		// offers no ALPN protocol.
+		NextProtos: []string{"h2"},
 	})
 	if err != nil {
 		return err

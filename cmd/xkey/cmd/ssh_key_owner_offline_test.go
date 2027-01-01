@@ -18,8 +18,8 @@ func TestRunSSHProfileAdd_OfflineProfileOmitsOwnerOnServerConnect(t *testing.T) 
 	if err := runSSHProfileAdd(add, nil); err != nil {
 		t.Fatalf("runSSHProfileAdd: %v", err)
 	}
-	p, ok := lookupSSHProfile("p")
-	if !ok {
+	p, ok, err := lookupSSHProfile(nil, "p")
+	if err != nil || !ok {
 		t.Fatal("profile not saved")
 	}
 	if p.KeyOwner != "" {
@@ -34,7 +34,7 @@ func TestRunSSHProfileAdd_OfflineProfileOmitsOwnerOnServerConnect(t *testing.T) 
 	if r.KeyOwner != "" {
 		t.Fatalf("connect KeyOwner = %q, want omitted", r.KeyOwner)
 	}
-	if c := resolveSSHConsole(sshConsoleTestCmd(), "p"); c.keyOwner != "" {
+	if c := mustResolveSSHConsole(t, sshConsoleTestCmd(), "p"); c.keyOwner != "" {
 		t.Fatalf("console keyOwner = %q, want omitted", c.keyOwner)
 	}
 }

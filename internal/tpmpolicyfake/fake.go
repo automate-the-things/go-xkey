@@ -130,6 +130,18 @@ func (f *Fake) capture(p *transport.TPMPolicy) {
 	}
 }
 
+// hasPCRCondition reports whether any branch of p has a pcr condition.
+func hasPCRCondition(p *transport.TPMPolicy) bool {
+	for _, b := range p.Branches {
+		for _, c := range b.Conditions {
+			if c.Type == transport.TPMPolicyConditionPCR {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // captureBranch gives b's pcr conditions the live values and reports whether
 // b has one.
 func (f *Fake) captureBranch(b *transport.TPMPolicyBranch) bool {
@@ -311,10 +323,13 @@ func (f *Fake) TPMPolicyList(_ context.Context, req *transport.TPMPolicyListRequ
 	return resp, nil
 }
 
-// TPMPolicyUpdate re-captures a policy's values and re-approves it. Given a
-// branch and its reference values, it updates only that branch and records
-// the reference values' SHA-256 as the branch's reference; it does not
-// parse or verify them, and the branch takes the live values.
+// TPMPolicyUpdate re-approves a policy. Given a branch and its reference
+// values, it updates only that branch and records the reference values'
+// SHA-256 as the branch's reference; it does not parse or verify them, and
+// the branch takes the live values. Like go-xkms v0.70, an update by name
+// alone of a policy with a pcr condition is refused with
+// xkms.ErrTPMPolicyBranchUpdate: its values move only through a signed
+// CoRIM for a named branch.
 func (f *Fake) TPMPolicyUpdate(_ context.Context, req *transport.TPMPolicyUpdateRequest) (*transport.TPMPolicy, error) {
 	if (req.Branch == "") != (len(req.ReferenceValues) == 0) {
 		return nil, xkms.ErrTPMPolicyBranchUpdate
@@ -327,7 +342,9 @@ func (f *Fake) TPMPolicyUpdate(_ context.Context, req *transport.TPMPolicyUpdate
 		return nil, err
 	}
 	if req.Branch == "" {
-		f.capture(p)
+		if hasPCRCondition(p) {
+			return nil, xkms.ErrTPMPolicyBranchUpdate
+		}
 	} else if err := f.updateBranch(p, req.Branch, req.ReferenceValues); err != nil {
 		return nil, err
 	}

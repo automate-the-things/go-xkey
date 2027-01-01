@@ -27,9 +27,12 @@ package xhome
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -132,7 +135,8 @@ func ResolveExisting() (*Home, error) {
 // ResolvePlanned returns the home Resolve would return, probing the same
 // strategies in the same order, but creates nothing: a missing XKEY_HOME,
 // or a missing ~/.xkey/ that Resolve could create, is returned as it would
-// be once created. A command that only inspects the active home's
+// be once created. An XKEY_HOME that Resolve could not create, for example
+// because a parent is a file, is an error. A command that only inspects the active home's
 // configuration uses it so that it reads the same home as a command that
 // resolves with Resolve, without leaving state behind. Unlike
 // ResolveExisting, a missing ~/.xkey/ does not yield to /etc/xkey/.
@@ -165,9 +169,9 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 
 	// Strategy 1: XKEY_HOME environment variable.
 	if env := os.Getenv(EnvHome); env != "" {
-		abs, err := filepath.Abs(env)
+		abs, err := SystemPath(env)
 		if err != nil {
-			return nil, &ResolveError{Strategy: "env", Path: env, Err: err}
+			return nil, &ResolveError{Strategy: "env", Path: env, Err: fmt.Errorf("%w: %w", ErrHomeNotResolved, err)}
 		}
 		if isDir(abs) {
 			return &Home{Root: abs}, nil
@@ -178,6 +182,9 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 		case resolvePlanned:
 			// Resolve would create it, or fail: either way no other
 			// strategy is consulted.
+			if !canCreateDir(abs) {
+				return nil, &ResolveError{Strategy: "env", Path: abs, Err: ErrHomeNotResolved}
+			}
 			return &Home{Root: abs}, nil
 		}
 		// If the env var is set, treat it as authoritative even if the
@@ -221,6 +228,49 @@ func resolve(mode resolveMode, userHome func() (string, error)) (*Home, error) {
 	}
 
 	return nil, ErrHomeNotResolved
+}
+
+// SystemPath returns the absolute path of the directory that the system finds
+// at path, a value of XKEY_HOME. Everything that derives a path from that
+// variable must use it, so that all of them mean the same directory.
+//
+// filepath.Abs removes "link/.." as text, but the system follows the link
+// first, so a path with a ".." is resolved name by name. Each name before the
+// last ".." must exist, as it must for the system. The names after it that do
+// not exist yet stay as they are. A path without a ".." is only made absolute.
+func SystemPath(path string) (string, error) {
+	const separator = string(filepath.Separator)
+	if !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		return filepath.Abs(path)
+	}
+	if !filepath.IsAbs(path) {
+		workDir, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = workDir + separator + path
+	}
+	volume := filepath.VolumeName(path)
+	current := volume + separator
+	names := strings.Split(filepath.ToSlash(path[len(volume):]), "/")
+	mayMiss := len(names) // the index after the last ".."
+	for mayMiss > 0 && names[mayMiss-1] != ".." {
+		mayMiss--
+	}
+	for i, name := range names {
+		next := current + separator + name
+		resolved, err := filepath.EvalSymlinks(next)
+		if err != nil {
+			// Only a name that is not there can be created, and only when no
+			// ".." follows it. A link without a target is there.
+			if _, statErr := os.Lstat(next); i < mayMiss || !errors.Is(statErr, fs.ErrNotExist) {
+				return "", err
+			}
+			resolved = filepath.Clean(next)
+		}
+		current = resolved
+	}
+	return current, nil
 }
 
 // ConfigPath returns the path to the configuration file.

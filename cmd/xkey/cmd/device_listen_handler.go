@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 
 	"github.com/automate-the-things/go-xkey/internal/tpmparams"
@@ -460,6 +461,67 @@ func buildListenBridgeConfig(
 	enrollerErr error,
 	syncApproval pairing.SyncApprovalFunc,
 ) (*pairing.BridgeConfig, *listenBridgeCollaborators) {
+	return buildBridgeConfigOverBarrier(cmd, logger, xkmsdCfg, device, enroller, enrollerErr, syncApproval, nil)
+}
+
+// openedBarrier is a barrier the calling command has already unsealed, with
+// the data directory it is in. The command owns it.
+type openedBarrier struct {
+	backend xkms.StorageBackend
+	dir     string
+}
+
+// Close seals the barrier and closes its storage. It does nothing on nil.
+func (b *openedBarrier) Close() error {
+	if b == nil {
+		return nil
+	}
+	return b.backend.Close()
+}
+
+// openBridgeOATHStore opens the OATH store a bridge serves. When the OATH
+// data directory is the one open is in, the store is built over that barrier:
+// opening it again would read the barrier password a second time, and a
+// password from a pipe or standard input can be read only once. In every other
+// case the store opens as "xkey oath" opens it.
+func openBridgeOATHStore(cmd *cobra.Command, open *openedBarrier) (oath.Store, error) {
+	if open == nil {
+		return openOATHStore(cmd, "")
+	}
+	dataDir, err := resolveDataDir("")
+	if err != nil || !sameDirectory(dataDir, open.dir) {
+		return openOATHStore(cmd, "")
+	}
+	store, err := openOATHStores(open.backend, filepath.Join(dataDir, oathStoreFilename))
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrOATHStoreOpenFailed, Cause: err}
+	}
+	return store, nil
+}
+
+// sameDirectory reports whether a and b name one existing directory, through
+// symbolic links and relative paths too.
+func sameDirectory(a, b string) bool {
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	infoB, err := os.Stat(b)
+	return err == nil && os.SameFile(infoA, infoB)
+}
+
+// buildBridgeConfigOverBarrier is buildListenBridgeConfig for a caller that
+// may already hold an unsealed barrier. barrier is nil when it does not.
+func buildBridgeConfigOverBarrier(
+	cmd *cobra.Command,
+	logger *slog.Logger,
+	xkmsdCfg *XKMSdBridgeConfig,
+	device *PairedDevice,
+	enroller pairing.TPMEnroller,
+	enrollerErr error,
+	syncApproval pairing.SyncApprovalFunc,
+	barrier *openedBarrier,
+) (*pairing.BridgeConfig, *listenBridgeCollaborators) {
 	collaborators := &listenBridgeCollaborators{}
 
 	syncService, syncSources, syncErr := openSyncService(cmd)
@@ -478,7 +540,7 @@ func buildListenBridgeConfig(
 	var oathStore oath.Store
 	if syncSources != nil && syncSources.oath != nil {
 		oathStore = syncSources.oath.store
-	} else if opened, oathErr := openOATHStore(cmd, ""); oathErr != nil {
+	} else if opened, oathErr := openBridgeOATHStore(cmd, barrier); oathErr != nil {
 		logger.Warn("OATH store unavailable; remote.oath* will report unconfigured",
 			slog.String("error", oathErr.Error()))
 	} else {
@@ -573,13 +635,15 @@ type listenRequestHandler struct {
 func newListenRequestHandler(
 	logger *slog.Logger,
 	tpmModule xkms.TrustedPlatformModule,
+	tpmOpenErr error,
 	mode pairing.AttestationMode,
 	bridge *pairing.Bridge,
 ) (*listenRequestHandler, error) {
 	attestor, err := pairing.NewLaptopAttestor(&pairing.LaptopAttestorConfig{
-		Mode:   mode,
-		TPM:    tpmModule,
-		Logger: logger,
+		Mode:       mode,
+		TPM:        tpmModule,
+		TPMOpenErr: tpmOpenErr,
+		Logger:     logger,
 	})
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to create laptop attestor", Err: err}
@@ -690,23 +754,35 @@ func (h *listenRequestHandler) handleRemoteAttestDevice(_ context.Context, req *
 	if err != nil {
 		h.logger.Error("attestation generation failed", slog.String("error", err.Error()))
 
-		// Map errors to appropriate RPC error codes
-		switch {
-		case errors.Is(err, phone.ErrInvalidAttestationNonce):
-			return pairingproto.EncodeErrorResponse(req.ID, req.Generation, pairingproto.ErrorCodeInvalidParams, "Nonce must be 32 bytes", nil)
-		case errors.Is(err, phone.ErrTPM2Required):
-			return pairingproto.EncodeErrorResponse(req.ID, req.Generation, pairingproto.ErrorCodeAttestUnsupported, "TPM2 required but not available", nil)
-		default:
-			return pairingproto.EncodeErrorResponse(req.ID, req.Generation, pairingproto.ErrorCodeAttestFailed, err.Error(), nil)
-		}
+		// The phone gets a fixed message; the cause, which can name the
+		// device path, stays in the log above.
+		code, msg := attestDeviceErrorToRPC(err)
+		return pairingproto.EncodeErrorResponse(req.ID, req.Generation, code, msg, nil)
 	}
 
 	h.logger.Info("returning laptop attestation",
 		slog.String("format", result.Format),
 		slog.String("security_level", result.SecurityLevel),
 		slog.Int("cert_chain_len", len(result.CertificateChain)),
-		slog.Bool("boot_verified", result.BootStateVerified),
 	)
 
 	return pairingproto.EncodeResponse(req.ID, req.Generation, result)
+}
+
+// attestDeviceErrorToRPC maps an attestor error to the JSON-RPC error the
+// phone receives: -32010 when this host has no evidence to attest with, and
+// -32009 when it has a TPM that would not open or a quote that failed.
+func attestDeviceErrorToRPC(err error) (int, string) {
+	switch {
+	case errors.Is(err, phone.ErrInvalidAttestationNonce):
+		return pairingproto.ErrorCodeInvalidParams, "Nonce must be 32 bytes"
+	case errors.Is(err, phone.ErrTPM2Required):
+		return pairingproto.ErrorCodeAttestUnsupported, "TPM2 required but not available"
+	case errors.Is(err, pairing.ErrAttestationNoEvidence), errors.Is(err, pairingproto.ErrTPMNotConfigured):
+		return pairingproto.ErrorCodeAttestUnsupported, "this host gives no device attestation: no TPM evidence"
+	case errors.Is(err, pairingproto.ErrTPMUnavailable):
+		return pairingproto.ErrorCodeAttestFailed, "this host has a TPM but xkey cannot reach it"
+	default:
+		return pairingproto.ErrorCodeAttestFailed, "TPM attestation failed"
+	}
 }

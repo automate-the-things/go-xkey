@@ -70,6 +70,10 @@ export function SetLastStrategy(arg1) {
   return window['go']['services']['BarrierService']['SetLastStrategy'](arg1);
 }
 
+export function SetLoginStoreGuard(arg1) {
+  return window['go']['services']['BarrierService']['SetLoginStoreGuard'](arg1);
+}
+
 export function SetPostUnsealHook(arg1) {
   return window['go']['services']['BarrierService']['SetPostUnsealHook'](arg1);
 }

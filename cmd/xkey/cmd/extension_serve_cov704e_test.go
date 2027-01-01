@@ -179,7 +179,7 @@ func withExternalBarrierBuilders(t *testing.T) *countingCloser {
 	t.Helper()
 	backend := &countingCloser{}
 	previousPKCS11, previousCloud := pkcs11BarrierStrategy, cloudKMSBarrierStrategy
-	pkcs11BarrierStrategy = func(context.Context, string, string, bool) (xkms.SealingStrategy, io.Closer, error) {
+	pkcs11BarrierStrategy = func(context.Context, string, string) (xkms.SealingStrategy, io.Closer, error) {
 		return externalStrategy(t, xkms.StrategyPKCS11, "backend-key"), backend, nil
 	}
 	cloudKMSBarrierStrategy = func(_ context.Context, id xkms.StrategyID, _ string) (xkms.SealingStrategy, io.Closer, error) {
@@ -217,7 +217,7 @@ func TestExtensionServe_ExternalBarrierBuildFailureRefusesToStart(t *testing.T) 
 	initExternalBarrier(t, dataDir, xkms.StrategyPKCS11)
 	withExternalBarrierBuilders(t)
 	tokenErr := errors.New("token not present")
-	pkcs11BarrierStrategy = func(context.Context, string, string, bool) (xkms.SealingStrategy, io.Closer, error) {
+	pkcs11BarrierStrategy = func(context.Context, string, string) (xkms.SealingStrategy, io.Closer, error) {
 		return nil, nil, tokenErr
 	}
 	socketPath := filepath.Join(privateTempDir(t), "serve.sock")

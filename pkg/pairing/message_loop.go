@@ -65,6 +65,10 @@ type MessageRouter struct {
 	closeOnce sync.Once
 	closed    atomic.Bool
 
+	// failure is the transport error that ended the receive loop, under mu.
+	// It is nil while the router runs and after a plain Stop.
+	failure error
+
 	// started guards the receive loop's WaitGroup registration, under mu.
 	// See Start.
 	started bool
@@ -177,6 +181,37 @@ func (r *MessageRouter) Stop() {
 	})
 }
 
+// fail ends the router because its transport can no longer be read. Nothing
+// could deliver a response after that, so the pending requests and every
+// later one get cause instead of waiting for their own deadlines.
+func (r *MessageRouter) fail(cause error) {
+	r.mu.Lock()
+	if r.closed.Load() {
+		r.mu.Unlock()
+		return // stopped on purpose; the read error is the stop's doing
+	}
+	r.failure = fmt.Errorf("message router: receive failed: %w", cause)
+	r.mu.Unlock()
+
+	r.logger.Error("receive loop transport error", "error", cause)
+	r.Stop()
+}
+
+// stoppedError is what a request on a stopped router fails with.
+func (r *MessageRouter) stoppedError() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stoppedErrorLocked()
+}
+
+// stoppedErrorLocked is stoppedError for a caller that holds r.mu.
+func (r *MessageRouter) stoppedErrorLocked() error {
+	if r.failure != nil {
+		return r.failure
+	}
+	return pairingproto.ErrBackendClosed
+}
+
 // StopAndJoin stops the router and waits up to timeout for its background
 // goroutines to exit, reporting whether they did.
 //
@@ -249,8 +284,9 @@ func (r *MessageRouter) SendRequest(ctx context.Context, req *pairingproto.Reque
 
 	r.mu.Lock()
 	if r.closed.Load() {
+		err := r.stoppedErrorLocked()
 		r.mu.Unlock()
-		return nil, pairingproto.ErrBackendClosed
+		return nil, err
 	}
 	// Refuse a collision rather than overwriting the route. pending maps an ID
 	// to the one channel awaiting that response, so a second registration
@@ -308,13 +344,21 @@ func (r *MessageRouter) SendRequest(ctx context.Context, req *pairingproto.Reque
 	select {
 	case resp, ok := <-respCh:
 		if !ok {
-			return nil, pairingproto.ErrBackendClosed
+			return nil, r.stoppedError()
 		}
 		return resp, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-r.done:
-		return nil, pairingproto.ErrBackendClosed
+		// An answer that arrived just before the stop is still an answer.
+		select {
+		case resp, ok := <-respCh:
+			if ok {
+				return resp, nil
+			}
+		default:
+		}
+		return nil, r.stoppedError()
 	}
 }
 
@@ -353,10 +397,7 @@ func (r *MessageRouter) receiveLoop() {
 		// Transport implementation. Tracked as go-xkms#30.
 		ciphertext, err := r.transport.Receive(context.Background())
 		if err != nil {
-			if r.closed.Load() {
-				return
-			}
-			r.logger.Error("receive loop transport error", "error", err)
+			r.fail(err)
 			return
 		}
 

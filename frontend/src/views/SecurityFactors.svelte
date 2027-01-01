@@ -24,7 +24,7 @@
   } from '$lib/utils/icons';
   import {
     factorState, activeFactors, factorsByType,
-    loadFactors, appendFactor, markFactorRevoked, updateFactorLabel,
+    loadFactors, markFactorRevoked, updateFactorLabel,
     SecurityFactorService,
     type AuthFactor, type AuthFactorType,
   } from '$lib/stores/auth-factors';
@@ -105,16 +105,20 @@
   }
 
   async function confirmRemove(): Promise<void> {
-    if (!removeTarget || !userId) return;
-    const ok = await SecurityFactorService.remove(userId, removeTarget.id);
-    showRemoveModal = false;
+    // The dialog can close or change its target while the call is pending.
+    const target = removeTarget;
+    if (!target || !userId) return;
+    const ok = await SecurityFactorService.remove(userId, target.id);
     if (ok) {
-      markFactorRevoked(removeTarget.id);
-      addNotification('success', `Factor "${removeTarget.label}" removed`);
+      markFactorRevoked(target.id);
+      addNotification('success', `Factor "${target.label}" removed`);
     } else {
       addNotification('error', 'Failed to remove factor');
     }
-    removeTarget = null;
+    if (removeTarget?.id === target.id) {
+      showRemoveModal = false;
+      removeTarget = null;
+    }
   }
 
   function startRelabel(factor: AuthFactor): void {
@@ -123,20 +127,21 @@
   }
 
   async function commitRelabel(): Promise<void> {
-    if (!relabelTarget || !userId) return;
+    // The editor can close or move to another row while the call is pending.
+    const target = relabelTarget;
+    if (!target || !userId) return;
     const trimmed = relabelDraft.trim();
-    if (!trimmed || trimmed === relabelTarget.label) {
+    if (!trimmed || trimmed === target.label) {
       cancelRelabel();
       return;
     }
-    const ok = await SecurityFactorService.relabel(userId, relabelTarget.id, trimmed);
+    const ok = await SecurityFactorService.relabel(userId, target.id, trimmed);
     if (ok) {
-      updateFactorLabel(relabelTarget.id, trimmed);
+      updateFactorLabel(target.id, trimmed);
     } else {
       addNotification('error', 'Failed to update label');
     }
-    relabelTarget = null;
-    relabelDraft = '';
+    if (relabelTarget?.id === target.id) cancelRelabel();
   }
 
   function handleMFAChange(e: CustomEvent<boolean>): void {
@@ -158,13 +163,10 @@
     showWizard = true;
   }
 
-  function handleWizardAdded(event: CustomEvent<AuthFactor>): void {
-    const factor = event.detail;
-    if (rotateTarget) {
-      markFactorRevoked(rotateTarget.id);
-    }
-    appendFactor(factor);
-    rotateTarget = null;
+  function handleWizardAdded(): void {
+    // The wizard can close, or open for another factor, while its call is
+    // pending. The event does not name a replaced factor, so read the list.
+    loadFactors(userId);
   }
 
   function handleAddFactor(): void {

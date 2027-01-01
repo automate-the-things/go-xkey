@@ -64,6 +64,10 @@ type mockBackendRegistryWithPhone struct {
 	phoneBackend *backendregistry.RegisteredBackend
 }
 
+func (m *mockBackendRegistryWithPhone) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
+}
+
 func newMockBackendRegistryWithPhone() *mockBackendRegistryWithPhone {
 	backend := &backendregistry.RegisteredBackend{
 		ID:          "phone-test",

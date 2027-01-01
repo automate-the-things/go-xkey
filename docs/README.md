@@ -1,395 +1,281 @@
-# xKey Documentation
+# xKey documentation
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> Index of xkey documentation: feature folders and the legacy paths they supersede.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Index of the documentation in this repository: every [SPEC.md](SPEC.md) feature with the folder or SPEC row that holds its detail, then the cross-cutting folders.
 
-xKey is a unified security key interface that provides FIDO2/WebAuthn, OATH TOTP/HOTP, PIV certificates, SSH agent, OIDC authentication, and static password functionality. Unlike traditional hardware-only security keys, xKey works with **any go-xkms backend** -- from software storage to hardware HSMs to cloud KMS services.
+[SPEC.md](SPEC.md) lists every feature, its requirements and its status. Each
+feature's folder holds its detail: `architecture.md`, `engineering.md`,
+`cli.md`, `api.md` and `user.md`, each only when it has content. Read the
+folder before the code, and change it in the same commit as the behaviour.
+Add a row here in the commit that creates a folder.
 
-## Feature documentation
+The shared logic xKey builds on is documented in go-xkms: the
+[password vault](https://github.com/automate-the-things/go-xkms/tree/main/docs/password-vault/),
+the [WebAuthn relying party](https://github.com/automate-the-things/go-xkms/tree/main/docs/webauthn/),
+the [FIDO2/CTAP2 client](https://github.com/automate-the-things/go-xkms/tree/main/docs/fido2-ctap2/),
+[PIV](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)
+and [trust bootstrap](https://github.com/automate-the-things/go-xkms/tree/main/docs/trust-bootstrap/).
+So are key import and export, certificate storage, the ECIES and ECDH
+helpers, how each backend reaches xkmsd's transports, and the library examples
+in `go-xkms/examples/`: see the
+[go-xkms documentation index](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md).
+A path written `go-xkms/pkg/...` in these documents is in that repository;
+any other path is in this one.
 
-[docs/SPEC.md](SPEC.md) is the contract: every feature and its
-requirements. Each feature below has a documentation folder: read the folder
-before reading the code, and change the folder in the same commit that changes
-the behavior.
+## Quick start
 
-**Add the row in the same commit that creates the folder.** An index updated in
-a later sweep is wrong in between, and the reader who hits it in between cannot
-tell.
+A first run on a Linux desktop, from a fresh install to an OATH code and a
+running FIDO2 virtual authenticator. It needs `xkey` on `$PATH`, the `uhid`
+kernel module and `sudo` rights once, for the `/dev/uhid` setup.
 
-| Feature | What it covers | Legacy path superseded |
-|---------|----------------|------------------------|
-| [agent](agent/) | Network agent enrollment, connection-time revocation checking, and removal | `agent/` |
-| [agent-automation](agent-automation/) | PIN and touch automation for headless agents and CI | `agent/` |
-| [device](device/) | The `xkey device` CLI namespace: client-side agent enrollment (`enroll`/`connect`) and QR-code pairing | `device/README.md`, `device/pairing.md`, `device/qr-pairing.md`, `device/tcp-relay.md` |
-| [browser-trust-injection](browser-trust-injection/) | Injecting xkey trust-store CA certificates into Chrome- and Firefox-family browsers via a pure-Go NSS `cert9.db` writer, isolated/shared profile modes, and Chrome extension import | root `docs/browser/README.md` — **absorbed and deleted** (go-xkms#1433): its on-disk layout and detected browsers, corrected against the code, are in `engineering.md`; its `MOZ_POLICIES_FILE` mechanism, browser-name `--browser` values and single `trust-hash` file were wrong, and its `CT,C,C` trust-flag claim has no counterpart in `xkey/pkg/nssdb`; all were dropped |
-| [fido2](fido2/) | The `xkey fido2` daemon process, IPC-facing verbs (`touch`, `unlock`, `status`, `provision-attestation`), the GUI's FIDO2 device/service host, and a PIN/hmac-secret/SO-token protocol reference for `pkg/fido2/authenticator` | `fido2/README.md`, `fido2/overview.md`, `fido2/authenticator-*.md`, `fido2/daemon-*.md` (with `virtual-authenticator`) |
-| [gui](gui/) | The Wails v2 desktop GUI: the `App` composition root, the ~44-service Wails-bound backend surface, the opt-in Unix-socket IPC server (local app access, `xkey app-access`), events, and the Svelte frontend | `gui/architecture.md` (`gui/README.md`, `gui/features.md`, `gui/design-system.md`, `gui/setup-wizard.md`, `gui/api-explorer.md`, `gui/browser-settings.md` remain as superseded background) |
-| [ble](ble/) | The Bluetooth Low Energy transport for the phone-as-HSM pairing protocol: GATT wire shape, central and peripheral roles, BlueZ integration | `ble/README.md`, `ble/architecture.md`, `ble/protocol.md`, `ble/android-app.md`, `ble/testing.md` |
-| [headless-webauthn](headless-webauthn/) | Programmatic WebAuthn ceremonies without a browser or a human | `fido2/` (with `virtual-authenticator`) |
-| [autofill](autofill/) | Browser extension credential/TOTP autofill: native messaging, extension pairing, CTAP2 assertion verification, policy | `autofill/README.md`, `autofill/compliance.md`, `autofill/extension.md`, `autofill/policy.md` |
-| [oath](oath/) | TOTP/HOTP credential management, QR scanning, barrier-backed storage | `oath/README.md` |
-| [oidc](oidc/) | OpenID Connect relying-party login and the CLI's barrier-backed session token store | `oidc/` |
-| [password](password/) | Static password storage, folders, browser-autofill metadata, xkmsd-backed session access modes | `password/README.md` |
-| [phone](phone/) | The `xkey/pkg/phone` FIDO2 key backend (`--backend phone`), its BLE/USB/TCP transports, device-fingerprint continuity, the bidirectional xkmsd bridge, and the GUI's `PhoneService` | `phone/README.md`, `phone/protocol.md`, `phone/attestation.md`, `phone/bidirectional.md`, `phone/transport.md`, `phone/android/`, `phone/backend/` |
-| [phone-hsm](phone-hsm/) | The phone-as-HSM backend and its pairing protocol | `phone/` |
-| [piv](piv/) | The `xkey piv` CLI/GUI surface over the SDK's PIV certificate manager | `piv/README.md` |
-| [luks](luks/) | LUKS2 encrypted storage: the fail-closed lock gate shared by the CLI and GUI, over the shared go-xkms `pkg/luks` volume lifecycle (`sdk/go/luks`) and xkey-specific privilege-drop/wipe glue | `luks/README.md` |
-| [pkcs11-manager](pkcs11-manager/) | The PKCS#11 module/token manager wrapper and its automatic per-slot backend-registry synchronization | — |
-| [pkcs11](pkcs11/) | xkey's PKCS#11 side: GUI module/slot/token management, the embedded and IPC `PKCS11Transport` implementations, and the `--backend pkcs11` surface across other commands | `pkcs11/ipc.md` |
-| [platform-trust](platform-trust/) | Trust bootstrap, the classified truststore, platform CA import | `architecture/server-registry.md` (trust half) |
-| [seal](seal/) | The Barrier, barrier auto-unseal through a named TPM policy (shared by the CLI and GUI), and the sealed-blob store | `seal/README.md`, `seal/platform-policy.md`, `configuration/auto-unseal.md` (deleted) |
-| [secret-service](secret-service/) | The `org.freedesktop.secrets` D-Bus daemon exposing the static-password store to secret-tool, git-credential-libsecret and browsers, with Lock/Unlock tied to the barrier | — |
-| [setup-wizard](setup-wizard/) | First-run setup: quick and manual personal setup, enterprise SO provisioning and onboarding, and where the generated SO PIN may live | `gui/setup-wizard.md`, `seal/setup-wizard.md` |
-| [ssh](ssh/) | xkey's SSH key/profile/host-key management, connect/console, local `ssh_config`/agent discovery, and the GUI SSH services | `ssh/README.md` |
-| [usb](usb/) | The virtual USB CCID smartcard device (UHID or ConfigFS/FunctionFS gadget) and portable USB disk images | `usb/ccid.md`, `usb/images.md` |
-| [virtual-authenticator](virtual-authenticator/) | The virtual FIDO2/CTAP2 authenticator over Linux UHID | `fido2/` (with `headless-webauthn`) |
-| [xkeysigner](xkeysigner/) | `crypto.Signer` over IPC to the xKey GUI's PIV slot, used by the go-xkms SDK's `WithXKeyAuth` mTLS option | `xkeysigner/README.md` |
+Each `read -rs` line below is a block of its own: it waits for typed input,
+so a pasted line after it would be read as the password or the PIN.
 
-The core capabilities these build on live in the root module — the
-[password vault](https://github.com/automate-the-things/go-xkms/tree/main/docs/password-vault/), the
-[WebAuthn relying party](https://github.com/automate-the-things/go-xkms/tree/main/docs/webauthn/), the
-[FIDO2/CTAP2 client](https://github.com/automate-the-things/go-xkms/tree/main/docs/fido2-ctap2/), [PIV](https://github.com/automate-the-things/go-xkms/tree/main/docs/piv-smartcard/)
-and [trust bootstrap](https://github.com/automate-the-things/go-xkms/tree/main/docs/trust-bootstrap/). That split follows the rule
-between the two modules: reusable logic lives in `go-xkms/pkg/*` and xkey
-consumes it through `go-xkms/sdk/go`, so these folders document a product
-surface rather than a second implementation.
-
-Everything below this section predates the feature-folder convention. It is
-**unconverted debt, not a precedent**. While conversion is in
-progress a feature folder is NORMATIVE for its feature and a superseded legacy
-path is not; where they disagree, the feature folder wins.
-
-Every feature folder is converted. Not features and staying as they are:
-`architecture/`, `configuration/`, `roadmap/`, `testing/`, `usage/`.
-
-## Documentation Structure
-
-| Directory | Description |
-|-----------|-------------|
-| [agent/](agent/) | Agent enrollment and management |
-| [architecture/](architecture/) | System architecture, internal design, and data stores |
-| [ble/](ble/) | Bluetooth Low Energy transport and Android pairing |
-| [configuration/](configuration/) | Application configuration and enterprise setup (see [seal/](seal/) for auto-unseal) |
-| [device/](device/) | Device pairing, QR pairing, and TCP relay |
-| [fido2/](fido2/) | The `xkey fido2` daemon process and GUI device host (converted; see [Feature documentation](#feature-documentation) above) |
-| [gui/](gui/) | The Wails v2 desktop GUI: `App`, the Wails-bound service surface, IPC, events (converted; see [Feature documentation](#feature-documentation) above) |
-| [luks/](luks/) | LUKS2 encrypted storage management |
-| [oath/](oath/) | OATH TOTP/HOTP credential management with QR scanning |
-| [oidc/](oidc/) | OpenID Connect authentication flows and provider management |
-| [password/](password/) | Static password management with encryption and access modes |
-| [phone/](phone/) | The `xkey/pkg/phone` FIDO2 key backend, its transports, and the GUI's `PhoneService` (converted; see [Feature documentation](#feature-documentation) above; pairing/protocol/CLI is [phone-hsm/](phone-hsm/)) |
-| [piv/](piv/) | PIV smart card certificate management |
-| [pkcs11/](pkcs11/) | xkey's PKCS#11 module/slot/token management, transports, and `--backend pkcs11` surface (feature folder) |
-| [roadmap/](roadmap/) | Feature roadmaps for media, PIV, and web |
-| [seal/](seal/) | The Barrier, TPM PCR-policy auto-unseal, named PCR policies, and the legacy sealed-blob store |
-| [secret-service/](secret-service/) | The `org.freedesktop.secrets` D-Bus Secret Service daemon |
-| [ssh/](ssh/) | xkey's SSH key/profile/host-key/console management (feature folder) |
-| [testing/](testing/) | Testing guides and end-to-end test documentation |
-| [usage/](usage/) | CLI usage guides, tutorials, and command reference |
-| [usb/](usb/) | USB CCID smart card interface and disk image creation |
-| [autofill/](autofill/) | AutoFill browser extension architecture and policy |
-| [xkeysigner/](xkeysigner/) | crypto.Signer via IPC (daemon integration) |
-
-## Skills and Tools
-
-| Tool | Purpose |
-|------|---------|
-| [xkey-agent skill](../skills/xkey-agent/SKILL.md) | AI agent skill for CLI automation of status queries, key operations, certificate management, and agent services |
-
-## Architecture
-
-xKey operates in two modes:
-
-1. **Standalone Mode** -- Uses local software or TPM backend directly
-2. **xkmsd Mode** -- Communicates with the xkmsd service to use any configured backend
-
+```bash
+read -rs XKEY_BARRIER_PASSWORD && export XKEY_BARRIER_PASSWORD
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Applications                            │
-│         (Browsers, SSH, Smart Cards, CLI tools)             │
-└─────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────┐
-│                         xKey                                 │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐    │
-│  │  FIDO2   │  │   OATH   │  │   PIV    │  │ Passwords│    │
-│  │ WebAuthn │  │TOTP/HOTP │  │ Certs    │  │  Static  │    │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘    │
-│                                                              │
-│  ┌──────────────────────────────────────────────────────┐  │
-│  │              Virtual USB HID (UHID)                   │  │
-│  │         Keyboard │ FIDO2 │ Smart Card                │  │
-│  └──────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────┘
-                              │
-            ┌─────────────────┴─────────────────┐
-            ▼                                   ▼
-┌───────────────────────┐           ┌───────────────────────┐
-│   Standalone Mode     │           │   xkmsd Mode          │
-│   (Local Backends)    │           │   (All Backends)      │
-├───────────────────────┤           ├───────────────────────┤
-│ • Software (memory)   │           │ • All Hardware HSMs   │
-│ • Software (file)     │           │ • All Cloud KMS       │
-│ • TPM 2.0             │           │ • Software backends   │
-└───────────────────────┘           └───────────────────────┘
-                                              │
-                                              ▼
-                                    ┌───────────────────────┐
-                                    │      xkmsd            │
-                                    │  (Key Mgmt Service)   │
-                                    └───────────────────────┘
+
+`xkey barrier init` asks for the password twice in the terminal, so it is a
+block of its own too: paste it and type the password you exported, twice.
+
+```bash
+xkey barrier init --strategy software
 ```
+
+Then store the secret, read a code and set up `/dev/uhid`:
+
+```bash
+echo JBSWY3DPEHPK3PXP | xkey oath add --name GitHub --issuer GitHub --secret-stdin
+xkey oath generate GitHub
+sudo xkey uhid setup          # then log out and back in
+```
+
+After logging back in, run the first block again, then:
+
+```bash
+read -rs XKEY_PIN && printf '%s\n' "$XKEY_PIN" | xkey fido2 --storage barrier --set-pin-stdin; unset XKEY_PIN
+```
+
+`JBSWY3DPEHPK3PXP` is a public example secret; use the one your service gives
+you.
+
+1. The first line reads the barrier password without echo and exports it as
+   `XKEY_BARRIER_PASSWORD`. Every later command that opens the barrier reads
+   it from there; `oath add` cannot ask for it, because its stdin is the pipe
+   that carries the secret. The variable stays set for the rest of the shell
+   session; `unset XKEY_BARRIER_PASSWORD` when you are done.
+2. `xkey barrier init` encrypts xkey's data directory at rest. Run it once,
+   before `xkey tpm`, `xkey pin` or any store on a fresh data directory. Every
+   strategy asks for the password twice in the terminal (type the one you
+   exported). `--strategy software` seals the root key with that password
+   alone. Without `--strategy`, `init` picks TPM 2.0 when there is one and
+   binds the password to the sealed object; `oath add`, `oath generate` and
+   `fido2 --storage barrier` then unseal through the TPM with an empty
+   password, which fails unless a TPM auto-unseal policy is enrolled, so this
+   quick start uses `software`. See [seal/user.md](seal/user.md).
+   A reader who did the [Quick start](../README.md#quick-start) in the project README
+   already has a barrier and the `GitHub` credential, so they skip
+   `xkey barrier init`, which refuses a second run on the same data
+   directory, and `xkey oath add`, which refuses a second credential with
+   the same name as a duplicate.
+3. `xkey oath add` reads the secret from stdin (`--secret-stdin`) or
+   `XKEY_OATH_SECRET`; there is no value flag, because a command-line value is
+   visible to other processes. See [oath/user.md](oath/user.md).
+4. A normal user cannot open `/dev/uhid`. `sudo xkey uhid setup` loads the
+   `uhid` module, installs the udev rule
+   `/etc/udev/rules.d/99-xkey-uhid.rules` (read and write for group `input`)
+   and adds the user who ran `sudo` to group `input`. Log out and back in so
+   the group applies, then export `XKEY_BARRIER_PASSWORD` again in the new
+   session.
+5. `xkey fido2` shows up in the browser as a USB security key while it runs.
+   `--storage barrier` keeps the PIN, the credential records and the signing
+   keys of the `software` (default) and `tpm2` backends in the barrier, so passkeys still
+   work after a restart. `--storage memory` (the default) loses everything on
+   exit, and `--storage file` keeps the PIN and the records but not the
+   signing keys of these two backends, so its passkeys stop working after a restart.
+   `--set-pin-stdin` sets the first PIN, read from stdin without echo, and is
+   for the first start only: once the store holds a PIN, `xkey fido2` refuses
+   it, so start it later with `xkey fido2 --storage barrier`. The PIN is
+   saved before `/dev/uhid` is opened, so if the open fails, the retry drops
+   `--set-pin-stdin`. See
+   [virtual-authenticator/user.md](virtual-authenticator/user.md).
+
+To run certificate and secret commands against an xkmsd server, see
+[configuration/README.md](configuration/README.md#connecting-to-an-xkmsd-server).
+
+## The CLI
+
+`xkey` is one binary for the GUI and the CLI. Any subcommand (or `--help` /
+`-h`) runs the CLI; no subcommand in a graphical session (`DISPLAY` or
+`WAYLAND_DISPLAY` on Linux) opens the GUI, if the binary was built with it.
+Two meta-flags are read before cobra sees the arguments, so no `--help` shows
+them: `--gui` forces the GUI even with a subcommand, `--no-gui` forces the CLI
+even without one. `xkey <command> --help` is the authoritative flag list; each
+feature's `cli.md` documents its verbs.
+
+`xkmsctl`, the go-xkms admin CLI for `xkmsd` (keys, certificates, users,
+backends, tenants, the cluster), is a different program. Its commands are in
+go-xkms, one `cli.md` per feature folder, indexed from the
+[go-xkms documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md);
+the flags every `xkmsctl` command inherits are in
+`go-xkms/docs/key-management/cli.md`. Both CLIs have `barrier`, `ca`, `cert`,
+`pin`, `piv` and `fido2` groups, with different surfaces. `xkmsctl fido2`
+drives external FIDO2 hardware keys.
+
+### Building
+
+```bash
+make build-cli      # CLI only: build/bin/xkey-cli
+make build-local    # GUI and CLI: build/bin/xkey (needs the WebKit, libusb and BlueZ dev packages)
+make build          # GUI and CLI in the Docker builder image: build/bin/xkey
+```
+
+`make build-cli` builds with the `nogui` tag: no Wails, WebKit or frontend,
+and a bare `xkey` prints build instructions and exits 2. `make build-cli-fips`
+builds it FIPS-capable to `build/bin/xkey-cli-fips`. The GUI needs one of the
+Wails tags `production`, `dev` or `bindings`; `make build` and
+`make build-local` build the frontend and the browser extension first and use
+the production tag set, which `make print-build-tags` prints
+(`make print-cli-tags` prints the CLI set). Build through these targets, not a
+bare `go build ./cmd/xkey`, which sets no tag and so leaves out the desktop GUI
+(`production`: `cmd/xkey/gui_disabled.go` is built instead of
+`gui_enabled.go`), the phone's BLE transport (`ble`) and USB (AOA) transport
+(`usb`), the PKCS#11 backend (`pkcs11`) and the object-storage backends
+(`awss3`, `gcpstorage`, `azureblob`, `glacier`, `azurearchive`). `codec_json`
+changes no file of that build: go-codec v1.5.1-alpha registers its JSON codec
+without a build tag. The phone and BLE commands under `xkey device` need the `ble`
+tag; without it they are stubs that report the feature unavailable, except
+`xkey device attest-device` and `xkey device enroll-phone`, which have no stub
+and are missing from such a build.
+
+### Command groups
+
+| Command | Subcommands | Docs |
+|---|---|---|
+| `xkey auth` | `register`, `login`, `logout`, `refresh`, `status`, `token` | [headless-webauthn/cli.md](headless-webauthn/cli.md) |
+| `xkey oidc` | `login`, `token`, `refresh`, `logout`, `status`, `stop`, `providers` (`list`, `add`, `remove`), `import`, `aws` | [oidc/cli.md](oidc/cli.md) |
+| `xkey pin` | `set-so`, `set-user`, `change-so`, `change-user`, `verify`, `status`, `reset-lockout` | [setup-wizard/cli.md](setup-wizard/cli.md), [setup-wizard/user.md](setup-wizard/user.md) |
+| `xkey unlock`, `xkey touch` | unlock a running instance; approve a presence request or type a password | [agent-automation/cli.md](agent-automation/cli.md) |
+| `xkey fido2` | the daemon itself; `start` (an alias with the same flags), `status`, `init-token`, `change-so-pin`, `provision-attestation`, `policy`, `profile` | [virtual-authenticator/cli.md](virtual-authenticator/cli.md), [fido2/cli.md](fido2/cli.md) |
+| `xkey uhid` | `setup` (Linux, root, hidden from `--help`; see [Quick start](#quick-start)) | [virtual-authenticator/cli.md](virtual-authenticator/cli.md) |
+| `xkey password` | `add`, `list`, `get`, `remove`, `type`, `unlock`, `lock`, `status`, `access-mode`, `vault` | [password/cli.md](password/cli.md) |
+| `xkey oath` | `add`, `list`, `generate`, `remove`, `scan`, `sync`, `push`, `pull` | [oath/cli.md](oath/cli.md) |
+| `xkey platform-store` | `put`, `get`, `delete`, `list`, `reseal`, `status` | [architecture/platform-store.md](architecture/platform-store.md) |
+| `xkey ca` | `info`, `issue`, `sign-csr`, `revoke`, `crl`, `check-revocation`, `bundle` | [platform-trust/cli.md](platform-trust/cli.md#xkey-ca) |
+| `xkey cert` | `request`, `show`, `export` | [piv/cli.md](piv/cli.md), [`cert show`](piv/cli.md#xkey-cert-show) |
+| `xkey trust` | `list`, `add`, `remove`, `show`, `bootstrap`, `classify`, `install`, `uninstall`, `fetch`, `import-platform` | [platform-trust/cli.md](platform-trust/cli.md) |
+| `xkey acme` | `account` (`register`, `update`, `deactivate`), `revoke`, `renew`, `enroll`, `endorse` | [acme/user.md](acme/user.md), [acme/cli.md](acme/cli.md) |
+| `xkey key` | `ota-image` (`create`, `rotate`, `export`, `sign`), on xkmsd | [seal/cli.md](seal/cli.md#xkey-key-ota-image) |
+| `xkey tpm` | `status`, `info`, `pcrs`, `quote`, `ek`, `iak`, `idevid`, `lak`, `srk`, `provision`, `install`, `clear`, `policy`, `authority` | [seal/tpm.md](seal/tpm.md), [seal/cli.md](seal/cli.md#other-xkey-tpm-flags) |
+| `xkey piv` | `list`, `show`, `store`, `import`, `export`, `delete`, `generate`, `csr`, `status`, `phone-generate`, `phone-list`, `phone-push-cert`, `phone-pull-cert` | [piv/](piv/) |
+| `xkey usb` | `create`, `status`, `update`, `device` (`start`, `stop`, `status`) | [usb/](usb/) |
+| `xkey device` (alias `phone`) | `list`, `status`, `pair`, `unpair`, `scan`, `enroll`, `enroll-phone`, `connect`, `listen`, `relay`, `attest`, `attest-device`, `device-info`, `share`, `share-policy`, `import`, `sync`, `sync-status`, `sync-push`, `sync-pull` | [device/cli.md](device/cli.md) |
+| `xkey ssh` | `keys`, `host-keys`, `authorized-keys`, `connect`, `console`, `profile`, `local`, `sessions` | [ssh/cli.md](ssh/cli.md) |
+| `xkey luks2` | `seal`, `unseal`, `lock`, `wipe`, `migrate`, `import-data` | [luks/cli.md](luks/cli.md) |
+| `xkey barrier` | `init`, `seal`, `unseal`, `status` | [seal/cli.md](seal/cli.md) |
+| `xkey backup` | `create`, `restore`, `list`, `contents`, `to-device`, `from-device` | [configuration/backup.md](configuration/backup.md) |
+| `xkey extension` | `install`, `uninstall`, `status`, `serve`, `unpair`, `pair-status` | [autofill/cli.md](autofill/cli.md) |
+| `xkey browser` | `launch` | [browser-trust-injection/cli.md](browser-trust-injection/cli.md) |
+| `xkey agent` | `start`, `stop`, `status`, `code`, `pending`, `approve`, `reject`, `remove` | [agent/cli.md](agent/cli.md) |
+| `xkey config` | `show`, `init`, `path` | [configuration/](configuration/) |
+| `xkey app-access` | `enable`, `disable`, `status` | [autofill/cli.md](autofill/cli.md) |
+| `xkey provision` | provision a fresh instance for one agent | [agent-automation/](agent-automation/) |
+| `xkey secret-service` | run the freedesktop Secret Service daemon | [secret-service/](secret-service/) |
+| `xkey version` | version information | |
+
+The `xkey fido2` daemon flags are local, not persistent, so `policy` and
+`profile` do not take them; `policy` takes `list`, `set`, `get` and `delete`
+per relying party, `profile` takes `set` and `show`, and `status` honours the
+global `--socket`, as do `unlock` and `touch`. The GUI normally runs
+`xkey uhid setup` through privilege escalation
+(`FIDO2DeviceService.FixUHIDPermissions`,
+`pkg/gui/services/fido2_device_service.go`). The removal verb of `password` and `oath`
+is `remove`, not `delete`.
+`xkey password vault` takes `enroll`, `status`, `rotate`, `recover` and
+`remove`. Under `xkey tpm`: `ek` takes `show`, `export`, `backup` and
+`restore`; `iak` and `idevid` take `show`, `create`, `export` and `csr`;
+`idevid cert` has the one subcommand `import` (a CA-signed IDevID certificate;
+self-signed is refused), and `xkey tpm idevid csr export` writes the PEM CSR
+beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
+`create` and `cert`; `policy` takes `create`, `list`, `get`, `describe`,
+`update`, `revoke`, `verify`, `delete`, `objects`, `key` and `auto-unseal`;
+`authority` takes `rotate`. Under `xkey ssh`: `keys` takes `generate`,
+`import`, `list`, `get`, `delete` and `export`; `host-keys` and
+`authorized-keys` take `add`, `list` and `remove`; `profile` takes `add`,
+`list`, `get`, `remove` and `mv`.
 
 ## Features
 
-### Protocol Support
-- **FIDO2/WebAuthn** -- Full CTAP2 implementation via USB HID
-- **OATH** -- RFC 4226 (HOTP) and RFC 6238 (TOTP) with QR scanning
-- **PIV** -- Smart card certificates
-- **Static Passwords** -- YubiKey-style password typing via virtual keyboard
-- **SSH** -- Agent mode with key management and git signing
-- **OIDC** -- OpenID Connect with DPoP and AWS Console login
+| SPEC feature | Folder | What it covers |
+|---|---|---|
+| acme | [acme/](acme/) | The `xkey acme` namespace in the CLI and the GUI |
+| agent | [agent/](agent/) | The network agent server; enrolment is in progress |
+| agent-automation | [agent-automation/](agent-automation/) | PIN and touch automation for headless agents and CI |
+| autofill | [autofill/](autofill/) | Browser-extension password and TOTP autofill, pairing, policy |
+| ble | [ble/](ble/) | The BLE transport for the phone pairing protocol |
+| browser-trust-injection | [browser-trust-injection/](browser-trust-injection/) | CA certificates into Chrome- and Firefox-family browsers |
+| device | [device/](device/) | `xkey device`: phone pairing over Bluetooth, paired-device commands and agent certificates |
+| fido2 | [fido2/](fido2/) | The `xkey fido2` daemon, its IPC verbs, the GUI's FIDO2 host |
+| backup | [configuration/backup.md](configuration/backup.md) | Encrypted backup and restore, to a file or a paired phone |
+| gui | [gui/](gui/) | The Wails desktop app, its bound services, IPC, events, the Svelte frontend |
+| headless-webauthn | [headless-webauthn/](headless-webauthn/) | WebAuthn ceremonies without a browser or a person |
+| xkey-luks | [luks/](luks/) | The fail-closed LUKS2 lock gate shared by the CLI and the GUI |
+| oath | [oath/](oath/) | TOTP and HOTP credentials, QR scanning, storage under the barrier |
+| oidc | [oidc/](oidc/) | OIDC login and the CLI's session token store |
+| password | [password/](password/) | Static passwords, folders, autofill data, session access modes |
+| phone | [phone/](phone/) | The phone FIDO2 key backend and its BLE and TCP transports |
+| phone-hsm | [phone-hsm/](phone-hsm/) | The phone as an HSM and its pairing protocol |
+| phone-hsm | [phone-hsm/live-pairing.md](phone-hsm/live-pairing.md) | Runbook: xkey, xkmsd and the phone app together, through restarts |
+| live-pairing | [phone-hsm/live-pairing.md](phone-hsm/live-pairing.md) | The same runbook, with its end-to-end test |
+| phone-verify-user | [phone-hsm/engineering.md](phone-hsm/engineering.md) | On-demand user verification on the phone |
+| piv | [piv/](piv/) | `xkey piv` in the CLI and the GUI |
+| pkcs11 | [pkcs11/](pkcs11/) | PKCS#11 modules, slots and tokens, transports, `--backend pkcs11` |
+| pkcs11-manager | [pkcs11-manager/](pkcs11-manager/) | The module and token manager and its backend-registry sync |
+| platform-trust | [platform-trust/](platform-trust/) | Trust bootstrap, the classified trust store, pinned CA import |
+| seal | [seal/](seal/) | The barrier, auto-unseal through a TPM policy, sealed blobs |
+| secret-service | [secret-service/](secret-service/) | The `org.freedesktop.secrets` D-Bus service |
+| setup-wizard | [setup-wizard/](setup-wizard/) | First-run personal and enterprise setup, the SO PIN |
+| ssh | [ssh/](ssh/) | SSH keys, profiles, host keys, connect and console, local discovery |
+| usb | [usb/](usb/) | The virtual USB CCID smartcard and portable USB images |
+| virtual-authenticator | [virtual-authenticator/](virtual-authenticator/) | The virtual FIDO2 authenticator over Linux UHID |
+| xkeysigner | [xkeysigner/](xkeysigner/) | `crypto.Signer` over IPC to the GUI's PIV slot |
+| device-policy-source, signed-policy-file | [configuration/enterprise-mode.md](configuration/enterprise-mode.md) | The SO-sealed policy and its sources |
+| tcg-enrollment-interop | [phone-hsm/](phone-hsm/) | IAK and IDevID enrolment against the phone's wire format |
+| phone-tcp-opt-in, e2eprobe-usb | [phone/](phone/) | The TCP opt-in and USB in `cmd/e2eprobe` |
+| usb-store-scheme | [password/](password/) | `usb://` store URLs |
+| oidc-dpop-hardware-key | [oidc/](oidc/) | A TPM or phone DPoP key for the AWS Console login |
+| media-signing | [roadmap/media.md](roadmap/media.md) | Future: photo and video signing |
+| piv-i | [roadmap/piv.md](roadmap/piv.md) | Future: PIV-I profiles |
+| browser-mode | [roadmap/web.md](roadmap/web.md) | Future: the GUI as a browser web app |
+| continual-attestation | [phone-hsm/](phone-hsm/), [agent/](agent/) | Planned: xkey verifies a device at a connection or an operation that needs an attested one, with an accepted age, and runs no timer; requirements in its SPEC row |
+| tpm-auto-config | [setup-wizard/](setup-wizard/) | Planned: one TPM configuration from go-xkms with `auto: true`; requirements in its SPEC row |
+| tpm-simulator-tests-only | [configuration/](configuration/) | The TPM simulator is for tests only; a software TPM (swtpm) is named by socket path, address or device path; status in its SPEC row |
+| tls-no-fallback | [agent/](agent/) | The agent connection: neither side starts without its certificate, TLS 1.3 only, no early data |
+| tpm-honest-results | [phone-hsm/](phone-hsm/), [setup-wizard/](setup-wizard/) | The attestation answer to the phone, which claims no verified boot state, and what the wizard does when TPM provisioning fails |
+| share-custody | [seal/](seal/) | Planned: a share holder's share of a split unseal or recovery key; requirements in its SPEC row |
+| tpm-policy-reference-values | [seal/](seal/) | Planned: a branch of a TPM policy set from a signed CoRIM with no server; requirements in its SPEC row |
+| barrier-pin-binding | [seal/](seal/) | Planned: the record of whether the barrier is bound to the user PIN; requirements in its SPEC row |
+| pin-change-atomic, password-key-derivation | [seal/](seal/) | Planned: requirements in their SPEC rows |
+| local-vault, phone-vault-read | [password/](password/) | Planned: requirements in their SPEC rows |
+| xkey-ci-coverage | [testing/](testing/) | The CI coverage gate, in [testing/coverage.md](testing/coverage.md) |
+| ca, xkey-sdk-only, authz-xkey-uid0 | none | No folder: each one's SPEC row holds its detail |
+| sbom, public-surface-stability | none | Planned, no folder: each one's SPEC row holds its requirements |
+| maintenance | none | Standing, no folder: dependency updates, scan findings and CI; its SPEC row holds its requirements |
+| docs-match-main | none | This index's own row: the documentation describes what `main` does today |
 
-### Backend Support
+## Cross-cutting
 
-| Backend | Type | Standalone | xkmsd |
-|---------|------|------------|-------|
-| Software (memory) | Software | Y | Y |
-| Software (file) | Software | Y | Y |
-| TPM 2.0 | Hardware | Y | Y |
-| PKCS#11/HSM | Hardware | - | Y |
-| YubiKey PIV | Hardware | - | Y |
-| SmartCard-HSM | Hardware | - | Y |
-| Nitrokey HSM | Hardware | - | Y |
-| AWS KMS | Cloud | - | Y |
-| GCP KMS | Cloud | - | Y |
-| Azure Key Vault | Cloud | - | Y |
-| HashiCorp Vault | Cloud | - | Y |
+| Folder | What it covers |
+|---|---|
+| [architecture/](architecture/) | How the app is put together: backend selection, stores, setup and unlock |
+| [configuration/](configuration/) | The CLI's and the desktop app's config files, enterprise mode and enterprise setup, the xkmsd connection, [backup and restore](configuration/backup.md) |
+| [testing/](testing/) | The coverage gate ([coverage.md](testing/coverage.md)) and the suites that need a phone ([phone-e2e.md](testing/phone-e2e.md), by hand: [phone-handset.md](testing/phone-handset.md)) or a live xkmsd ([xkmsd-suites.md](testing/xkmsd-suites.md)) |
+| [roadmap/](roadmap/) | Designs for the future SPEC features |
+| [reference/](reference/) | The standards the code implements |
+| [release.md](release.md) | The `-alpha` release on every green push to `main`, the release App, the binaries |
 
-## Quick Start
+## Tools
 
-### Building from Source
-
-```bash
-cd xkey && go build -o xkey ./cmd/xkey
-```
-
-A plain `go build` passes no tags. `xkey/Makefile` compiles every optional
-feature in by default (`WITH_PKCS11` and the object-store toggles, all `1`);
-opt one out with `WITH_<FEATURE>=0`. Two profiles build `build/bin/xkey`
-from the committed frontend:
-
-```bash
-make -C xkey build-full      # every WITH_* feature on
-make -C xkey build-minimal   # every WITH_* feature off
-```
-
-The toggle list is in [Build toggles](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md#build-toggles).
-
-### Requirements
-
-- Linux kernel 4.2+ (UHID support)
-- `/dev/uhid` accessible (root or udev rules)
-- D-Bus session bus for desktop notifications (optional)
-
-### Standalone Mode
-
-```bash
-# Software backend (testing/development)
-sudo xkey fido2 --backend software
-
-# TPM backend (hardware-backed)
-sudo xkey fido2 --backend tpm2
-```
-
-### Phone Mode
-
-```bash
-# Keys stay in a paired Android phone's TEE/StrongBox
-sudo xkey fido2 --backend phone
-sudo xkey fido2 --backend phone --phone-device "John's Pixel"
-```
-
-### Unattended Mode
-
-```bash
-# A PIN-verified ceremony asks for no touch; the client supplies the PIN
-# (xkey auth ... --pin-stdin, or Chrome's own PIN dialog)
-sudo xkey fido2 --require-touch=false --notify none
-
-# No /dev/uhid and no sudo — drive Chrome's virtual authenticator
-xkey fido2 --cdp --cdp-port 9222
-```
-
-## Component Documentation
-
-### [FIDO2](fido2/)
-
-See the [Feature documentation](#feature-documentation) table above for the
-feature folder: [architecture](fido2/architecture.md),
-[engineering](fido2/engineering.md), [cli](fido2/cli.md), [api](fido2/api.md),
-[user](fido2/user.md). The CTAP2 authenticator itself — commands, PIN
-establishment, credential storage, and the `xkey fido2`/`xkey uhid` flag
-reference — is [virtual-authenticator](virtual-authenticator/).
-
-### [Architecture](architecture/)
-- [Overview](architecture/README.md) -- System architecture and component design
-- [Platform Store](architecture/platform-store.md) -- Sealed secret management via PlatformStore
-- [Server Registry](architecture/server-registry.md) -- Registered server tracking with CA fingerprint resolution
-- [Token Store](architecture/token-store.md) -- Unified JWT token storage (OIDC, FIDO2, bootstrap)
-- [xHome](architecture/xhome.md) -- xKey home directory layout and data paths
-
-### [Configuration](configuration/)
-- [Overview](configuration/README.md) -- All configuration options
-- [Auto-Unseal](seal/architecture.md) -- the [seal/](seal/) feature folder
-- [Enterprise Setup](configuration/enterprise-setup.md) -- Enterprise deployment and policy configuration
-
-### [GUI](gui/)
-- [Architecture](gui/architecture.md) -- the Wails v2 app, the `App` composition root, the Wails-bound service surface, and the Unix-socket IPC server
-- [Engineering](gui/engineering.md) -- exported surface, the ~44-service inventory, invariants, errors
-- [CLI](gui/cli.md) -- the GUI/CLI dispatch in the `xkey` binary, and `xkey app-access`
-- [API](gui/api.md) -- the Wails-bound service surface, grouped by method
-- [User Guide](gui/user.md) -- task-oriented usage
-- Superseded background, unconverted: [Overview](gui/README.md), [Features](gui/features.md), [Design System](gui/design-system.md), [Setup Wizard](gui/setup-wizard.md), [API Explorer](gui/api-explorer.md), [Browser Settings](gui/browser-settings.md)
-
-### [SSH](ssh/)
-- [Architecture](ssh/architecture.md) -- the shared store, transport selection, and key-source resolution
-- [Engineering](ssh/engineering.md) -- exported surface, invariants, errors
-- [CLI](ssh/cli.md) -- every `xkey ssh` verb and flag
-- [API](ssh/api.md) -- GUI bindings and the shared local-discovery package
-- [User Guide](ssh/user.md) -- task-oriented usage
-
-### [OATH](oath/)
-- [Architecture](oath/architecture.md) -- credential model, stores, QR scanning
-- [Engineering](oath/engineering.md) -- exported surface, invariants, errors, tests
-- [CLI](oath/cli.md) -- `xkey oath` verbs
-- [API](oath/api.md) -- GUI/SDK surface (no network transport)
-- [User Guide](oath/user.md) -- add, generate, list, migrate credentials
-
-### [OIDC](oidc/)
-- [Overview](oidc/README.md) -- OpenID Connect authentication flows
-
-### [Password](password/)
-- [Architecture](password/architecture.md) -- store hierarchy, access modes, xkmsd session split
-- [Engineering](password/engineering.md) -- exported surface, invariants, errors, tests
-- [CLI](password/cli.md) -- `xkey password`/`xkey touch` verbs
-- [API](password/api.md) -- local IPC and the xkmsd session transport
-- [User Guide](password/user.md) -- store, retrieve, type, and manage sessions
-
-### [PIV](piv/)
-- [Architecture](piv/architecture.md) -- the CLI/GUI layer over the SDK's PIV certificate manager
-- [Engineering](piv/engineering.md) -- exported surface, invariants, configuration, tests
-- [CLI](piv/cli.md) -- every `xkey piv` verb and flag
-- [API](piv/api.md) -- CLI/GUI capability mapping
-- [User Guide](piv/user.md) -- task-oriented usage
-
-### [LUKS](luks/)
-- [Architecture](luks/architecture.md) -- the volume lifecycle layer over go-luks2
-- [Engineering](luks/engineering.md) -- exported surface, invariants, tests
-- [CLI](luks/cli.md) -- every `xkey luks2` verb and flag
-- [API](luks/api.md) -- CLI-only; no GUI/SDK surface
-- [User Guide](luks/user.md) -- task-oriented usage
-
-### [USB](usb/)
-- [CCID](usb/ccid.md) -- USB CCID smart card interface
-- [Disk Images](usb/images.md) -- Portable USB disk image creation
-
-### [PKCS#11](pkcs11/)
-- [Architecture](pkcs11/architecture.md) -- why there are two transports and a separate GUI manager
-- [Engineering](pkcs11/engineering.md) -- exported surface, invariants, errors
-- [CLI](pkcs11/cli.md) -- `--backend pkcs11` / `--pkcs11-*` flags, by command
-- [API](pkcs11/api.md) -- GUI bindings and the IPC wire protocol
-- [User Guide](pkcs11/user.md) -- task-oriented usage
-
-### [Device](device/)
-- [Architecture](device/architecture.md) -- the `xkey device` namespace, the phone-hsm/agent boundary, QR pairing
-- [Engineering](device/engineering.md) -- exported surface, invariants, configuration, tests
-- [CLI](device/cli.md) -- `device` verbs this folder owns (agent enrollment, QR relay); phone-pairing verbs point to [phone-hsm](phone-hsm/)
-- [API](device/api.md) -- CLI-only; no GUI/SDK surface
-- [User Guide](device/user.md) -- task-oriented usage
-
-### [Agent](agent/)
-- [Architecture](agent/architecture.md) -- connection-time revocation and enrollment checks
-- [Engineering](agent/engineering.md) -- exported surface, invariants, errors
-- [CLI](agent/cli.md) -- `xkey agent` verbs
-- [API](agent/api.md) -- service-layer surface reused by GUI and CLI
-- [User Guide](agent/user.md) -- enrollment and removal walkthroughs
-
-### [BLE](ble/)
-- [Overview](ble/README.md) -- Bluetooth Low Energy transport
-- [Architecture](ble/architecture.md) -- BLE GATT and security model
-- [Protocol](ble/protocol.md) -- BLE protocol specification
-- [Android App](ble/android-app.md) -- Building and using the Android app
-- [Testing](ble/testing.md) -- BLE integration testing guide
-
-### [Phone](phone/)
-- [Architecture](phone/architecture.md) -- `xkey/pkg/phone`'s FIDO2 key backend, its transports, fingerprint continuity, the bidirectional xkmsd bridge, and the GUI's `PhoneService`; pairing, the Noise session, and the `device` CLI group are [phone-hsm/](phone-hsm/)
-- [Engineering](phone/engineering.md) -- exported surface, invariants, errors, configuration, tests
-- [CLI](phone/cli.md) -- `xkey fido2 --backend phone`
-- [API](phone/api.md) -- the GUI's `PhoneService` Wails surface
-- [User Guide](phone/user.md) -- task-oriented usage
-- Superseded background, unconverted: [Overview](phone/README.md), [Protocol](phone/protocol.md), [Attestation](phone/attestation.md), [Bidirectional](phone/bidirectional.md), [Transport](phone/transport.md), [Backend](phone/backend/README.md), [Backend Architecture](phone/backend/architecture.md), `phone/android/`
-
-### [Seal](seal/)
-- [Architecture](seal/architecture.md) -- The Barrier, TPM-policy auto-unseal, and the sealed-blob store
-- [Engineering](seal/engineering.md) -- Exported surface, invariants, errors, tests
-- [CLI](seal/cli.md) -- Every `xkey barrier` verb and flag, and `xkey tpm policy auto-unseal`
-- [API](seal/api.md) -- Network-transport surface (none)
-- [User Guide](seal/user.md) -- Task-oriented usage, including agent auto-unseal setup
-
-### [Usage](usage/)
-- [Overview](usage/README.md) -- CLI usage guides and tutorials
-- [CLI Reference](usage/cli/README.md) -- Complete CLI command reference
-
-### [AutoFill](autofill/)
-- [Architecture](autofill/architecture.md) -- native messaging, pairing, CTAP2 verification, IPC dispatch
-- [Engineering](autofill/engineering.md) -- exported surface, invariants, errors, tests
-- [CLI](autofill/cli.md) -- `xkey extension` verbs
-- [API](autofill/api.md) -- native messaging, IPC, and GUI-binding transports
-- [User Guide](autofill/user.md) -- install, pair, fill, and configure
-
-### [xKeySigner](xkeysigner/)
-- [Overview](xkeysigner/README.md) -- crypto.Signer via IPC
-
-### [Roadmap](roadmap/)
-- [Media](roadmap/media.md) -- Media features roadmap
-- [PIV](roadmap/piv.md) -- PIV features roadmap
-- [Web](roadmap/web.md) -- Web features roadmap
-
-### [Testing](testing/)
-- [Phone E2E](testing/phone-e2e.md) -- Phone end-to-end test guide
-
-## Command Structure
-
-```
-xkey
-├── fido2         Start FIDO2/WebAuthn daemon
-├── touch         Approve pending request or type password
-├── ssh           SSH agent and key management
-│   ├── agent     SSH agent operations
-│   ├── keys      SSH key management
-│   └── git-config  Configure git for SSH signing
-├── oath          OATH TOTP/HOTP management
-├── password      Static password management
-├── piv           PIV certificate management
-├── oidc          OIDC authentication flows
-├── platform-store  Sealed secret management
-├── barrier       Barrier seal/unseal management
-├── luks2         LUKS2 encrypted storage management
-├── config        Configuration management
-└── version       Version information
-```
-
-## Global Flags
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--config` | `~/.config/xkey/config.yaml` | Config file path |
-| `--log-level` | `info` | Log level: debug, info, warn, error |
-| `--log-file` | (stderr) | Log file path |
-
-## See Also
-
-- [go-xkms Backends](https://github.com/automate-the-things/go-xkms/tree/main/docs/crypto-backends/) -- All supported backends
-- [go-xkms Documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md) -- Library documentation
+| Tool | Purpose |
+|---|---|
+| [xkey-agent skill](../skills/xkey-agent/SKILL.md) | An AI agent skill that drives the `xkey` CLI |

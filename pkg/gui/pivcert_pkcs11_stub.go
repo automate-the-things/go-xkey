@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !pkcs11
+//go:build !pkcs11 && !nogui
 
 package gui
 
@@ -20,8 +20,9 @@ import (
 )
 
 // registerPKCS11PIVStore registers no on-token PIV certificate storage when
-// PKCS#11 support is not compiled in; it logs why instead.
-func (a *App) registerPKCS11PIVStore(moduleID string, _ *xkms.PKCS11Connection, _, _ string) {
+// PKCS#11 support is not compiled in; it logs why instead and returns nil.
+func (a *App) registerPKCS11PIVStore(moduleID string, _ *xkms.PKCS11Connection, _, _ string) xkms.PIVCertificateStorage {
 	a.log.Debug("PKCS#11 PIV cert storage not available", "module_id", moduleID,
 		"error", xkms.NewPIVStorageTypeError("registerPKCS11PIVStore", xkms.PIVStorageTypePKCS11, xkms.ErrPIVPKCS11NotAvailable))
+	return nil
 }

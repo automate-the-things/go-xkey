@@ -72,7 +72,7 @@ func TestXkeySSHStorageEngineKind_DefaultsToFile(t *testing.T) {
 func TestXkeySSHBackend_PlainPath(t *testing.T) {
 	withCLIHome(t)
 
-	backend, err := xkeySSHBackend()
+	backend, err := xkeySSHBackend(nil)
 	if err != nil {
 		t.Fatalf("xkeySSHBackend: %v", err)
 	}
@@ -91,12 +91,21 @@ func TestXkeySSHBackend_PlainPath(t *testing.T) {
 func TestXkeySSHBackend_BarrierEncrypted(t *testing.T) {
 	home := withCLIHome(t)
 
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
 	dataDir := filepath.Join(home, ".xkey-store")
 	writeBarrierRootKey(t, dataDir, []byte("sealed"))
 
-	_, err := xkeySSHBackend()
-	if !errors.Is(err, ErrSSHStoreBarrierEncrypted) {
-		t.Fatalf("expected ErrSSHStoreBarrierEncrypted, got %v", err)
+	cmd, _ := sshTestCmd(t)
+	_, err := xkeySSHBackend(cmd)
+	requireNoBarrierPassword(t, err)
+}
+
+// requireNoBarrierPassword checks that err refuses an encrypted store because
+// no barrier password was given.
+func requireNoBarrierPassword(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrBarrierStoreOpenFailed) || !errors.Is(err, ErrServeBarrierPasswordRequired) {
+		t.Fatalf("expected ErrBarrierStoreOpenFailed for a missing password, got %v", err)
 	}
 }
 
@@ -134,15 +143,15 @@ func TestSSHStores_ReleaseBackendOnClose(t *testing.T) {
 			return closer, err
 		},
 		"profiles": func() (func(), error) {
-			_, closer, err := xkeyProfileStore()
+			_, closer, err := xkeyProfileStore(nil)
 			return closer, err
 		},
 		"host keys": func() (func(), error) {
-			_, closer, err := xkeyHostKeyStore()
+			_, closer, err := xkeyHostKeyStore(nil)
 			return closer, err
 		},
 		"sessions": func() (func(), error) {
-			_, closer, err := xkeySessionStore()
+			_, closer, err := xkeySessionStore(nil)
 			return closer, err
 		},
 	}
@@ -210,11 +219,16 @@ func TestSSHClientWithHostKeys_OneBackendOnPebble(t *testing.T) {
 func TestSSHClientWithHostKeys_BarrierEncryptedStore(t *testing.T) {
 	home := withCLIHome(t)
 	t.Setenv("XKMSD_URL", "")
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
 	writeBarrierRootKey(t, filepath.Join(home, ".xkey-store"), []byte("sealed"))
 
-	if _, _, _, err := sshClientWithHostKeys(nil); !errors.Is(err, ErrSSHStoreBarrierEncrypted) {
-		t.Fatalf("expected ErrSSHStoreBarrierEncrypted, got %v", err)
-	}
+	cmd, _ := sshTestCmd(t)
+	_, _, _, err := sshClientWithHostKeys(cmd)
+	requireNoBarrierPassword(t, err)
+
+	// A caller without a command has no password to give either.
+	_, _, _, err = sshClientWithHostKeys(nil)
+	requireNoBarrierPassword(t, err)
 }
 
 // sshServerCommand is a command carrying the --server and TLS CA flags the
@@ -224,6 +238,7 @@ func sshServerCommand(t *testing.T, server string) *cobra.Command {
 	cmd := &cobra.Command{Use: "ssh"}
 	cmd.Flags().String("server", "", "")
 	cmd.Flags().String(tlsCAFlagName, "", "")
+	addBarrierPasswordFlags(cmd)
 	if err := cmd.Flags().Set("server", server); err != nil {
 		t.Fatalf("set --server: %v", err)
 	}
@@ -276,10 +291,9 @@ func TestSSHClientWithHostKeys_ServerFlagRefusesAnUnreadableCA(t *testing.T) {
 func TestSSHClientWithHostKeys_ServerFlagRefusesABarrierEncryptedPinStore(t *testing.T) {
 	home := withCLIHome(t)
 	t.Setenv(envXKMSdToken, "test-token")
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
 	writeBarrierRootKey(t, filepath.Join(home, ".xkey-store"), []byte("sealed"))
 
 	_, _, _, err := sshClientWithHostKeys(sshServerCommand(t, "https://127.0.0.1:1"))
-	if !errors.Is(err, ErrSSHStoreBarrierEncrypted) {
-		t.Fatalf("expected ErrSSHStoreBarrierEncrypted, got %v", err)
-	}
+	requireNoBarrierPassword(t, err)
 }

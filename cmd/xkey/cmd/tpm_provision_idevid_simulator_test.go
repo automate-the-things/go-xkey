@@ -35,9 +35,9 @@ import (
 // IAK and no IDevID.
 func withUnprovisionedSimulatorTPM(t *testing.T) xkms.TrustedPlatformModule {
 	t.Helper()
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = ""
-		c.useSimulator = true
 		c.outputFormat = "text"
 		c.hierarchyAuth = ""
 	})
@@ -211,7 +211,6 @@ func TestRunIDevIDCSR_UnwritablePath(t *testing.T) {
 func TestIDevIDCommands_MissingDevice(t *testing.T) {
 	withTPMCfg(t, func(c *tpmConfig) {
 		c.device = "/nonexistent/xkey-test-tpm0"
-		c.useSimulator = false
 	})
 	setVar(t, &idevidCreateTemplate, "rsa2048")
 	setVar(t, &idevidExportOutput, "-")

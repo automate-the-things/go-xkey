@@ -24,8 +24,8 @@ func TestExtensionServe_TPM2BarrierTheSimulatorCannotUnsealRefusesToStart(t *tes
 	writeSealedRootKey(t, dataDir, "tpm2")
 	socketPath := filepath.Join(privateTempDir(t), "serve.sock")
 
+	useTPMSimulator(t)
 	cmd := serveRunCmd(t, socketPath, false)
-	require.NoError(t, cmd.Flags().Set("tpm-simulator", "true"))
 
 	err := cmd.Execute()
 	require.ErrorIs(t, err, ErrServeBarrierUnsealFailed)

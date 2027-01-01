@@ -19,7 +19,7 @@ func TestACMEEnrollEndsAtTimeout(t *testing.T) {
 	tpm := stubACMETPMModule(t)
 	env.fake.blockEnroll = true
 	args := append([]string{"enroll", "--challenge", sdkacme.ACMEChallengeTypeEnroll01, "--ip", "192.0.2.7",
-		"--timeout", "1s", "--tpm-simulator"}, env.common()...)
+		"--timeout", "1s"}, env.common()...)
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -48,7 +48,7 @@ func TestACMEEndorseEndsAtTimeout(t *testing.T) {
 	env := newACMETestEnv(t)
 	tpm := stubACMETPMModule(t)
 	env.fake.blockEnroll = true
-	args := append([]string{"endorse", "--ip", "192.0.2.7", "--timeout", "1s", "--tpm-simulator"}, env.common()...)
+	args := append([]string{"endorse", "--ip", "192.0.2.7", "--timeout", "1s"}, env.common()...)
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() {

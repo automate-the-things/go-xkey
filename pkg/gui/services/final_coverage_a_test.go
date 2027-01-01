@@ -77,9 +77,10 @@ func (m *faOATHStore) List() ([]*oath.Credential, error) {
 	}
 	return m.listCreds, nil
 }
-func (m *faOATHStore) Update(_ *oath.Credential) error { return m.updateErr }
-func (m *faOATHStore) Delete(_ string) error           { return m.deleteErr }
-func (m *faOATHStore) Close() error                    { return nil }
+func (m *faOATHStore) Update(_ *oath.Credential) error     { return m.updateErr }
+func (m *faOATHStore) UseCounter(_ *oath.Credential) error { return m.updateErr }
+func (m *faOATHStore) Delete(_ string) error               { return m.deleteErr }
+func (m *faOATHStore) Close() error                        { return nil }
 
 // =========================================================================
 // oidc_service.go tests
@@ -285,8 +286,8 @@ func TestFA_OIDCService_ExecuteScript_NilTokenStore(t *testing.T) {
 	svc.SetTokenStore(nil) // no token store
 
 	result, err := svc.ExecuteScript("test", "echo hello")
-	assert.NoError(t, err)
-	assert.True(t, result.Success)
+	require.ErrorIs(t, err, ErrOIDCTokenStoreUnavailable)
+	assert.False(t, result.Success)
 }
 
 // TestFA_OIDCService_SaveProviders_ReadOnlyDir covers L1098-1100: saveProviders
@@ -518,16 +519,18 @@ func TestFA_OIDCService_RefreshToken_DiscoveryFails(t *testing.T) {
 func TestFA_OIDCService_Login_DiscoveryFails(t *testing.T) {
 	svc := NewOIDCService(slog.Default())
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["test"] = &OIDCProviderEntry{
-		Name:     "test",
-		Type:     OIDCProviderTypeStandard,
-		Issuer:   "http://127.0.0.1:1/invalid",
-		ClientID: "cid",
+		Name:        "test",
+		Type:        OIDCProviderTypeStandard,
+		Issuer:      "http://127.0.0.1:1/invalid",
+		ClientID:    "cid",
+		RedirectURL: "http://localhost:8085/callback",
 	}
 
 	result, err := svc.Login("test")
 	assert.NoError(t, err)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 	assert.False(t, result.Success)
 }
 

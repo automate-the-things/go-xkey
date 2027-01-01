@@ -510,7 +510,7 @@ func (s *AutoFillService) SaveCredential(domain, username, password, title strin
 		Password: password,
 		URL:      url,
 	}
-	if addErr := s.passwordSvc.store.Add(pw); addErr != nil {
+	if addErr := s.passwordSvc.addEntry(pw); addErr != nil {
 		return nil, addErr
 	}
 

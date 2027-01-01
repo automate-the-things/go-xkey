@@ -39,6 +39,7 @@ func newSSHConnectCmd(t *testing.T) *cobra.Command {
 	cmd.Flags().Bool("local", false, "")
 	cmd.Flags().String("ssh-config-alias", "", "")
 	cmd.Flags().String("identity", "", "")
+	addBarrierPasswordFlags(cmd)
 	return cmd
 }
 
@@ -176,7 +177,7 @@ func TestResolveSSHConnect_LocalFlagAndAlias(t *testing.T) {
 
 func TestResolveSSHConnect_ProfileOverridesKeySource(t *testing.T) {
 	withCLIHome(t)
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	if err != nil {
 		t.Fatalf("xkeyProfileStore: %v", err)
 	}
@@ -200,7 +201,7 @@ func TestResolveSSHConnect_ProfileOverridesKeySource(t *testing.T) {
 
 func TestResolveSSHConnect_ManagedFlowUnaffected(t *testing.T) {
 	withCLIHome(t)
-	store, closeStore, err := xkeyProfileStore()
+	store, closeStore, err := xkeyProfileStore(nil)
 	if err != nil {
 		t.Fatalf("xkeyProfileStore: %v", err)
 	}
@@ -219,6 +220,31 @@ func TestResolveSSHConnect_ManagedFlowUnaffected(t *testing.T) {
 	}
 	if r.Local || r.Alias != "" || r.Host != "managed.example.com" || r.Name != "laptop" {
 		t.Fatalf("unexpected resolved target: %+v", r)
+	}
+}
+
+// TestSSHProfileAdd_AliasOnlyConnectsThroughTheAlias connects with a profile
+// that was added with only an ssh_config alias. The ssh client gets the alias
+// as its only argument, so the port, user and key come from ssh_config.
+func TestSSHProfileAdd_AliasOnlyConnectsThroughTheAlias(t *testing.T) {
+	withCLIHome(t)
+	runs := recordSSHClientRuns(t)
+
+	add, _ := newSSHProfileTestCmd(t)
+	for flag, value := range map[string]string{"name": "legacy", "ssh-config-alias": "legacy-host"} {
+		if err := setFlagForTest(t, add.Flags(), flag, value); err != nil {
+			t.Fatalf("set --%s: %v", flag, err)
+		}
+	}
+	if err := runSSHProfileAdd(add, nil); err != nil {
+		t.Fatalf("runSSHProfileAdd: %v", err)
+	}
+
+	if err := runSSHConnect(newSSHConnectCmd(t), []string{"legacy"}); err != nil {
+		t.Fatalf("runSSHConnect: %v", err)
+	}
+	if want := [][]string{{"legacy-host"}}; !reflect.DeepEqual(*runs, want) {
+		t.Fatalf("ssh client runs = %q, want %q", *runs, want)
 	}
 }
 

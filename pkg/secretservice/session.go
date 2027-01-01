@@ -27,11 +27,8 @@ type sessionObject struct {
 // exportSession exports the session object at path. Called from OpenSession
 // once the SessionInfo has been recorded.
 func (d *Daemon) exportSession(path dbus.ObjectPath) error {
-	if d.conn == nil {
-		return nil
-	}
 	obj := &sessionObject{daemon: d, path: path}
-	if err := d.conn.Export(obj, path, SessionInterface); err != nil {
+	if err := d.export(obj, path, SessionInterface); err != nil {
 		return &WrappedError{Msg: "failed to export Session", Err: err}
 	}
 	return nil
@@ -39,10 +36,7 @@ func (d *Daemon) exportSession(path dbus.ObjectPath) error {
 
 // unexportSession removes the session object from the bus.
 func (d *Daemon) unexportSession(path dbus.ObjectPath) {
-	if d.conn == nil {
-		return
-	}
-	if err := d.conn.Export(nil, path, SessionInterface); err != nil {
+	if err := d.export(nil, path, SessionInterface); err != nil {
 		d.logger.Warn("failed to unexport Session interface", "path", string(path), "error", err.Error())
 	}
 }

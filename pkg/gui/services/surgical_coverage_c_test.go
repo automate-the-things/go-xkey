@@ -54,6 +54,7 @@ type scMockStaticPWStore struct {
 	listByFolderFn func(string) ([]*staticpw.StaticPassword, error)
 	deleteErr      error
 	addErr         error
+	moveErr        error
 }
 
 func (m *scMockStaticPWStore) Add(pw *staticpw.StaticPassword) error {
@@ -82,7 +83,7 @@ func (m *scMockStaticPWStore) ListByFolderDirect(_ string) ([]*staticpw.StaticPa
 	return nil, nil
 }
 func (m *scMockStaticPWStore) MoveToFolder(_ string, _ string) error {
-	return nil
+	return m.moveErr
 }
 func (m *scMockStaticPWStore) Close() error                { return nil }
 func (m *scMockStaticPWStore) CreateFolder(_ string) error { return nil }
@@ -317,10 +318,12 @@ func TestSC_SetupWizard_AutoUnseal_EnableFails(t *testing.T) {
 
 // TestSC_SOProvisioning_TPMInstallAndPlatformKeyStore covers L742-756.
 func TestSC_SOProvisioning_TPMInstallAndPlatformKeyStore(t *testing.T) {
+	isolateHome(t)
 	pinSvc := scNewPINServiceWithManager(t)
 	require.NoError(t, pinSvc.SetSOPIN("", "test-so-pin"))
 
-	tpmSvc := &TPMService{log: slog.Default().With("component", "tpm_service")}
+	tpm, pks := newProvisioningTPM()
+	tpmSvc := newProvisioningTPMService(t, tpm, true)
 
 	wiz := &SetupWizardService{}
 	wiz.SetContext(context.Background())
@@ -333,7 +336,9 @@ func TestSC_SOProvisioning_TPMInstallAndPlatformKeyStore(t *testing.T) {
 	result, err := wiz.ApplySOProvisioning(choices)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	assert.True(t, len(result.Warnings) >= 2, "expected TPM install warnings, got: %v", result.Warnings)
+	// The SO PIN goes to Install and to the key store, with no User PIN.
+	assert.Equal(t, []string{"test-so-pin"}, tpm.installCalls)
+	assert.Equal(t, [][2]string{{"test-so-pin", ""}}, pks.initCalls)
 }
 
 // TestSC_SOProvisioning_ConfigLoadFails covers L779-789.
@@ -400,7 +405,8 @@ func TestSC_UserOnboarding_SetUserPINFails(t *testing.T) {
 	assert.True(t, len(result.Errors) > 0)
 }
 
-// TestSC_UserOnboarding_ConfigLoadFails covers L912-915: unified config load warning.
+// TestSC_UserOnboarding_ConfigLoadFails checks that onboarding is not complete
+// when the unified config cannot be loaded.
 func TestSC_UserOnboarding_ConfigLoadFails(t *testing.T) {
 	configDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(configDir, scPolicyHMACFile), []byte("d"), 0600))
@@ -421,18 +427,24 @@ func TestSC_UserOnboarding_ConfigLoadFails(t *testing.T) {
 	wiz := &SetupWizardService{}
 	wiz.SetContext(context.Background())
 	wiz.SetPINService(pinSvc)
-	wiz.SetEventEmitter(func(_ events.Event) {})
+	onboarded := false
+	wiz.SetEventEmitter(func(e events.Event) {
+		onboarded = onboarded || e.Type == events.EventUserOnboarded
+	})
 	wiz.SetConfigDir(configDir)
-	wiz.SetConfigFunc(func() *GUIConfigData { return &GUIConfigData{} })
-	wiz.SetConfigSaveFunc(func(_ *GUIConfigData) error { return nil })
+	saved := &GUIConfigData{}
+	wiz.SetConfigFunc(func() *GUIConfigData { return saved })
+	wiz.SetConfigSaveFunc(func(c *GUIConfigData) error { saved = c; return nil })
 
 	choices := &UserOnboardingChoices{SOPIN: "so-pin", UserPIN: "user-pin"}
 	result, err := wiz.ApplyUserOnboarding(choices)
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	// Config load failure is a warning, not a fatal error.
-	assert.True(t, result.SetupComplete)
-	assert.True(t, len(result.Warnings) > 0, "expected config load warning")
+	assert.False(t, result.Success)
+	assert.False(t, result.SetupComplete)
+	assert.True(t, containsSubstring(result.Errors, "unified config load failed"), "errors: %v", result.Errors)
+	assert.False(t, saved.SetupComplete)
+	assert.False(t, onboarded, "no event for a failed run")
 }
 
 // TestSC_UserOnboarding_ConfigSaveFails covers L921-925: unified config save failure.
@@ -509,6 +521,7 @@ func TestSC_OIDCService_Close(t *testing.T) {
 func TestSC_OIDCService_Login_DiscoveryFails(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 	svc.providers["bad"] = &OIDCProviderEntry{
 		Name: "bad", Type: OIDCProviderTypeStandard,
 		Issuer: "http://127.0.0.1:1/invalid", ClientID: "c",
@@ -517,7 +530,7 @@ func TestSC_OIDCService_Login_DiscoveryFails(t *testing.T) {
 
 	result, err := svc.Login("bad")
 	assert.NoError(t, err)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 	assert.NotNil(t, result)
 	assert.False(t, result.Success)
 }
@@ -539,6 +552,7 @@ func TestSC_OIDCService_Login_AWSType(t *testing.T) {
 func TestSC_OIDCService_ExecuteScript_ExitCode(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.providers["p"] = &OIDCProviderEntry{Name: "p", Issuer: "https://x.com", ClientID: "c"}
+	saveTestTokens(t, svc, "p")
 
 	result, err := svc.ExecuteScript("p", "exit 42")
 	require.NoError(t, err)
@@ -594,6 +608,7 @@ func TestSC_OIDCService_Refresh_DiscoveryFails(t *testing.T) {
 func TestSC_OIDCService_PostRefreshScript(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.providers["p"] = &OIDCProviderEntry{Name: "p", Issuer: "https://x.com", ClientID: "c", Exec: "exit 1"}
+	saveTestTokens(t, svc, "p")
 
 	result, err := svc.ExecuteScript("p", "exit 1")
 	require.NoError(t, err)
@@ -691,21 +706,23 @@ func TestSC_StaticPW_RenameFolder_ListError(t *testing.T) {
 	assert.Error(t, svc.RenameFolder("old", "new"))
 }
 
-// TestSC_StaticPW_RenameFolder_DeleteError covers L407-409.
+// TestSC_StaticPW_RenameFolder_DeleteError covers a store that fails to move
+// an entry out of the old folder.
 func TestSC_StaticPW_RenameFolder_DeleteError(t *testing.T) {
 	store := &scMockStaticPWStore{
 		listResult: []*staticpw.StaticPassword{{Name: "pw1", FolderPath: "old", ID: "id1"}},
-		deleteErr:  errors.New("err"),
+		moveErr:    errors.New("err"),
 	}
 	svc := NewStaticPasswordService(store)
 	assert.Error(t, svc.RenameFolder("old", "new"))
 }
 
-// TestSC_StaticPW_RenameFolder_AddError covers L414-416.
+// TestSC_StaticPW_RenameFolder_AddError covers a store that fails to move an
+// entry into the new folder.
 func TestSC_StaticPW_RenameFolder_AddError(t *testing.T) {
 	store := &scMockStaticPWStore{
 		listResult: []*staticpw.StaticPassword{{Name: "pw1", FolderPath: "old", ID: "id1"}},
-		addErr:     errors.New("err"),
+		moveErr:    errors.New("err"),
 	}
 	svc := NewStaticPasswordService(store)
 	assert.Error(t, svc.RenameFolder("old", "new"))

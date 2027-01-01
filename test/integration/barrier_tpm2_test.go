@@ -17,12 +17,11 @@
 // using the TPM2 sealing strategy. These tests require an ephemeral swtpm
 // instance (started and provisioned once per test binary by
 // swtpmDevicePath, see swtpm_test_helpers.go) exposed as a unix-socket
-// device via --tpm-device. swtpm is used instead of --tpm-simulator because
-// swtpm is a persistent external TPM emulator whose state is shared by every
-// "xkey" CLI subprocess that connects to it -- exactly like real hardware --
-// whereas the in-process go-tpm-tools simulator behind --tpm-simulator
-// starts a brand-new blank virtual TPM in every process and so cannot
-// support a multi-step (init -> unseal -> seal) CLI workflow.
+// device via --tpm-device. No xkey flag selects the in-memory TPM
+// simulator, which is for unit tests only; swtpm is a persistent external
+// TPM emulator whose state is shared by every "xkey" CLI subprocess that
+// connects to it -- exactly like real hardware -- so it supports a
+// multi-step (init -> unseal -> seal) CLI workflow.
 package xkey
 
 import (

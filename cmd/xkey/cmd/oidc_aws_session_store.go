@@ -34,9 +34,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 
 	"github.com/spf13/cobra"
 
+	"github.com/automate-the-things/go-xkey/pkg/oidc/aws"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -44,6 +49,17 @@ import (
 // opened or accessed: a barrier that is initialized but could not be
 // unsealed, or a plain-file backend that could not be created.
 var ErrAWSSessionStoreFailed = errors.New("aws: failed to access session store")
+
+// ErrAWSSessionKeyMaterial indicates a session whose key fields do not fit its
+// key kind: a hardware DPoP key with a private key or without a reference to the
+// key, or a software key with a reference or a thumbprint. Such a session is not
+// stored.
+var ErrAWSSessionKeyMaterial = errors.New("aws: a session with a hardware DPoP key must hold a key reference and no private key, and one with a software key neither a key reference nor a thumbprint")
+
+// ErrAWSSessionBarrierInitialized indicates that a barrier was initialized
+// after the plain session store was opened. The session is not written outside
+// the barrier; a refresh that is started again opens the store behind it.
+var ErrAWSSessionBarrierInitialized = errors.New("aws: a barrier was initialized after the session store was opened, so the session was not saved; stop the refresh and start it again")
 
 // awsSessionStoreKey is the storage key holding the CLI's single active AWS
 // DPoP session, prefixed distinctly from every other store sharing the same
@@ -61,10 +77,121 @@ const awsSessionStoreKey = "oidc/aws-session.json"
 type awsCLISessionStore struct {
 	backend xkms.StorageBackend
 	key     string
+
+	// dir is the directory the store is rooted at; it holds the lock file.
+	dir string
+
+	// noBarrierAtOpen says that the store is a plain file only because dir had
+	// no barrier when it was opened. It is false for a store the operator named.
+	noBarrierAtOpen bool
 }
 
-// Save persists session, overwriting whatever was stored before.
+// awsSessionLockName is the lock file in the directory of the session store.
+// It is made only after the store is opened: the storage engine refuses a
+// non-empty directory it did not write.
+const awsSessionLockName = "aws-session.lock"
+
+// awsSessionFileLock takes the file lock; a test replaces it to make it fail.
+var awsSessionFileLock = lockFileExclusive
+
+// platformLocksFiles reports whether lockFileExclusive has a real lock on
+// goos. It names the systems outside Go's "unix" build constraint.
+func platformLocksFiles(goos string) bool {
+	switch goos {
+	case "windows", "plan9", "js", "wasip1":
+		return false
+	default:
+		return true
+	}
+}
+
+// lock blocks until this caller holds the exclusive lock on the stored session
+// and returns the function that releases it. Everything that changes the
+// stored session holds it, and only for the store access: never during a
+// network request.
+//
+// On a platform where lockFileExclusive has no real lock, the access goes on
+// without one, so there a login or a removal during a save can be lost.
+func (s *awsCLISessionStore) lock() (func(), error) {
+	f, err := os.OpenFile(filepath.Join(s.dir, awsSessionLockName), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrAWSSessionStoreFailed, Cause: err}
+	}
+	if err := awsSessionFileLock(f); err != nil && platformLocksFiles(runtime.GOOS) {
+		return nil, &SentinelCauseError{Sentinel: ErrAWSSessionStoreFailed, Cause: errors.Join(err, f.Close())}
+	}
+	return func() {
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, nil
+}
+
+// checkBarrier returns ErrAWSSessionBarrierInitialized when the store was
+// opened as a plain file for want of a barrier and there is one now.
+func (s *awsCLISessionStore) checkBarrier() error {
+	if s.noBarrierAtOpen && barrierRootKeyExists(s.dir) {
+		return ErrAWSSessionBarrierInitialized
+	}
+	return nil
+}
+
+// Save persists session under the store's lock, overwriting whatever was
+// stored before. It refuses, leaving the stored session as it is, a session of
+// an unknown key kind, one that breaks ErrAWSSessionKeyMaterial's rule,
+// and any session once checkBarrier fails.
 func (s *awsCLISessionStore) Save(session AWSStoredSession) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.checkBarrier(); err != nil {
+		return err
+	}
+	return s.put(session)
+}
+
+// ReplaceRefreshToken puts refreshToken into the stored session when the token
+// that session holds is one of replaceable, all under the store's lock. Any
+// other session, and an empty store, is left as it is without an error.
+func (s *awsCLISessionStore) ReplaceRefreshToken(replaceable []string, refreshToken string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Before the load: behind a barrier the stored session is not readable here.
+	if err := s.checkBarrier(); err != nil {
+		return err
+	}
+	session, err := s.Load()
+	if errors.Is(err, xkms.ErrStorageNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(replaceable, session.RefreshToken) {
+		return nil
+	}
+	session.RefreshToken = refreshToken
+	return s.put(*session)
+}
+
+// put checks and writes session; the caller holds the lock.
+func (s *awsCLISessionStore) put(session AWSStoredSession) error {
+	kind, err := aws.ParseKeyKind(session.DPoPKeyKind)
+	if err != nil {
+		return err
+	}
+	wrongKey := session.DPoPKeyPEM != "" || session.DPoPKeyRef == ""
+	if kind == aws.KeyKindSoftware {
+		wrongKey = session.DPoPKeyRef != "" || session.DPoPKeyThumbprint != ""
+	}
+	if wrongKey {
+		return ErrAWSSessionKeyMaterial
+	}
+
 	data, err := json.Marshal(session)
 	if err != nil {
 		return err
@@ -106,11 +233,12 @@ func (s *awsCLISessionStore) Load() (*AWSStoredSession, error) {
 // directory.
 func openAWSSessionStore(cmd *cobra.Command, explicitPath string) (*awsCLISessionStore, error) {
 	if explicitPath != "" {
-		backend, err := xkms.NewFileStorageBackend(expandPath(explicitPath))
+		dir := expandPath(explicitPath)
+		backend, err := xkms.NewFileStorageBackend(dir)
 		if err != nil {
 			return nil, &SentinelCauseError{Sentinel: ErrAWSSessionStoreFailed, Cause: err}
 		}
-		return &awsCLISessionStore{backend: backend, key: awsSessionStoreKey}, nil
+		return &awsCLISessionStore{backend: backend, key: awsSessionStoreKey, dir: dir}, nil
 	}
 
 	dataDir, err := resolveDataDir("")
@@ -129,7 +257,7 @@ func openAWSSessionStore(cmd *cobra.Command, explicitPath string) (*awsCLISessio
 		}
 	}
 
-	return &awsCLISessionStore{backend: backend, key: awsSessionStoreKey}, nil
+	return &awsCLISessionStore{backend: backend, key: awsSessionStoreKey, dir: dataDir, noBarrierAtOpen: !opened}, nil
 }
 
 // storeAWSSession is a convenience wrapper around openAWSSessionStore + Save.

@@ -47,14 +47,29 @@ type fakeBLETransport struct {
 
 	mu              sync.Mutex
 	scanResults     []ScanResult
+	scanQueue       [][]ScanResult // results of the first scans, before scanResults
 	scanErr         error
 	scanCalls       int
 	connectErrs     []error // consumed one per connect attempt; nil means success
 	connectAttempts []connectAttempt
 	cleanCalls      []string
+	staleEntry      bool // every cleanup finds an entry to remove
 	removeCalls     int
 	disconnectCalls int
 	connectedAddr   string
+	keptTrust       bool
+}
+
+func (f *fakeBLETransport) KeepTrust() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keptTrust = true
+}
+
+func (f *fakeBLETransport) trustKept() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keptTrust
 }
 
 func (f *fakeBLETransport) Send(ctx context.Context, message []byte) error {
@@ -79,6 +94,11 @@ func (f *fakeBLETransport) Scan(_ context.Context) ([]ScanResult, error) {
 	f.scanCalls++
 	if f.scanErr != nil {
 		return nil, f.scanErr
+	}
+	if len(f.scanQueue) > 0 {
+		results := f.scanQueue[0]
+		f.scanQueue = f.scanQueue[1:]
+		return results, nil
 	}
 	return f.scanResults, nil
 }
@@ -112,10 +132,13 @@ func (f *fakeBLETransport) ConnectedAddress() string {
 	return f.connectedAddr
 }
 
-func (f *fakeBLETransport) CleanStaleBlueZEntry(address string) {
+func (f *fakeBLETransport) CleanStaleBlueZEntry(address string) { f.RemoveStaleBlueZEntry(address) }
+
+func (f *fakeBLETransport) RemoveStaleBlueZEntry(address string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cleanCalls = append(f.cleanCalls, address)
+	return f.staleEntry
 }
 
 func (f *fakeBLETransport) DisconnectAndRemove() error {
@@ -224,6 +247,13 @@ func runRetryResponder(t *testing.T, transport *mockPipeTransport, failFirst int
 // a responder that fails the first failFirst handshakes.
 func newBLEConnectFixture(t *testing.T, cfg *PhoneKeyBackendConfig, fake *fakeBLETransport, failFirst int) *PhoneKeyBackend {
 	t.Helper()
+	return newBLEConnectFixtureOver(t, cfg, fake, fake, failFirst)
+}
+
+// newBLEConnectFixtureOver is newBLEConnectFixture for a backend that gets
+// transport, a wrapper around fake.
+func newBLEConnectFixtureOver(t *testing.T, cfg *PhoneKeyBackendConfig, transport pairingproto.Transport, fake *fakeBLETransport, failFirst int) *PhoneKeyBackend {
+	t.Helper()
 
 	initiator, responder := newPipeTransports()
 	fake.inner = initiator
@@ -232,7 +262,7 @@ func newBLEConnectFixture(t *testing.T, cfg *PhoneKeyBackendConfig, fake *fakeBL
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 
-	backend, err := NewPhoneKeyBackendWithTransport(cfg, fake)
+	backend, err := NewPhoneKeyBackendWithTransport(cfg, transport)
 	require.NoError(t, err)
 
 	stop := make(chan struct{})
@@ -275,14 +305,17 @@ func TestPhoneKeyBackend_ConnectBLE_ScanThenHandshakeSucceeds(t *testing.T) {
 	scans, attempts, cleans, removes := fake.snapshot()
 	assert.Equal(t, 1, scans, "exactly one scan for a first-try success")
 	assert.Equal(t, 0, removes, "no BlueZ force-remove on success")
-	assert.Equal(t, []string{"11:22:33:44:55:66"}, cleans,
-		"the configured (bonded) address must be pre-emptively cleaned from the BlueZ cache")
+	assert.Empty(t, cleans, "nothing ties the entry of the saved address to the phone the scan found")
 	require.Len(t, attempts, 1)
 	assert.Equal(t, "AA:BB:CC:DD:EE:FF", attempts[0].address, "must connect to the scanned RPA")
 	assert.Equal(t, "11:22:33:44:55:66", attempts[0].bonded, "bonded address must be passed for IRK resolution")
 
 	// ConnectedAddress must surface the rotated address, not the configured one.
 	assert.Equal(t, "AA:BB:CC:DD:EE:FF", backend.ConnectedAddress())
+
+	// No expected static key, so the phone proved nothing: the BlueZ trust
+	// granted to connect stays provisional and the transport's Close revokes it.
+	assert.False(t, fake.trustKept(), "an unverified phone must not keep the BlueZ trust")
 
 	events := auditLog.recorded()
 	require.Len(t, events, 1)
@@ -297,6 +330,98 @@ func TestPhoneKeyBackend_ConnectBLE_ScanThenHandshakeSucceeds(t *testing.T) {
 	scans2, attempts2, _, _ := fake.snapshot()
 	assert.Equal(t, scans, scans2)
 	assert.Len(t, attempts2, 1)
+}
+
+// TestPhoneKeyBackend_ConnectBLE_CleanupFollowsTheScan proves the BlueZ entry
+// of the saved address is cleaned only when the scan found the phone there, at
+// most once, and that a removed entry costs a scan and no attempt.
+func TestPhoneKeyBackend_ConnectBLE_CleanupFollowsTheScan(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	const saved, rotated = "11:22:33:44:55:66", "AA:BB:CC:DD:EE:FF"
+	at := func(address string) []ScanResult { return []ScanResult{{Address: address}} }
+	tests := []struct {
+		name         string
+		fake         *fakeBLETransport
+		wantScans    int
+		wantCleans   []string
+		wantConnects []string
+	}{
+		{
+			name:         "rotated address",
+			fake:         &fakeBLETransport{scanResults: at(rotated), staleEntry: true},
+			wantScans:    1,
+			wantConnects: []string{rotated},
+		},
+		{
+			name:         "saved address without a stale entry",
+			fake:         &fakeBLETransport{scanResults: at(saved)},
+			wantScans:    1,
+			wantCleans:   []string{saved},
+			wantConnects: []string{saved},
+		},
+		{
+			name:         "saved address with a stale entry",
+			fake:         &fakeBLETransport{scanResults: at(saved), staleEntry: true},
+			wantScans:    2,
+			wantCleans:   []string{saved},
+			wantConnects: []string{saved},
+		},
+		{
+			name:         "the second scan finds another address",
+			fake:         &fakeBLETransport{scanQueue: [][]ScanResult{at(saved)}, scanResults: at(rotated), staleEntry: true},
+			wantScans:    2,
+			wantCleans:   []string{saved},
+			wantConnects: []string{rotated},
+		},
+		{
+			name: "three attempts remain after the cleanup",
+			fake: &fakeBLETransport{
+				scanResults: at(saved),
+				staleEntry:  true,
+				connectErrs: []error{errFakeConnect, errFakeConnect},
+			},
+			wantScans:    4,
+			wantCleans:   []string{saved},
+			wantConnects: []string{saved, saved, saved},
+		},
+		{
+			name:         "failed scan",
+			fake:         &fakeBLETransport{scanErr: errors.New("fake: scan failed"), staleEntry: true},
+			wantScans:    1,
+			wantConnects: []string{saved},
+		},
+		{
+			name:         "scan without a result",
+			fake:         &fakeBLETransport{staleEntry: true},
+			wantScans:    1,
+			wantConnects: []string{saved},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			backend := newBLEConnectFixture(t, &PhoneKeyBackendConfig{
+				TrustNewDevices: true,
+				DeviceAddress:   saved,
+			}, tc.fake, 0)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			require.NoError(t, backend.Connect(ctx))
+			scans, attempts, cleans, _ := tc.fake.snapshot()
+			assert.Equal(t, tc.wantScans, scans, "scans")
+			assert.Equal(t, tc.wantCleans, cleans, "cleaned addresses")
+			var connects []string
+			for _, attempt := range attempts {
+				connects = append(connects, attempt.address)
+			}
+			assert.Equal(t, tc.wantConnects, connects, "connected addresses")
+		})
+	}
 }
 
 func TestPhoneKeyBackend_ConnectBLE_RetriesAfterHandshakeFailure(t *testing.T) {

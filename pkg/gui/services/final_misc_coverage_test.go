@@ -82,9 +82,10 @@ func (m *fmOATHStore) List() ([]*oath.Credential, error) {
 	}
 	return m.listCreds, nil
 }
-func (m *fmOATHStore) Update(_ *oath.Credential) error { return m.updateErr }
-func (m *fmOATHStore) Delete(_ string) error           { return nil }
-func (m *fmOATHStore) Close() error                    { return nil }
+func (m *fmOATHStore) Update(_ *oath.Credential) error     { return m.updateErr }
+func (m *fmOATHStore) UseCounter(_ *oath.Credential) error { return m.updateErr }
+func (m *fmOATHStore) Delete(_ string) error               { return nil }
+func (m *fmOATHStore) Close() error                        { return nil }
 
 // fmMockElevator is a simple mock Elevator for storage tests.
 type fmMockElevator struct {
@@ -235,19 +236,22 @@ func TestFM_OIDCService_Login_AWSProviderType(t *testing.T) {
 func TestFM_OIDCService_Login_NilContext(t *testing.T) {
 	svc := NewOIDCService(slog.Default())
 	// Do NOT set context -- leave svc.ctx == nil.
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	svc.providersMu.Lock()
 	svc.providers["test-prov"] = &OIDCProviderEntry{
-		Name:   "test-prov",
-		Type:   OIDCProviderTypeStandard,
-		Issuer: "https://invalid.local.invalid",
+		Name:        "test-prov",
+		Type:        OIDCProviderTypeStandard,
+		Issuer:      "http://127.0.0.1:1/unreachable",
+		ClientID:    "cid",
+		RedirectURL: "http://localhost:8085/callback",
 	}
 	svc.providersMu.Unlock()
 
 	// Login will fail at discovery but the nil-context fallback is exercised.
 	result, err := svc.Login("test-prov")
 	assert.NoError(t, err)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 	assert.NotNil(t, result)
 	assert.False(t, result.Success)
 }

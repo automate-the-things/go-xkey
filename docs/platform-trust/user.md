@@ -1,6 +1,7 @@
 # Platform Trust — User Guide
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this is for
 
@@ -9,22 +10,12 @@ about what each certificate is trusted *for*.
 
 ## Getting the bundle
 
-```
-xkey trust bootstrap --method dane,spki --timeout 60s
-```
-
-Each method anchors on something you already have: DANE on DNSSEC, `spki` on a
-pin someone gave you out of band, `noise` on a public key given the same way.
-`direct` trusts the public web PKI and checks nothing else — it is the
-last-resort option.
-
-Against a platform instance where you already have a SPKI pin — obtained
-out-of-band, never from the connection you are about to make — the one-liner:
+With a SPKI pin for the platform instance — obtained out-of-band, never from
+the connection you are about to make:
 
 ```
 xkey trust import-platform kms.example.com:8443 \
-  --spki-pin 3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f \
-  --install-system
+  --spki-pin 3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f
 ```
 
 `--spki-pin` is **required** — there is no shorter form that skips it. That
@@ -45,6 +36,22 @@ xkey trust fetch https://kms.example.com:8443/v1/ca/bootstrap \
   --spki-pin 3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f
 ```
 
+You can also keep the settings in the configuration file. Put this in
+`~/.xkey/config.yaml` and run `xkey trust bootstrap`:
+
+```yaml
+trust:
+  bootstrap:
+    server_url: "https://kms.example.com:8443"
+    method_order: [spki]
+    spki:
+      server_url: "https://kms.example.com:8443"
+      pin_sha256: "3a7be5f1c0baf12c3d9e6a1b8f4c2d0e5a9b7c3f1e8d6a4b2c0f9e7d5c3b1a9f"
+```
+
+The server URL must start with `https://` and have a host name; any other URL is refused. `trust bootstrap` can
+also use DANE, Noise or direct. [`cli.md`](cli.md) lists the keys of each method.
+
 Where do you get the pin? See "Getting a SPKI pin", below — it is never a
 value pasted from the page you are trying to verify.
 
@@ -64,14 +71,13 @@ read from the site itself. Acceptable sources:
 A hash copied from an HTTP page, a chat message, or any other unauthenticated
 source defeats the entire point of pinning — an attacker in front of you can
 hand you *their* pin just as easily as the real one. If you cannot get the
-hash this way, use `xkey trust bootstrap` (DNSSEC/DANE, or a pre-shared
-truststrap manifest) or `xkey trust add` (manual PEM import after a secure
-file transfer) instead.
+hash this way, use `xkey trust add` (manual PEM import after a secure file
+transfer) instead.
 
 ## Say what each certificate is for
 
 ```
-xkey trust list -o json
+xkey trust list
 xkey trust classify <fingerprint> --purpose bootstrap-ca
 ```
 
@@ -104,27 +110,37 @@ manufacturer anchor — not to reclassify something you already have as
 `tpm-manufacturer` so it passes. Doing that removes the exact guarantee
 attestation was providing.
 
+**Working against a server.** When xkey is pointed at an xkmsd endpoint, the
+`trust` commands read and write the server's trust store, never your local
+one. There, `classify` can only quarantine a certificate (`--purpose synced`);
+to give a server certificate another purpose, `xkey trust remove` it and
+`xkey trust add` it again with `--purpose`. `install` only accepts a
+certificate classified `general`, `user-ca` or `bootstrap-ca`.
+
 ## Making the system trust it too
 
 ```
-xkey trust install <fingerprint>
-xkey trust uninstall <fingerprint>
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>
+sudo xkey trust uninstall <fingerprint>
 ```
 
-`install` writes into your **operating system and browser (NSS) trust stores**.
+Both need root. Under `sudo`, xkey would look for its trust store in root's
+home, so `install` is given your data directory (`~/.xkey/data` unless you set
+`XKEY_HOME` or `XKEY_DATA_DIR`). `install` writes into your **operating system and browser (NSS) trust stores**.
 After it, every application on the machine trusts that certificate — not just
 xkey. That is usually what you want, and it is worth knowing you did it:
 removing xkey later does not undo it. `uninstall` does.
 
 `xkey trust import-platform --install-system` runs the fetch and this install
-step together, for any self-signed root certificate the bundle contains — see
-"Getting the bundle", above.
+step together, for any self-signed root certificate the bundle contains. It
+also needs root, and under `sudo` the bundle is stored in root's trust store,
+not yours: fetch as yourself, then install by fingerprint.
 
 ## Adding one by hand
 
 ```
 xkey trust add platform-ca.pem --purpose bootstrap-ca --source file:platform-ca.pem
-xkey trust show <fingerprint> -o json
+xkey trust show <fingerprint>
 xkey trust remove <fingerprint>
 ```
 
@@ -136,21 +152,16 @@ by whoever issued the certificate; fingerprints cannot.
 
 ## A first run
 
-```
-xkey trust bootstrap --method spki --timeout 60s
-xkey trust list -o json
-xkey trust install <fingerprint>
-```
-
-Or, given a pin instead of a truststrap configuration:
+Given a pin obtained out-of-band:
 
 ```
-xkey trust import-platform kms.example.com:8443 --spki-pin <hex> --install-system
-xkey trust list -o json
+xkey trust import-platform kms.example.com:8443 --spki-pin <hex>
+xkey trust list
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>
 ```
 
-A fetched bundle — from either command, or from the GUI's trust-strap import —
-is already filed as `bootstrap-ca`. Classify only to give it another purpose.
+A fetched bundle — from `import-platform`, `fetch` or the GUI's trust-strap
+import — is already filed as `bootstrap-ca`. Classify only to give it another purpose.
 
 ## Troubleshooting
 
@@ -159,18 +170,23 @@ is already filed as `bootstrap-ca`. Classify only to give it another purpose.
 | SPKI pin mismatch | the server did not verify | **stop.** Confirm the pin out of band; do not switch to `--method direct` |
 | `fetch`/`import-platform` refuses to run at all | `--spki-pin` was omitted or blank | pass it — there is no unpinned mode |
 | `import-platform` error starts with `trust: import-platform failed:` | the underlying `fetch` failed | read past the prefix — the wrapped cause (bad pin, unreachable host, HTTP error) is the fix |
-| DANE fails but the record looks right | no DNSSEC validation on your resolver | use a validating resolver |
-| bootstrap "did nothing" | no method was configured | a typo in `--method` silently skips |
+| `trust bootstrap` fails with `mode not configured` | none of the methods you asked for has settings in `trust.bootstrap` | add the settings, as in the example in "Getting the bundle", or use `import-platform` with a pin. A misspelt `--method` name is a different error (`trust: invalid bootstrap method`) |
+| `trust bootstrap` fails with `trust: bootstrap server URL must start with https:// and a host name` | a server URL in `trust.bootstrap` is not `https`, or has no host name | use the full `https` URL of the server |
+| `trust bootstrap` fails with `trust: bootstrap server did not prove the configured identity` | the pin, the TLSA record or the Noise key does not match the server, or the pin or key is malformed | **stop.** Confirm the value out of band; do not switch to `--method direct` |
+| `trust bootstrap` fails with `trust: bootstrap server redirected to an unencrypted connection` | the server sends xkey to an `http` address | use the URL that serves the bundle over `https` |
+| a command fails with `config: trust.store_path must be an absolute path` | `XKEY_TRUST_STORE_PATH` is a relative path | give the full path, or set `trust.store_path` in the configuration file |
+| `trust bootstrap` fails with `trust: bootstrap method server URL differs from trust.bootstrap.server_url` | a method has another URL than the shared one | give both the same URL |
+| `trust bootstrap` fails with `trust: invalid bootstrap settings` | a value in `trust.bootstrap` has the wrong type, for example a list or a number where a text belongs | correct the value the error names; put quotes around keys, pins and times |
 | a TPM attestation is rejected | the manufacturer anchor is missing or misclassified | add the right anchor; do not reclassify an unrelated one |
-| the browser still does not trust it | classified but not installed | `xkey trust install <fingerprint>` |
-| a certificate is still trusted after removing xkey | `install` wrote to the system store | `xkey trust uninstall` before removing |
+| the browser still does not trust it | classified but not installed | `sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>` |
+| a certificate is still trusted after removing xkey | `install` wrote to the system store | `sudo xkey trust uninstall <fingerprint>` before removing |
 | `classify` refuses to run | `--purpose` is required | pass it deliberately |
 
 ## Where to go next
 
-- What each bootstrap method anchors on: [`../../../docs/trust-bootstrap/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/user.md)
-- The CA serving the bundle: [`../../../docs/certificate-authority/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md)
-- What TPM anchors are used for: [`../../../docs/tpm2/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
+- What each bootstrap method anchors on: [`go-xkms/docs/trust-bootstrap/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/user.md)
+- The CA serving the bundle: [`go-xkms/docs/certificate-authority/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md)
+- What TPM anchors are used for: [`go-xkms/docs/tpm2/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md)
 - Launching a browser that already trusts what you just imported:
   [`../browser-trust-injection/user.md`](../browser-trust-injection/user.md)
 - Logging in once the browser (or the CLI itself) trusts the server:

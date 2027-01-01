@@ -22,9 +22,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
@@ -614,8 +616,30 @@ func (eb *EncryptedBackup) headerAAD() ([]byte, error) {
 type RestoreResult struct {
 	ItemType string
 	Restored int
-	Skipped  int
-	Errors   []string
+
+	// Skipped counts every item that was not restored: the ones the store
+	// already holds, and the ones in Failed.
+	Skipped int
+
+	// Errors has one message for each skipped item.
+	Errors []string
+
+	// Failed has the messages of Errors for the items that could not be
+	// written. The other skipped items exist in the store already.
+	Failed []string
+}
+
+// skip records that item was not restored because of err. The item has failed
+// unless err says that the store already holds it.
+func (r *RestoreResult) skip(item string, err error) {
+	msg := fmt.Sprintf("%s: %v", item, err)
+	r.Skipped++
+	r.Errors = append(r.Errors, msg)
+	if !errors.Is(err, oath.ErrCredentialExists) &&
+		!errors.Is(err, oath.ErrDuplicateCredential) &&
+		!errors.Is(err, xkms.ErrStaticPasswordExists) {
+		r.Failed = append(r.Failed, msg)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -813,9 +837,7 @@ func (s *Service) RestoreTrustStore(archive *Archive, writer TrustStoreWriter) (
 	for i, cert := range archive.TrustStore.Certificates {
 		imported, err := writer.ImportPEM([]byte(cert.PEM), opts[i])
 		if err != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("cert %s: %v", cert.Fingerprint, err))
-			result.Skipped++
+			result.skip("cert "+cert.Fingerprint, err)
 			continue
 		}
 		result.Restored += imported.Added
@@ -865,17 +887,13 @@ func (s *Service) RestoreOATH(archive *Archive, writer OATHWriter) (*RestoreResu
 		}
 		if err := info.SetSecretText(c.Secret); err != nil {
 			info.Destroy()
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("oath %s: %v", c.ID, err))
-			result.Skipped++
+			result.skip("oath "+c.ID, err)
 			continue
 		}
 		addErr := writer.Add(info)
 		info.Destroy()
 		if addErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("oath %s: %v", c.ID, addErr))
-			result.Skipped++
+			result.skip("oath "+c.ID, addErr)
 			continue
 		}
 		result.Restored++
@@ -902,17 +920,13 @@ func (s *Service) RestorePasswords(archive *Archive, writer PasswordWriter) (*Re
 		}
 		if err := info.SetPasswordText(p.Password); err != nil {
 			info.Destroy()
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("password %s: %v", p.ID, err))
-			result.Skipped++
+			result.skip("password "+p.ID, err)
 			continue
 		}
 		addErr := writer.Add(info)
 		info.Destroy()
 		if addErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("password %s: %v", p.ID, addErr))
-			result.Skipped++
+			result.skip("password "+p.ID, addErr)
 			continue
 		}
 		result.Restored++

@@ -56,7 +56,8 @@ func TestRegisterConfigKeys_EveryLeafIsKnownToViper(t *testing.T) {
 		"gui.server.address", "gui.auto_unseal.blob_id", "tpm.device",
 		"fido2.always_uv", "xkmsd.address", "policy.min_pin_length",
 		"oidc.callback_host", "oidc.callback_port",
-		"agent.listen_address", "phone.relay_listen_address", "phone.tcp_transport_enabled",
+		"agent.listen_address", "agent.tls_cert_file", "agent.tls_key_file", "agent.tls_ca_file",
+		"phone.relay_listen_address", "phone.tcp_transport_enabled",
 		"backends.local", "backends.remote", "backends.defaults", "fido2.extensions",
 	} {
 		_, ok := leaves[key]

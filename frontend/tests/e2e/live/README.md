@@ -9,10 +9,15 @@ format.
 Unlike `tests/e2e/*.spec.ts`, which stub `window.go` via `addInitScript`
 and run against `vite dev`, the tests here assume:
 
-1. An **xkms-server** is reachable at `https://localhost:${XKMS_HOST_REST_PORT}`.
+1. An **xkms-server** is reachable at the URL in `LIVE_XKMS_REST_URL`.
 2. An **xkey Wails dev server** is reachable at `http://localhost:34115`.
-3. The server's SPKI pin / Noise key / CA cert are exposed in the
-   environment (populated by `make dev-server-up` via helper script).
+3. The server's REST URL, SPKI pin, Noise address, Noise key and CA cert
+   path are exported as `LIVE_XKMS_REST_URL`, `LIVE_XKMS_SPKI_PIN`,
+   `LIVE_XKMS_NOISE_ADDR`, `LIVE_XKMS_NOISE_KEY` and `LIVE_XKMS_CA_PEM`.
+   The tests skip when any of them is unset.
+
+This repository's Makefile has no target that starts an xkms-server; start
+one from its own repository and read the values above from it.
 
 ## Running
 
@@ -30,7 +35,10 @@ mutating state.
 
 `make dev-browser-e2e` sets **both** `XKEY_HOME` and `XDG_CONFIG_HOME` to
 isolated sandbox directories (`/tmp/xkey-e2e-home` and `/tmp/xkey-e2e-config`)
-so neither your data directory nor your config file is ever touched.
+so neither your data directory nor your config file is ever touched. It also
+runs `make e2e-softhsm-setup`, which provisions a sandboxed SoftHSM2 token
+under `/tmp/xkey-e2e-softhsm` and points `SOFTHSM2_CONF` at it. Override the
+directories with `E2E_HOME`, `E2E_CONFIG` and `E2E_SOFTHSM_DIR`.
 
 Use `make dev-browser-e2e-clean` to wipe the sandbox before a run that needs
 the first-run wizard (e.g. global-setup initialisation tests).
@@ -40,51 +48,49 @@ the first-run wizard (e.g. global-setup initialisation tests).
 From the repo root:
 
 ```shell
-# Terminal 1: start the live kms server.
-make dev-server-up
-# Prints connection info; grab the SPKI pin + noise key from the output
-# and export them (or set via env + restart the server):
-export LIVE_XKMS_REST_URL=https://localhost:18443
-export LIVE_XKMS_SPKI_PIN=<pin from dev-server-info>
-export LIVE_XKMS_NOISE_ADDR=localhost:18445
-export LIVE_XKMS_NOISE_KEY=<noise key from dev-server-info>
-export LIVE_XKMS_CA_PEM=/tmp/xkms-dev-ca.crt
+# Terminal 1: with an xkms-server running, export its connection details.
+export LIVE_XKMS_REST_URL=https://localhost:<rest port>
+export LIVE_XKMS_SPKI_PIN=<server SPKI pin>
+export LIVE_XKMS_NOISE_ADDR=localhost:<noise port>
+export LIVE_XKMS_NOISE_KEY=<server Noise key>
+export LIVE_XKMS_CA_PEM=<path to the server CA certificate>
 
 # Terminal 2: reset the e2e sandbox so the app boots into the wizard.
-cd xkey && make dev-browser-e2e-clean
+make dev-browser-e2e-clean
 
 # Terminal 2 (continued): start xkey in hermetic browser mode.
 make dev-browser-e2e
 
-# Terminal 3: run the live Playwright tests.
-cd xkey/frontend
+# Terminal 1 (continued): run the live Playwright tests.
+cd frontend
 BASE_URL=http://localhost:34115 \
   npx playwright test tests/e2e/live/ --reporter=list
-
-# When done:
-make dev-server-down
 ```
+
+The Playwright process reads the `LIVE_XKMS_*` variables, so export them in
+the terminal that runs it.
 
 ## Adding a new live test
 
 1. Put the spec under `tests/e2e/live/<domain>.spec.ts`.
-2. Call `requireLiveEnv(test)` at the top of the describe so tests skip
-   cleanly when the live stack isn't present.
+2. Call `requireLiveEnv()` in each test (or in `beforeAll` / `beforeEach`
+   of the describe) so tests skip cleanly when the live stack isn't present.
+   It returns the `LIVE_XKMS_*` values.
 3. Use the helpers in `./helpers.ts` (sibling to this file) rather than
    re-rolling navigation logic.
 4. Never mock `window.go` — that defeats the purpose of this tier.
 
 ## Scope
 
-These tests cover the set of operations that *must* round-trip through
-the real backend to be meaningful:
+The live tier has one spec, `truststrap-import.spec.ts`, with three tests,
+all of the Trust Store's truststrap import from the live xkms-server:
 
-- Trust Store ↔ xkms-server bootstrap (Direct, SPKI, Noise, DANE)
-- CA operations (issue, sign CSR, revoke, CRL)
-- Key management against remote backends
-- Admin backends list / status
-- OIDC flows that require the server
-- Tenant lifecycle
+- SPKI: fetches and imports a real CA bundle
+- SPKI: a wrong SPKI pin is rejected without corrupting the trust store
+- Noise: fetches a CA bundle over Noise_NK
+
+No other feature (CA operations, key management, admin, OIDC, tenants,
+the Direct or DANE truststrap methods) has a live test.
 
 Purely local features (local FIDO2 virtual authenticator, TPM, local
 password store, etc.) are covered by the mocked-UI tests and do not

@@ -84,8 +84,9 @@ func runPINVerify(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer svc.Close()
 
-	return handler(cmd, svc)
+	return handler(cmd, svc.PINService)
 }
 
 func handleVerifySO(cmd *cobra.Command, svc *qrdbsdk.PINService) error {

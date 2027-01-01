@@ -16,7 +16,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -27,7 +26,9 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -281,7 +282,7 @@ func initConfig() error {
 		cfg, err = xkeyconfig.Load()
 	}
 	if err != nil {
-		return &ConfigError{Operation: "load_config", Err: err}
+		return &ConfigError{Operation: opLoadConfig, Err: err}
 	}
 
 	loadedConfig = cfg
@@ -311,7 +312,7 @@ func initLogging() error {
 	level := parseLogLevel(levelStr)
 
 	// Determine log output
-	var output io.Writer = os.Stderr
+	output := os.Stderr
 	logFilePath := loadedConfig.Log.File
 
 	// CLI flag overrides config file value
@@ -337,7 +338,7 @@ func initLogging() error {
 	}
 
 	// Create and set the default logger
-	handler := slog.NewJSONHandler(output, opts)
+	handler := slog.NewJSONHandler(stdio.ForFile(output), opts)
 	slog.SetDefault(slog.New(handler))
 
 	return nil
@@ -359,6 +360,9 @@ func parseLogLevel(level string) slog.Level {
 	}
 }
 
+// opLoadConfig is the ConfigError operation of loading the config file.
+const opLoadConfig = "load_config"
+
 // ConfigError represents a configuration-related error.
 type ConfigError struct {
 	Operation string
@@ -377,6 +381,12 @@ func (e *ConfigError) Error() string {
 // Unwrap returns the underlying error.
 func (e *ConfigError) Unwrap() error {
 	return e.Err
+}
+
+// Is reports a config file that cannot be loaded as guiapp.ErrConfigLoad, the
+// error a command returns where it reads its TPM settings from the same file.
+func (e *ConfigError) Is(target error) bool {
+	return e.Operation == opLoadConfig && target == guiapp.ErrConfigLoad
 }
 
 // geteuid reports the effective user ID the root-only commands check

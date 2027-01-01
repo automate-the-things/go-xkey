@@ -19,14 +19,13 @@ package gui
 // allow-quit branches, and startup's headless (first-run, no-tray,
 // no-auto-connect) path.
 //
-// startup() calls several helpers that invoke wailsruntime.EventsEmit or
-// wailsruntime.Window* directly with a.ctx (startupReturningUser,
-// ShowWindow's caller in the touch-notify focus callback, the tray
-// manager). Those functions type-assert ctx.Value("events")/("frontend")
-// and call log.Fatalf -- an unrecoverable os.Exit, not a panic -- when the
-// context was not the one Wails' lifecycle hooks supply. The tests below
-// therefore configure the App so startup()'s synchronous path never
-// reaches one of those calls (SetupComplete=false skips
+// startup() calls several helpers that emit events or raise the window with
+// a.ctx (startupReturningUser, ShowWindow's caller in the touch-notify focus
+// callback, the tray manager). The Wails runtime behind them calls log.Fatalf
+// -- an unrecoverable os.Exit, not a panic -- when the context was not the one
+// Wails' lifecycle hooks supply. The tests below therefore take the App off
+// that runtime (offWails), and configure it so startup()'s synchronous path
+// never emits (SetupComplete=false skips
 // startupReturningUser; AutoTray=false skips the tray; ServerAutoConnect
 // and AppLockOnScreenLock=false skip their goroutines/monitors), matching
 // the same constraint already documented in app_lifecycle_test.go for
@@ -46,6 +45,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
+	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -61,6 +61,7 @@ func isolateAppEnv(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XKEY_HOME", filepath.Join(home, ".xkey"))
+	t.Setenv("XKEY_DATA_DIR", "") // a test that wants it sets it before NewApp
 
 	cfgDir := t.TempDir()
 	config.SetConfigDir(cfgDir)
@@ -73,7 +74,7 @@ func isolateAppEnv(t *testing.T) {
 func TestNewApp_NilConfig_ConstructsFullyWiredApp(t *testing.T) {
 	isolateAppEnv(t)
 
-	app := NewApp(nil)
+	app := offWails(t, NewApp(nil))
 
 	require.NotNil(t, app)
 	assert.Equal(t, DefaultGUIConfig(), app.config)
@@ -85,7 +86,18 @@ func TestNewApp_NilConfig_ConstructsFullyWiredApp(t *testing.T) {
 	assert.NotNil(t, app.auditStore)
 	assert.NotNil(t, app.backendRegistry)
 	require.NotNil(t, app.loginTokens, "server calls read the login store `xkey auth login` writes")
-	assert.DirExists(t, filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth"))
+	loginDir := filepath.Join(os.Getenv("XKEY_HOME"), "data", "auth")
+	assert.NoDirExists(t, loginDir, "the barrier needs an empty directory on a first run")
+	entry := &tokenstore.TokenEntry{ServerURL: "https://kms.example.com", Token: "token", ExpiresAt: time.Now().Add(time.Hour)}
+	require.ErrorIs(t, app.loginTokens.Save(context.Background(), entry), errNoLoginStore)
+	assert.NoDirExists(t, loginDir, "only `xkey auth login` creates the login store")
+	store, err := tokenstore.Open(loginDir)
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	require.NoError(t, app.loginTokens.Save(context.Background(), entry), "the store is the one in the data directory")
+	kept, err := app.loginTokens.Load(context.Background(), entry.ServerURL)
+	require.NoError(t, err)
+	assert.Equal(t, entry.Token, kept.Token)
 
 	software, err := app.BackendRegistry().Get("software")
 	require.NoError(t, err, "the software backend must always be registered")
@@ -102,7 +114,7 @@ func TestNewApp_CustomConfig_AppliesSettingsToServices(t *testing.T) {
 	cfg.SealerBackend = "tpm2"
 	cfg.ClipboardTimeout = 42
 
-	app := NewApp(cfg)
+	app := offWails(t, NewApp(cfg))
 
 	assert.Same(t, cfg, app.config)
 	assert.Equal(t, "tpm2", app.sealService.DefaultBackend(),
@@ -122,7 +134,7 @@ func TestNewApp_CorruptBrowserConfig_ResetsAndRetries(t *testing.T) {
 
 	var app *App
 	require.NotPanics(t, func() {
-		app = NewApp(nil)
+		app = offWails(t, NewApp(nil))
 	})
 	require.NotNil(t, app.browserService, "browser service must be constructed after resetting the corrupt config")
 	assert.Equal(t, services.BrowserSystem, app.browserService.GetConfig().DefaultBrowser,
@@ -140,7 +152,7 @@ func TestNewApp_CorruptBrowserConfig_ResetsAndRetries(t *testing.T) {
 func TestApp_Shutdown_FullyWiredApp_Idempotent(t *testing.T) {
 	isolateAppEnv(t)
 
-	app := NewApp(nil)
+	app := offWails(t, NewApp(nil))
 
 	done := make(chan struct{})
 	go func() {
@@ -248,7 +260,7 @@ func TestApp_Startup_FirstRunHeadless(t *testing.T) {
 	cfg.AppLockOnScreenLock = false
 	cfg.SetupComplete = false
 
-	app := NewApp(cfg)
+	app := offWails(t, NewApp(cfg))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -325,7 +337,7 @@ backends:
 	require.True(t, ok, "an explicit tpm2 backend entry must produce a TPM2 config")
 	assert.Equal(t, "/dev/tpmrm0", tpmCfg["device"],
 		"the explicit backend entry's device must win over the shared TPM config fallback")
-	assert.Equal(t, true, tpmCfg["use_simulator"])
+	assert.NotContains(t, tpmCfg, "use_simulator", "no setting selects the simulator")
 
 	pkcs11Cfg, ok := configs[xkmssdk.BackendPKCS11]
 	require.True(t, ok)
@@ -380,9 +392,8 @@ func TestApp_RegisterPKCS11XKMSBackend_YubiKeyWithoutSOPIN(t *testing.T) {
 // after a plain-file (no-barrier) initializeDataDir, seeds trust roots,
 // starts the password expiry checker, records the FIDO2 authenticator's
 // disabled reason, and leaves the IPC socket closed because local app
-// access is off by default -- all without a Wails runtime context (a.ctx is a plain, cancelable context.Context; nothing
-// here calls wailsruntime.EventsEmit synchronously: the expiry checker's
-// callback only fires on its hourly ticker, never at Start()).
+// access is off by default -- all without a Wails runtime context (a.ctx is a
+// plain, cancelable context.Context).
 func TestApp_PostDataDirStartup_Headless(t *testing.T) {
 	app := newMinimalApp(t)
 	sockDir := t.TempDir()
@@ -437,7 +448,7 @@ func TestApp_StartupReturningUser_BarrierNeverInitialized_WaitsForPassword(t *te
 	cfg.AutoTray = false
 	cfg.AutoUnsealEnabled = false
 
-	app := NewApp(cfg)
+	app := offWails(t, NewApp(cfg))
 	require.Nil(t, app.ctx)
 
 	app.startupReturningUser(context.Background())
@@ -487,7 +498,7 @@ func startReturningUserApp(t *testing.T, localAppAccess bool) (*App, string) {
 	cfg.FIDO2AuthenticatorEnabled = false
 	cfg.LocalAppAccessEnabled = localAppAccess
 
-	app := NewApp(cfg)
+	app := offWails(t, NewApp(cfg))
 	ctx, cancel := context.WithCancel(context.Background())
 	app.ctx = ctx
 	t.Cleanup(xkmssdk.Reset)

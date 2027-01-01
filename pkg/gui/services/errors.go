@@ -16,6 +16,8 @@ package services
 import (
 	"errors"
 	"fmt"
+
+	"github.com/automate-the-things/go-xkey/pkg/staticpw"
 )
 
 // SSHService errors.
@@ -26,6 +28,59 @@ var (
 	// ErrSSHMissingName indicates a required key name was empty.
 	ErrSSHMissingName = errors.New("ssh_service: key name is required")
 )
+
+// SSHHostKeyMissingHostError indicates the host whose pinned key is to be
+// removed was empty.
+type SSHHostKeyMissingHostError struct{}
+
+func (e *SSHHostKeyMissingHostError) Error() string {
+	return "ssh_hostkey_service: host is required"
+}
+
+// SSHAuthorizedKeyInvalidError indicates the line that is to be added is not a
+// public key in the authorized_keys format. It does not repeat the line.
+type SSHAuthorizedKeyInvalidError struct {
+	Err error
+}
+
+func (e *SSHAuthorizedKeyInvalidError) Error() string {
+	return "ssh_authorizedkey_service: not a valid SSH public key: " + e.Err.Error()
+}
+
+// Unwrap returns why the line was refused.
+func (e *SSHAuthorizedKeyInvalidError) Unwrap() error { return e.Err }
+
+// renameInterruptedError refuses the rename of a password folder, because an
+// earlier rename may have stopped halfway and this process has no record of what
+// that one has moved. It matches errStaticPWRenameInterrupted.
+type renameInterruptedError struct {
+	entry, folder string
+
+	// otherFolder is the second folder that holds the entry. It is empty when
+	// the entry is only in folder but may have moved there.
+	otherFolder string
+
+	oldPath, newPath string
+}
+
+func (e *renameInterruptedError) Error() string {
+	found := fmt.Sprintf("entry %q may have been moved already; move the entries that are left by hand", e.folder+"/"+e.entry)
+	if e.otherFolder != "" {
+		found = fmt.Sprintf("entry %q exists twice, as %q and as %q, and the two may differ; compare them before you delete either, then move the entries that are left by hand",
+			e.entry, e.folder+"/"+e.entry, e.otherFolder+"/"+e.entry)
+	}
+	return fmt.Sprintf("staticpw_service: an earlier rename of folder %q to %q was interrupted: %s",
+		e.oldPath, e.newPath, found)
+}
+
+// Unwrap returns the sentinel errors that the refusal matches: an entry that
+// exists twice is also one whose new place is taken.
+func (e *renameInterruptedError) Unwrap() []error {
+	if e.otherFolder == "" {
+		return []error{errStaticPWRenameInterrupted}
+	}
+	return []error{errStaticPWRenameInterrupted, staticpw.ErrPasswordExists}
+}
 
 // SSHRemoteUnavailableError indicates a remote xkms backend was selected for
 // SSH but no remote connection is available.
@@ -91,6 +146,10 @@ var (
 
 	// ErrAppFIDO2ToggleUnavailable indicates the FIDO2 toggle function has not been configured.
 	ErrAppFIDO2ToggleUnavailable = errors.New("app_service: FIDO2 toggle function not configured")
+
+	// ErrAppConfigEventFailed indicates that the configuration was saved, but
+	// its audit event was not written. It is returned with the cause.
+	ErrAppConfigEventFailed = errors.New("app_service: configuration saved, but its audit event was not written")
 )
 
 // ConnectionService errors.
@@ -244,6 +303,14 @@ var (
 	// required region.
 	ErrOIDCAWSRegionRequired = errors.New("oidc_service: aws_region is required")
 
+	// errOIDCAWSNoTokens indicates that an action needs stored OIDC tokens, which
+	// an AWS provider does not have.
+	errOIDCAWSNoTokens = errors.New("oidc_service: an AWS sign-in has no OIDC tokens")
+
+	// errOIDCAWSSignInRequired indicates that the auto-refresh of an AWS
+	// provider starts only with a sign-in.
+	errOIDCAWSSignInRequired = errors.New("oidc_service: sign in to AWS again to start auto-refresh")
+
 	// ErrOIDCCallbackFailed indicates the OAuth2 callback failed.
 	ErrOIDCCallbackFailed = errors.New("oidc_service: callback failed")
 
@@ -351,11 +418,40 @@ var (
 	// ErrSetupStorageFailed indicates encrypted storage creation failed.
 	ErrSetupStorageFailed = errors.New("setup_wizard: storage creation failed")
 
-	// ErrSetupPasswordFailed indicates master password setup failed.
+	// errSetupStoragePassword indicates that encrypted storage of an earlier
+	// setup run exists and did not open with the password given.
+	errSetupStoragePassword = errors.New("setup_wizard: encrypted storage already exists and could not be opened; choose encrypted storage and enter the password it was created with")
+
+	// errSetupStorageOtherMount indicates that the file system mounted at the
+	// xKey home is not the encrypted storage.
+	errSetupStorageOtherMount = errors.New("setup_wizard: another file system is mounted at the xKey home, so encrypted storage cannot be used there; unmount it, or choose built-in encryption if it holds no encrypted storage")
+
+	// errSetupStorageNotOpen indicates that encrypted storage exists but is
+	// not mounted after it was opened.
+	errSetupStorageNotOpen = errors.New("setup_wizard: encrypted storage exists but is not mounted; run setup again")
+
+	// errSetupStorageLocked indicates that user onboarding, which asks for no
+	// storage password, found encrypted storage that is locked.
+	errSetupStorageLocked = errors.New("setup_wizard: encrypted storage exists but is locked; unlock it and run onboarding again")
+
+	// errSetupStorageInUse indicates that a run of this session already keeps
+	// its data in built-in encryption outside the new volume.
+	errSetupStorageInUse = errors.New("setup_wizard: an earlier setup run already created built-in encryption without a volume; run setup again with built-in encryption, or restart xKey first to choose encrypted storage")
+
+	// ErrSetupPasswordFailed indicates master password setup failed. The setup
+	// wizard does not return it at present.
 	ErrSetupPasswordFailed = errors.New("setup_wizard: master password setup failed")
 
 	// ErrSetupUserPINRequired indicates that a user PIN is required for setup.
 	ErrSetupUserPINRequired = errors.New("setup_wizard: user PIN is required")
+
+	// errSetupUserPINDiffers indicates that an earlier setup run set another
+	// User PIN than the one given now.
+	errSetupUserPINDiffers = errors.New("setup_wizard: another User PIN is already set; choose manual setup and enter the User PIN of the earlier run")
+
+	// errSetupSOPINDiffers indicates that an earlier provisioning run set
+	// another SO PIN than the one given now.
+	errSetupSOPINDiffers = errors.New("setup_wizard: another SO PIN is already set; enter the SO PIN that is already set and run provisioning again")
 
 	// ErrSetupSOPINRequired indicates that an SO PIN is required for setup.
 	ErrSetupSOPINRequired = errors.New("setup_wizard: SO PIN is required")
@@ -386,7 +482,50 @@ var (
 	// barrier_strategy: tpm2, leaving a config this build's GUI can never
 	// unseal on its own (#510 item 1).
 	ErrSetupSealStrategyUnavailable = errors.New("setup_wizard: requested barrier strategy is unavailable on this build/host - refusing to persist it")
+
+	// ErrSetupTPMProvisioningFailed indicates that a TPM is present but
+	// provisioning it failed, so setup stopped before it wrote any xkey
+	// state. The error that carries it is a *SetupTPMProvisionError, which
+	// names the failed step.
+	ErrSetupTPMProvisioningFailed = errors.New("setup_wizard: TPM provisioning failed")
 )
+
+// Steps a SetupTPMProvisionError names.
+const (
+	// SetupTPMStepInstall is TPMService.Install: the EK, shared SRK, IAK and
+	// IDevID keys, and the hierarchy password when one is set.
+	SetupTPMStepInstall = "TPM key provisioning"
+	// SetupTPMStepPlatformKeyStore is the platform key store and its SRK.
+	SetupTPMStepPlatformKeyStore = "platform key store initialization"
+)
+
+// SetupTPMProvisionError reports the TPM provisioning step that failed
+// during setup. errors.Is matches both ErrSetupTPMProvisioningFailed and the
+// cause. Its text names the step and the cause and says what to do next; it
+// never contains a PIN.
+type SetupTPMProvisionError struct {
+	Step  string
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *SetupTPMProvisionError) Error() string {
+	cause := "unknown error"
+	if e.Cause != nil {
+		cause = e.Cause.Error()
+	}
+	return ErrSetupTPMProvisioningFailed.Error() + " at step \"" + e.Step + "\": " + cause +
+		". Setup stopped and wrote no xkey state. Fix the TPM and run setup again with the same SO PIN," +
+		" or go back, choose manual setup and select Passphrase under Data Sealing."
+}
+
+// Unwrap returns the sentinel and the cause for errors.Is / errors.As.
+func (e *SetupTPMProvisionError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrSetupTPMProvisioningFailed}
+	}
+	return []error{ErrSetupTPMProvisioningFailed, e.Cause}
+}
 
 // BarrierService errors.
 var (
@@ -414,6 +553,16 @@ var (
 	// ErrBarrierSealed reports that start-up work was refused because the
 	// barrier is sealed.
 	ErrBarrierSealed = errors.New("barrier_service: barrier is sealed")
+
+	// ErrBarrierCredentialNotVerified reports that a credential change was
+	// stopped because the barrier is bound to the user PIN and the current
+	// credential does not open it.
+	ErrBarrierCredentialNotVerified = errors.New("barrier_service: current credential does not open the barrier")
+
+	// ErrBarrierBindingUnreadable reports that the barrier's record of its
+	// binding to the user PIN cannot be read or holds an unknown value. It
+	// is not the same as a barrier with no record.
+	ErrBarrierBindingUnreadable = errors.New("barrier_service: PIN binding record is unreadable")
 )
 
 // ErrBarrierStrategyUnavailable indicates the selected barrier strategy
@@ -481,6 +630,11 @@ var (
 	// invalid PIN both contradicts them and hides storage corruption behind
 	// credential retries.
 	ErrAppLockStorageCorrupt = errors.New("app_lock: encrypted storage is corrupt - the PIN was not checked")
+
+	// ErrAppLockBarrierUnknown reports that it cannot be found out whether a
+	// barrier exists, so there is no knowing which credential opens the app.
+	// The app stays locked and no unlock attempt is spent.
+	ErrAppLockBarrierUnknown = errors.New("app_lock: encrypted storage cannot be read - the app stays locked")
 
 	// ErrAppLockPostUnsealFailed reports that the PIN unsealed the barrier
 	// but the services behind it (e.g. the audit sink) failed to start, so

@@ -125,10 +125,14 @@ func TestServer_TLSSessionResumption_RevokedAgentRefused(t *testing.T) {
 	}
 }
 
-// TestServer_TLSSessionResumption_NonRevokedAgentStillResumes proves the
-// companion property: a resumed session for an agent that is still
-// enrolled and unrevoked keeps working, so the fix does not simply refuse
-// every resumption.
+// TestServer_TLSSessionResumption_NonRevokedAgentStillResumes is the
+// companion check on verifyConnection alone: with tickets turned on by
+// hand in this test, verifyConnection accepts a resumed session for an
+// agent that is still enrolled and unrevoked, so it does not refuse a
+// connection only because it resumed. The agent server itself never
+// resumes a session: it disables tickets, and
+// TestServer_ReturningClientMakesFullHandshake shows that every connection
+// makes a full handshake.
 func TestServer_TLSSessionResumption_NonRevokedAgentStillResumes(t *testing.T) {
 	server, store := testServerWithStore(t)
 

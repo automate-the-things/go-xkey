@@ -106,7 +106,7 @@ func (s sendOnlyTransport) Send(command []byte) ([]byte, error) {
 // or attributes carry over from the TPM object that enrolled.
 func openFreshSRKTPM(t *testing.T, sim *provisionedSimulator) {
 	t.Helper()
-	config, err := newTPMConfig("", tpmCfg.useSimulator, ekCertHandleRSA)
+	config, err := newTPMConfig("", ekCertHandleRSA)
 	require.NoError(t, err)
 	params, storage, err := newTPMParams(config)
 	require.NoError(t, err)

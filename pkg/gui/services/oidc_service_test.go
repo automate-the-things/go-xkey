@@ -613,6 +613,7 @@ func TestOIDCService_ExecuteScript_Failure(t *testing.T) {
 	svc := NewOIDCService(nil)
 	entry := &OIDCProviderEntry{Name: "test", Issuer: "https://ex.com", ClientID: "id"}
 	require.NoError(t, svc.AddProvider(entry))
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteScript("test", "exit 42")
 	require.NoError(t, err)
@@ -624,10 +625,11 @@ func TestOIDCService_ExecuteScript_NoToken(t *testing.T) {
 	svc := NewOIDCService(nil)
 	entry := &OIDCProviderEntry{Name: "test", Issuer: "https://ex.com", ClientID: "id"}
 	require.NoError(t, svc.AddProvider(entry))
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	result, err := svc.ExecuteScript("test", "echo ok")
-	require.NoError(t, err)
-	assert.True(t, result.Success)
+	require.ErrorIs(t, err, ErrOIDCTokenNotFound)
+	assert.False(t, result.Success)
 }
 
 // --- Provider persistence tests ---
@@ -1160,6 +1162,7 @@ func TestOIDCService_DiscoverProvider_WithDiscoveryServer(t *testing.T) {
 func TestOIDCService_Login_DiscoveryFailure(t *testing.T) {
 	svc := NewOIDCService(nil)
 	svc.SetContext(context.Background())
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	// Add a provider with an unreachable issuer.
 	entry := &OIDCProviderEntry{
@@ -1173,12 +1176,13 @@ func TestOIDCService_Login_DiscoveryFailure(t *testing.T) {
 	result, err := svc.Login("broken")
 	assert.NoError(t, err)
 	assert.False(t, result.Success)
-	assert.NotEmpty(t, result.Error)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 }
 
 func TestOIDCService_Login_NilContext(t *testing.T) {
 	svc := NewOIDCService(nil)
 	// Do not set context; svc.ctx is nil -- should fallback to Background.
+	svc.SetTokenStore(newTestOIDCTokenStore(t))
 
 	entry := &OIDCProviderEntry{
 		Name:     "nil-ctx",
@@ -1192,6 +1196,7 @@ func TestOIDCService_Login_NilContext(t *testing.T) {
 	assert.NoError(t, err)
 	// The error should be a discovery failure since the issuer is unreachable.
 	assert.False(t, result.Success)
+	assert.Contains(t, result.Error, "oidc: discovery failed")
 }
 
 func TestOIDCService_Login_ResultContainsErrorMessage(t *testing.T) {
@@ -1609,6 +1614,7 @@ func TestOIDCService_ExecuteScript_StderrOutput(t *testing.T) {
 	svc := NewOIDCService(nil)
 	entry := &OIDCProviderEntry{Name: "test", Issuer: "https://ex.com", ClientID: "id"}
 	require.NoError(t, svc.AddProvider(entry))
+	saveTestTokens(t, svc, "test")
 
 	result, err := svc.ExecuteScript("test", "echo 'error output' >&2")
 	require.NoError(t, err)

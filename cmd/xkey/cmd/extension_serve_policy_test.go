@@ -14,11 +14,16 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui"
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
 // testSOPIN is the Security Officer PIN the policy fixtures seal under.
@@ -116,6 +121,189 @@ func TestServeEnterprisePolicy_SealedWithWrongPINRefusesToStart(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, pol)
 	require.ErrorIs(t, err, ErrServePolicyRefused)
+}
+
+// TestServeEnterprisePolicy_SealRemovedBeforeVerificationRefusesToStart
+// removes the seal while the SO PIN is read, which is between the two looks
+// for it: the raw section must not be taken for a personal-mode one.
+func TestServeEnterprisePolicy_SealRemovedBeforeVerificationRefusesToStart(t *testing.T) {
+	cfg := relaxedExtensionConfig()
+	cfg.Policy.UserCanConfigureExtension = true
+	configDir := sealServePolicy(t, cfg, testSOPIN)
+	cmd := newTestServeCmd()
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), soPINFlagStdin, "true"))
+	stubStdin(t, nil, nil) // restores the reader replaced below
+	stdinReader = func() ([]byte, error) {
+		if err := os.Remove(config.PolicyHMACPath(configDir)); err != nil {
+			return nil, err
+		}
+		return []byte(testSOPIN + "\n"), nil
+	}
+
+	pol, err := serveEnterprisePolicy(cmd, cfg, configDir, discardLogger())
+	require.False(t, config.IsEnterpriseMode(configDir), "the seal must be gone by the second look")
+	require.ErrorIs(t, err, ErrServePolicyRefused)
+	require.ErrorIs(t, err, config.ErrPolicyUnverifiable)
+	require.Nil(t, pol)
+}
+
+// TestServeEnterprisePolicy_SealLookupErrorRefusesToStart makes the seal path
+// a symbolic link to itself, so that looking it up fails for every user, root
+// included. Only a seal that is confirmed missing means personal mode.
+func TestServeEnterprisePolicy_SealLookupErrorRefusesToStart(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(soPINEnvVar, soPIN)
+			configDir := t.TempDir()
+			sealPath := config.PolicyHMACPath(configDir)
+			require.NoError(t, os.Symlink(sealPath, sealPath))
+
+			pol, err := serveEnterprisePolicy(newTestServeCmd(), relaxedExtensionConfig(), configDir, discardLogger())
+			require.ErrorIs(t, err, ErrServePolicyRefused)
+			require.ErrorIs(t, err, syscall.ELOOP)
+			require.Nil(t, pol)
+		})
+	}
+}
+
+// TestServeEnterprisePolicy_DanglingSealLinkRefusesToStart makes the seal path
+// a symbolic link to a missing file: the entry is there, so the seal is not
+// confirmed missing.
+func TestServeEnterprisePolicy_DanglingSealLinkRefusesToStart(t *testing.T) {
+	for name, soPIN := range map[string]string{"without PIN": "", "with PIN": testSOPIN} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(soPINEnvVar, soPIN)
+			configDir := t.TempDir()
+			require.NoError(t, os.Symlink("absent", config.PolicyHMACPath(configDir)))
+
+			pol, err := serveEnterprisePolicy(newTestServeCmd(), relaxedExtensionConfig(), configDir, discardLogger())
+			require.ErrorIs(t, err, ErrServePolicyRefused)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.Nil(t, pol)
+		})
+	}
+}
+
+// TestServeEnterprisePolicy_ConfigDirBelowDanglingLinkRefusesToStart puts the
+// config directory below a link whose target is missing.
+func TestServeEnterprisePolicy_ConfigDirBelowDanglingLinkRefusesToStart(t *testing.T) {
+	t.Setenv(soPINEnvVar, "")
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink("absent", link))
+
+	pol, err := serveEnterprisePolicy(newTestServeCmd(), relaxedExtensionConfig(), filepath.Join(link, "xkey"), discardLogger())
+	require.ErrorIs(t, err, ErrServePolicyRefused)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Nil(t, pol)
+}
+
+// linkConfigDir isolates the settings and makes the config directory, or the
+// directory above it, a link without a target. It returns the config directory.
+func linkConfigDir(t *testing.T, above bool) string {
+	t.Helper()
+	isolateGUISettings(t)
+	configDir := config.ConfigDir()
+	link := configDir
+	if above {
+		link = filepath.Dir(configDir)
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o700))
+	require.NoError(t, os.Symlink("absent", link))
+	return configDir
+}
+
+// TestExtensionServe_UnreachableConfigDirReportsThePolicy runs the command
+// with a config directory that is, or lies below, a link without a target.
+// The settings are unknown then, which is not local app access being off.
+func TestExtensionServe_UnreachableConfigDirReportsThePolicy(t *testing.T) {
+	for name, above := range map[string]bool{"is a dangling link": false, "below a dangling link": true} {
+		t.Run(name, func(t *testing.T) {
+			linkConfigDir(t, above)
+
+			err := executeServe(t)
+			require.ErrorIs(t, err, ErrServePolicyRefused)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			require.ErrorIs(t, err, gui.ErrConfigLoad)
+			require.NotErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+		})
+	}
+}
+
+// TestExtensionServe_ReadableSettingThatIsOffIsReported runs the command with
+// a setting that can be read and is off, next to a seal that is missing and
+// one that cannot be looked up.
+func TestExtensionServe_ReadableSettingThatIsOffIsReported(t *testing.T) {
+	for name, brokenSeal := range map[string]bool{"no seal": false, "dangling seal link": true} {
+		t.Run(name, func(t *testing.T) {
+			writeGUISettings(t, []byte(`{"local_app_access_enabled": false}`))
+			if brokenSeal {
+				require.NoError(t, os.Symlink("absent", config.PolicyHMACPath(config.ConfigDir())))
+			}
+
+			err := executeServe(t)
+			require.ErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+			require.NotErrorIs(t, err, ErrServePolicyRefused)
+		})
+	}
+}
+
+// TestRequireLocalAppAccess_UnreachableAtTheRead makes the config directory
+// reachable right after the settings were read. They stay unknown: the setting
+// was not read as off.
+func TestRequireLocalAppAccess_UnreachableAtTheRead(t *testing.T) {
+	configDir := linkConfigDir(t, false)
+
+	err := requireLocalAppAccess(func() (*gui.GUIConfig, error) {
+		settings, err := gui.LoadReachableGUIConfig()
+		require.NoError(t, os.Mkdir(filepath.Join(filepath.Dir(configDir), "absent"), 0o700))
+		return settings, err
+	})
+	require.ErrorIs(t, err, ErrAppAccessLoadFailed)
+	require.ErrorIs(t, err, gui.ErrConfigLoad)
+	require.NotErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+	require.NotErrorIs(t, err, ErrServePolicyRefused)
+}
+
+// TestExtensionServe_DanglingSettingsLinkIsNotOff covers settings that are a
+// link without a target: they could not be read, so they are not "off", which
+// is what settings that were never written are.
+func TestExtensionServe_DanglingSettingsLinkIsNotOff(t *testing.T) {
+	isolateGUISettings(t)
+	require.ErrorIs(t, requireLocalAppAccess(gui.LoadReachableGUIConfig), ErrServeLocalAppAccessDisabled)
+
+	require.NoError(t, os.Symlink("absent", filepath.Join(config.ConfigDir(), "gui.json")))
+	err := requireLocalAppAccess(gui.LoadReachableGUIConfig)
+	require.ErrorIs(t, err, ErrAppAccessLoadFailed)
+	require.NotErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+}
+
+// TestRequireLocalAppAccess_OffBeforeTheDirectoryWentAway puts a link without
+// a target in the place of the config directory right after the setting was
+// read as off.
+func TestRequireLocalAppAccess_OffBeforeTheDirectoryWentAway(t *testing.T) {
+	writeGUISettings(t, []byte(`{"local_app_access_enabled": false}`))
+	configDir := config.ConfigDir()
+
+	err := requireLocalAppAccess(func() (*gui.GUIConfig, error) {
+		settings, err := gui.LoadReachableGUIConfig()
+		require.NoError(t, os.Rename(configDir, configDir+".away"))
+		require.NoError(t, os.Symlink("absent", configDir))
+		return settings, err
+	})
+	require.ErrorIs(t, err, ErrServeLocalAppAccessDisabled)
+	require.NotErrorIs(t, err, ErrServePolicyRefused)
+}
+
+// executeServe runs the serve command, without a barrier and with an xKey
+// home of its own, and returns its error.
+func executeServe(t *testing.T) error {
+	t.Helper()
+	xhome.SetRoot(t.TempDir())
+	t.Cleanup(xhome.ResetRoot)
+	cmd := newTestServeCmd()
+	cmd.RunE = runExtensionServe
+	cmd.SetArgs([]string{"--no-barrier", "--socket", filepath.Join(privateTempDir(t), "test.sock")})
+	return cmd.Execute()
 }
 
 func TestServeEnterprisePolicy_EmptyStdinIsReported(t *testing.T) {

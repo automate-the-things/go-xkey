@@ -7,9 +7,9 @@
     wizardDeploymentMode, wizardMaxStep, wizardIsQuickSetup,
     navigateStep, setChoice, setOnboardingChoice, setDeploymentMode,
     setProbe, setApplying, setResult, setError, resetWizard, setWizardFlow,
-    setQuickSetup
+    setQuickSetup, resetHiddenChoices, personalSetupChoices
   } from '$lib/stores/wizard';
-  import type { EnvironmentProbe, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
+  import type { EnvironmentProbe, SealerInfo, SetupChoices, SetupResult, BarrierStrategyInfo, UserOnboardingChoices, DeploymentMode, StartupState, GeneratedPINs } from '$lib/types/setup';
   import type { PINStatus } from '$lib/api/backend';
   import { addNotification } from '$lib/stores/notifications';
   import Icon from '$lib/components/Icon.svelte';
@@ -53,24 +53,24 @@
 
   /** Labels for personal setup backend steps (must match setupTotalSteps in Go). */
   const setupStepLabels = [
-    'Creating encrypted storage',
-    'Initializing built-in encryption',
-    'Initializing data directory',
-    'Configuring PINs',
     'Provisioning TPM keys',
     'Initializing platform key store',
+    'Creating encrypted storage',
+    'Configuring PINs',
+    'Initializing built-in encryption',
+    'Initializing data directory',
     'Configuring password protection',
     'Configuring auto-unseal',
     'Saving configuration',
   ];
 
-  /** Labels for SO provisioning backend steps. */
+  /** Labels for SO provisioning backend steps (in the order of the Go steps). */
   const soProvisioningLabels = [
-    'Initializing built-in encryption',
-    'Initializing data directory',
-    'Configuring SO PIN',
     'Provisioning TPM keys',
     'Initializing platform key store',
+    'Configuring SO PIN',
+    'Initializing built-in encryption',
+    'Initializing data directory',
     'Writing security policy',
     'Computing policy integrity HMAC',
   ];
@@ -90,6 +90,9 @@
   $: onboardingChoices = $wizardOnboardingChoices;
   $: applying = $wizardApplying;
   $: result = $wizardResult;
+  // Provisioning is done and user onboarding is still to come.
+  $: provisioned = !!result?.success && !result.setup_complete
+    && flow !== 'user_onboarding' && choices.deployment_mode === 'enterprise';
   $: progress = $wizardProgress;
   $: error = $wizardState.error;
   $: passphraseMatch = choices.storage_passphrase === confirmPassphrase;
@@ -155,8 +158,20 @@
     return setupStepLabels;
   }
 
+  // Why the last environment check, or a part of it, failed; '' when it did not.
+  let probeError = '';
+  // The environment check that is running or ran last.
+  let probing: Promise<void> = Promise.resolve();
+
+  /** Says which sealing backends could not be checked; '' when all could. */
+  function failedSealerText(env: EnvironmentProbe): string {
+    const sealers: (SealerInfo & { error?: string })[] = env.available_sealers ?? [];
+    return sealers.filter(s => s.error).map(s => `${s.label || s.id}: ${s.error}`).join('; ');
+  }
+
   async function probeEnvironment(): Promise<void> {
-    const env = await callBackend<EnvironmentProbe>('SetupWizardService', 'ProbeEnvironment');
+    const { result: env, error } = await callBackendWithError<EnvironmentProbe>('SetupWizardService', 'ProbeEnvironment');
+    probeError = env ? failedSealerText(env) : (error ?? 'no answer');
     if (env) {
       setProbe(env);
       if (env.server_address) {
@@ -193,24 +208,35 @@
   }
 
   async function quickSetup(): Promise<void> {
-    setQuickSetup(true);
+    // The strategy follows from the check: without a good one, choose nothing.
+    // The Welcome step shows the error and offers the check again.
+    await probing;
+    if (probeError) return;
+    const env = $wizardProbe;
     // DO NOT force hierarchy auth - let user decide. The PINManager works with
     // software backends and does not require TPM hierarchy authorization.
     // Setting hierarchy auth locks the TPM and requires a TPM clear to recover.
     // Generate PINs from the backend
-    const pins = await callBackend<GeneratedPINs>('SetupWizardService', 'GenerateSetupPINs');
-    if (pins) {
-      setChoice('so_pin', pins.so_pin);
-      setChoice('user_pin', pins.user_pin);
-      // A freshly generated SO PIN has not been recorded yet, whatever the
-      // operator acknowledged for a previous generation. It is shown once on
-      // the credentials step and never stored on the device (#290).
-      setChoice('so_pin_recorded', false);
-      showSOPin = false;
-      showUserPin = false;
+    const { result: pins, error: err } = await callBackendWithError<GeneratedPINs>('SetupWizardService', 'GenerateSetupPINs');
+    if (!pins) {
+      setError(err || 'Failed to generate PINs');
+      return;
     }
+    setQuickSetup(true);
+    resetHiddenChoices();
+    confirmPassphrase = '';
+    confirmMasterPW = '';
+    confirmBarrierPW = '';
+    setChoice('so_pin', pins.so_pin);
+    setChoice('user_pin', pins.user_pin);
+    // A freshly generated SO PIN has not been recorded yet, whatever the
+    // operator acknowledged for a previous generation. It is shown once on
+    // the credentials step and never stored on the device (#290).
+    setChoice('so_pin_recorded', false);
+    showSOPin = false;
+    showUserPin = false;
     // Auto-select sealer backend based on TPM availability
-    if (probe && (probe.tpm_available || probe.tpm_device_exists)) {
+    if (env && (env.tpm_available || env.tpm_device_exists)) {
       setChoice('sealer_backend', 'tpm2');
     } else {
       setChoice('sealer_backend', 'passphrase');
@@ -276,6 +302,11 @@
     // This ensures that if user clicked Quick Setup, went back, then clicked Next,
     // they get the full manual setup flow instead of the abbreviated quick setup flow.
     if (step === 1) {
+      // Leaving Quick Setup for manual setup: drop the sealer Quick Setup
+      // picked, so only a click on a Data Sealing card makes it explicit.
+      if (isQuickSetup) {
+        setChoice('sealer_backend', '');
+      }
       setQuickSetup(false);
     }
     navigateStep(step + 1);
@@ -308,8 +339,44 @@
       securityError = 'Please confirm your User PIN';
       return;
     }
-    securityError = '';
-    nextStep();
+    nextStepPasswords();
+  }
+
+  /** Go on only when each password this step shows matches its confirmation. */
+  function nextStepPasswords(): void {
+    securityError = unconfirmedPassword(step);
+    if (!securityError) nextStep();
+  }
+
+  /** What to confirm on this step before the wizard goes on, or ''. Only a
+   *  password whose fields the step shows counts: the conditions here are the
+   *  ones around those fields. An empty password is left to the backend. */
+  function unconfirmedPassword(shownStep: number): string {
+    const personal = choices.deployment_mode === 'personal';
+    // Quick Setup shows none of these fields in the personal flow.
+    if (isQuickSetup && personal) return '';
+
+    const storageStep = shownStep === (personal ? 5 : 4);
+    const hardwareBarrier = !!probe?.barrier_strategies?.some(s => s.available && s.hardware_backed);
+    const passphraseSealer = choices.sealer_backend === 'passphrase';
+
+    const masterShown = personal && shownStep === 4 && choices.password_store_mode === 'aes_software'
+      && !choices.use_user_pin_as_master && choices.enable_master_password;
+    if (masterShown && !masterPWMatch) return 'Please confirm your master password';
+
+    const luksShown = storageStep && choices.storage_type === 'luks' && choices.enable_storage;
+    if (luksShown && !passphraseMatch) return 'Please confirm your LUKS passphrase';
+
+    let barrierShown = false;
+    if (storageStep) {
+      barrierShown = personal
+        ? !hardwareBarrier && !choices.use_user_pin_as_master
+        : !hardwareBarrier || passphraseSealer;
+    } else if (!personal && shownStep === 5) {
+      barrierShown = tpmFound && hardwareBarrier && passphraseSealer;
+    }
+    if (barrierShown && !barrierPWMatch) return 'Please confirm your encryption password';
+    return '';
   }
 
   function nextStepEnterprisePolicy(): void {
@@ -328,10 +395,15 @@
   function resetConfirmFields(): void {
     confirmSoPin = '';
     confirmUserPin = '';
+    securityError = '';
   }
 
   function selectDeploymentMode(dm: DeploymentMode): void {
     resetConfirmFields();
+    // Quick Setup reset its hidden choices before the enterprise steps ran.
+    if (isQuickSetup && dm === 'personal' && choices.deployment_mode === 'enterprise') {
+      resetHiddenChoices();
+    }
     setDeploymentMode(dm);
     if (isQuickSetup && dm === 'personal') {
       navigateStep(4);
@@ -383,9 +455,50 @@
     return 'AES-256-GCM';
   }
 
+  /** A Data Sealing card. Its id is a barrier strategy, sent as sealer_backend. */
+  interface SealingCard {
+    id: 'tpm2' | 'passphrase';
+    label: string;
+    description: string;
+    hardware: boolean;
+  }
+
+  /** True when the probe found a TPM: one that opens, or a device node. */
+  $: tpmFound = !!probe && (probe.tpm_available || probe.tpm_device_exists);
+
+  /** With a TPM the Data Sealing cards are always TPM and Passphrase, by the
+   *  barrier's strategy IDs. No card is selected until the user clicks one:
+   *  an empty choice makes setup provision the TPM and stop if that fails. */
+  $: sealingCards = tpmFound ? buildSealingCards(probe?.barrier_strategies ?? []) : [];
+
+  function buildSealingCards(strategies: BarrierStrategyInfo[]): SealingCard[] {
+    const tpm = strategies.find(s => s.id === 'tpm2');
+    const pass = strategies.find(s => s.id === 'passphrase');
+    return [
+      {
+        id: 'tpm2',
+        label: tpm?.label || 'TPM 2.0 Hardware',
+        description: 'The TPM protects the encryption key. Setup stops if the TPM cannot be provisioned.',
+        hardware: true,
+      },
+      {
+        id: 'passphrase',
+        label: pass?.label || 'Passphrase (AES-256-GCM)',
+        description: 'A password protects the encryption key. Setup goes on if the TPM cannot be provisioned, without using it.',
+        hardware: false,
+      },
+    ];
+  }
+
   async function applySetup(): Promise<void> {
+    // Only the personal flow applies here; its passwords are on steps 4 and 5.
+    const unconfirmed = unconfirmedPassword(4) || unconfirmedPassword(5);
+    if (unconfirmed) {
+      setError(unconfirmed);
+      return;
+    }
     setApplying(true);
-    const payload = { ...choices, quick_setup: isQuickSetup };
+    const payload = { ...personalSetupChoices($wizardState), quick_setup: isQuickSetup };
     const { result: res, error: err } = await callBackendWithError<SetupResult>('SetupWizardService', 'ApplySetup', payload);
     if (res) {
       setResult(res);
@@ -432,7 +545,11 @@
 
   async function skipSetup(): Promise<void> {
     clearWizardClipboard();
-    await callBackend<void>('SetupWizardService', 'SkipSetup');
+    const { error: err } = await callBackendWithError<void>('SetupWizardService', 'SkipSetup');
+    if (err !== undefined) {
+      setError(err || 'Failed to skip setup');
+      return;
+    }
     dispatch('complete');
   }
 
@@ -440,6 +557,23 @@
     clearWizardClipboard();
     resetWizard();
     dispatch('complete');
+  }
+
+  /** Provisioning leaves setup incomplete on purpose: start user onboarding,
+   * with none of the Security Officer's entries left in the wizard. */
+  function continueToOnboarding(): void {
+    clearWizardClipboard();
+    resetConfirmFields();
+    confirmBarrierPW = '';
+    confirmPassphrase = '';
+    resetWizard();
+    setWizardFlow('user_onboarding');
+    loadPolicy();
+  }
+
+  /** Go back from a failed run to the step that applies it, with every choice kept. */
+  function retry(): void {
+    wizardState.update((s) => ({ ...s, applying: false, progress: null, result: null, error: null }));
   }
 
   /** Clear any PINs remaining on the clipboard and stop visual timers. */
@@ -454,7 +588,7 @@
       setWizardFlow('user_onboarding');
       loadPolicy();
     }
-    probeEnvironment();
+    probing = probeEnvironment();
     loadPINCapability();
   });
 </script>
@@ -490,11 +624,11 @@
           </div>
           <h2 class="text-headline-medium">
             {#if flow === 'user_onboarding'}
-              {result.success ? 'Onboarding Complete!' : 'Onboarding Completed with Issues'}
+              {result.success ? 'Onboarding Complete!' : 'Onboarding Not Complete'}
             {:else if choices.deployment_mode === 'enterprise'}
-              {result.success ? 'Provisioning Complete!' : 'Provisioning Completed with Issues'}
+              {result.success ? 'Provisioning Complete!' : 'Provisioning Not Complete'}
             {:else}
-              {result.success ? 'Setup Complete!' : 'Setup Completed with Issues'}
+              {result.success ? 'Setup Complete!' : 'Setup Not Complete'}
             {/if}
           </h2>
           {#if result.errors.length > 0}
@@ -513,10 +647,19 @@
               {/each}
             </div>
           {/if}
-          <button class="btn btn-primary" on:click={finish}>
-            <Icon path={mdiRocketLaunchOutline} size={18} />
-            Get Started
-          </button>
+          {#if result.success && result.setup_complete}
+            <button class="btn btn-primary" on:click={finish}>
+              <Icon path={mdiRocketLaunchOutline} size={18} />
+              Get Started
+            </button>
+          {:else if provisioned}
+            <button class="btn btn-primary" on:click={continueToOnboarding}>
+              Continue to User Onboarding
+              <Icon path={mdiArrowRight} size={18} />
+            </button>
+          {:else}
+            <button class="btn btn-primary" on:click={retry}>Retry</button>
+          {/if}
         </div>
 
       <!-- ========== USER ONBOARDING FLOW ========== -->
@@ -742,6 +885,21 @@
                 <span class="cap-label text-label-medium">Platform</span>
                 <span class="cap-status text-body-small">{probe.platform}</span>
               </div>
+            </div>
+          {/if}
+
+          {#if probeError}
+            <div class="info-banner warning" role="alert">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">The check of this device failed, so Quick Setup cannot choose how to protect your data: {probeError}</span>
+              <button class="btn btn-text" on:click={() => { probing = probeEnvironment(); }}>Check again</button>
+            </div>
+          {/if}
+
+          {#if error}
+            <div class="info-banner warning" role="alert">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{error}</span>
             </div>
           {/if}
 
@@ -1211,9 +1369,9 @@
 
                   {#if choices.enable_master_password}
                     <label class="field-label text-label-medium" for="wizard-master-password">Master Password</label>
-                    <input id="wizard-master-password" type="password" class="field-input" placeholder="Enter master password" value={choices.master_password} on:input={(e) => setChoice('master_password', e.currentTarget.value)} />
+                    <input id="wizard-master-password" type="password" class="field-input" placeholder="Enter master password" value={choices.master_password} on:input={(e) => { setChoice('master_password', e.currentTarget.value); securityError = ''; }} />
                     <label class="field-label text-label-medium" for="wizard-master-confirm">Confirm Password</label>
-                    <input id="wizard-master-confirm" type="password" class="field-input" placeholder="Confirm master password" bind:value={confirmMasterPW} />
+                    <input id="wizard-master-confirm" type="password" class="field-input" placeholder="Confirm master password" bind:value={confirmMasterPW} on:input={() => { securityError = ''; }} />
                     {#if confirmMasterPW && !masterPWMatch}
                       <span class="field-error text-body-small">Passwords do not match</span>
                     {/if}
@@ -1224,7 +1382,35 @@
           </div>
 
           <!-- Data Sealing Backend -->
-          {#if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
+          {#if tpmFound}
+            <div class="section-group" data-testid="sealing-cards">
+              <div class="section-header">
+                <Icon path={mdiShieldKey} size={20} />
+                <span class="text-title-medium">Data Sealing</span>
+              </div>
+              <span class="field-help text-body-small">
+                Choose how sensitive data (PINs, credentials, auto-unseal keys) is encrypted at rest.
+              </span>
+              <div class="mode-options">
+                {#each sealingCards as card}
+                  <label class="mode-card" class:selected={choices.sealer_backend === card.id}>
+                    <input type="radio" name="sealer-backend" value={card.id}
+                           checked={choices.sealer_backend === card.id}
+                           on:change={() => setChoice('sealer_backend', card.id)} />
+                    <div class="mode-info">
+                      <span class="text-title-medium">
+                        {card.label}
+                        {#if card.hardware}
+                          <span class="badge badge-success text-label-small">Hardware</span>
+                        {/if}
+                      </span>
+                      <span class="text-body-small">{card.description}</span>
+                    </div>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {:else if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
             {@const availableSealers = probe.available_sealers.filter(s => s.available)}
             <div class="section-group">
               <div class="section-header">
@@ -1279,6 +1465,13 @@
         <div class="step-content">
           <h2 class="text-headline-medium">Encrypted Storage</h2>
           <p class="text-body-large">xKey uses layered encryption. Choose a storage backend and configure barrier encryption.</p>
+
+          {#if securityError}
+            <div class="info-banner warning">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{securityError}</span>
+            </div>
+          {/if}
 
           <!-- Barrier always-active indicator -->
           <div class="section-group">
@@ -1340,9 +1533,9 @@
               <label class="field-label text-label-medium" for="wizard-ent-storage-size">Volume Size (GB)</label>
               <input id="wizard-ent-storage-size" type="number" class="field-input" min="1" max="100" value={choices.storage_size_gb} on:input={(e) => setChoice('storage_size_gb', parseInt(e.currentTarget.value) || 2)} />
               <label class="field-label text-label-medium" for="wizard-ent-storage-passphrase">LUKS Passphrase</label>
-              <input id="wizard-ent-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => setChoice('storage_passphrase', e.currentTarget.value)} />
+              <input id="wizard-ent-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => { setChoice('storage_passphrase', e.currentTarget.value); securityError = ''; }} />
               <label class="field-label text-label-medium" for="wizard-ent-storage-confirm">Confirm LUKS Passphrase</label>
-              <input id="wizard-ent-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} />
+              <input id="wizard-ent-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} on:input={() => { securityError = ''; }} />
               {#if confirmPassphrase && !passphraseMatch}
                 <span class="field-error text-body-small">Passphrases do not match</span>
               {/if}
@@ -1355,7 +1548,7 @@
               <Icon path={mdiShieldLockOutline} size={20} />
               <span class="text-title-medium">Barrier Password</span>
             </div>
-            {#if probe?.barrier_strategies?.some(s => s.available && s.hardware_backed)}
+            {#if choices.sealer_backend !== 'passphrase' && probe?.barrier_strategies?.some(s => s.available && s.hardware_backed)}
               <div class="info-banner info">
                 <Icon path={mdiInformation} size={18} />
                 <span class="text-body-medium">TPM 2.0 hardware will be used to protect the barrier encryption key. No password required.</span>
@@ -1363,9 +1556,9 @@
             {:else}
               <div class="storage-fields">
                 <label class="field-label text-label-medium" for="wizard-ent-barrier-password">Encryption Password</label>
-                <input id="wizard-ent-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => setChoice('barrier_password', e.currentTarget.value)} />
+                <input id="wizard-ent-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => { setChoice('barrier_password', e.currentTarget.value); securityError = ''; }} />
                 <label class="field-label text-label-medium" for="wizard-ent-barrier-confirm">Confirm Password</label>
-                <input id="wizard-ent-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} />
+                <input id="wizard-ent-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} on:input={() => { securityError = ''; }} />
                 {#if confirmBarrierPW && !barrierPWMatch}
                   <span class="field-error text-body-small">Passwords do not match</span>
                 {/if}
@@ -1382,7 +1575,7 @@
 
           <div class="step-actions">
             <button class="btn btn-text" on:click={prevStep}>Back</button>
-            <button class="btn btn-primary" on:click={nextStep}>Next</button>
+            <button class="btn btn-primary" on:click={nextStepPasswords}>Next</button>
           </div>
         </div>
 
@@ -1391,6 +1584,13 @@
         <div class="step-content">
           <h2 class="text-headline-medium">Encrypted Storage</h2>
           <p class="text-body-large">xKey uses layered encryption. Choose a storage backend and configure barrier encryption.</p>
+
+          {#if securityError}
+            <div class="info-banner warning">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{securityError}</span>
+            </div>
+          {/if}
 
           <!-- Barrier always-active indicator -->
           <div class="section-group">
@@ -1452,9 +1652,9 @@
               <label class="field-label text-label-medium" for="wizard-storage-size">Volume Size (GB)</label>
               <input id="wizard-storage-size" type="number" class="field-input" min="1" max="100" value={choices.storage_size_gb} on:input={(e) => setChoice('storage_size_gb', parseInt(e.currentTarget.value) || 2)} />
               <label class="field-label text-label-medium" for="wizard-storage-passphrase">LUKS Passphrase</label>
-              <input id="wizard-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => setChoice('storage_passphrase', e.currentTarget.value)} />
+              <input id="wizard-storage-passphrase" type="password" class="field-input" placeholder="Minimum 8 characters" value={choices.storage_passphrase} on:input={(e) => { setChoice('storage_passphrase', e.currentTarget.value); securityError = ''; }} />
               <label class="field-label text-label-medium" for="wizard-storage-confirm">Confirm LUKS Passphrase</label>
-              <input id="wizard-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} />
+              <input id="wizard-storage-confirm" type="password" class="field-input" placeholder="Confirm passphrase" bind:value={confirmPassphrase} on:input={() => { securityError = ''; }} />
               {#if confirmPassphrase && !passphraseMatch}
                 <span class="field-error text-body-small">Passphrases do not match</span>
               {/if}
@@ -1480,9 +1680,9 @@
             {:else}
               <div class="storage-fields">
                 <label class="field-label text-label-medium" for="wizard-barrier-password">Encryption Password</label>
-                <input id="wizard-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => setChoice('barrier_password', e.currentTarget.value)} />
+                <input id="wizard-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => { setChoice('barrier_password', e.currentTarget.value); securityError = ''; }} />
                 <label class="field-label text-label-medium" for="wizard-barrier-confirm">Confirm Password</label>
-                <input id="wizard-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} />
+                <input id="wizard-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} on:input={() => { securityError = ''; }} />
                 {#if confirmBarrierPW && !barrierPWMatch}
                   <span class="field-error text-body-small">Passwords do not match</span>
                 {/if}
@@ -1499,7 +1699,7 @@
 
           <div class="step-actions">
             <button class="btn btn-text" on:click={prevStep}>Back</button>
-            <button class="btn btn-primary" on:click={nextStep}>Next</button>
+            <button class="btn btn-primary" on:click={nextStepPasswords}>Next</button>
           </div>
         </div>
 
@@ -1508,6 +1708,13 @@
         <div class="step-content">
           <h2 class="text-headline-medium">TPM Configuration</h2>
           <p class="text-body-large">Configure Trusted Platform Module settings for hardware-backed security.</p>
+
+          {#if securityError}
+            <div class="info-banner warning">
+              <Icon path={mdiAlert} size={18} />
+              <span class="text-body-medium">{securityError}</span>
+            </div>
+          {/if}
 
           {#if probe && (probe.tpm_available || probe.tpm_device_exists)}
             <div class="section-group">
@@ -1590,7 +1797,49 @@
           {/if}
 
           <!-- Data Sealing Backend (Enterprise) -->
-          {#if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
+          {#if tpmFound}
+            <div class="section-group" data-testid="sealing-cards-ent">
+              <div class="section-header">
+                <Icon path={mdiShieldKey} size={20} />
+                <span class="text-title-medium">Data Sealing</span>
+              </div>
+              <span class="field-help text-body-small">
+                Choose how sensitive data (PINs, credentials, auto-unseal keys) is encrypted at rest.
+              </span>
+              <div class="mode-options">
+                {#each sealingCards as card}
+                  <label class="mode-card" class:selected={choices.sealer_backend === card.id}>
+                    <input type="radio" name="sealer-backend-ent" value={card.id}
+                           checked={choices.sealer_backend === card.id}
+                           on:change={() => setChoice('sealer_backend', card.id)} />
+                    <div class="mode-info">
+                      <span class="text-title-medium">
+                        {card.label}
+                        {#if card.hardware}
+                          <span class="badge badge-success text-label-small">Hardware</span>
+                        {/if}
+                      </span>
+                      <span class="text-body-small">{card.description}</span>
+                    </div>
+                  </label>
+                {/each}
+              </div>
+              {#if choices.sealer_backend === 'passphrase' && probe?.barrier_strategies?.some(s => s.available && s.hardware_backed)}
+                <!-- The Barrier Password step hides these fields when a TPM is
+                     found; a passphrase barrier needs them. -->
+                <div class="storage-fields" data-testid="sealing-ent-barrier-password">
+                  <label class="field-label text-label-medium" for="wizard-ent-sealing-barrier-password">Encryption Password</label>
+                  <input id="wizard-ent-sealing-barrier-password" type="password" class="field-input" placeholder="Password for barrier encryption" value={choices.barrier_password} on:input={(e) => { setChoice('barrier_password', e.currentTarget.value); securityError = ''; }} />
+                  <label class="field-label text-label-medium" for="wizard-ent-sealing-barrier-confirm">Confirm Password</label>
+                  <input id="wizard-ent-sealing-barrier-confirm" type="password" class="field-input" placeholder="Confirm password" bind:value={confirmBarrierPW} on:input={() => { securityError = ''; }} />
+                  {#if confirmBarrierPW && !barrierPWMatch}
+                    <span class="field-error text-body-small">Passwords do not match</span>
+                  {/if}
+                  <span class="field-help text-body-small">Required for the passphrase barrier.</span>
+                </div>
+              {/if}
+            </div>
+          {:else if probe && probe.available_sealers && probe.available_sealers.filter(s => s.available).length > 0}
             {@const availableSealersEnt = probe.available_sealers.filter(s => s.available)}
             <div class="section-group">
               <div class="section-header">
@@ -1636,7 +1885,7 @@
 
           <div class="step-actions">
             <button class="btn btn-text" on:click={prevStep}>Back</button>
-            <button class="btn btn-primary" on:click={nextStep}>Next</button>
+            <button class="btn btn-primary" on:click={nextStepPasswords}>Next</button>
           </div>
         </div>
 

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -141,6 +142,7 @@ type FIDO2Service struct {
 	bridgeRunning atomic.Bool
 	bridgeStart   time.Time
 	bridgeReqs    atomic.Int64
+	emitFunc      func(eventType string, data any) // guarded by bridgeMu
 
 	// TCG device enrollment. tpmEnrollment is off until the app wires it from
 	// configuration, because enrollment hands the phone this host's EK
@@ -196,6 +198,23 @@ func (s *FIDO2Service) SetTPMEnrollment(enabled bool, devicePath string) {
 	defer s.bridgeMu.Unlock()
 	s.tpmEnrollment = enabled
 	s.tpmDevice = devicePath
+}
+
+// SetEmitFunc sets the function that sends the bridge's started and stopped
+// events to the frontend. It runs under the bridge's lock, so that the events
+// arrive in the order of the changes: it must not call back into the service.
+func (s *FIDO2Service) SetEmitFunc(fn func(eventType string, data any)) {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+	s.emitFunc = fn
+}
+
+// emitBridge sends the bridge's state with the event. Callers must hold
+// bridgeMu.
+func (s *FIDO2Service) emitBridge(eventType events.EventType) {
+	if s.emitFunc != nil {
+		s.emitFunc(string(eventType), s.bridgeStatus())
+	}
 }
 
 // SetAuditLogger sets the audit logger for FIDO2 operations.
@@ -376,11 +395,14 @@ func (s *FIDO2Service) GetRelyingParties() ([]RelyingParty, error) {
 
 // StartPhoneBridge starts the FIDO2 phone bridge service.
 func (s *FIDO2Service) StartPhoneBridge() error {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+
+	// Checked under the lock that also covers the start, so of two starts at
+	// once only one creates a bridge.
 	if s.bridgeRunning.Load() {
 		return ErrFIDO2BridgeRunning
 	}
-	s.bridgeMu.Lock()
-	defer s.bridgeMu.Unlock()
 
 	if s.clientFunc == nil {
 		return ErrFIDO2BridgeNoClient
@@ -394,13 +416,22 @@ func (s *FIDO2Service) StartPhoneBridge() error {
 	// something to answer from. openTPMEnroller returns nil when enrollment is
 	// off or no TPM is reachable, which leaves those handlers reporting the
 	// feature as unavailable while the rest of the bridge works normally.
-	s.tpmEnroller = s.openTPMEnroller()
+	enroller, tpmOpenErr := s.openTPMEnroller()
+	s.tpmEnroller = enroller
 
 	bridgeCfg := &pairing.BridgeConfig{
 		RequestTimeout: pairing.DefaultBridgeRequestTimeout,
 		Logger:         slog.Default(),
 		AuditLogger:    s.auditLogger,
-		TPM:            s.tpmEnroller,
+		// A TPM that would not open is reported to the phone as such
+		// (-32009), not as a host without a TPM.
+		TPMOpenErr: tpmOpenErr,
+	}
+	// Only a TPM that opened goes in: a nil TPMEnrollerCloser stored in the
+	// TPMEnroller field would be a nil interface anyway, but setting it
+	// only when present keeps that obvious.
+	if enroller != nil {
+		bridgeCfg.TPM = enroller
 	}
 	bridge, err := pairing.NewBridge(client, bridgeCfg)
 	if err != nil {
@@ -412,6 +443,7 @@ func (s *FIDO2Service) StartPhoneBridge() error {
 	s.bridgeStart = time.Now()
 	s.bridgeRunning.Store(true)
 	s.bridgeReqs.Store(0)
+	s.emitBridge(events.EventBridgeStarted)
 
 	if s.auditLogger != nil {
 		if auditErr := s.auditLogger.LogServiceEvent(audit.OpServiceStarted, map[string]any{
@@ -425,11 +457,12 @@ func (s *FIDO2Service) StartPhoneBridge() error {
 
 // StopPhoneBridge stops the FIDO2 phone bridge service.
 func (s *FIDO2Service) StopPhoneBridge() error {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+
 	if !s.bridgeRunning.Load() {
 		return ErrFIDO2BridgeStopped
 	}
-	s.bridgeMu.Lock()
-	defer s.bridgeMu.Unlock()
 
 	var bridgeCloseErr error
 	if s.bridge != nil {
@@ -438,6 +471,7 @@ func (s *FIDO2Service) StopPhoneBridge() error {
 	}
 	s.closeTPMEnroller()
 	s.bridgeRunning.Store(false)
+	s.emitBridge(events.EventBridgeStopped)
 
 	if s.auditLogger != nil {
 		if auditErr := s.auditLogger.LogServiceEvent(audit.OpServiceStopped, map[string]any{
@@ -449,23 +483,28 @@ func (s *FIDO2Service) StopPhoneBridge() error {
 	return bridgeCloseErr
 }
 
-// openTPMEnroller opens this host's TPM for TCG device enrollment, or returns
-// nil when enrollment is off or no TPM is reachable. Enrollment is optional,
-// so neither is an error that should stop the bridge: OpenTPMEnroller has
-// already reported at INFO that the host has no TPM, or at WARN that it has
-// one xkey cannot reach. Callers must hold bridgeMu.
-func (s *FIDO2Service) openTPMEnroller() pairing.TPMEnrollerCloser {
+// openPhoneBridgeTPM is pairing.OpenTPMEnroller, replaceable in tests.
+var openPhoneBridgeTPM = pairing.OpenTPMEnroller
+
+// openTPMEnroller opens this host's TPM for TCG device enrollment. It returns
+// nil and nil when enrollment is off, and nil and the open error when no TPM
+// is reachable: pairingproto.ErrTPMNotConfigured for a host without a TPM,
+// ErrTPMUnavailable for one xkey cannot reach. Enrollment is optional, so
+// neither stops the bridge; the error goes to the bridge so the phone's
+// enrollment and attestation requests are answered with the right code.
+// OpenTPMEnroller has already logged it. Callers must hold bridgeMu.
+func (s *FIDO2Service) openTPMEnroller() (pairing.TPMEnrollerCloser, error) {
 	if !s.tpmEnrollment {
-		return nil
+		return nil, nil
 	}
-	enroller, err := pairing.OpenTPMEnroller(&pairing.TPMEnrollerConfig{
+	enroller, err := openPhoneBridgeTPM(&pairing.TPMEnrollerConfig{
 		Device: s.tpmDevice,
 		Logger: slog.Default(),
 	})
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return enroller
+	return enroller, nil
 }
 
 // closeTPMEnroller releases the enrollment TPM device handle, if one is held.
@@ -482,6 +521,13 @@ func (s *FIDO2Service) closeTPMEnroller() {
 
 // GetBridgeStatus returns the current state of the phone bridge.
 func (s *FIDO2Service) GetBridgeStatus() *BridgeStatus {
+	s.bridgeMu.Lock()
+	defer s.bridgeMu.Unlock()
+	return s.bridgeStatus()
+}
+
+// bridgeStatus is GetBridgeStatus for callers that hold bridgeMu.
+func (s *FIDO2Service) bridgeStatus() *BridgeStatus {
 	running := s.bridgeRunning.Load()
 	status := &BridgeStatus{
 		Running:  running,
@@ -497,13 +543,17 @@ func (s *FIDO2Service) GetBridgeStatus() *BridgeStatus {
 // HandleBridgeRequest forwards a JSON-RPC request from a connected phone to the
 // bridge and returns the raw JSON result.
 func (s *FIDO2Service) HandleBridgeRequest(method string, params json.RawMessage) (json.RawMessage, error) {
-	if !s.bridgeRunning.Load() || s.bridge == nil {
+	// The lock covers only the read of the bridge: a request can wait for the
+	// server, and must not hold up a stop meanwhile.
+	s.bridgeMu.Lock()
+	bridge := s.bridge
+	s.bridgeMu.Unlock()
+	if bridge == nil {
 		return nil, ErrFIDO2BridgeStopped
 	}
-	s.bridgeReqs.Add(1)
-	resp := s.bridge.HandleRequest(s.ctx, &pairingproto.Request{
+	resp := bridge.HandleRequest(s.ctx, &pairingproto.Request{
 		JSONRPC: pairingproto.JSONRPCVersion,
-		ID:      uint64(s.bridgeReqs.Load()),
+		ID:      uint64(s.bridgeReqs.Add(1)),
 		Method:  method,
 		Params:  params,
 	})

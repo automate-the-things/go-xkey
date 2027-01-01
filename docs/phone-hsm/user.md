@@ -1,6 +1,7 @@
 # Phone as HSM — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
 ## What this does
 
@@ -12,10 +13,40 @@ You need the xkey-android app on the phone.
 
 ## Pairing
 
+### Before you pair: allow-list the phone app
+
+Pairing is refused until a phone app is allow-listed. Before pairing, create
+`~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`); under `sudo`, xkey
+uses the invoking user's file, not root's:
+
+```yaml
+attestation_policy:
+  allowed_applications:
+    - package_name: com.automatethethings.xkey
+      signing_digests:
+        - <hex SHA-256 of the app's signing certificate>
+```
+
+A genuine handset proves its key is held in secure hardware, but not which app
+asked for it; xkey only accepts the xkey-android build you list, by package
+name and signing certificate digest. The digest is compared as hex, ignoring
+case. For an APK you hold, `apksigner verify --print-certs <app>.apk` prints
+it as the signer's certificate SHA-256 digest.
+
+Until at least one application is listed, every pairing and every
+re-attestation is refused with *no application is allow-listed for device
+attestation*. `allow_unpinned_signatures: true` accepts a listed package with
+no digests — for development builds only, since anyone can build an app
+claiming that package name. The package name alone is not proof of anything;
+list a signing digest as soon as you have one from your release keystore, or
+pairing stays refused on purpose.
+
+### Pair
+
 ```
 xkey device scan
 xkey device pair
-xkey device list -o json
+xkey device list
 ```
 
 Or a specific device:
@@ -37,26 +68,8 @@ set `allow_unattestable_devices: true` under `attestation_policy` in
 then completes with no security level, boot state or device fingerprint on
 record, and the GUI says so. An enterprise policy can lock that choice closed.
 
-**Say which phone app you trust before pairing.** A genuine handset proves
-its key is held in secure hardware, but not which app asked for it; xkey only
-accepts the xkey-android build you list, by package name and signing
-certificate digest, in `devices.yaml`:
-
-```yaml
-attestation_policy:
-  allowed_applications:
-    - package_name: com.automatethethings.xkey
-      signing_digests:
-        - <hex SHA-256 of the app's signing certificate>
-```
-
-Until at least one application is listed, every pairing and every
-re-attestation is refused with *no application is allow-listed for device
-attestation*. `allow_unpinned_signatures: true` accepts a listed package with
-no digests — for development builds only, since anyone can build an app
-claiming that package name. The package name alone is not proof of anything;
-list a signing digest as soon as you have one from your release keystore, or
-pairing stays refused on purpose.
+Which phone app you trust is set before pairing: see
+[Before you pair](#before-you-pair-allow-list-the-phone-app).
 
 An enterprise deployment can lock this list too, the same way it can lock
 `allow_unattestable_devices`: while the `policy:` section's
@@ -69,7 +82,7 @@ administrator which builds the fleet allows.
 On a sealed (enterprise) machine, pairing and re-attestation refuse outright
 — never falling back to your own `attestation_policy` — until that section
 has actually been verified: on the CLI that means an operator with the SO PIN
-has set `XKEY_SO_PIN` for the command; on the desktop GUI it means an SO has
+has supplied it with `--so-pin-stdin` or `XKEY_SO_PIN`; on the desktop GUI it means an SO has
 logged in since the app started. This is deliberate: your machine being
 sealed at all could mean the fleet locked this exact list, and using your own
 `devices.yaml` before that is confirmed would be exactly the loophole locking
@@ -84,10 +97,18 @@ credential that lets the phone trust your desktop back. If you have set up a
 barrier (`xkey barrier init`, or the desktop GUI's setup wizard), xkey seals
 this key under it the same way it protects everything else under `xkey
 barrier`, and never writes it to disk in the clear. If you have **not** set
-one up, xkey pairs anyway, exactly as it always has, and tells you about it:
+one up, xkey pairs anyway, exactly as it always has, and tells you about it.
+To protect it, run `xkey barrier init --strategy software` on its own (it
+asks for the password twice in the terminal; pairing opens the barrier with
+the password and cannot use a `tpm2` barrier):
 
 ```
-xkey barrier init                                            # optional, protects this key
+xkey barrier init --strategy software
+```
+
+then pair:
+
+```
 xkey device pair --barrier-password-file /run/secrets/xkey-barrier
 ```
 
@@ -111,11 +132,11 @@ you have chosen to protect this key, a locked barrier is not treated as
 permission to fall back to writing it unencrypted — see the troubleshooting
 table below.
 
-A device you paired before setting up a barrier, or on a host that still has
-none, keeps working: the first successful `device attest-device` or `device
-listen` against it **after** a barrier exists quietly upgrades its stored
-key to the protected form, after which the file never holds it in the clear
-again.
+A device you paired before setting up a barrier keeps working for as long as
+this host has none. Its stored key is **not** upgraded when you later run
+`xkey barrier init`: there is no migration between the two forms, so the next
+`device attest-device` or `device listen` against it refuses and asks you to
+re-pair. Re-pair it with `xkey device pair` to write a fresh, protected record.
 
 **Under a sealed enterprise policy.** If your Security Officer sealed the
 device's policy, `xkey device pair` refuses a phone whose attestation cannot be
@@ -148,9 +169,11 @@ xkey device device-info "Pixel-8"
 xkey device status --device "Pixel-8"
 ```
 
-Android hardware attestation proves the key was generated inside the phone's
-secure element, and the evidence chains to Google's roots — which have to be in
-your truststore, classified `android-hardware`. See
+`device status` prints the stored pairing record; it neither contacts the phone
+nor checks an attestation. Android hardware attestation proves the key was
+generated inside the phone's secure element, and the evidence chains to
+Google's roots — which have to be in your truststore, classified
+`android-hardware`. See
 [`../platform-trust/user.md`](../platform-trust/user.md).
 
 ## PIV, OATH and sync
@@ -167,7 +190,7 @@ xkey device sync-status
 
 ## When the phone is not on the same bus
 
-`xkey device relay` (go-xkms#1306) is not a pairing mechanism -- it serves
+`xkey device relay` is not a pairing mechanism -- it serves
 an **already-paired** device's session over TCP, pinned to that device's
 Noise static key exactly the way `device listen` pins to it, and gated on
 the same live attestation proof. Pair with `device pair` (BLE) first.
@@ -254,11 +277,11 @@ to change in the same release, so it is coordinated work rather than a setting.
 | "not connected" after an error | the session ended | reconnect; a Noise session cannot resume mid-stream |
 | commands are slow in parallel | the channel is serialised | run them in sequence |
 | attestation rejected | the Android hardware root is missing or misclassified | add it with purpose `android-hardware` |
-| `password` commands fail over the phone | the channel does not carry the vault | expected — use the desktop store |
+| `password` commands fail over the phone | no xkey command reaches the phone's vault | expected — use the desktop store |
 | the phone app disconnects when it sleeps | power management | keep it awake for long operations |
 | **stored device fingerprint is not valid hex** | the saved pairing record is corrupt or truncated | re-pair the device; the connection is refused until you do |
-| **pairing key stored unencrypted: no barrier is initialized...** (a warning, not an error) | no barrier exists on this host, so this desktop's own pairing key was written/read in the legacy plaintext form | informational; run `xkey barrier init` if you want it protected |
-| **barrier password required** / **failed to unseal barrier** | a barrier exists but no password (or the wrong one) was supplied; the operation is refused, since a barrier you set up does not fall back to plaintext | `--barrier-password`, `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` |
+| **pairing key stored unencrypted: no barrier is initialized...** (a warning, not an error) | no barrier exists on this host, so this desktop's own pairing key was written/read in plaintext | informational; run `xkey barrier init` if you want it protected |
+| **barrier password required** / **failed to unseal barrier** | a barrier exists but no password (or the wrong one) was supplied; the operation is refused, since a barrier you set up does not fall back to plaintext | `--barrier-password-stdin`, `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` |
 
 Those two rows are security events rather than nuisances, and the key mismatch
 is the more serious of the two: it means the other end could not prove it holds
@@ -267,15 +290,15 @@ away and will not answer the question.
 
 ### A corrupt stored fingerprint refuses the connection
 
-A stored fingerprint that is not valid hex, or is not the right length, now
+A stored fingerprint that is not valid hex, or is not the right length,
 **refuses the connection** rather than continuing with the check disabled.
 
-The refusal is deliberate and is not recoverable by retrying. A malformed value
-used to be treated the same as no fingerprint at all — the check was silently
-skipped rather than failed, so anyone able to edit the pairing file could
-switch it off by flipping a single character, and nothing would say so.
+The refusal is deliberate and is not recoverable by retrying. If a malformed
+value were treated the same as no fingerprint at all, the check would be
+silently skipped rather than failed, so anyone able to edit the pairing file
+could switch it off by flipping a single character, and nothing would say so.
 
-To be clear about what that did and did not open up: your phone is also
+To be clear about what that would and would not open up: your phone is also
 authenticated by its **paired key**, and that check is separate and always
 applies. Losing the fingerprint check does not let just any phone connect. It
 drops one of two checks, leaving the paired key on its own. Turning off a check
@@ -294,7 +317,7 @@ you asked for, without telling you, is reason enough to refuse.
 > will not do, and neither will a copy of the phone's certificates — those are
 > public.
 >
-> So a successful connection now says three things: the key really is inside a
+> So a successful connection says three things: the key really is inside a
 > genuine, locked, verified-boot handset (the manufacturer's certificate chain
 > says so); it is the same key you paired with; and whoever is on the other end
 > holds it right now.
@@ -319,6 +342,7 @@ which stored record is at fault without opening the file.
 
 ## Where to go next
 
+- From install to a phone-signed xkmsd login, with restarts: [`live-pairing.md`](live-pairing.md)
 - The authenticator that uses the phone: [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md)
 - Trusting Android attestation roots: [`../platform-trust/user.md`](../platform-trust/user.md)
-- Hardware-backed keys generally: [`../../../docs/crypto-backends/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)
+- Hardware-backed keys generally: [`go-xkms/docs/crypto-backends/user.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/user.md)

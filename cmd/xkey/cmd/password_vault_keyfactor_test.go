@@ -18,12 +18,15 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	"github.com/jeremyhahn/go-xkms/sdk/go/backend/software"
 	pkgstorage "github.com/jeremyhahn/go-xkms/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/sdk/go/types"
@@ -58,6 +61,35 @@ func useKeyBackend(t *testing.T, name, keyID string) {
 }
 
 var errNoBackendHere = errors.New("no such backend here")
+
+// A key made by `piv generate` under XKEY_DATA_DIR is in the key store the
+// vault verbs open, and that store is not looked for in the xKey home.
+func TestOpenLocalKeyBackends_FindsPIVKeyUnderXKEYDataDir(t *testing.T) {
+	withFilePIVStorage(t)
+	moved := filepath.Join(t.TempDir(), "moved")
+	require.NoError(t, os.Rename(backupTestDataDir(os.Getenv("HOME")), moved))
+	withTempXKEYHome(t)
+	t.Setenv("XKEY_BARRIER_PASSWORD", testPIVBarrierPassword)
+	t.Setenv("XKEY_DATA_DIR", moved)
+	want := signCSRForTest(t, generatePIVSlotForTest(t, "csr")).PublicKey
+	newPIVProcess()
+
+	lookup, err := openLocalKeyBackends(newPIVGenerateCmd(t))
+	require.NoError(t, err)
+	backend, err := lookup(string(PIVBackendSoftware))
+	require.NoError(t, err)
+	keys, err := backend.ListKeys(t.Context())
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	signer, err := backend.Signer(t.Context(), keys[0])
+	require.NoError(t, err)
+	assert.True(t, publicKeysEqual(want, signer.Public()))
+
+	entries, err := os.ReadDir(os.Getenv(xhome.EnvHome))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "nothing is added to the home")
+	assert.Equal(t, "config.yaml", entries[0].Name())
+}
 
 func TestPasswordVaultKeyFactor_EnrollThenUnlockEndToEnd(t *testing.T) {
 	server := newVaultServerClient(t)

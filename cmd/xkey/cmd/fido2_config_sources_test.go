@@ -67,6 +67,14 @@ func isolateFIDO2ConfigDir(t *testing.T) string {
 	return dir
 }
 
+// mustFIDO2Config is buildFIDO2Config on a config that has to load.
+func mustFIDO2Config(t *testing.T) *FIDO2Config {
+	t.Helper()
+	cfg, err := buildFIDO2Config()
+	require.NoError(t, err)
+	return cfg
+}
+
 // writeFIDO2ConfigFile writes xkey.yaml's fido2: section into dir.
 func writeFIDO2ConfigFile(t *testing.T, dir, yamlBody string) {
 	t.Helper()
@@ -82,7 +90,7 @@ func TestBuildFIDO2Config_StorageFromConfigFile(t *testing.T) {
 	dir := isolateFIDO2ConfigDir(t)
 	writeFIDO2ConfigFile(t, dir, "  storage: file\n  storage_path: "+filepath.Join(dir, "fido2-data")+"\n  device_name: ConfiguredKey\n")
 
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 	assert.Equal(t, FIDO2StorageTypeFile, cfg.StorageType)
 	assert.Equal(t, filepath.Join(dir, "fido2-data"), cfg.StoragePath)
 	assert.Equal(t, "ConfiguredKey", cfg.DeviceName)
@@ -97,7 +105,7 @@ func TestBuildFIDO2Config_StorageFromEnv(t *testing.T) {
 	t.Setenv("XKEY_FIDO2_STORAGE_PATH", "/var/lib/xkey/fido2-env")
 	t.Setenv("XKEY_FIDO2_DEVICE_NAME", "EnvKey")
 
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 	assert.Equal(t, FIDO2StorageTypeFile, cfg.StorageType)
 	assert.Equal(t, "/var/lib/xkey/fido2-env", cfg.StoragePath)
 	assert.Equal(t, "EnvKey", cfg.DeviceName)
@@ -115,7 +123,7 @@ func TestBuildFIDO2Config_FlagBeatsEnvAndConfigFile(t *testing.T) {
 	require.NoError(t, setFlagForTest(t, fido2Cmd.Flags(), "storage", "memory"))
 	require.NoError(t, setFlagForTest(t, fido2Cmd.Flags(), "name", "FlagKey"))
 
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 	assert.Equal(t, FIDO2StorageTypeMemory, cfg.StorageType, "the flag must win over the environment and the config file")
 	assert.Equal(t, "FlagKey", cfg.DeviceName)
 }
@@ -130,7 +138,7 @@ func TestBuildFIDO2Config_EnvBeatsConfigFile(t *testing.T) {
 	writeFIDO2ConfigFile(t, dir, "  device_name: ConfiguredKey\n")
 	t.Setenv("XKEY_FIDO2_DEVICE_NAME", "EnvKey")
 
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 	assert.Equal(t, "EnvKey", cfg.DeviceName)
 }
 
@@ -143,7 +151,7 @@ func TestBuildFIDO2Config_InvalidConfigStorageIsRejected(t *testing.T) {
 	dir := isolateFIDO2ConfigDir(t)
 	writeFIDO2ConfigFile(t, dir, "  storage: quantum\n")
 
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 	require.Equal(t, FIDO2StorageType("quantum"), cfg.StorageType)
 
 	err := cfg.Validate()
@@ -158,7 +166,7 @@ func TestBuildFIDO2Config_InvalidConfigStorageIsRejected(t *testing.T) {
 func TestBuildFIDO2Config_NoSourceKeepsFlagDefault(t *testing.T) {
 	isolateFIDO2ConfigDir(t)
 
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 	assert.Equal(t, FIDO2StorageType(defaultFIDO2StorageType), cfg.StorageType)
 	assert.Equal(t, defaultFIDO2DeviceName, cfg.DeviceName)
 }

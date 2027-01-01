@@ -491,8 +491,8 @@ func (s *PhoneService) noiseKeyBarrier() pairing.NoiseKeyBarrier {
 // currently sealed (owner ruling on #42, recorded on the issue).
 //
 // Three outcomes:
-//   - No BarrierService is wired, or one is wired but IsInitialized() is
-//     false: (nil, true). There is nothing to seal the new key into, and
+//   - No BarrierService is wired, or one is wired but has no root key (one
+//     that cannot be looked up does not count as absent): (nil, true). There is nothing to seal the new key into, and
 //     that is not a refusal -- Pair logs a warning and writes the legacy
 //     plaintext form, same as it always could before #42.
 //   - A BarrierService is wired and initialized, but not currently open
@@ -505,7 +505,7 @@ func (s *PhoneService) noiseKeyBarrier() pairing.NoiseKeyBarrier {
 //   - Open: (barrier, false).
 func (s *PhoneService) resolveNoiseKeyBarrier() (barrier pairing.NoiseKeyBarrier, noBarrierConfigured bool) {
 	svc := s.barrierSvc.Load()
-	if svc == nil || !svc.IsInitialized() {
+	if svc == nil || svc.rootKeyAbsent() {
 		return nil, true
 	}
 	if !svc.IsUnsealed() {
@@ -920,6 +920,11 @@ func (s *PhoneService) pairOverTransport(
 	if err := s.saveConfig(cfg); err != nil {
 		s.log.Error("failed to save phone config", "error", err)
 		return nil, ErrPhonePairFailed
+	}
+	// The record is saved, so the BlueZ trust the link granted to connect is
+	// the paired phone's to keep. On every other path Close revokes it.
+	if keeper, ok := transport.(interface{ KeepTrust() }); ok {
+		keeper.KeepTrust()
 	}
 
 	s.log.Info("pairing complete", "device", phoneName, "address", address,

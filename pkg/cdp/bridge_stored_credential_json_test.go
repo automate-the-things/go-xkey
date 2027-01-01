@@ -15,6 +15,8 @@ package cdp
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,12 +59,34 @@ func TestStoredCredential_JSON_GoldenFixture(t *testing.T) {
 	assert.Equal(t, legacy.IsResidentCredential, decoded.IsResidentCredential)
 	assert.Equal(t, legacy.RpID, decoded.RpID)
 	assert.Equal(t, legacy.UserHandle, decoded.UserHandle)
-	assert.Equal(t, legacy.SignCount, decoded.SignCount)
+	assert.Equal(t, int64(legacy.SignCount), decoded.SignCount)
 	assert.Equal(t, legacy.PrivateKey, privateKeyText(&decoded))
 
 	reencoded, err := json.Marshal(decoded)
 	require.NoError(t, err)
 	assert.Equal(t, golden, reencoded, "byte-identical re-encoding of the historical form")
+}
+
+// TestSignCount_NumbersAroundTheCounterRange asserts that both JSON forms carry
+// every counter of 32 bits, and the numbers next to that range, unchanged.
+func TestSignCount_NumbersAroundTheCounterRange(t *testing.T) {
+	for _, count := range []int64{-1, 0, math.MaxInt32, math.MaxInt32 + 1, math.MaxUint32, math.MaxUint32 + 1} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			var wire Credential
+			require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"signCount":%d}`, count), &wire))
+			assert.Equal(t, count, wire.SignCount)
+
+			var stored StoredCredential
+			require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"SignCount":%d}`, count), &stored))
+			assert.Equal(t, count, stored.SignCount)
+
+			for _, value := range []any{wire, stored} {
+				encoded, err := json.Marshal(value)
+				require.NoError(t, err)
+				assert.Contains(t, string(encoded), fmt.Sprintf(`ignCount":%d`, count))
+			}
+		})
+	}
 }
 
 // TestStoredCredential_JSON_GoldenFixture_NoPrivateKey proves a credential

@@ -18,7 +18,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import { mdiPlus, mdiLockOutline, mdiDownload, mdiUpload, mdiImport, mdiAccountGroup, mdiPencil, mdiDelete, mdiShieldLockOutline } from '$lib/utils/icons';
   import { addNotification } from '$lib/stores/notifications';
-  import { isWailsAvailable, notifyBackendUnavailable, callBackend, callBackendVoid, TeamService } from '$lib/api/backend';
+  import { isWailsAvailable, notifyBackendUnavailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError, TeamService } from '$lib/api/backend';
   import type {
     StaticPasswordEntry,
     AddPasswordParams,
@@ -38,8 +38,15 @@
   let folderDialogMode: 'create' | 'rename' = 'create';
   let folderToRename = '';
 
+  // The entry as the edit dialog loaded it: a reload of the list keeps it.
+  let editingEntry: StaticPasswordEntry | null = null;
   let deleteConfirmEntry: StaticPasswordEntry | null = null;
   let deleteFolderPath: string | null = null;
+  // The user confirmed a delete and it runs: its dialog stays open until it is
+  // done. The other two dialogs can still be used and closed.
+  let deletingEntry = false;
+  let deletingFolder = false;
+  let deletingTeam = false;
 
   // Backup dialog state
   let showBackupDialog = false;
@@ -129,6 +136,8 @@
     const result = await callBackend<StaticPasswordEntry[]>('StaticPasswordService', 'ListPasswords');
     if (result) {
       passwords = result;
+      // A changed entry has a new version, a moved entry also a new ID.
+      selectedEntry = passwords.find(p => p.id === selectedEntry?.id) ?? null;
     }
 
     const folderResult = await callBackend<string[]>('StaticPasswordService', 'ListFolders');
@@ -170,13 +179,15 @@
   }
 
   function handleDeleteTeamRequest(team: TeamInfo): void {
-    deleteConfirmTeam = team;
+    if (!deletingTeam) deleteConfirmTeam = team;
   }
 
   async function confirmDeleteTeam(): Promise<void> {
     if (!deleteConfirmTeam) return;
     const team = deleteConfirmTeam;
+    deletingTeam = true;
     const ok = await TeamService.deleteTeam(team.name);
+    deletingTeam = false;
     deleteConfirmTeam = null;
     if (ok) {
       addNotification('info', `Team "${team.name}" deleted`);
@@ -277,11 +288,18 @@
     }
   }
 
+  // Shows why the backend refused a change. The message stays until the user
+  // closes it: it can say what to do, or name two entries to compare.
+  function notifyRefused(action: string, error?: string): void {
+    addNotification('error', error ? `${action}: ${error}` : action, 0);
+  }
+
   async function handleEditSave(params: AddPasswordParams | UpdatePasswordParams): Promise<void> {
-    const ok = await callBackendVoid(
+    const { ok, error } = await callBackendVoidWithError(
       'StaticPasswordService',
       'UpdatePassword',
       params,
+      editingEntry?.updated_at ?? '',
     );
     if (ok) {
       addNotification('success', `Password "${(params as UpdatePasswordParams).name}" updated`);
@@ -295,28 +313,37 @@
         selectedEntry = null;
       }
     } else {
-      addNotification('error', `Failed to update password "${(params as UpdatePasswordParams).name}"`);
+      notifyRefused(`Failed to update password "${(params as UpdatePasswordParams).name}"`, error);
+      // The dialog stays open with what the user has typed.
+      await loadPasswords();
     }
   }
 
   function requestDelete(e: CustomEvent<StaticPasswordEntry>): void {
-    deleteConfirmEntry = e.detail;
+    if (!deletingEntry) deleteConfirmEntry = e.detail;
   }
 
   async function confirmDelete(): Promise<void> {
     if (!deleteConfirmEntry) return;
     const entry = deleteConfirmEntry;
-    const ok = await callBackendVoid('StaticPasswordService', 'DeletePassword', entry.id);
+    deletingEntry = true;
+    const { ok, error } = await callBackendVoidWithError(
+      'StaticPasswordService',
+      'DeletePassword',
+      entry.id,
+      entry.updated_at,
+    );
+    deletingEntry = false;
     deleteConfirmEntry = null;
     if (ok) {
       addNotification('info', `Password "${entry.title || entry.name}" deleted`);
       if (selectedEntry?.id === entry.id) {
         selectedEntry = null;
       }
-      await loadPasswords();
     } else {
-      addNotification('error', `Failed to delete password "${entry.title || entry.name}"`);
+      notifyRefused(`Failed to delete password "${entry.title || entry.name}"`, error);
     }
+    await loadPasswords();
   }
 
   function cancelDelete(): void {
@@ -346,23 +373,25 @@
   }
 
   function handleDeleteFolderRequest(e: CustomEvent<string>): void {
-    deleteFolderPath = e.detail;
+    if (!deletingFolder) deleteFolderPath = e.detail;
   }
 
   async function confirmDeleteFolder(): Promise<void> {
     if (!deleteFolderPath) return;
     const path = deleteFolderPath;
-    const ok = await callBackendVoid('StaticPasswordService', 'DeleteFolder', path);
+    deletingFolder = true;
+    const { ok, error } = await callBackendVoidWithError('StaticPasswordService', 'DeleteFolder', path);
+    deletingFolder = false;
     deleteFolderPath = null;
     if (ok) {
       addNotification('info', `Folder "${path}" deleted`);
       if (selectedFolder === path) {
         selectedFolder = null;
       }
-      await loadPasswords();
     } else {
-      addNotification('error', `Failed to delete folder "${path}"`);
+      notifyRefused(`Failed to delete folder "${path}"`, error);
     }
+    await loadPasswords();
   }
 
   function cancelDeleteFolder(): void {
@@ -371,14 +400,19 @@
 
   async function handleFolderSubmit(name: string): Promise<void> {
     if (folderDialogMode === 'rename' && folderToRename) {
-      const ok = await callBackendVoid('StaticPasswordService', 'RenameFolder', folderToRename, name);
+      const { ok, error } = await callBackendVoidWithError(
+        'StaticPasswordService',
+        'RenameFolder',
+        folderToRename,
+        name,
+      );
       if (ok) {
         addNotification('success', `Folder renamed to "${name}"`);
         if (selectedFolder === folderToRename) {
           selectedFolder = name;
         }
       } else {
-        addNotification('error', `Failed to rename folder`);
+        notifyRefused(`Failed to rename folder "${folderToRename}"`, error);
       }
       showFolderDialog = false;
       await loadPasswords();
@@ -399,6 +433,7 @@
 
   function openEditDialog(e: CustomEvent<StaticPasswordEntry>): void {
     selectedEntry = e.detail;
+    editingEntry = e.detail;
     showEditDialog = true;
   }
 
@@ -446,7 +481,7 @@
     }
 
     restoreBusy = true;
-    const count = await callBackend<number>(
+    const { result: count, error } = await callBackendWithError<number>(
       'StaticPasswordService',
       'RestorePasswords',
       restoreFilePath,
@@ -459,10 +494,11 @@
     if (count !== null) {
       addNotification('success', `Imported ${count} password${count !== 1 ? 's' : ''}`);
       showRestoreDialog = false;
-      await loadPasswords();
     } else {
-      addNotification('error', 'Failed to restore passwords (wrong password or invalid file)');
+      notifyRefused('Failed to restore passwords', error);
     }
+    // A restore that fails for some entries has stored the others.
+    await loadPasswords();
   }
 
   function openBackupDialog(): void {
@@ -665,7 +701,7 @@
   <PasswordAddEditDialog
     bind:open={showEditDialog}
     mode="edit"
-    entry={selectedEntry}
+    entry={editingEntry}
     {folders}
     onClose={() => { showEditDialog = false; }}
     onSave={handleEditSave}
@@ -727,7 +763,7 @@
   <Modal title="Restore Passwords" bind:open={showRestoreDialog}>
     <div class="backup-body">
       <p class="text-body-medium backup-description">
-        Import passwords from a backup file. Existing passwords with the same name will be skipped.
+        Import passwords from a backup file. Existing passwords with the same name and folder will be skipped.
       </p>
 
       <div class="restore-file-picker">
@@ -765,37 +801,25 @@
     </svelte:fragment>
   </Modal>
 
-  {#if deleteConfirmEntry}
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div class="confirm-overlay" on:click|self={cancelDelete} on:keydown={(e) => e.key === 'Escape' && cancelDelete()} role="dialog" aria-modal="true" tabindex="-1">
-      <div class="confirm-dialog">
-        <h3 class="text-title-medium confirm-title">Delete Password</h3>
-        <p class="text-body-medium confirm-message">
-          Are you sure you want to delete "{deleteConfirmEntry.title || deleteConfirmEntry.name}"? This action cannot be undone.
-        </p>
-        <div class="confirm-actions">
-          <Button variant="text" on:click={cancelDelete}>Cancel</Button>
-          <Button variant="danger" on:click={confirmDelete}>Delete</Button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <Modal title="Delete Password" maxWidth="400px" open={deleteConfirmEntry !== null} busy={deletingEntry} on:close={cancelDelete}>
+    <p class="text-body-medium confirm-message">
+      Are you sure you want to delete "{deleteConfirmEntry?.title || deleteConfirmEntry?.name}"? This action cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="text" disabled={deletingEntry} on:click={cancelDelete}>Cancel</Button>
+      <Button variant="danger" loading={deletingEntry} on:click={confirmDelete}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
 
-  {#if deleteFolderPath}
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div class="confirm-overlay" on:click|self={cancelDeleteFolder} on:keydown={(e) => e.key === 'Escape' && cancelDeleteFolder()} role="dialog" aria-modal="true" tabindex="-1">
-      <div class="confirm-dialog">
-        <h3 class="text-title-medium confirm-title">Delete Folder</h3>
-        <p class="text-body-medium confirm-message">
-          Are you sure you want to delete the folder "{deleteFolderPath}"? Passwords in this folder will become unorganized.
-        </p>
-        <div class="confirm-actions">
-          <Button variant="text" on:click={cancelDeleteFolder}>Cancel</Button>
-          <Button variant="danger" on:click={confirmDeleteFolder}>Delete</Button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <Modal title="Delete Folder" maxWidth="400px" open={deleteFolderPath !== null} busy={deletingFolder} on:close={cancelDeleteFolder}>
+    <p class="text-body-medium confirm-message">
+      Are you sure you want to delete the folder "{deleteFolderPath}"? All passwords in this folder and its subfolders will be deleted too. This action cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="text" disabled={deletingFolder} on:click={cancelDeleteFolder}>Cancel</Button>
+      <Button variant="danger" loading={deletingFolder} on:click={confirmDeleteFolder}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
 
   <TeamManageDialog
     bind:open={showTeamDialog}
@@ -804,21 +828,15 @@
     on:save={handleTeamSave}
   />
 
-  {#if deleteConfirmTeam}
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div class="confirm-overlay" on:click|self={cancelDeleteTeam} on:keydown={(e) => e.key === 'Escape' && cancelDeleteTeam()} role="dialog" aria-modal="true" tabindex="-1">
-      <div class="confirm-dialog">
-        <h3 class="text-title-medium confirm-title">Delete Team</h3>
-        <p class="text-body-medium confirm-message">
-          Are you sure you want to delete the team "{deleteConfirmTeam.name}"? This cannot be undone.
-        </p>
-        <div class="confirm-actions">
-          <Button variant="text" on:click={cancelDeleteTeam}>Cancel</Button>
-          <Button variant="danger" on:click={confirmDeleteTeam}>Delete</Button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <Modal title="Delete Team" maxWidth="400px" open={deleteConfirmTeam !== null} busy={deletingTeam} on:close={cancelDeleteTeam}>
+    <p class="text-body-medium confirm-message">
+      Are you sure you want to delete the team "{deleteConfirmTeam?.name}"? This cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="text" disabled={deletingTeam} on:click={cancelDeleteTeam}>Cancel</Button>
+      <Button variant="danger" loading={deletingTeam} on:click={confirmDeleteTeam}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
 </div>
 
 <style>
@@ -872,41 +890,11 @@
     background-color: var(--color-surface-container-lowest);
   }
 
-  /* Delete confirmation dialog */
-  .confirm-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .confirm-dialog {
-    background: var(--color-surface-container-high);
-    border-radius: var(--radius-xl);
-    padding: 24px;
-    width: 400px;
-    max-width: 90vw;
-    box-shadow: var(--shadow-xl);
-  }
-
-  .confirm-title {
-    color: var(--color-on-surface);
-    margin: 0 0 12px;
-  }
-
+  /* Delete confirmation dialogs */
   .confirm-message {
     color: var(--color-on-surface-variant);
-    margin: 0 0 20px;
+    margin: 0;
     line-height: 1.5;
-  }
-
-  .confirm-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 
   /* Backup dialog */

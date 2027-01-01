@@ -17,8 +17,12 @@ import (
 	"bytes"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -44,8 +48,21 @@ func TestRunAgentStart_InvalidListenAddressFailsValidation(t *testing.T) {
 }
 
 // newAgentStartTestCmd builds a command carrying the agent start flags,
-// listening on listen.
+// listening on listen, with a server certificate, key and client CA.
 func newAgentStartTestCmd(t *testing.T, listen string) *cobra.Command {
+	t.Helper()
+
+	cmd := newAgentStartTestCmdWithoutTLS(t, listen)
+	certFile, keyFile, caFile := writeServerTLSFiles(t, newTestCA(t))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tls-cert", certFile))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tls-key", keyFile))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "tls-ca", caFile))
+	return cmd
+}
+
+// newAgentStartTestCmdWithoutTLS builds a command carrying the agent start
+// flags, listening on listen, with no TLS flag set.
+func newAgentStartTestCmdWithoutTLS(t *testing.T, listen string) *cobra.Command {
 	t.Helper()
 
 	cmd := &cobra.Command{}
@@ -140,4 +157,80 @@ func TestRunAgentStart_ReportsAnOccupiedListenAddress(t *testing.T) {
 	err = runAgentStart(newAgentStartTestCmd(t, occupied.Addr().String()), nil)
 	require.ErrorIs(t, err, ErrAgentStartFailed)
 	requireNoAgentServerRecord(t)
+}
+
+// TestRunAgentStart_RefusesWithoutACertificateAndKey proves the server does
+// not start without both a certificate and a key: the start fails with
+// ErrAgentStartFailed and ErrTLSCertificateRequired, names the flags, and
+// claims no run state.
+func TestRunAgentStart_RefusesWithoutACertificateAndKey(t *testing.T) {
+	withIsolatedAgentHome(t)
+	useTestXKMSdEndpoint(t, "")
+	withListenerConfig(t, "", "")
+	certFile, keyFile, caFile := writeServerTLSFiles(t, newTestCA(t))
+
+	for name, flags := range map[string]map[string]string{
+		"no certificate or key": {"tls-ca": caFile},
+		"certificate only":      {"tls-cert": certFile, "tls-ca": caFile},
+		"key only":              {"tls-key": keyFile, "tls-ca": caFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := newAgentStartTestCmdWithoutTLS(t, "127.0.0.1:0")
+			for flag, value := range flags {
+				require.NoError(t, setFlagForTest(t, cmd.Flags(), flag, value))
+			}
+			err := runAgentStart(cmd, nil)
+			require.ErrorIs(t, err, ErrAgentStartFailed)
+			require.ErrorIs(t, err, agent.ErrTLSCertificateRequired)
+			assert.Contains(t, err.Error(), "--tls-cert")
+			assert.Contains(t, err.Error(), "--tls-key")
+			requireNoAgentServerRecord(t)
+		})
+	}
+}
+
+// TestRunAgentStart_StartsWithTheTLSFilesFromConfiguration proves the
+// agent.tls_* keys are enough to start the server when no flag is set, and
+// that without a CA the output says client certificates are not checked.
+func TestRunAgentStart_StartsWithTheTLSFilesFromConfiguration(t *testing.T) {
+	// Registered before the server starts so SIGTERM can never kill the
+	// test binary, whichever goroutine is scheduled first.
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(guard) })
+
+	withIsolatedAgentHome(t)
+	fake := newFakeXKMSd(t, newCATestFixture(t))
+	useTestXKMSdEndpoint(t, fake.server.URL)
+
+	certFile, keyFile, _ := writeServerTLSFiles(t, newTestCA(t))
+	withListenerConfig(t, "", "")
+	loadedConfig.Agent.TLSCertFile = certFile
+	loadedConfig.Agent.TLSKeyFile = keyFile
+
+	cmd := newAgentStartTestCmdWithoutTLS(t, "127.0.0.1:0")
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+
+	done := make(chan error, 1)
+	go func() { done <- runAgentStart(cmd, nil) }()
+
+	deadline := time.Now().Add(daemonWaitBound(t))
+	for {
+		state, err := readAgentServerState()
+		if err == nil && !strings.HasSuffix(state.ListenAddr, ":0") {
+			assert.False(t, state.ClientCertsVerified)
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("agent server exited before it was listening: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		require.False(t, time.Now().After(deadline), "agent server never recorded its bound address")
+	}
+
+	require.NoError(t, c704cStopWithSIGTERM(t, done))
+	requireNoAgentServerRecord(t)
+	assert.Contains(t, out.String(), "TLS:    enabled (client certificates not checked)")
 }

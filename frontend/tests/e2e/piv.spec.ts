@@ -169,7 +169,7 @@ test.describe('PIV View', () => {
     test('Generate Key button is visible for each empty slot', async ({
       page,
     }) => {
-      // 9A, 9C, 9D, 9E have "Generate Key"; F9 (Attestation) has "Import Certificate"
+      // Each slot has "Generate Key"; F9 (Attestation) also has "Import Certificate"
       // Use data-testid to target the actual button elements, not the Card role="button"
       await expect(page.locator('[data-testid="piv-slot-action-9A"]')).toBeVisible();
       await expect(page.locator('[data-testid="piv-slot-action-9C"]')).toBeVisible();

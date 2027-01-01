@@ -97,6 +97,40 @@ describe('Pairing view on a desktop with an enrolled agent', () => {
     await vi.waitFor(() => expect(agents()).toHaveLength(0));
   });
 
+  it('connects and disconnects a phone without a change to the agent of the same name', async () => {
+    svc.AgentService.ListAgents = vi.fn(async () => [enrolled]);
+    svc.PhoneService.ListDevices = vi.fn(async () => [{
+      name: 'build-01', address: 'AA:BB:CC:DD:EE:FF', security_level: 'TEE',
+      paired_at: '2026-01-01T00:00:00Z', last_seen: '2026-01-02T00:00:00Z',
+      connected: false, is_backend: false,
+    }]);
+    const view = render(Pairing);
+    await vi.waitFor(() => expect(view.getAllByText('build-01')).toHaveLength(2));
+    const status = (type: string) => get(pairedDevices).find((d) => d.type === type)?.attestationStatus;
+
+    // Opens the menu of each row until it finds the one with the phone action.
+    async function choose(action: string): Promise<void> {
+      for (const button of view.getAllByLabelText('Actions')) {
+        await fireEvent.click(button);
+        const item = view.queryByText(action);
+        if (item) {
+          await fireEvent.click(item);
+          return;
+        }
+      }
+      throw new Error(`no row offers ${action}`);
+    }
+
+    await choose('Connect');
+    await vi.waitFor(() => expect(status('phone')).toBe('connected'));
+    expect(status('agent')).toBe('disconnected');
+
+    setDevices(get(pairedDevices).map((d) => ({ ...d, attestationStatus: 'connected' })));
+    await choose('Disconnect');
+    await vi.waitFor(() => expect(status('phone')).toBe('disconnected'));
+    expect(status('agent')).toBe('connected');
+  });
+
   it('drops an agent the agent service no longer lists, and a revoked one', async () => {
     setDevices([agentRow('old', '10.0.0.9:8443')]);
     svc.AgentService.ListAgents = vi.fn(async () => [{ ...enrolled, status: 'revoked' }]);

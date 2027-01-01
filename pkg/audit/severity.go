@@ -38,9 +38,10 @@ const (
 
 // informationalOps is the fixed set of OperationType values classified
 // SeverityInformational: connection/pairing progress, service lifecycle,
-// user-presence/touch telemetry, IPC dispatch, extension transport
-// handshake, SecretService session bookkeeping, and configuration change.
-// None of these gate access to a credential, key, or PIN. Every other
+// IPC dispatch, extension transport handshake, SecretService session
+// bookkeeping, and configuration change. None of these gate access to a
+// credential, key, or PIN. A user presence event does: its record decides
+// whether the touch counts, so it is not listed here. Every other
 // OperationType — including every operation not yet defined — classifies
 // SeveritySecurity by default (see Severity): fail-closed is the safe
 // default for an operation nobody has explicitly reviewed and placed here.
@@ -50,11 +51,6 @@ var informationalOps = map[OperationType]bool{
 
 	OpServiceStarted: true,
 	OpServiceStopped: true,
-
-	OpUserPresenceRequested: true,
-	OpUserPresenceConfirmed: true,
-	OpUserPresenceTimedOut:  true,
-	OpUserPresenceCancelled: true,
 
 	OpExtensionHandshake:    true,
 	OpExtensionRelay:        true,

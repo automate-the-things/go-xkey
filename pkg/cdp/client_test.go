@@ -20,10 +20,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -77,14 +81,44 @@ func connectTestClient(t *testing.T, wsURL string) *Client {
 	conn, _, err := dialer.Dial(wsURL, nil)
 	require.NoError(t, err)
 
-	c := &Client{
-		conn:    conn,
-		logger:  testLogger(),
-		pending: make(map[int64]chan rawResponse),
-		done:    make(chan struct{}),
-	}
+	c := clientOn(conn, testLogger())
 	go c.readLoop()
 	return c
+}
+
+// heldConn is a connection whose next write stops, once armed, until release
+// is closed. It says on writing that the write has come.
+type heldConn struct {
+	net.Conn
+	armed   atomic.Bool
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (c *heldConn) Write(p []byte) (int, error) {
+	if c.armed.CompareAndSwap(true, false) {
+		c.writing <- struct{}{}
+		<-c.release
+	}
+	return c.Conn.Write(p)
+}
+
+// connectHeldClient connects a Client over a heldConn, not armed yet.
+func connectHeldClient(t *testing.T, wsURL string) (*Client, *heldConn) {
+	t.Helper()
+	held := &heldConn{writing: make(chan struct{}, 1), release: make(chan struct{})}
+	dialer := &websocket.Dialer{
+		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			held.Conn = conn
+			return held, err
+		},
+	}
+	conn, _, err := dialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	c := clientOn(conn, testLogger())
+	go c.readLoop()
+	return c, held
 }
 
 // --- MarshalRequest tests ---
@@ -500,6 +534,69 @@ func TestClient_Send_ContextCancelled(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrCDPEnableFailed))
 }
 
+// TestClient_WaitForAnotherWriteEndsWithTheContext holds the write of one call.
+// A second call gives up when its context ends, writes nothing, and leaves the
+// connection to the first call and to later ones.
+func TestClient_WaitForAnotherWriteEndsWithTheContext(t *testing.T) {
+	tests := []struct {
+		name    string
+		context func() (context.Context, context.CancelFunc)
+		cause   error
+	}{
+		{"deadline", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 50*time.Millisecond)
+		}, context.DeadlineExceeded},
+		{"cancel", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(50*time.Millisecond, cancel)
+			return ctx, cancel
+		}, context.Canceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			received := make(chan string, 8)
+			answer := successHandler()
+			srv := newTestWSServer(t, func(msg []byte) []byte {
+				var req cdpRequest
+				if err := json.Unmarshal(msg, &req); err != nil {
+					return nil
+				}
+				received <- req.Method
+				return answer(msg)
+			})
+			defer srv.Close()
+			client, held := connectHeldClient(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+			defer client.Close()
+			release := sync.OnceFunc(func() { close(held.release) })
+			defer release()
+			client.timeout = time.Minute // The first call must outlast the second.
+
+			held.armed.Store(true)
+			first := make(chan error, 1)
+			go func() { first <- client.Enable(context.Background()) }()
+			receiveWithin(t, held.writing, "the first write")
+
+			ctx, cancel := tt.context()
+			defer cancel()
+			second := make(chan error, 1)
+			go func() {
+				_, err := client.GetCredentials(ctx, "test-auth-001")
+				second <- err
+			}()
+			err := receiveWithin(t, second, "the call whose time is up")
+			require.ErrorIs(t, err, ErrCDPRequestTimeout)
+			require.ErrorIs(t, err, tt.cause)
+
+			release()
+			require.NoError(t, receiveWithin(t, first, "the first call"))
+			require.NoError(t, client.Disable(context.Background()), "the connection stays usable")
+			assert.Equal(t, "WebAuthn.enable", receiveWithin(t, received, "the first message"))
+			assert.Equal(t, "WebAuthn.disable", receiveWithin(t, received, "the later message"),
+				"the call that gave up wrote nothing")
+		})
+	}
+}
+
 func TestClient_Close(t *testing.T) {
 	srv := newTestWSServer(t, func(msg []byte) []byte {
 		return nil
@@ -511,6 +608,91 @@ func TestClient_Close(t *testing.T) {
 
 	err := client.Close()
 	assert.NoError(t, err)
+}
+
+// TestClient_CloseTwice closes a client whose connection is already closed.
+func TestClient_CloseTwice(t *testing.T) {
+	srv := newTestWSServer(t, func([]byte) []byte { return nil })
+	defer srv.Close()
+	client := connectTestClient(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+
+	require.NoError(t, client.Close())
+	receiveWithin(t, client.done, "the end of the read loop")
+	require.NoError(t, client.Close())
+}
+
+// awaitReceipt waits until the server has received a call. It fails the test
+// when the call ends first, with the error the call sends on result, and when
+// neither happens in time.
+func awaitReceipt(t *testing.T, received <-chan struct{}, result <-chan error) {
+	t.Helper()
+	select {
+	case <-received:
+	case err := <-result:
+		require.FailNow(t, "the call ended before the server received it", "error: %v", err)
+	case <-bridgeTestTimeout():
+		require.FailNow(t, "the server did not receive the call in time")
+	}
+}
+
+// TestClient_CloseDuringCall pins that a call whose answer never came fails
+// when the client closes. Close ends the read loop and closes the channel the
+// call waits on, so both can be ready at once, and neither may read as an
+// empty answer.
+func TestClient_CloseDuringCall(t *testing.T) {
+	const rounds = 100
+
+	received := make(chan struct{}, 1)
+	srv := newTestWSServer(t, func([]byte) []byte {
+		received <- struct{}{}
+		return nil
+	})
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	for round := range rounds {
+		client := connectTestClient(t, wsURL)
+
+		result := make(chan error, 1)
+		go func() {
+			_, err := client.send(context.Background(), "WebAuthn.enable", nil)
+			result <- err
+		}()
+		awaitReceipt(t, received, result)
+		require.NoError(t, client.Close())
+
+		require.ErrorIs(t, receiveWithin(t, result, "the end of the call"), ErrCDPConnectionFailed, "round %d", round)
+	}
+}
+
+// TestClient_ClosedPendingChannelIsAnError pins the half of
+// TestClient_CloseDuringCall the scheduler decides there: the closed channel
+// is the only one that is ready.
+func TestClient_ClosedPendingChannelIsAnError(t *testing.T) {
+	received := make(chan struct{}, 1)
+	srv := newTestWSServer(t, func([]byte) []byte {
+		received <- struct{}{}
+		return nil
+	})
+	defer srv.Close()
+	client := connectTestClient(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	defer client.Close()
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.send(context.Background(), "WebAuthn.enable", nil)
+		result <- err
+	}()
+	awaitReceipt(t, received, result)
+
+	client.mu.Lock()
+	for id, ch := range client.pending {
+		close(ch)
+		delete(client.pending, id)
+	}
+	client.mu.Unlock()
+
+	require.ErrorIs(t, receiveWithin(t, result, "the end of the call"), ErrCDPConnectionFailed)
 }
 
 // --- discoverWebSocketURL tests ---
@@ -529,7 +711,7 @@ func TestDiscoverWebSocketURL_Success(t *testing.T) {
 	var port int
 	fmt.Sscanf(parts[1], "%d", &port)
 
-	url, err := discoverWebSocketURL(host, port)
+	url, err := discoverWebSocketURL(context.Background(), host, port)
 	require.NoError(t, err)
 	assert.Equal(t, "ws://127.0.0.1:9222/devtools/browser/abc", url)
 }
@@ -547,13 +729,13 @@ func TestDiscoverWebSocketURL_MissingURL(t *testing.T) {
 	var port int
 	fmt.Sscanf(parts[1], "%d", &port)
 
-	_, err := discoverWebSocketURL(host, port)
+	_, err := discoverWebSocketURL(context.Background(), host, port)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPWebSocketURLNotFound))
 }
 
 func TestDiscoverWebSocketURL_ConnectionRefused(t *testing.T) {
-	_, err := discoverWebSocketURL("127.0.0.1", 1) // Port 1 is unlikely to be open.
+	_, err := discoverWebSocketURL(context.Background(), "127.0.0.1", 1) // Port 1 is unlikely to be open.
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPVersionFetchFailed))
 }
@@ -570,7 +752,7 @@ func TestDiscoverWebSocketURL_InvalidJSON(t *testing.T) {
 	var port int
 	fmt.Sscanf(parts[1], "%d", &port)
 
-	_, err := discoverWebSocketURL(host, port)
+	_, err := discoverWebSocketURL(context.Background(), host, port)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrCDPResponseParseFailed))
 }
@@ -649,7 +831,7 @@ func TestRequestSerialization_AddCredentialParams(t *testing.T) {
 	assert.Equal(t, "auth-1", decoded.AuthenticatorID)
 	assert.Equal(t, "Y3JlZC0x", decoded.Credential.CredentialID)
 	assert.Equal(t, "example.com", decoded.Credential.RpID)
-	assert.Equal(t, 10, decoded.Credential.SignCount)
+	assert.Equal(t, int64(10), decoded.Credential.SignCount)
 }
 
 func TestRequestSerialization_RemoveAuthenticator(t *testing.T) {

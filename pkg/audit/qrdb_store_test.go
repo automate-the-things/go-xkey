@@ -286,3 +286,17 @@ func TestQRDBStore_WriteFailurePolicy(t *testing.T) {
 		t.Fatalf("informational write error = %v, want nil", err)
 	}
 }
+
+// TestQRDBStore_PresenceWriteFailure returns the sink's error for each record
+// of a user presence request.
+func TestQRDBStore_PresenceWriteFailure(t *testing.T) {
+	store, err := NewQRDBStore(failingQRDBSink{err: errSinkDown})
+	if err != nil {
+		t.Fatalf("NewQRDBStore: %v", err)
+	}
+	for _, op := range presenceOps {
+		if err := store.LogUserPresenceEvent(op, "fido2", true, nil); !errors.Is(err, errSinkDown) {
+			t.Errorf("%s: error = %v, want the sink error", op, err)
+		}
+	}
+}

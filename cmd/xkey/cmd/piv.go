@@ -14,10 +14,12 @@
 package cmd
 
 import (
+	"bufio"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -111,6 +113,9 @@ var (
 
 	// ErrPIVDeleteFailed indicates the certificate could not be deleted.
 	ErrPIVDeleteFailed = errors.New("piv: failed to delete certificate")
+
+	// ErrPIVDeleteNotConfirmed indicates that no answer to the delete prompt could be read.
+	ErrPIVDeleteNotConfirmed = errors.New("piv: no answer to the delete prompt, the certificate was not deleted (use --force to delete without a prompt)")
 
 	// ErrPIVExportFailed indicates the certificate could not be exported.
 	ErrPIVExportFailed = errors.New("piv: failed to export certificate")
@@ -648,6 +653,10 @@ func resolvePIVStoragePath(cfg *PIVConfig) (string, error) {
 	return dir, nil
 }
 
+// newPKCS11PIVStorage opens the certificate storage on a PKCS#11 token. It is
+// a package-level variable so tests can run without a token.
+var newPKCS11PIVStorage = createPKCS11PIVStorage
+
 // createPIVStorage creates the appropriate certificate storage backend.
 func createPIVStorage(cfg *PIVConfig, logger *slog.Logger) (xkms.PIVCertificateStorage, error) {
 	// Resolve the file-storage default before validating: an unset
@@ -690,7 +699,7 @@ func createPIVStorage(cfg *PIVConfig, logger *slog.Logger) (xkms.PIVCertificateS
 		return createTPM2PIVStorage(cfg, logger)
 
 	case PIVStorageTypePKCS11:
-		return createPKCS11PIVStorage(cfg, logger)
+		return newPKCS11PIVStorage(cfg, logger)
 
 	default:
 		return nil, ErrPIVInvalidStorageType
@@ -751,6 +760,10 @@ func runPIVList(cmd *cobra.Command, args []string) (err error) {
 		if slot.Fingerprint != "" {
 			_, _ = fmt.Fprintf(out, "  Fingerprint: %s\n", slot.Fingerprint)
 		}
+		// The record of a slot describes its certificate and does not name the
+		// place of the key. The configured backend and the certificate storage
+		// can both be another place, so neither is shown as the key's.
+		_, _ = fmt.Fprintf(out, "  Key Place:   %s\n", unknownKeyPlace)
 		_, _ = fmt.Fprintln(out)
 	}
 
@@ -909,9 +922,11 @@ func runPIVDelete(cmd *cobra.Command, args []string) (err error) {
 		_, _ = fmt.Fprintf(out, "  Expires: %s\n", cert.NotAfter.Format(time.RFC3339))
 		_, _ = fmt.Fprint(out, "\nConfirm deletion [y/N]: ")
 
-		var confirm string
-		if _, err := fmt.Scanln(&confirm); err != nil {
-			return nil // User cancelled
+		// An empty line is the default answer, No. Input that ends before an
+		// answer is not an answer: a script must not read it as a success.
+		confirm, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && (confirm == "" || !errors.Is(err, io.EOF)) {
+			return errors.Join(ErrPIVDeleteNotConfirmed, err)
 		}
 		confirm = strings.TrimSpace(strings.ToLower(confirm))
 		if confirm != "y" && confirm != "yes" {

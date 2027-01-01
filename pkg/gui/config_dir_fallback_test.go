@@ -43,3 +43,60 @@ func TestGUIConfig_UncreatableConfigDirLoadsDefaultsAndRefusesSave(t *testing.T)
 
 	assert.ErrorIs(t, SaveGUIConfig(DefaultGUIConfig()), ErrConfigSave)
 }
+
+// LoadReachableGUIConfig reports the directory for which LoadGUIConfig serves
+// the defaults, and reads the settings of one that is there.
+func TestLoadReachableGUIConfig(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, "config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", base)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", base)
+
+	cfg, err := LoadReachableGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultGUIConfig(), cfg, "a missing file means the defaults")
+
+	saved := DefaultGUIConfig()
+	saved.Theme = ThemeDark
+	require.NoError(t, SaveGUIConfig(saved))
+	cfg, err = LoadReachableGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, ThemeDark, cfg.Theme)
+
+	dir, err := configDir()
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(dir))
+	require.NoError(t, os.Symlink("absent", dir))
+	cfg, err = LoadReachableGUIConfig()
+	require.ErrorIs(t, err, ErrConfigLoad)
+	assert.Nil(t, cfg)
+}
+
+// TestLoadReachableGUIConfig_DanglingFileLink compares a settings file that is
+// a link without a target with one that was never written.
+func TestLoadReachableGUIConfig_DanglingFileLink(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, "config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", base)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", base)
+
+	cfg, err := LoadReachableGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultGUIConfig(), cfg, "a missing file means the defaults")
+
+	path, err := guiConfigPath()
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink("absent", path))
+	cfg, err = LoadReachableGUIConfig()
+	require.ErrorIs(t, err, ErrConfigLoad)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Nil(t, cfg)
+
+	cfg, err = LoadGUIConfig()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultGUIConfig(), cfg, "LoadGUIConfig serves the defaults")
+}

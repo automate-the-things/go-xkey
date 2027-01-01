@@ -17,13 +17,16 @@ package phone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/internal/lifecycle"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"tinygo.org/x/bluetooth"
 )
@@ -247,12 +250,42 @@ type BLETransport struct {
 	closed           atomic.Bool
 	connectedAddress atomic.Value // stores the actual connected address (string)
 
+	// attemptAddress is the address of the newest connection attempt,
+	// whether or not it reached a link. Removing the BlueZ entry of a failed
+	// attempt goes by it: connectedAddress still names the previous phone
+	// then, whose bond must stay. Guarded by mu.
+	attemptAddress string
+
+	// attemptUnconfirmed is set while the newest attempt goes to an address no
+	// scan confirmed. Its BlueZ entry is kept whatever happens. Guarded by mu.
+	attemptUnconfirmed bool
+
+	// grantedTrust holds the addresses this transport marked trusted in
+	// BlueZ that were not trusted before. Close restores them to untrusted,
+	// except the one KeepTrust was called for: a connection is trusted before the app's
+	// identity is checked, and a device that then fails that check (or a
+	// pairing that is refused) must not stay trusted. The key is the trustKey of
+	// the address, the value its spelling at the grant. Guarded by mu.
+	grantedTrust map[string]string
+
 	// connEpoch is incremented on each new connection. Notification callbacks
 	// capture the epoch at registration time and discard notifications when the
 	// epoch has advanced, preventing duplicate fragments from stale D-Bus signal
 	// handlers that TinyGo/BlueZ fails to unregister on disconnect.
 	connEpoch atomic.Uint64
+
+	// writes counts the characteristic writes that are still running. Send
+	// gives up on a blocked one, but BlueZ may carry it out later, so the next
+	// connection waits for it, at most writeDrainTimeout. Guarded by writesMu.
+	writesMu          sync.Mutex
+	writes            lifecycle.Drain
+	writeDrainTimeout time.Duration
 }
+
+// defaultWriteDrainTimeout bounds how long a new connection waits for the
+// writes of the previous one. BlueZ ends them when it drops the link, which
+// happened before; one that is still running after this is stuck.
+const defaultWriteDrainTimeout = 3 * time.Second
 
 // NewBLETransport creates a new BLE transport.
 func NewBLETransport(cfg *BLETransportConfig) (*BLETransport, error) {
@@ -287,6 +320,8 @@ func newBLETransport(cfg *BLETransportConfig, adapter bleCentral, bluetoothctl f
 		responseChan: make(chan []byte, 16),
 		statusChan:   make(chan []byte, 16),
 		done:         make(chan struct{}),
+
+		writeDrainTimeout: defaultWriteDrainTimeout,
 	}, nil
 }
 
@@ -457,10 +492,23 @@ func (t *BLETransport) Connect(ctx context.Context, address string) error {
 }
 
 // ConnectWithBondedAddress connects to a device at the scanned address.
-// The bondedAddress parameter is used to clean up stale BlueZ cache entries
-// when Android has rotated its RPA to a different address.
+// The bondedAddress parameter is the saved address of the paired phone, which
+// differs from address when Android has rotated its RPA. It is only logged:
+// trust and recovery act on the scanned address alone.
 // Device identity is verified via the Noise protocol handshake.
 func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bondedAddress string) error {
+	return t.connect(ctx, address, bondedAddress, false)
+}
+
+// ConnectUnconfirmed connects to the saved address of a phone that no scan
+// found there. A failure disconnects the BlueZ entry of the address and never
+// removes it, and so does a DisconnectAndRemove that follows.
+func (t *BLETransport) ConnectUnconfirmed(ctx context.Context, address string) error {
+	return t.connect(ctx, address, address, true)
+}
+
+// connect is ConnectWithBondedAddress, or with unconfirmed ConnectUnconfirmed.
+func (t *BLETransport) connect(ctx context.Context, address, bondedAddress string, unconfirmed bool) error {
 	if t.adapter == nil {
 		return ErrBLEUnavailable
 	}
@@ -483,6 +531,14 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 		"bonded_address", bondedAddress,
 		"conn_epoch", epoch)
 
+	// No write of the previous connection may still be running: it could
+	// reach the phone in the middle of the next handshake.
+	t.attemptAddress = ""
+	t.attemptUnconfirmed = unconfirmed
+	if err := t.drainWrites(ctx); err != nil {
+		return err
+	}
+
 	// Parse the scanned address
 	addr, err := parseMACAddress(address)
 	if err != nil {
@@ -490,23 +546,22 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 		return ErrDeviceNotFound
 	}
 
-	// Clean up BlueZ state before connecting.
-	// This helps with Android's RPA rotation where stale device objects
-	// can cause D-Bus errors or pairing prompts.
-	t.log.Debug("preparing BlueZ state for connection")
+	t.attemptAddress = address
 
-	// If the address changed (Android RPA rotation), refresh the old address state
-	// but preserve bonding info so we don't need to re-pair
+	// The entry of the saved address is not touched when the phone advertises
+	// another one: nothing ties the scanned device to it yet, and it may hold
+	// the bond of the paired phone.
 	if bondedAddress != "" && bondedAddress != address {
-		t.log.Info("detected address change (Android RPA rotation)",
-			"old_address", bondedAddress,
-			"new_address", address)
-		t.refreshBlueZDevice(bondedAddress)
+		t.log.Info("the scanned address is not the saved one (Android RPA rotation)",
+			"saved_address", bondedAddress,
+			"scanned_address", address)
 	}
 
 	// Trust the device BEFORE connecting to avoid pairing prompts.
 	// For BLE, the pairing happens at the application level (Noise handshake).
-	if err := t.trustBlueZDevice(address); err != nil {
+	// The grant is provisional: Close takes it back unless the caller keeps
+	// it with KeepTrust once the device proved who it is.
+	if err := t.grantTrustLocked(address); err != nil {
 		t.log.Warn("failed to trust BlueZ device", "address", address, "error", err)
 	}
 	t.sleep(100 * time.Millisecond)
@@ -517,11 +572,23 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 	var connectErr error
 
 	for attempt := 1; attempt <= connectRetries; attempt++ {
+		// Granting the trust takes a while, and the adapter knows no context.
+		if err := endedContextError(ctx); err != nil {
+			return err
+		}
 		t.log.Debug("connection attempt", "attempt", attempt, "address", address)
 
 		device, connectErr = t.adapter.Connect(addr)
 		if connectErr == nil {
 			break // Success
+		}
+
+		// The recovery below removes BlueZ entries. An attempt whose context
+		// ended is over, whatever the adapter reported, and removes nothing.
+		if err := endedContextError(ctx); err != nil {
+			t.log.Debug("connection attempt ended with its context",
+				"address", address, "error", connectErr)
+			return err
 		}
 
 		// Check if this is a BlueZ D-Bus stale object error
@@ -534,25 +601,20 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 
 		if isDBusError {
 			// D-Bus stale object: the cached BlueZ object (often from classic BT
-			// pairing) is broken. Only a full remove + re-scan fixes this.
-			// Classic BT bonding is irrelevant for BLE - our app-level bonding
-			// uses the Noise protocol key exchange.
-			t.log.Info("BlueZ D-Bus stale object detected, removing device for fresh discovery",
+			// discovery) is broken. A remove + re-scan fixes this, but removing
+			// also deletes a bond, so only an entry without one is removed.
+			t.log.Info("BlueZ D-Bus stale object detected, clearing it for fresh discovery",
 				"address", address)
 
 			if stopErr := t.adapter.StopScan(); stopErr != nil {
 				t.log.Warn("failed to stop scan", "error", stopErr)
 			}
-			if removeErr := t.removeBlueZDevice(address); removeErr != nil {
-				t.log.Warn("failed to remove BlueZ device", "address", address, "error", removeErr)
+			if t.isDevicePaired(address) {
+				t.log.Warn("the stale BlueZ entry holds a bond and is kept; "+
+					"if connecting keeps failing, restart the bluetooth service",
+					"address", address)
 			}
-
-			// Also remove any stale old bonded address
-			if bondedAddress != "" && bondedAddress != address {
-				if removeErr := t.removeBlueZDevice(bondedAddress); removeErr != nil {
-					t.log.Warn("failed to remove bonded BlueZ device", "address", bondedAddress, "error", removeErr)
-				}
-			}
+			t.clearBlueZDevice(address)
 
 			t.sleep(500 * time.Millisecond)
 
@@ -566,7 +628,10 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 				t.log.Warn("failed to stop scan", "error", stopErr)
 			}
 			t.refreshBlueZDevice(address)
-			if err := t.trustBlueZDevice(address); err != nil {
+			if err := endedContextError(ctx); err != nil {
+				return err
+			}
+			if err := t.grantTrustLocked(address); err != nil {
 				t.log.Warn("failed to trust BlueZ device", "address", address, "error", err)
 			}
 			t.sleep(300 * time.Millisecond)
@@ -575,6 +640,10 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 
 	if connectErr != nil {
 		t.log.Error("all connection attempts failed", "error", connectErr)
+		if unconfirmed {
+			// The caller's Disconnect finds no link and leaves BlueZ alone.
+			t.clearBlueZDevice(address)
+		}
 		return ErrConnectionFailed
 	}
 
@@ -759,7 +828,7 @@ func (t *BLETransport) ConnectWithBondedAddress(ctx context.Context, address, bo
 		if disconnectErr := t.disconnectLocked(false); disconnectErr != nil {
 			t.log.Warn("failed to disconnect after context cancellation", "address", address, "error", disconnectErr)
 		}
-		return ErrTimeout
+		return errors.Join(ErrTimeout, ctx.Err())
 	default:
 	}
 
@@ -838,6 +907,9 @@ func (t *BLETransport) Send(ctx context.Context, message []byte) error {
 	if t.closed.Load() {
 		return ErrBackendClosed
 	}
+	// Read before the connected check: the message belongs to the connection
+	// that is up now, not to one that replaces it while this call waits.
+	epoch := t.connEpoch.Load()
 	if !t.connected.Load() {
 		return ErrNotConnected
 	}
@@ -876,7 +948,12 @@ func (t *BLETransport) Send(ctx context.Context, message []byte) error {
 		}
 		resultCh := make(chan writeResult, 1)
 
+		if !t.beginWrite(epoch) {
+			t.log.Error("the connection ended during send", "fragment", i)
+			return ErrNotConnected
+		}
 		go func() {
+			defer t.endWrite()
 			_, err := controlChar.WriteWithoutResponse(frag)
 			resultCh <- writeResult{err: err}
 		}()
@@ -899,6 +976,71 @@ func (t *BLETransport) Send(ctx context.Context, message []byte) error {
 	}
 
 	t.log.Debug("Send completed", "fragments_sent", len(fragments))
+	return nil
+}
+
+// beginWrite counts a characteristic write on the connection epoch as
+// running, until endWrite. It reports false when that connection is over.
+func (t *BLETransport) beginWrite(epoch uint64) bool {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+
+	if !t.connected.Load() || t.connEpoch.Load() != epoch {
+		return false
+	}
+	t.writes.Add()
+	return true
+}
+
+// endWrite retires a write beginWrite counted.
+func (t *BLETransport) endWrite() {
+	t.writesMu.Lock()
+	defer t.writesMu.Unlock()
+	t.writes.Done()
+}
+
+// drainWrites waits until no write of an earlier connection is running, for
+// writeDrainTimeout or until ctx is done. It returns an error when ctx is done,
+// also when no write is left. The caller must have advanced connEpoch, so that
+// no further write starts.
+func (t *BLETransport) drainWrites(ctx context.Context) error {
+	t.writesMu.Lock()
+	inFlight := t.writes.InFlight()
+	t.writesMu.Unlock()
+	if inFlight == 0 {
+		return endedContextError(ctx)
+	}
+
+	// The wait cannot be interrupted. When ctx ends first it goes on by
+	// itself, for the rest of the timeout at most.
+	timeout := t.writeDrainTimeout
+	drained := make(chan bool, 1)
+	go func() {
+		t.writesMu.Lock()
+		defer t.writesMu.Unlock()
+		drained <- t.writes.Wait(&t.writesMu, timeout)
+	}()
+
+	select {
+	case ok := <-drained:
+		if !ok {
+			t.log.Error("cannot reconnect: a Bluetooth write of the previous connection is still running; "+
+				"if this persists, restart the bluetooth service", "in_flight", inFlight)
+			return ErrConnectionFailed
+		}
+	case <-ctx.Done():
+		t.log.Debug("connect ended while a write of the previous connection was still running",
+			"in_flight", inFlight)
+	}
+	return endedContextError(ctx)
+}
+
+// endedContextError returns the error of a connect whose ctx is done, and nil
+// while ctx is not.
+func endedContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return errors.Join(ErrTimeout, err)
+	}
 	return nil
 }
 
@@ -945,9 +1087,10 @@ func (t *BLETransport) Disconnect() error {
 }
 
 // DisconnectAndRemove closes the BLE connection and removes the device from
-// BlueZ entirely. This invalidates all cached D-Bus GATT handles, which is
-// necessary after a write timeout leaves stale BlueZ state that blocks future
-// operations with "In Progress" errors.
+// BlueZ when BlueZ reports it as neither paired nor bonded. This invalidates
+// all cached D-Bus GATT handles, which helps after a write timeout leaves
+// stale BlueZ state that blocks future operations with "In Progress" errors.
+// Any other device is only disconnected: removing it would delete its bond.
 func (t *BLETransport) DisconnectAndRemove() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -955,18 +1098,16 @@ func (t *BLETransport) DisconnectAndRemove() error {
 }
 
 // disconnectLocked disconnects while holding the lock.
-// If forceRemove is true, the device is removed from BlueZ entirely to clear
-// all stale D-Bus GATT state (cached characteristic handles, pending operations).
+// If forceRemove is true, a device without a bond is removed from BlueZ to
+// clear all stale D-Bus GATT state (cached characteristic handles, pending
+// operations); see clearBlueZDevice.
 func (t *BLETransport) disconnectLocked(forceRemove bool) error {
 	if !t.connected.Load() {
-		// Even if not connected, force-remove cleans stale BlueZ state.
+		// Even if not connected, force-remove cleans the stale BlueZ state
+		// of the newest attempt, and only that one.
 		if forceRemove {
-			if addr := t.connectedAddress.Load(); addr != nil {
-				address := addr.(string)
-				t.log.Info("force-removing BlueZ device (not connected)", "address", address)
-				if err := t.removeBlueZDevice(address); err != nil {
-					t.log.Warn("failed to remove BlueZ device", "address", address, "error", err)
-				}
+			if address := t.attemptAddress; address != "" {
+				t.clearBlueZDevice(address)
 				t.sleep(500 * time.Millisecond)
 			}
 		}
@@ -997,14 +1138,11 @@ func (t *BLETransport) disconnectLocked(forceRemove bool) error {
 
 	if address != "" {
 		if forceRemove {
-			// Remove device entirely from BlueZ to invalidate all cached D-Bus
-			// GATT handles. This is needed when a timed-out write goroutine left
-			// a pending D-Bus operation that blocks new writes with "In Progress".
-			t.log.Info("force-removing BlueZ device to clear stale GATT state", "address", address)
+			// Clear the cached D-Bus GATT handles. This is needed when a
+			// timed-out write goroutine left a pending D-Bus operation that
+			// blocks new writes with "In Progress".
 			t.sleep(200 * time.Millisecond)
-			if err := t.removeBlueZDevice(address); err != nil {
-				t.log.Warn("failed to remove BlueZ device", "address", address, "error", err)
-			}
+			t.clearBlueZDevice(address)
 			t.sleep(500 * time.Millisecond)
 		} else {
 			// Just ensure disconnected, don't remove bonding
@@ -1056,25 +1194,37 @@ func (t *BLETransport) ConnectedAddress() string {
 	return ""
 }
 
-// CleanStaleBlueZEntry removes a device from BlueZ if it has stale classic Bluetooth
+// CleanStaleBlueZEntry is RemoveStaleBlueZEntry for a caller that does not need
+// to know whether an entry was removed.
+func (t *BLETransport) CleanStaleBlueZEntry(address string) {
+	t.RemoveStaleBlueZEntry(address)
+}
+
+// RemoveStaleBlueZEntry removes a device from BlueZ if it has stale classic Bluetooth
 // state that would interfere with BLE connections. This checks if the device is known
 // to BlueZ and has characteristics of a stale classic BT cache (many SDP service UUIDs
 // but no active BLE GATT connection). Such entries cause D-Bus errors when trying to
-// connect via BLE and must be removed to allow fresh discovery.
-func (t *BLETransport) CleanStaleBlueZEntry(address string) {
+// connect via BLE and must be removed to allow fresh discovery. It reports
+// whether it removed the entry: the device has to be scanned again then.
+func (t *BLETransport) RemoveStaleBlueZEntry(address string) bool {
 	if address == "" {
-		return
+		return false
 	}
+
+	// No connect may trust the entry between its removal and the end of its
+	// record in grantedTrust.
+	t.mu.Lock()
+	defer t.mu.Unlock()
 
 	// Check if BlueZ knows about this device
 	output, err := t.bluetoothctl("info", address)
 	if err != nil {
-		return // Device not known to BlueZ, nothing to clean
+		return false // Device not known to BlueZ, nothing to clean
 	}
 
 	outputStr := string(output)
 	if contains(outputStr, "not available") {
-		return // Device not in BlueZ cache
+		return false // Device not in BlueZ cache
 	}
 
 	// Check if this is a classic BT entry (has many SDP UUIDs from classic pairing)
@@ -1088,20 +1238,57 @@ func (t *BLETransport) CleanStaleBlueZEntry(address string) {
 		contains(outputStr, "00001105-0000-1000-8000-00805f9b34fb")
 
 	if !hasClassicBT {
-		return // Not a classic BT entry, leave it alone
+		return false // Not a classic BT entry, leave it alone
 	}
 
 	// Check if currently connected - don't remove connected devices
 	if contains(outputStr, "Connected: yes") {
-		return
+		return false
 	}
 
-	t.log.Info("removing stale classic Bluetooth cache entry before scan",
+	// Removing an entry deletes its bond keys. Keep any entry BlueZ reports
+	// as paired or bonded, and any entry whose pairing state the output does
+	// not state: only an entry reported as neither paired nor bonded is stale.
+	if !blueZEntryUnpaired(outputStr) {
+		return false
+	}
+
+	t.log.Info("removing stale classic Bluetooth cache entry before connecting",
 		"address", address)
 	if err := t.removeBlueZDevice(address); err != nil {
 		t.log.Warn("failed to remove stale BlueZ device", "address", address, "error", err)
+		return false
 	}
 	t.sleep(500 * time.Millisecond)
+	return true
+}
+
+// blueZEntryUnpaired reports whether bluetoothctl info output states the
+// device is neither paired nor bonded. Both have to read "no": output that
+// lacks either property leaves the bond unknown, and an unknown bond is kept.
+func blueZEntryUnpaired(info string) bool {
+	return blueZProperty(info, "Paired") == "no" && blueZProperty(info, "Bonded") == "no"
+}
+
+// blueZProperty returns the value of a property in bluetoothctl info output,
+// which prints one "Name: value" line per property. Only a line that starts
+// with the property name counts, so the text of a device name or alias is
+// never taken for one. The value is empty when no line states the property or
+// when lines contradict each other.
+func blueZProperty(info, property string) string {
+	value := ""
+	for line := range strings.Lines(info) {
+		name, stated, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || name != property {
+			continue
+		}
+		stated = strings.TrimSpace(stated)
+		if stated == "" || (value != "" && stated != value) {
+			return ""
+		}
+		value = stated
+	}
+	return value
 }
 
 // Close closes the transport and releases resources.
@@ -1120,6 +1307,9 @@ func (t *BLETransport) Close() (err error) {
 
 	if disconnectErr := t.Disconnect(); disconnectErr != nil {
 		err = disconnectErr
+	}
+	if revokeErr := t.revokeGrantedTrust(); revokeErr != nil {
+		err = errors.Join(err, revokeErr)
 	}
 
 	return err
@@ -1164,8 +1354,8 @@ func (t *BLETransport) isDevicePaired(address string) bool {
 	if err != nil {
 		return false
 	}
-	outputStr := string(output)
-	return contains(outputStr, "Paired: yes") || contains(outputStr, "Bonded: yes")
+	info := string(output)
+	return blueZProperty(info, "Paired") == "yes" || blueZProperty(info, "Bonded") == "yes"
 }
 
 // disconnectBlueZDevice disconnects a device without removing bonding info.
@@ -1181,34 +1371,47 @@ func (t *BLETransport) disconnectBlueZDevice(address string) error {
 }
 
 // removeBlueZDevice removes a device from the BlueZ cache using bluetoothctl.
-// WARNING: This removes bonding info too! Use refreshBlueZDevice for bonded devices.
+// WARNING: This removes bonding info too! Go through clearBlueZDevice, which
+// keeps every entry that may hold a bond.
+// The trust this transport granted goes with the entry, so its record does too:
+// the trust of an entry that appears later is not this transport's to take
+// back. Caller holds t.mu.
 func (t *BLETransport) removeBlueZDevice(address string) error {
 	output, err := t.bluetoothctl("remove", address)
 	if err != nil {
 		return &MessageError{Msg: fmt.Sprintf("bluetoothctl remove failed: %v, output: %s", err, output)}
 	}
+	delete(t.grantedTrust, trustKey(address))
 	return nil
 }
 
-// refreshBlueZDevice attempts to refresh a device's D-Bus state without removing bonding.
-// For bonded devices, this tries disconnect + reconnect to refresh stale state.
-// For non-bonded devices, it removes and re-adds.
-func (t *BLETransport) refreshBlueZDevice(address string) {
-	if t.isDevicePaired(address) {
-		// Device is bonded - don't remove, just disconnect and let it reconnect
-		t.log.Debug("device is bonded, refreshing without removing", "address", address)
-		if err := t.disconnectBlueZDevice(address); err != nil {
-			t.log.Warn("failed to disconnect BlueZ device", "address", address, "error", err)
+// clearBlueZDevice clears the BlueZ state of a device without losing a bond.
+// The entry is removed only when BlueZ reports it as neither paired nor
+// bonded. Any other entry, also one whose pairing state cannot be read, is
+// disconnected and kept, and so is the entry of an unconfirmed attempt. Caller
+// holds t.mu.
+func (t *BLETransport) clearBlueZDevice(address string) {
+	if !t.attemptUnconfirmed {
+		output, err := t.bluetoothctl("info", address)
+		if err == nil && blueZEntryUnpaired(string(output)) {
+			t.log.Info("removing BlueZ device without a bond", "address", address)
+			if err := t.removeBlueZDevice(address); err != nil {
+				t.log.Warn("failed to remove BlueZ device", "address", address, "error", err)
+			}
+			return
 		}
-		t.sleep(300 * time.Millisecond)
-	} else {
-		// Not bonded - safe to remove stale cache entry
-		t.log.Debug("device is not bonded, removing stale cache entry", "address", address)
-		if err := t.removeBlueZDevice(address); err != nil {
-			t.log.Warn("failed to remove BlueZ device", "address", address, "error", err)
-		}
-		t.sleep(300 * time.Millisecond)
 	}
+	t.log.Debug("keeping the BlueZ device", "address", address, "unconfirmed", t.attemptUnconfirmed)
+	if err := t.disconnectBlueZDevice(address); err != nil {
+		t.log.Warn("failed to disconnect BlueZ device", "address", address, "error", err)
+	}
+}
+
+// refreshBlueZDevice refreshes a device's D-Bus state without removing a
+// bond, and gives BlueZ time to settle. Caller holds t.mu.
+func (t *BLETransport) refreshBlueZDevice(address string) {
+	t.clearBlueZDevice(address)
+	t.sleep(300 * time.Millisecond)
 }
 
 // trustBlueZDevice trusts a device in BlueZ, which is required for BLE connections.
@@ -1218,6 +1421,73 @@ func (t *BLETransport) trustBlueZDevice(address string) error {
 		return &MessageError{Msg: fmt.Sprintf("bluetoothctl trust failed: %v, output: %s", err, output)}
 	}
 	return nil
+}
+
+// trustKey is the spelling of address that grantedTrust is keyed by. A saved
+// address and a scanned one may differ in case and mean the same device.
+func trustKey(address string) string {
+	return strings.ToUpper(address)
+}
+
+// grantTrustLocked marks address trusted in BlueZ so the bond survives
+// reconnects. Only a device BlueZ reports as not trusted is trusted, and it is
+// recorded in grantedTrust: the grant stays provisional until KeepTrust, and
+// Close restores the device to untrusted otherwise. A device whose trust
+// cannot be read keeps the trust it has, because Close could not tell whether
+// to take the grant back. An address already recorded is trusted again
+// without reading its state, and stays recorded until its entry is removed.
+// Caller holds t.mu.
+func (t *BLETransport) grantTrustLocked(address string) error {
+	if _, granted := t.grantedTrust[trustKey(address)]; !granted {
+		info, err := t.bluetoothctl("info", address)
+		if err != nil {
+			t.log.Debug("trust state of BlueZ device unreadable, leaving it unchanged", "address", address, "error", err)
+			return nil
+		}
+		if trusted := blueZProperty(string(info), "Trusted"); trusted != "no" {
+			t.log.Debug("BlueZ device is not reported as untrusted, leaving its trust unchanged",
+				"address", address, "trusted", trusted)
+			return nil
+		}
+	}
+	if err := t.trustBlueZDevice(address); err != nil {
+		return err
+	}
+	if t.grantedTrust == nil {
+		t.grantedTrust = make(map[string]string)
+	}
+	t.grantedTrust[trustKey(address)] = address
+	return nil
+}
+
+// KeepTrust makes the trust granted to the device of the newest link
+// permanent, also after that link was closed. Call it once the device proved
+// who it is (pairing saved, or a session handshake with a paired device
+// succeeded). Trust granted to any other address during earlier attempts
+// stays provisional: nothing was proved there, and Close revokes it.
+func (t *BLETransport) KeepTrust() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.grantedTrust, trustKey(t.ConnectedAddress()))
+}
+
+// revokeGrantedTrust untrusts every device whose trust this transport
+// granted and nobody kept. A device BlueZ no longer knows has no trust
+// flag left to clear.
+func (t *BLETransport) revokeGrantedTrust() error {
+	t.mu.Lock()
+	granted := t.grantedTrust
+	t.grantedTrust = nil
+	t.mu.Unlock()
+
+	var errs []error
+	for _, address := range granted {
+		output, err := t.bluetoothctl("untrust", address)
+		if err != nil && !contains(string(output), "not available") {
+			errs = append(errs, &MessageError{Msg: fmt.Sprintf("bluetoothctl untrust failed: %v, output: %s", err, output)})
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // contains checks if s contains substr (simple helper to avoid strings import).

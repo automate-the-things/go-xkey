@@ -37,11 +37,11 @@ func (c *listBackendsClient) ListBackends(_ context.Context, _ ...transport.List
 	return &transport.ListBackendsResponse{Backends: c.backends}, nil
 }
 
-// newListenHandler builds a listen handler with a software attestor and the
+// newListenHandler builds a listen handler with no TPM evidence and the
 // given bridge.
 func newListenHandler(t *testing.T, bridge *pairing.Bridge) *listenRequestHandler {
 	t.Helper()
-	handler, err := newListenRequestHandler(newTestLogger(), nil, pairing.AttestationModeSoftware, bridge)
+	handler, err := newListenRequestHandler(newTestLogger(), nil, nil, pairing.AttestationModeSoftware, bridge)
 	require.NoError(t, err)
 	return handler
 }
@@ -117,7 +117,11 @@ func TestListenHandler_BridgeServesRemoteMethods(t *testing.T) {
 // configured attestor still answers remote.attestDevice: the laptop's own TPM
 // produces the quote, not xkmsd.
 func TestListenHandler_LocalAttestationWinsOverBridge(t *testing.T) {
-	handler := newListenHandler(t, newTestBridge(t, &listBackendsClient{}))
+	// The bridge has no TPM handle, so it would answer -32010; a quote can
+	// only come from the attestor configured on the handler.
+	handler, err := newListenRequestHandler(newTestLogger(), &attestQuoteTPM{}, nil, pairing.AttestationModeAuto,
+		newTestBridge(t, &listBackendsClient{}))
+	require.NoError(t, err)
 
 	nonce := make([]byte, 32)
 	raw, err := handler.HandleRequest(context.Background(),
@@ -129,8 +133,9 @@ func TestListenHandler_LocalAttestationWinsOverBridge(t *testing.T) {
 
 	result, err := pairingproto.DecodeResult[pairingproto.RemoteAttestDeviceResult](resp)
 	require.NoError(t, err)
-	assert.Equal(t, "software", result.SecurityLevel,
-		"the software attestor configured on the handler must produce the result")
+	assert.Equal(t, "tpm2", result.Format,
+		"the TPM attestor configured on the handler must produce the result")
+	assert.Equal(t, []byte("quoted"), result.QuoteData)
 }
 
 // mustEncodeRequest encodes a JSON-RPC request for the handler under test.

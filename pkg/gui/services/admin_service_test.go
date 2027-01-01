@@ -336,6 +336,38 @@ func TestAdminService_ListBackends(t *testing.T) {
 	})
 }
 
+// TestAdminService_ListBackends_MarksLocal checks that only the backends of
+// this machine are marked as local, and that the registry keeps its metadata.
+func TestAdminService_ListBackends_MarksLocal(t *testing.T) {
+	svc := NewAdminService()
+	registry := backendregistry.NewMemoryRegistry()
+	svc.SetBackendRegistry(registry)
+	metadata := map[string]string{"library_path": "/mock/a.so"}
+	require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+		ID: "hsm", Location: backendregistry.LocationLocal,
+		Category: backendregistry.CategoryPKCS11, Metadata: metadata,
+	}))
+	require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+		ID: "plain", Location: backendregistry.LocationLocal, Category: backendregistry.CategorySoftware,
+	}))
+
+	backends, err := svc.ListBackends()
+	require.NoError(t, err)
+	require.Len(t, backends, 2)
+	for _, b := range backends {
+		assert.Equal(t, "local", b.Metadata["source"], b.ID)
+	}
+	assert.Equal(t, map[string]string{"library_path": "/mock/a.so"}, metadata)
+
+	svc.SetRemoteBackendsFunc(func() ([]BackendInfo, error) {
+		return []BackendInfo{{ID: "hsm", Type: "pkcs11"}}, nil
+	})
+	backends, err = svc.ListBackends()
+	require.NoError(t, err)
+	require.Len(t, backends, 1)
+	assert.NotContains(t, backends[0].Metadata, "source")
+}
+
 // TestAdminService_ListBackends_RegistryPIVCapability verifies that when a
 // software backend is registered in the backend registry with PIV capability,
 // the ListBackends method returns it with PIV=true in its capabilities.
@@ -574,6 +606,10 @@ type mockBackendRegistry struct {
 	defaultBackendID string
 }
 
+func (m *mockBackendRegistry) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
+}
+
 func newMockBackendRegistry() *mockBackendRegistry {
 	return &mockBackendRegistry{}
 }
@@ -664,6 +700,10 @@ type mockBackendRegistryWithTPM struct {
 	tpmBackend *backendregistry.RegisteredBackend
 }
 
+func (m *mockBackendRegistryWithTPM) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
+}
+
 func newMockBackendRegistryWithTPM() *mockBackendRegistryWithTPM {
 	backend := &backendregistry.RegisteredBackend{
 		ID:          "tpm2",
@@ -741,6 +781,10 @@ func (m *mockBackendRegistryWithTPM) Close() error {
 // registry-based convertRegisteredBackend path with PIV capability.
 type mockBackendRegistryWithSoftware struct {
 	softwareBackend *backendregistry.RegisteredBackend
+}
+
+func (m *mockBackendRegistryWithSoftware) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
 }
 
 func newMockBackendRegistryWithSoftware() *mockBackendRegistryWithSoftware {
@@ -1110,6 +1154,10 @@ type mockFullRegistry struct {
 	setDefaultErr error
 	registerErr   error
 	registered    []*backendregistry.RegisteredBackend
+}
+
+func (m *mockFullRegistry) Replace(_ func(*backendregistry.RegisteredBackend) bool, _ []*backendregistry.RegisteredBackend) error {
+	return nil
 }
 
 func newMockFullRegistry() *mockFullRegistry {

@@ -18,13 +18,16 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/serverid"
 	"github.com/automate-the-things/go-xkey/pkg/serverregistry"
 	"github.com/automate-the-things/go-xkey/pkg/tokenstore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -116,7 +119,7 @@ func TestRunAuthLoginPIV_NoCertificateInSlot(t *testing.T) {
 
 // TestRunAuthLoginPIV_UnregisteredServerIsReachedByURL proves a PIV login
 // needs no WebAuthn registration: an unregistered server is reached by the
-// URL given (here an unbound port, so the login itself fails), rather than
+// URL given (here an unbound port, so the connection fails), rather than
 // refused at the registry lookup.
 func TestRunAuthLoginPIV_UnregisteredServerIsReachedByURL(t *testing.T) {
 	tmpHome := t.TempDir()
@@ -126,14 +129,14 @@ func TestRunAuthLoginPIV_UnregisteredServerIsReachedByURL(t *testing.T) {
 
 	err := runAuthLoginPIV(authPIVCmd("9a", "software"), slog.Default(), "https://127.0.0.1:1")
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrAuthPIVLoginFailed)
+	assert.ErrorIs(t, err, ErrAuthConnectFailed)
 	assert.NotErrorIs(t, err, ErrAuthServerLookupFailed)
 }
 
-// TestRunAuthLoginPIV_ConnectionRefused proves the flow reaches the actual
-// mTLS login attempt once the slot certificate and server registration are
-// in place: a TCP connection refused by an unbound local port surfaces as
-// ErrAuthPIVLoginFailed rather than failing earlier in cert/registry setup.
+// TestRunAuthLoginPIV_ConnectionRefused proves the flow reaches the network
+// once the slot certificate and server registration are in place: a refused
+// TCP connection ends the command where the server is identified, before the
+// login itself.
 func TestRunAuthLoginPIV_ConnectionRefused(t *testing.T) {
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
@@ -145,7 +148,61 @@ func TestRunAuthLoginPIV_ConnectionRefused(t *testing.T) {
 
 	err := runAuthLoginPIV(authPIVCmd("9a", "software"), slog.Default(), serverURL)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrAuthPIVLoginFailed)
+	assert.ErrorIs(t, err, ErrAuthConnectFailed)
+	assert.NotErrorIs(t, err, ErrAuthPIVLoginFailed)
+}
+
+// TestRunAuthLoginPIV_AnotherTrustedKeyGetsNoLogin answers the identification
+// with one key and the login connection with another. The CA of the second is
+// trusted, so only the binding to the identified key refuses it. The slot
+// certificate must not reach that server either, not even in a handshake that
+// carries no login request; the login to the identified server at the end shows
+// that the test server does record a certificate it is given.
+func TestRunAuthLoginPIV_AnotherTrustedKeyGetsNoLogin(t *testing.T) {
+	t.Setenv("XKEY_HOME", t.TempDir())
+	isolateCertPIV(t)
+	generateTestPIVKey(t)
+	srv, fixture := newPrivateCASessionTestServer(t)
+	srv.register(t, "")
+	stubServerIdentity(t, serverid.Of(newAuthTLSFixture(t).server.Certificate()))
+
+	cmd := authPIVCmd("9a", "software")
+	cmd.Flags().String("tls-ca", fixture.writeCAFile(t), "")
+	cmd.SetOut(io.Discard)
+	err := runAuthLoginPIV(cmd, slog.Default(), srv.URL)
+	require.ErrorIs(t, err, ErrAuthPIVLoginFailed)
+	var refused *xkms.LoginClientError
+	require.ErrorAs(t, err, &refused, "the login connection itself is refused")
+
+	// The server is done with a connection only after it has read what the
+	// client sent, so nothing can still arrive after this.
+	require.Eventually(t, fixture.conns.allClosed, 10*time.Second, 5*time.Millisecond)
+	assert.Empty(t, fixture.conns.presentedCerts(), "the server with the other key received a client certificate")
+	assert.Zero(t, srv.loginCount())
+	_, err = loadStoredSession(t, srv.URL)
+	require.ErrorIs(t, err, tokenstore.ErrTokenNotFound)
+
+	stubServerIdentity(t, serverid.Of(srv.Certificate()))
+	require.NoError(t, runAuthLoginPIV(cmd, slog.Default(), srv.URL))
+	assert.Len(t, fixture.conns.presentedCerts(), 1)
+}
+
+// TestRunAuthLoginPIV_UnidentifiedServerGetsNoLogin proves a server that no
+// trust source verifies ends the command before the login.
+func TestRunAuthLoginPIV_UnidentifiedServerGetsNoLogin(t *testing.T) {
+	t.Setenv("XKEY_HOME", t.TempDir())
+	isolateCertPIV(t)
+	generateTestPIVKey(t)
+	srv, _ := newPrivateCASessionTestServer(t)
+	srv.register(t, "")
+
+	err := runAuthLoginPIV(authPIVCmd("9a", "software"), slog.Default(), srv.URL)
+	require.ErrorIs(t, err, ErrAuthConnectFailed)
+	assert.NotErrorIs(t, err, ErrAuthPIVLoginFailed)
+
+	assert.Zero(t, srv.loginCount())
+	_, err = loadStoredSession(t, srv.URL)
+	require.ErrorIs(t, err, tokenstore.ErrTokenNotFound)
 }
 
 // TestRunAuthLoginPIV_StoresTheTokenPair drives a whole PIV login against a

@@ -687,6 +687,7 @@ func TestFC3_OIDCService_ExecuteScript_NonExitError(t *testing.T) {
 		ClientID: "id",
 	}
 	require.NoError(t, svc.AddProvider(entry))
+	saveTestTokens(t, svc, "exec-test")
 
 	// Use a script that exits with code 1 to exercise the ExitError path.
 	result, err := svc.ExecuteScript("exec-test", "exit 1")
@@ -705,6 +706,7 @@ func TestFC3_OIDCService_ExecuteScript_ExitCode2(t *testing.T) {
 		ClientID: "id",
 	}
 	require.NoError(t, svc.AddProvider(entry))
+	saveTestTokens(t, svc, "exec-exit2")
 
 	result, err := svc.ExecuteScript("exec-exit2", "exit 2")
 	require.NoError(t, err)

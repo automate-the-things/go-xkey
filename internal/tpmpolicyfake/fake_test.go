@@ -98,12 +98,22 @@ func TestFake_VerifyDetectsDriftAndUpdateRecaptures(t *testing.T) {
 	assert.False(t, v.Match)
 	assert.Equal(t, []transport.TPMPolicyBranchVerification{{Name: "branch-1", Mismatched: []uint{7}, Approved: true}}, v.Branches)
 
+	// Like go-xkms v0.70, an update by name alone of a pcr policy is
+	// refused: its values move only through a signed CoRIM for a branch.
 	_, err = f.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot"})
-	require.NoError(t, err)
+	assert.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)
 	v, err = f.TPMPolicyVerify(ctx, &transport.TPMPolicyRequest{Name: "boot"})
 	require.NoError(t, err)
-	assert.True(t, v.Match)
+	assert.False(t, v.Match)
 	assert.True(t, v.Approved)
+
+	// A policy with no pcr condition is re-approved by name.
+	_, err = f.TPMPolicyCreate(ctx, &transport.TPMPolicyCreateRequest{Name: "pin", Branches: []transport.TPMPolicyBranch{
+		{Conditions: []transport.TPMPolicyCondition{{Type: transport.TPMPolicyConditionAuthValue}}}}})
+	require.NoError(t, err)
+	p, err := f.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "pin"})
+	require.NoError(t, err)
+	assert.True(t, p.Approved)
 }
 
 // TestFake_UpdateBranchRecordsTheReference proves a branch update approves
@@ -126,9 +136,11 @@ func TestFake_UpdateBranchRecordsTheReference(t *testing.T) {
 	assert.Nil(t, p.Branches[0].Reference, "only the named branch is updated")
 	assert.Equal(t, &transport.TPMPolicyReference{Digest: digest[:]}, p.Branches[1].Reference)
 
-	p, err = f.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot"})
+	_, err = f.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot"})
+	assert.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate, "a pcr policy is not re-captured by name")
+	p, err = f.TPMPolicyGet(ctx, &transport.TPMPolicyRequest{Name: "boot"})
 	require.NoError(t, err)
-	assert.Nil(t, p.Branches[1].Reference, "a live capture drops the reference")
+	assert.Equal(t, &transport.TPMPolicyReference{Digest: digest[:]}, p.Branches[1].Reference, "the refusal keeps the reference")
 
 	_, err = f.TPMPolicyUpdate(ctx, &transport.TPMPolicyUpdateRequest{Name: "boot", Branch: "next"})
 	assert.ErrorIs(t, err, xkms.ErrTPMPolicyBranchUpdate)

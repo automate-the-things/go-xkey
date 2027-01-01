@@ -15,11 +15,16 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strconv"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -65,9 +70,8 @@ type BackendConfig struct {
 
 // TPM2SubConfig holds TPM2-specific backend parameters.
 type TPM2SubConfig struct {
-	Device    string `yaml:"device" json:"device" mapstructure:"device"`
-	Simulator bool   `yaml:"simulator" json:"simulator" mapstructure:"simulator"`
-	Hash      string `yaml:"hash" json:"hash" mapstructure:"hash"`
+	Device string `yaml:"device" json:"device" mapstructure:"device"`
+	Hash   string `yaml:"hash" json:"hash" mapstructure:"hash"`
 }
 
 // FIDO2Config holds settings for the FIDO2/WebAuthn authenticator.
@@ -213,11 +217,18 @@ type OIDCConfig struct {
 	CallbackPort int    `yaml:"callback_port" json:"callback_port" mapstructure:"callback_port"`
 }
 
-// AgentConfig holds the address `xkey agent start` serves enrolled agents
-// on: host:port, where a bare ":port" binds every interface. It is the
-// defaults-layer value `--listen` overrides.
+// AgentConfig holds the settings of the agent server `xkey agent start`
+// and the GUI run. ListenAddress is host:port, where a bare ":port" binds
+// every interface; it is the defaults-layer value `--listen` overrides.
+// TLSCertFile and TLSKeyFile are the server's certificate and key, which
+// the agent server needs to start; TLSCAFile is the CA whose certificates
+// it requires from agents. All three are empty by default, and the
+// --tls-cert, --tls-key and --tls-ca flags override them.
 type AgentConfig struct {
 	ListenAddress string `yaml:"listen_address" json:"listen_address" mapstructure:"listen_address"`
+	TLSCertFile   string `yaml:"tls_cert_file" json:"tls_cert_file" mapstructure:"tls_cert_file"`
+	TLSKeyFile    string `yaml:"tls_key_file" json:"tls_key_file" mapstructure:"tls_key_file"`
+	TLSCAFile     string `yaml:"tls_ca_file" json:"tls_ca_file" mapstructure:"tls_ca_file"`
 }
 
 // TPMConfig holds direct TPM access parameters.
@@ -243,6 +254,156 @@ type PasswordProtectionConfig struct {
 type TrustConfig struct {
 	Roots       []string `yaml:"roots" json:"roots" mapstructure:"roots"`
 	SystemTrust bool     `yaml:"system_trust" json:"system_trust" mapstructure:"system_trust"`
+
+	// StorePath is the directory of the CLI's trust store, as it was written.
+	// Empty means the trust directory under the xKey data directory. Read it
+	// through ResolveStorePath, which knows what a relative path starts from.
+	StorePath string `yaml:"store_path,omitempty" json:"store_path,omitempty" mapstructure:"store_path"`
+
+	// Bootstrap holds the settings of `xkey trust bootstrap`.
+	Bootstrap TrustBootstrapConfig `yaml:"bootstrap,omitempty" json:"bootstrap" mapstructure:"bootstrap"`
+
+	// storePathBase is the directory of the configuration file that holds a
+	// relative StorePath. It is empty for every other StorePath.
+	storePathBase string
+}
+
+// ErrTrustStorePathRelative indicates a relative trust.store_path that does
+// not come from a configuration file, such as one from the environment.
+var ErrTrustStorePathRelative = errors.New(
+	"config: trust.store_path must be an absolute path when it is not set in the configuration file")
+
+// ResolveStorePath returns the directory StorePath names, or "" when it is not
+// set. A relative path starts from the directory of the configuration file it
+// is written in, so that it names one directory from every working directory.
+// Any other relative path is ErrTrustStorePathRelative.
+func (c TrustConfig) ResolveStorePath() (string, error) {
+	if c.StorePath == "" || filepath.IsAbs(c.StorePath) {
+		return c.StorePath, nil
+	}
+	if c.storePathBase == "" {
+		return "", ErrTrustStorePathRelative
+	}
+	return filepath.Join(c.storePathBase, c.StorePath), nil
+}
+
+// setStorePathBase records the directory of configFile when StorePath is a
+// relative path from that file. The environment wins over the file, so with a
+// value there the path is not from the file. A fault does not fail the load,
+// because most commands never open the store; ResolveStorePath returns it.
+func (c *TrustConfig) setStorePathBase(configFile string) {
+	if c.StorePath == "" || filepath.IsAbs(c.StorePath) || os.Getenv(envPrefix+"_TRUST_STORE_PATH") != "" {
+		return
+	}
+	if path, err := filepath.Abs(configFile); err == nil {
+		c.storePathBase = filepath.Dir(path)
+	}
+}
+
+// TrustBootstrapConfig holds the settings of `xkey trust bootstrap`. The
+// command checks them, not Validate: a fault here must not stop the commands
+// that never read this section.
+type TrustBootstrapConfig struct {
+	// MethodOrder lists the methods to try, in order: dane, noise, spki, direct.
+	MethodOrder []string `yaml:"method_order,omitempty" json:"method_order,omitempty" mapstructure:"method_order"`
+
+	// PerMethodTimeout is a Go duration ("10s"). It is a string so that a
+	// value that cannot be parsed fails the bootstrap and not every load.
+	PerMethodTimeout string `yaml:"per_method_timeout,omitempty" json:"per_method_timeout,omitempty" mapstructure:"per_method_timeout"`
+
+	// ServerURL is the server every method bootstraps from. The server_url of
+	// a method enables that method and must not differ from it.
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
+
+	DANE   TrustBootstrapDANEConfig   `yaml:"dane,omitempty" json:"dane" mapstructure:"dane"`
+	Noise  TrustBootstrapNoiseConfig  `yaml:"noise,omitempty" json:"noise" mapstructure:"noise"`
+	SPKI   TrustBootstrapSPKIConfig   `yaml:"spki,omitempty" json:"spki" mapstructure:"spki"`
+	Direct TrustBootstrapDirectConfig `yaml:"direct,omitempty" json:"direct" mapstructure:"direct"`
+
+	// decodeIssue is set by the load when a value of the section has the
+	// wrong type.
+	decodeIssue *trustBootstrapIssue
+}
+
+// trustBootstrapIssue is a trust.bootstrap fault found at load: the error, and
+// the section as it was read.
+type trustBootstrapIssue struct {
+	err error
+	raw any
+}
+
+// trustBootstrapFields is TrustBootstrapConfig without its methods, so that
+// they can use the default encoding.
+type trustBootstrapFields TrustBootstrapConfig
+
+// UnmarshalMapstructure decodes the section. It converts no type, unlike the
+// load of the other sections: an unquoted 0 is not a duration. Only a text for
+// a list is split at its commas, the form an environment variable has. A value
+// of the wrong type does not fail the load, because most commands never read
+// this section; DecodeError returns it.
+func (c *TrustBootstrapConfig) UnmarshalMapstructure(input any) error {
+	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		DecodeHook: stringToWeakSliceHookFunc(","),
+		RootName:   "trust.bootstrap",
+		Result:     (*trustBootstrapFields)(c),
+	})
+	if err == nil {
+		err = decoder.Decode(input)
+	}
+	if err != nil {
+		c.decodeIssue = &trustBootstrapIssue{err: err, raw: input}
+	}
+	return nil
+}
+
+// DecodeError returns why the section could not be read, or nil. The error
+// names the setting and its type, and not its value.
+func (c TrustBootstrapConfig) DecodeError() error {
+	if c.decodeIssue == nil {
+		return nil
+	}
+	return c.decodeIssue.err
+}
+
+// MarshalYAML writes a section that could not be read as it was, so that
+// saving the configuration does not drop the setting that is wrong.
+func (c TrustBootstrapConfig) MarshalYAML() (any, error) {
+	if c.decodeIssue != nil {
+		return c.decodeIssue.raw, nil
+	}
+	return trustBootstrapFields(c), nil
+}
+
+// IsZero reports whether the section is empty. A section that could not be
+// read is not, even if none of its values were.
+func (c TrustBootstrapConfig) IsZero() bool {
+	return reflect.ValueOf(c).IsZero()
+}
+
+// TrustBootstrapDANEConfig holds the settings of the DANE/TLSA method.
+type TrustBootstrapDANEConfig struct {
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
+	Hostname  string `yaml:"hostname,omitempty" json:"hostname,omitempty" mapstructure:"hostname"`
+	DNSServer string `yaml:"dns_server,omitempty" json:"dns_server,omitempty" mapstructure:"dns_server"`
+}
+
+// TrustBootstrapNoiseConfig holds the settings of the Noise method.
+type TrustBootstrapNoiseConfig struct {
+	ServerAddr string `yaml:"server_addr,omitempty" json:"server_addr,omitempty" mapstructure:"server_addr"`
+
+	// ServerKey is the hex-encoded static public key of the server.
+	ServerKey string `yaml:"server_key,omitempty" json:"server_key,omitempty" mapstructure:"server_key"`
+}
+
+// TrustBootstrapSPKIConfig holds the settings of the SPKI-pinned TLS method.
+type TrustBootstrapSPKIConfig struct {
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
+	PinSHA256 string `yaml:"pin_sha256,omitempty" json:"pin_sha256,omitempty" mapstructure:"pin_sha256"`
+}
+
+// TrustBootstrapDirectConfig holds the settings of the plain HTTPS method.
+type TrustBootstrapDirectConfig struct {
+	ServerURL string `yaml:"server_url,omitempty" json:"server_url,omitempty" mapstructure:"server_url"`
 }
 
 // AttestationConfig holds attestation authority settings.
@@ -328,8 +489,7 @@ type RemoteBackendConfig struct {
 
 // TPM2BackendConfig holds TPM2-specific settings for a local backend.
 type TPM2BackendConfig struct {
-	Device    string `yaml:"device" json:"device" mapstructure:"device"`
-	Simulator bool   `yaml:"simulator" json:"simulator" mapstructure:"simulator"`
+	Device string `yaml:"device" json:"device" mapstructure:"device"`
 }
 
 // PKCS11BackendConfig holds PKCS#11-specific settings for a local backend.

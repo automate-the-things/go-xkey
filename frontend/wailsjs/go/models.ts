@@ -124,6 +124,8 @@ export namespace config {
 	    lock_pairing_application_policy: boolean;
 	    phone_sync_allow_secret_export: boolean;
 	    lock_phone_sync_policy: boolean;
+	    phone_allow_tcp_transport: boolean;
+	    lock_phone_transport_policy: boolean;
 	    organization_name: string;
 	    policy_version: number;
 	
@@ -172,6 +174,8 @@ export namespace config {
 	        this.lock_pairing_application_policy = source["lock_pairing_application_policy"];
 	        this.phone_sync_allow_secret_export = source["phone_sync_allow_secret_export"];
 	        this.lock_phone_sync_policy = source["lock_phone_sync_policy"];
+	        this.phone_allow_tcp_transport = source["phone_allow_tcp_transport"];
+	        this.lock_phone_transport_policy = source["lock_phone_transport_policy"];
 	        this.organization_name = source["organization_name"];
 	        this.policy_version = source["policy_version"];
 	    }
@@ -1193,6 +1197,7 @@ export namespace services {
 	    pin_strategy: string;
 	    seal_strategy: string;
 	    hardware_backed: boolean;
+	    startup_error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppStatus(source);
@@ -1226,6 +1231,7 @@ export namespace services {
 	        this.pin_strategy = source["pin_strategy"];
 	        this.seal_strategy = source["seal_strategy"];
 	        this.hardware_backed = source["hardware_backed"];
+	        this.startup_error = source["startup_error"];
 	    }
 	}
 	export class AttestCertInfo {
@@ -2135,6 +2141,7 @@ export namespace services {
 	    description: string;
 	    is_default: boolean;
 	    details?: Record<string, string>;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SealerInfo(source);
@@ -2150,6 +2157,7 @@ export namespace services {
 	        this.description = source["description"];
 	        this.is_default = source["is_default"];
 	        this.details = source["details"];
+	        this.error = source["error"];
 	    }
 	}
 	export class EnvironmentProbe {
@@ -4312,6 +4320,7 @@ export namespace services {
 	    is_expired: boolean;
 	    fingerprint: string;
 	    pem: string;
+	    error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RemoteCertificateInfo(source);
@@ -4330,6 +4339,7 @@ export namespace services {
 	        this.is_expired = source["is_expired"];
 	        this.fingerprint = source["fingerprint"];
 	        this.pem = source["pem"];
+	        this.error = source["error"];
 	    }
 	}
 	export class RemoteKeyInfo {

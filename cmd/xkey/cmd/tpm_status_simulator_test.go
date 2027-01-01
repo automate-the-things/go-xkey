@@ -34,8 +34,8 @@ import (
 )
 
 func TestRunTPMStatus_Simulator_JSON(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
 		c.outputFormat = "json"
 	})
 
@@ -51,8 +51,10 @@ func TestRunTPMStatus_Simulator_JSON(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &status); err != nil {
 		t.Fatalf("json.Unmarshal(%q) error = %v", buf.String(), err)
 	}
-	if status.Type != "Simulator" {
-		t.Errorf("status.Type = %q, want %q", status.Type, "Simulator")
+	// The simulator reports the reference implementation's vendor string, so
+	// it reads as software: never hardware.
+	if status.Type != tpmTypeSoftware {
+		t.Errorf("status.Type = %q, want %q", status.Type, tpmTypeSoftware)
 	}
 	if status.Provisioned {
 		t.Error("status.Provisioned = true on a fresh simulator, want false")
@@ -87,8 +89,8 @@ func TestRunTPMStatus_Simulator_JSON(t *testing.T) {
 }
 
 func TestRunTPMStatus_Simulator_Text(t *testing.T) {
+	useTPMSimulator(t)
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = true
 		c.outputFormat = "text"
 	})
 
@@ -109,12 +111,16 @@ func TestRunTPMStatus_Simulator_Text(t *testing.T) {
 			t.Errorf("output = %q, want it to mention %q", out, want)
 		}
 	}
+	// The whole line, spelled out: a missing line, a bare type or a type
+	// presented as verified all fail.
+	if wantType := "\nType:            Software (as the TPM reports itself, not verified)\n"; !strings.Contains(out, wantType) {
+		t.Errorf("output = %q, want the type line %q", out, wantType)
+	}
 }
 
 func TestRunTPMStatus_DeviceNotFound(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-tpm-device")
 	withTPMCfg(t, func(c *tpmConfig) {
-		c.useSimulator = false
 		c.device = missing
 	})
 

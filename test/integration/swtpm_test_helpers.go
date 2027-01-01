@@ -15,10 +15,10 @@
 
 // Package xkey — ephemeral swtpm lifecycle for the TPM2 barrier CLI tests.
 //
-// The in-process go-tpm-tools simulator (used by the "xkey barrier ...
-// --tpm-simulator" flag and its unit tests) cannot be shared across separate
-// OS processes: each "xkey" CLI invocation is a brand-new process with its
-// own blank virtual TPM, so a root key sealed by one invocation can never be
+// The in-process go-tpm-tools simulator (used only by the unit tests; no
+// xkey flag selects it) cannot be shared across separate OS processes: each
+// "xkey" CLI invocation is a brand-new process with its own blank virtual
+// TPM, so a root key sealed by one invocation can never be
 // unsealed by another. swtpm solves this the same way real hardware does: it
 // is a persistent external TPM emulator exposed as a unix-socket device
 // (opened via linuxudstpm exactly like real hardware, per the ".sock" suffix
@@ -217,7 +217,7 @@ func provisionSwtpm(sockPath string) error {
 			provErr := tpm.Provision(nil)
 			if provErr == nil {
 				// Provision is TCG-only (EK + Shared SRK + IAK). The "xkey
-				// barrier ... --tpm-simulator" subprocess this swtpm serves
+				// barrier ... --tpm-device" subprocess this swtpm serves
 				// seals through the default TPM2Strategy, which resolves its
 				// storage parent exclusively off the Platform SRK -- never
 				// the Shared SRK -- so it must be enrolled here too, on this

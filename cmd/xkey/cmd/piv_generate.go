@@ -334,6 +334,9 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := recordPIVGenerate(ctx, pivCfg.Backend, slot, outputFormat); err != nil {
+		return err
+	}
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
 		Backend:      string(pivCfg.Backend),
 		Slot:         string(slot),

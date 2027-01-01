@@ -8,13 +8,13 @@
   import ExtensionPairingDialog from '$lib/components/ExtensionPairingDialog.svelte';
   import VaultBrowserRequestDialog from '$lib/components/VaultBrowserRequestDialog.svelte';
   import AppLockOverlay from '$lib/components/AppLockOverlay.svelte';
+  import StartupErrorBanner from '$lib/components/StartupErrorBanner.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import XKeyBrandIcon from '$lib/components/XKeyBrandIcon.svelte';
-  import TouchButton from '$lib/components/TouchButton.svelte';
+  import TouchPrompt from '$lib/components/TouchPrompt.svelte';
   import LockButton from '$lib/components/LockButton.svelte';
-  import { touchPending } from '$lib/stores/touch';
+  import { touchRequest } from '$lib/stores/touch';
   import { callBackend, callBackendVoid, isWailsAvailable } from '$lib/api/backend';
-  import { addNotification } from '$lib/stores/notifications';
   import SetupWizard from './views/SetupWizard.svelte';
   import AuthLoginGate from '$lib/components/AuthLoginGate.svelte';
   import AdminApp from './views/AdminApp.svelte';
@@ -149,14 +149,36 @@
     return false;
   }
 
-  async function handleTouch(): Promise<void> {
-    const approved = await callBackend<boolean>('FIDO2DeviceService', 'ApproveTouchRequest');
-    if (!approved) {
-      addNotification('error', 'Touch approval failed — is the authenticator running?');
+  // The wizard stays open until it says that it is done. The setup:completed
+  // and setup:user_onboarded events set setupComplete as soon as the backend is
+  // done, while the user still has to see the results.
+  let wizardOpen = false;
+  $: if (!$setupComplete) wizardOpen = true;
+
+  /** Fetches the startup state and applies the enterprise mode and policy. */
+  async function loadStartupState(): Promise<StartupState | null> {
+    const state = await callBackend<StartupState>('SetupWizardService', 'GetStartupState');
+    startupState = state;
+    if (state && !state.setup_complete) {
+      setSetupComplete(false);
     }
-    // Do NOT call clearTouchPending() here — the backend emits
-    // fido2:touch_resolved on success, which clears the pending state
-    // via the event listener in events.ts.
+    if (state?.enterprise_mode) {
+      setEnterpriseMode(true);
+      // Load enterprise policy for navigation filtering.
+      const policy = await callBackend<Record<string, any>>('SetupWizardService', 'GetPolicy');
+      if (policy) {
+        setEnterprisePolicy(policy);
+      }
+    }
+    return state;
+  }
+
+  /** Closes the wizard. Provisioning may have made this an enterprise
+   * installation since the app started, so read the state again first. */
+  async function handleWizardComplete(): Promise<void> {
+    await loadStartupState();
+    setSetupComplete(true);
+    wizardOpen = false;
   }
 
   onMount(async () => {
@@ -222,22 +244,9 @@
       setTPMAvailable((tpmStatus?.available || tpmStatus?.device_exists) ?? false);
     }
 
-    // Fetch startup state from backend
-    const state = await callBackend<StartupState>('SetupWizardService', 'GetStartupState');
-    startupState = state;
+    const state = await loadStartupState();
 
     if (state) {
-      if (!state.setup_complete) {
-        setSetupComplete(false);
-      }
-      if (state.enterprise_mode) {
-        setEnterpriseMode(true);
-        // Load enterprise policy for navigation filtering.
-        const policy = await callBackend<Record<string, any>>('SetupWizardService', 'GetPolicy');
-        if (policy) {
-          setEnterprisePolicy(policy);
-        }
-      }
       // In personal mode, auto-authenticate as user (barrier unseal is sufficient)
       if (state.setup_complete && !state.enterprise_mode) {
         // Call backend to set user mode
@@ -248,8 +257,8 @@
   });
 </script>
 
-{#if !$setupComplete}
-  <SetupWizard mode={startupState?.enterprise_wizard_mode ?? ''} on:complete={() => setSetupComplete(true)} />
+{#if wizardOpen}
+  <SetupWizard mode={startupState?.enterprise_wizard_mode ?? ''} on:complete={handleWizardComplete} />
 {:else if $isEnterpriseMode && $authMode === 'locked'}
   <AuthLoginGate on:authenticated={handleAuthenticated} />
 {:else if $authMode === 'so_admin'}
@@ -404,7 +413,11 @@
       <div class="header-spacer"></div>
       <div class="header-actions">
         <LockButton />
-        <TouchButton pending={$touchPending} onTouch={handleTouch} />
+        <!-- A new request replaces the whole prompt, so that a click that began
+             on the old one cannot end on a button of the new one. -->
+        {#key $touchRequest}
+          <TouchPrompt request={$touchRequest} />
+        {/key}
       </div>
     </div>
     <div class="view-container">
@@ -460,10 +473,12 @@
 </div>
 {/if}
 
-<svelte:window on:mousemove={reportActivity} on:keydown={reportActivity} />
+<!-- Capture: an open Modal stops keydown before it bubbles to the window. -->
+<svelte:window on:mousemove={reportActivity} on:keydown|capture={reportActivity} />
 
 <Toast />
 <AppLockOverlay />
+<StartupErrorBanner />
 <ShutdownOverlay />
 <VaultBrowserRequestDialog
   bind:open={vaultRequestOpen}

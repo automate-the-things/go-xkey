@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
@@ -102,6 +103,31 @@ func TestLoadFromPath_FileNotFound(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrConfigNotFound),
 		"expected ErrConfigNotFound, got %v", err)
+}
+
+// TestLoadFromPath_ReadsTheConfigFileOnce proves that viper and the check of
+// the allow-list as written get the bytes of one read. No file exists at the
+// path, so a second way to read it would fail the load. It must not run in
+// parallel, because it replaces a package variable.
+func TestLoadFromPath_ReadsTheConfigFileOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "xkey.yaml")
+	var paths []string
+	readConfigBytes = func(name string) ([]byte, error) {
+		paths = append(paths, name)
+		return []byte("log:\n  level: debug\npolicy:\n  pairing_allowed_applications:\n" +
+			"    - package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"), nil
+	}
+	t.Cleanup(func() { readConfigBytes = os.ReadFile })
+
+	cfg, err := LoadFromPath(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{path}, paths, "the config file must be read once")
+	assert.Equal(t, "debug", cfg.Log.Level)
+	assert.Equal(t, []pairing.AllowedApplication{
+		{PackageName: "com.example.app", SigningDigests: []string{allowListDigestA}},
+	}, cfg.Policy.PairingAllowedApplications)
+	_, err = PolicyCanonicalJSON(&cfg.Policy)
+	assert.NoError(t, err, "the allow-list must carry no fault")
 }
 
 func TestLoadFromPath_InvalidYAML(t *testing.T) {
@@ -280,7 +306,6 @@ device:
 	// Backend
 	assert.Equal(t, "tpm2", cfg.Backend.Default)
 	assert.Equal(t, "/dev/tpmrm0", cfg.Backend.TPM2.Device)
-	assert.True(t, cfg.Backend.TPM2.Simulator)
 	assert.Equal(t, "sha384", cfg.Backend.TPM2.Hash)
 
 	// FIDO2
@@ -521,6 +546,68 @@ func TestLoadFromPath_EnvOverride_CompositeLeafIsRejected(t *testing.T) {
 	}
 }
 
+// TestLoadFromPath_EnvOverride_AllowListBesideAFileListIsRejected proves that
+// the variable of the allow-list fails the load when the file gives the list
+// too, and that a load without the environment does not see the variable.
+func TestLoadFromPath_EnvOverride_AllowListBesideAFileListIsRejected(t *testing.T) {
+	entry := "package_name: com.example.app\n      signing_digests: [" + allowListDigestA + "]\n"
+	for name, list := range map[string]string{
+		"list":           "    - " + entry,
+		"empty list":     "    []\n",
+		"single mapping": "      " + entry,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xkey.yaml")
+			require.NoError(t, os.WriteFile(path,
+				[]byte("policy:\n  pairing_allowed_applications:\n"+list), 0o600))
+			t.Setenv("XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS", "com.example.other")
+
+			cfg, err := LoadFromPath(path)
+			require.Error(t, err)
+			assert.Nil(t, cfg)
+			assert.ErrorIs(t, err, ErrConfigLoadFailed)
+
+			_, err = LoadFromPathForEdit(path)
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// TestLoadFromPath_ReplacedAllowListErrorIsTrueForEachSource proves that the
+// error for a list of the file that another value replaces names the variable
+// and the second key in the file, whichever of them replaced it.
+func TestLoadFromPath_ReplacedAllowListErrorIsTrueForEachSource(t *testing.T) {
+	list := "policy:\n  pairing_allowed_applications:\n    - package_name: com.example.app\n"
+	for name, tc := range map[string]struct{ content, env, replacedBy string }{
+		"environment variable": {list, "com.example.other", "a string is used"},
+		"section in another case": {
+			list + "Policy:\n  policy_version: 1\n", "", "a []pairing.AllowedApplication is used",
+		},
+		"dotted key": {list + "policy.pairing_allowed_applications: text\n", "", "a string is used"},
+		"mapping in place of the list": {
+			"policy:\n  pairing_allowed_applications:\n    package_name: com.example.app\n",
+			"com.example.other", "a string is used",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xkey.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			if tc.env != "" {
+				t.Setenv("XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS", tc.env)
+			}
+
+			cfg, err := LoadFromPath(path)
+			require.Error(t, err)
+			assert.Nil(t, cfg)
+			assert.ErrorIs(t, err, ErrConfigLoadFailed)
+			assert.Contains(t, err.Error(), tc.replacedBy)
+			assert.Contains(t, err.Error(), "XKEY_POLICY_PAIRING_ALLOWED_APPLICATIONS")
+			assert.Contains(t, err.Error(), "second key in the file")
+			assert.NotContains(t, err.Error(), "is a list in the config file")
+		})
+	}
+}
+
 // TestLoadFromPath_PIVEnvOverride proves the piv.* leaves registered by
 // registerConfigKeys are reachable through XKEY_PIV_* the same way every
 // other section is: the environment wins over the file, and a key the file
@@ -675,6 +762,146 @@ func TestLoad_NoConfigFiles_InvalidEnvironmentIsRejected(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConfigInvalid)
 }
 
+// TestLoadForEdit_IgnoresEnvironment proves that the loader for a config that
+// is saved again holds the values of the file and the defaults only, reads the
+// same files as Load, and refuses the same faults.
+func TestLoadForEdit_IgnoresEnvironment(t *testing.T) {
+	setup := func(t *testing.T) {
+		t.Helper()
+		SetConfigDir(t.TempDir())
+		t.Cleanup(ResetConfigDir)
+		previous := systemConfDir
+		systemConfDir = t.TempDir()
+		t.Cleanup(func() { systemConfDir = previous })
+
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+		t.Setenv("XKEY_PHONE_TCP_TRANSPORT_ENABLED", "true")
+		t.Setenv("XKEY_XKMSD_ADDRESS", "env.example.com:9443")
+	}
+
+	t.Run("user file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log:\n  level: warn\n"), 0o600))
+		require.NoError(t, os.WriteFile(SystemConfigPath(), []byte("log:\n  level: error\n"), 0o600))
+
+		loaded, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, "debug", loaded.Log.Level, "Load must see the environment")
+		require.True(t, loaded.Phone.TCPTransportEnabled, "Load must see the environment")
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		want := DefaultConfig()
+		want.Log.Level = "warn"
+		assert.Equal(t, want, cfg)
+	})
+
+	t.Run("system file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(SystemConfigPath(), []byte("log:\n  level: error\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		assert.Equal(t, "error", cfg.Log.Level)
+		assert.False(t, cfg.Phone.TCPTransportEnabled)
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		setup(t)
+		// A fault in the environment is no fault of the config to edit.
+		t.Setenv("XKEY_LOG_LEVEL", "shouting")
+
+		cfg, err := LoadForEdit()
+		require.NoError(t, err)
+		assert.Equal(t, DefaultConfig(), cfg)
+	})
+
+	t.Run("invalid value", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log:\n  level: shouting\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.ErrorIs(t, err, ErrConfigInvalid)
+		assert.Nil(t, cfg)
+	})
+
+	t.Run("unreadable file", func(t *testing.T) {
+		setup(t)
+		require.NoError(t, os.WriteFile(ConfigPath(), []byte("log: [\n"), 0o600))
+
+		cfg, err := LoadForEdit()
+		require.ErrorIs(t, err, ErrConfigLoadFailed)
+		assert.Nil(t, cfg)
+	})
+}
+
+// TestLoadFromHomeForEdit proves that the loader for the home's config reads
+// the files LoadFromHome reads, without the environment.
+func TestLoadFromHomeForEdit(t *testing.T) {
+	setup := func(t *testing.T) (home *xhome.Home, system string) {
+		t.Helper()
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+		t.Setenv("XKEY_TRUST_STORE_PATH", "/env/trust")
+		return &xhome.Home{Root: t.TempDir()}, useSystemConfig(t)
+	}
+	const relativeStore = "log:\n  level: warn\ntrust:\n  store_path: roots\n"
+
+	t.Run("home file", func(t *testing.T) {
+		home, system := setup(t)
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte(relativeStore), 0o600))
+		require.NoError(t, os.WriteFile(system, []byte("log:\n  level: error\n"), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, "warn", cfg.Log.Level)
+		assert.Equal(t, "roots", cfg.Trust.StorePath)
+	})
+
+	t.Run("system file", func(t *testing.T) {
+		home, system := setup(t)
+		require.NoError(t, os.WriteFile(system, []byte(relativeStore), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, "warn", cfg.Log.Level)
+		assert.Equal(t, filepath.Join(filepath.Dir(system), "roots"), cfg.Trust.StorePath,
+			"the path must name the same directory from the home's file")
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		home, _ := setup(t)
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.NoError(t, err)
+		assert.Equal(t, DefaultConfig(), cfg)
+	})
+
+	t.Run("damaged file", func(t *testing.T) {
+		home, _ := setup(t)
+		require.NoError(t, os.WriteFile(home.ConfigPath(), []byte("log: [\n"), 0o600))
+
+		cfg, err := LoadFromHomeForEdit(home)
+		require.ErrorIs(t, err, ErrConfigLoadFailed)
+		assert.Nil(t, cfg)
+	})
+}
+
+// TestLoadFromPathForEdit proves that the loader for a named file ignores the
+// environment and refuses a missing file.
+func TestLoadFromPathForEdit(t *testing.T) {
+	t.Setenv("XKEY_LOG_LEVEL", "debug")
+	path := filepath.Join(t.TempDir(), "custom.yaml")
+
+	cfg, err := LoadFromPathForEdit(path)
+	require.ErrorIs(t, err, ErrConfigNotFound)
+	assert.Nil(t, cfg)
+
+	require.NoError(t, os.WriteFile(path, []byte("log:\n  level: warn\n"), 0o600))
+	cfg, err = LoadFromPathForEdit(path)
+	require.NoError(t, err)
+	assert.Equal(t, "warn", cfg.Log.Level)
+}
+
 // TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies proves the same for
 // the home-directory loader, valid and invalid.
 func TestLoadFromHome_NoConfigFiles_EnvironmentStillApplies(t *testing.T) {
@@ -717,6 +944,152 @@ func TestLoadFromHomeGuarded_GuardPrecedesSystemFallback(t *testing.T) {
 		assert.Nil(t, cfg)
 		assert.Equal(t, 1, calls)
 	})
+}
+
+// danglingConfigLink creates a symbolic link at path whose target is missing.
+func danglingConfigLink(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing.yaml"), path))
+}
+
+// useSystemConfig redirects the system config path of the loaders to a
+// temporary path, which it returns.
+func useSystemConfig(t *testing.T) string {
+	t.Helper()
+	previous := systemConfDir
+	systemConfDir = t.TempDir()
+	t.Cleanup(func() { systemConfDir = previous })
+	return SystemConfigPath()
+}
+
+// requireDanglingRefused checks that a load was refused because of the
+// dangling link at path.
+func requireDanglingRefused(t *testing.T, cfg *Config, err error, path string) {
+	t.Helper()
+	require.ErrorIs(t, err, ErrConfigLoadFailed)
+	assert.NotErrorIs(t, err, os.ErrNotExist, "a caller must not take it for a missing config")
+	assert.ErrorContains(t, err, path, "the error names the link")
+	assert.Nil(t, cfg)
+}
+
+// TestLoad_DanglingLinkIsAnError proves that Load and LoadForEdit report a
+// config file that is a symbolic link to a missing file, and never fall back
+// past it.
+func TestLoad_DanglingLinkIsAnError(t *testing.T) {
+	for name, load := range map[string]func() (*Config, error){
+		"Load":        Load,
+		"LoadForEdit": LoadForEdit,
+	} {
+		t.Run(name+" user config", func(t *testing.T) {
+			SetConfigDir(t.TempDir())
+			t.Cleanup(ResetConfigDir)
+			require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
+			danglingConfigLink(t, ConfigPath())
+
+			cfg, err := load()
+			requireDanglingRefused(t, cfg, err, ConfigPath())
+		})
+
+		t.Run(name+" system config", func(t *testing.T) {
+			SetConfigDir(t.TempDir())
+			t.Cleanup(ResetConfigDir)
+			system := useSystemConfig(t)
+			danglingConfigLink(t, system)
+
+			cfg, err := load()
+			requireDanglingRefused(t, cfg, err, system)
+		})
+	}
+}
+
+// TestLoadFromHomeGuarded_DanglingLinkIsAnError proves the same for the home
+// loaders, and that a dangling home config is refused before the guard runs.
+func TestLoadFromHomeGuarded_DanglingLinkIsAnError(t *testing.T) {
+	t.Run("home config", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		require.NoError(t, os.WriteFile(useSystemConfig(t), []byte("log:\n  level: warn\n"), 0o600))
+		danglingConfigLink(t, home.ConfigPath())
+
+		calls := 0
+		cfg, err := LoadFromHomeGuarded(home, func() error { calls++; return nil })
+		requireDanglingRefused(t, cfg, err, home.ConfigPath())
+		assert.Zero(t, calls, "the guard is for an absent file only")
+
+		cfg, err = LoadFromHome(home)
+		requireDanglingRefused(t, cfg, err, home.ConfigPath())
+	})
+
+	t.Run("system config", func(t *testing.T) {
+		home := &xhome.Home{Root: t.TempDir()}
+		system := useSystemConfig(t)
+		danglingConfigLink(t, system)
+
+		cfg, err := LoadFromHome(home)
+		requireDanglingRefused(t, cfg, err, system)
+	})
+}
+
+// TestLoad_AbsentFilesFallBack guards old behaviour: it passes with and
+// without the check for a dangling link. An absent file yields the system
+// config, and with no file at all the defaults.
+func TestLoad_AbsentFilesFallBack(t *testing.T) {
+	SetConfigDir(t.TempDir())
+	t.Cleanup(ResetConfigDir)
+	home := &xhome.Home{Root: t.TempDir()}
+	system := useSystemConfig(t)
+
+	for name, load := range map[string]func() (*Config, error){
+		"Load":         Load,
+		"LoadFromHome": func() (*Config, error) { return LoadFromHome(home) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load()
+			require.NoError(t, err)
+			assert.Equal(t, DefaultConfig(), cfg)
+
+			require.NoError(t, os.WriteFile(system, []byte("log:\n  level: warn\n"), 0o600))
+			t.Cleanup(func() { require.NoError(t, os.Remove(system)) })
+			cfg, err = load()
+			require.NoError(t, err)
+			assert.Equal(t, "warn", cfg.Log.Level)
+		})
+	}
+}
+
+// A home config that is a symbolic link with a missing target is there and
+// cannot be read: an error, never a reason to use the system-wide file.
+func TestLoadFromHome_BrokenSymlinkIsAnError(t *testing.T) {
+	require.NoError(t, os.WriteFile(useSystemConfig(t),
+		[]byte("phone:\n  tcp_transport_enabled: true\n"), 0o600))
+
+	// With no home config at all the system file is read, so the refusal
+	// below is about the link.
+	home := &xhome.Home{Root: t.TempDir()}
+	cfg, err := LoadFromHome(home)
+	require.NoError(t, err)
+	require.True(t, cfg.Phone.TCPTransportEnabled)
+
+	target := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.Symlink(target, home.ConfigPath()))
+
+	cfg, err = LoadFromHome(home)
+	require.ErrorIs(t, err, ErrConfigLoadFailed)
+	assert.NotErrorIs(t, err, os.ErrNotExist, "a caller must not take it for a missing config")
+	assert.ErrorContains(t, err, home.ConfigPath())
+	assert.Nil(t, cfg)
+
+	cfg, err = LoadFromHomeGuarded(home, func() error {
+		t.Error("the system fallback must not be considered")
+		return nil
+	})
+	require.ErrorIs(t, err, ErrConfigLoadFailed)
+	assert.Nil(t, cfg)
+
+	// A link whose target exists is an ordinary home config.
+	require.NoError(t, os.WriteFile(target, []byte("phone:\n  tcp_transport_enabled: false\n"), 0o600))
+	cfg, err = LoadFromHome(home)
+	require.NoError(t, err)
+	assert.False(t, cfg.Phone.TCPTransportEnabled)
 }
 
 // TestLoad_UserConfigExists verifies that Load() reads the user config file

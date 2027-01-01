@@ -296,7 +296,7 @@ func TestListenHandler_AttestDeviceErrorCodes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler, err := newListenRequestHandler(discardLogger(), tt.tpm, tt.mode, nil)
+			handler, err := newListenRequestHandler(discardLogger(), tt.tpm, nil, tt.mode, nil)
 			require.NoError(t, err)
 
 			resp := c704dAttest(t, handler, tt.params)

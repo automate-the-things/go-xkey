@@ -64,6 +64,10 @@
   let pivVendor = '';
   let pivCards: { reader_name: string; card_vendor: string }[] = [];
   let pivLoading = false;
+  /** Why the last load of the cards failed; null when it did not fail. */
+  let pivLoadError: string | null = null;
+  /** The number of the newest load. The answer to an older one is dropped. */
+  let newestPIVLoad = 0;
 
   // shared
   let label = '';
@@ -72,6 +76,15 @@
   let addedFactor: AuthFactor | null = null;
 
   // ----- reactive -----
+
+  // Reset only when the wizard opens, not on each change the user makes. This
+  // comes before canAdvance, so that canAdvance sees the state after the reset.
+  let wasOpen = false;
+  $: if (open !== wasOpen) {
+    wasOpen = open;
+    resetPIVCards();
+    if (open) handleOpen();
+  }
 
   $: canAdvance = computeCanAdvance(step, selectedType, mtlsCertPEM, fido2Response, pivCertPEM, label);
 
@@ -97,7 +110,7 @@
 
   // ----- lifecycle -----
 
-  $: if (open) {
+  function handleOpen(): void {
     resetState();
     if (selectedType === 'piv') loadPIVCards();
   }
@@ -127,16 +140,17 @@
   }
 
   async function handleNext(): Promise<void> {
+    if (!canAdvance || busy) return;
     if (step === 3) {
       await submit();
       return;
     }
     error = '';
-    // When selecting PIV in step 1, load available cards
-    if (step === 1 && selectedType === 'piv') {
-      await loadPIVCards();
-    }
+    const loadCards = step === 1 && selectedType === 'piv';
+    // Go to the next step before the cards load: step 2 shows the progress,
+    // and a second click on Next cannot start a second load.
     step = (step + 1) as Step;
+    if (loadCards) await loadPIVCards();
   }
 
   async function submit(): Promise<void> {
@@ -219,9 +233,27 @@
 
   async function loadPIVCards(): Promise<void> {
     if (!isWailsAvailable()) return;
+    resetPIVCards();
+    const load = newestPIVLoad;
     pivLoading = true;
-    const cards = await SecurityFactorService.enumeratePIVCards();
+    let cards: typeof pivCards = [];
+    let failure: string | null = null;
+    try {
+      cards = await SecurityFactorService.enumeratePIVCards();
+    } catch (err) {
+      failure = (err as Error).message;
+    }
+    if (load !== newestPIVLoad) return;
     pivCards = cards;
+    pivLoadError = failure;
+    pivLoading = false;
+  }
+
+  /** Forgets the cards, and the answer to a load that still runs. */
+  function resetPIVCards(): void {
+    newestPIVLoad += 1;
+    pivCards = [];
+    pivLoadError = null;
     pivLoading = false;
   }
 
@@ -405,6 +437,15 @@
       <div class="piv-section">
         {#if pivLoading}
           <LoadingSpinner size={24} />
+        {:else if pivLoadError !== null}
+          <div class="empty-state-sm">
+            <Icon path={mdiAlert} size={32} color="var(--error)" />
+            <div role="alert">
+              <p class="text-body-medium">Could not read the PIV cards.</p>
+              <p class="text-body-small hint">{pivLoadError}</p>
+            </div>
+            <Button variant="text" on:click={loadPIVCards}>Refresh</Button>
+          </div>
         {:else if pivCards.length === 0}
           <div class="empty-state-sm">
             <Icon path={mdiCreditCardOutline} size={32} color="var(--on-surface-variant)" />

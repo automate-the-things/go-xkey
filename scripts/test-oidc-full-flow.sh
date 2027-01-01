@@ -11,12 +11,58 @@ TEST_STORE="/tmp/xkey-oidc-test-$$"
 TEST_EXEC_SCRIPT="${TEST_SCRIPT_DIR}/test-exec.sh"
 OUTPUT_FILE="$TEST_STORE/login-output.txt"
 
+LOGIN_PID=""
+LOGIN_EXIT=0
+
 cleanup() {
-    rm -rf "$TEST_STORE"
-    # Kill any background processes
-    jobs -p | xargs -r kill 2>/dev/null || true
+    # Kill the login, with every process it started
+    if [ -n "$LOGIN_PID" ]; then
+        kill -KILL -- "-$LOGIN_PID" 2>/dev/null || true
+        wait "$LOGIN_PID" 2>/dev/null || true
+    fi
+    rm -rf -- "${TEST_STORE:?}"
 }
 trap cleanup EXIT
+
+# Give the login up to 5 seconds to end
+await_login() {
+    local left=5
+    while [ "$left" -gt 0 ] && [ -n "$(jobs -rp)" ]; do
+        sleep 1
+        left=$((left - 1))
+    done
+}
+
+# Show the output of the login; return 1 when the log cannot be read
+show_login_output() {
+    local shown=0
+    echo "---"
+    if ! cat -- "$OUTPUT_FILE"; then
+        echo "ERROR: The login log is not available"
+        shown=1
+    fi
+    echo "---"
+    echo ""
+    return "$shown"
+}
+
+# fail_login MESSAGE: end the test while the login may still run, with the
+# exit code of the login and then its output
+fail_login() {
+    echo "ERROR: $1"
+    await_login
+    if [ -n "$(jobs -rp)" ]; then
+        echo "   The login is still running: stopping it"
+        kill -TERM -- "-$LOGIN_PID" 2>/dev/null || true
+        await_login
+        kill -KILL -- "-$LOGIN_PID" 2>/dev/null || true
+    fi
+    wait "$LOGIN_PID" || LOGIN_EXIT=$?
+    echo "ERROR: Login process exited with code $LOGIN_EXIT"
+    echo "Login output:"
+    show_login_output || true
+    exit 1
+}
 
 echo "=== Full OIDC Login Flow Test ==="
 echo ""
@@ -43,15 +89,17 @@ echo ""
 # Prepare test directory
 mkdir -p "$TEST_STORE"
 
-# Start the login flow in background
+# Start the login flow in background, in a process group of its own (set -m)
 echo "2. Starting OIDC login flow..."
+set -m
 "$XKEY_BIN" oidc login \
   --issuer http://localhost:8080/default \
   --client-id test-client \
   --token-store "${TEST_STORE}/tokens" \
   --exec "$TEST_EXEC_SCRIPT" \
-  --no-browser > "$OUTPUT_FILE" 2>&1 &
+  --no-browser < /dev/null > "$OUTPUT_FILE" 2>&1 &
 LOGIN_PID=$!
+set +m
 
 # Wait for the callback server to start and URL to be printed
 sleep 2
@@ -60,9 +108,7 @@ sleep 2
 AUTH_URL=$(grep -oP 'http://localhost:8080/default/authorize\S+' "$OUTPUT_FILE" || echo "")
 
 if [ -z "$AUTH_URL" ]; then
-    echo "ERROR: Could not extract authorization URL from output"
-    cat "$OUTPUT_FILE"
-    exit 1
+    fail_login "Could not extract authorization URL from output"
 fi
 
 echo "   Authorization URL extracted"
@@ -71,8 +117,7 @@ echo "   Authorization URL extracted"
 STATE=$(echo "$AUTH_URL" | grep -oP 'state=\K[^&]+' || echo "")
 
 if [ -z "$STATE" ]; then
-    echo "ERROR: Could not extract state from authorization URL"
-    exit 1
+    fail_login "Could not extract state from authorization URL"
 fi
 
 echo "   - State: ${STATE:0:20}..."
@@ -80,11 +125,15 @@ echo ""
 
 # Simulate browser completing the authorization
 echo "3. Simulating browser callback..."
-CALLBACK_RESULT=$(curl -s "http://localhost:8085/callback?code=mock-auth-code&state=$STATE")
+CURL_EXIT=0
+CALLBACK_RESULT=$(curl -sS "http://localhost:8085/callback?code=mock-auth-code&state=$STATE") || CURL_EXIT=$?
+
+if [ "$CURL_EXIT" -ne 0 ]; then
+    fail_login "Callback failed: curl exited with code $CURL_EXIT"
+fi
 
 if [[ "$CALLBACK_RESULT" != *"Authentication Successful"* ]]; then
-    echo "ERROR: Callback failed: $CALLBACK_RESULT"
-    exit 1
+    fail_login "Callback failed: $CALLBACK_RESULT"
 fi
 
 echo "   Callback: Authentication Successful"
@@ -92,18 +141,20 @@ echo ""
 
 # Wait for the login process to complete
 echo "4. Waiting for login flow to complete..."
-wait $LOGIN_PID
-LOGIN_EXIT=$?
+wait "$LOGIN_PID" || LOGIN_EXIT=$?
+
+if [ "$LOGIN_EXIT" -ne 0 ]; then
+    echo "ERROR: Login process exited with code $LOGIN_EXIT"
+else
+    echo "   Login process exited with code 0"
+fi
 
 echo ""
 echo "5. Login output:"
-echo "---"
-cat "$OUTPUT_FILE"
-echo "---"
-echo ""
+LOG_EXIT=0
+show_login_output || LOG_EXIT=$?
 
-if [ $LOGIN_EXIT -ne 0 ]; then
-    echo "ERROR: Login process exited with code $LOGIN_EXIT"
+if [ "$LOGIN_EXIT" -ne 0 ] || [ "$LOG_EXIT" -ne 0 ]; then
     exit 1
 fi
 
