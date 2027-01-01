@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -198,5 +200,112 @@ func TestStore_SecondHoldingOfOneNameRefused(t *testing.T) {
 				t.Fatalf("the first holding was replaced: %v", kept)
 			}
 		})
+	}
+}
+
+// caseFoldingBackend answers for a key as a file system that ignores case does.
+type caseFoldingBackend struct {
+	xkms.StorageBackend
+}
+
+func (b caseFoldingBackend) Exists(ctx context.Context, key string) (bool, error) {
+	return b.StorageBackend.Exists(ctx, strings.ToLower(key))
+}
+
+func (b caseFoldingBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	return b.StorageBackend.Get(ctx, strings.ToLower(key))
+}
+
+func (b caseFoldingBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return b.StorageBackend.PutIfAbsent(ctx, strings.ToLower(key), value)
+}
+
+func (b caseFoldingBackend) Delete(ctx context.Context, key string) error {
+	return b.StorageBackend.Delete(ctx, strings.ToLower(key))
+}
+
+// Two names whose storage keys differ in the case of their letters only.
+const (
+	caseTwinA = "aaa"
+	caseTwinB = "aaG"
+)
+
+func TestStore_DeleteLeavesTheHoldingWhoseKeyDiffersInCase(t *testing.T) {
+	ctx := context.Background()
+	t.Run("backend that keeps case", func(t *testing.T) {
+		store, err := NewBackendShareStore(xkms.NewStorageMemory(), BarrierPrefix)
+		if err != nil {
+			t.Fatalf("NewBackendShareStore: %v", err)
+		}
+		keys := store.(*backendShareStore)
+		if a, b := keys.key(caseTwinA), keys.key(caseTwinB); a == b || !strings.EqualFold(a, b) {
+			t.Fatalf("keys %q and %q must differ in case only", a, b)
+		}
+		for _, name := range []string{caseTwinA, caseTwinB} {
+			if err := store.Save(ctx, sampleHolding(t, name)); err != nil {
+				t.Fatalf("Save(%q): %v", name, err)
+			}
+		}
+		if err := store.Delete(ctx, caseTwinA); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if _, err := store.Load(ctx, caseTwinA); !errors.Is(err, ErrHoldingNotFound) {
+			t.Fatalf("Load of the deleted holding = %v, want ErrHoldingNotFound", err)
+		}
+		if _, err := store.Load(ctx, caseTwinB); err != nil {
+			t.Fatalf("Load of the other holding: %v", err)
+		}
+	})
+	t.Run("backend that ignores case", func(t *testing.T) {
+		store, err := NewBackendShareStore(caseFoldingBackend{xkms.NewStorageMemory()}, BarrierPrefix)
+		if err != nil {
+			t.Fatalf("NewBackendShareStore: %v", err)
+		}
+		if err := store.Save(ctx, sampleHolding(t, caseTwinB)); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+		if err := store.Delete(ctx, caseTwinA); !errors.Is(err, ErrHoldingNotFound) {
+			t.Fatalf("Delete of the name that has no holding = %v, want ErrHoldingNotFound", err)
+		}
+		if _, err := store.Load(ctx, caseTwinB); err != nil {
+			t.Fatalf("Load of the other holding: %v", err)
+		}
+	})
+}
+
+func TestStore_UnreadableRecordHidesNoOther(t *testing.T) {
+	ctx := context.Background()
+	backend := xkms.NewStorageMemory()
+	store, err := NewBackendShareStore(backend, BarrierPrefix)
+	if err != nil {
+		t.Fatalf("NewBackendShareStore: %v", err)
+	}
+	if err := store.Save(ctx, sampleHolding(t, "good")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	foreign := BarrierPrefix + "not base64"
+	for _, key := range []string{store.(*backendShareStore).key("bad"), foreign} {
+		if err := backend.Put(ctx, key, []byte("not-json")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+
+	for _, bad := range []string{"bad", foreign} {
+		holdings, err := store.List(ctx)
+		if len(holdings) != 1 || holdings[0].Name != "good" {
+			t.Fatalf("List() = %v, want the good holding", holdings)
+		}
+		if !errors.Is(err, ErrHoldingUnreadable) || !strings.Contains(err.Error(), strconv.Quote(bad)) {
+			t.Fatalf("List() error = %v, want ErrHoldingUnreadable that names %q", err, bad)
+		}
+		if _, err := store.Load(ctx, bad); !errors.Is(err, ErrHoldingUnreadable) {
+			t.Fatalf("Load(%q) = %v, want ErrHoldingUnreadable", bad, err)
+		}
+		if err := store.Delete(ctx, bad); err != nil {
+			t.Fatalf("Delete(%q): %v", bad, err)
+		}
+	}
+	if holdings, err := store.List(ctx); err != nil || len(holdings) != 1 {
+		t.Fatalf("List() after the deletes = %v, %v, want the good holding and no error", holdings, err)
 	}
 }

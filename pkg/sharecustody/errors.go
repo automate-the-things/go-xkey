@@ -40,6 +40,41 @@ var (
 	// an opened share among them.
 	ErrInvalidEnvelope = errors.New("sharecustody: not a sealed share envelope")
 
+	// ErrKeysExist refuses to make keys for a name that already has them.
+	ErrKeysExist = errors.New("sharecustody: the holder keys of this name already exist")
+
+	// ErrKeysNotFound reports that no holder keys have the given name.
+	ErrKeysNotFound = errors.New("sharecustody: holder keys not found")
+
+	// ErrKeysUnreadable reports a stored record that is not a pair of holder
+	// keys.
+	ErrKeysUnreadable = errors.New("sharecustody: stored holder keys cannot be read")
+
+	// ErrKeyBackendUnknown refuses a key backend that xkey does not know.
+	ErrKeyBackendUnknown = errors.New("sharecustody: unknown key backend; use tpm, piv, pkcs11 or software")
+
+	// ErrKeyBackendUnavailable refuses a key backend that this machine does
+	// not have. No other one is taken in its place.
+	ErrKeyBackendUnavailable = errors.New("sharecustody: key backend is not available")
+
+	// ErrNoApprovedSuite reports that no envelope suite may be used here.
+	ErrNoApprovedSuite = errors.New("sharecustody: no envelope suite is available")
+
+	// ErrSealerRequired reports an envelope key that the TPM sealed, on an
+	// xkey that cannot reach the TPM.
+	ErrSealerRequired = errors.New("sharecustody: the envelope key is sealed by the TPM, which is not available")
+
+	// ErrTPMNoPlatformSRK reports a TPM without the key that holder keys are
+	// made under.
+	ErrTPMNoPlatformSRK = errors.New("sharecustody: the TPM has no Platform SRK; run 'xkey tpm install' and then 'xkey tpm srk enroll'")
+
+	// ErrTPMBootStateChanged reports that the machine no longer boots as it did
+	// when the Platform SRK was enrolled. The TPM then uses no key under it.
+	ErrTPMBootStateChanged = errors.New("sharecustody: the firmware, the Secure Boot state or the kernel changed since the Platform SRK was enrolled, so the TPM refuses its keys")
+
+	// ErrTPMKeyRefused reports a key in the TPM that is not a certificate key.
+	ErrTPMKeyRefused = errors.New("sharecustody: the key in the TPM is not an ECDSA P-256 key")
+
 	// ErrNilStorage refuses a store without a storage backend.
 	ErrNilStorage = errors.New("sharecustody: storage backend must not be nil")
 )
