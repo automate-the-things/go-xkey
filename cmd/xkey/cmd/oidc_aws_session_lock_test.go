@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -310,8 +309,7 @@ func TestRunAWSAutoRefresh_FailedSaveIsTheStatusUntilASaveSucceeds(t *testing.T)
 			store, sessionStore := newAWSTestSessionStore(t, "seed-refresh")
 			credentialsFile := filepath.Join(t.TempDir(), "credentials")
 			pidFile := getAWSPIDFile(sessionStore, "us-east-1", "")
-			require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0o700))
-			require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600))
+			startWorkerProcess(t, withShellAsWorker(t), pidFile, "", "oidc", "aws", "--background-worker", "--region", "us-east-1")
 
 			var failed *OIDCRefreshStatus
 			var shown, credentials string
