@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -31,7 +32,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -2517,7 +2517,8 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 
 	// This login replaced the stored session, so a worker of the login before
 	// it has nothing left to refresh.
-	if err := stopPreviousWorker(out, pidFile, worker.name); err != nil {
+	previous := oidcLoginWorker{name: worker.name, tokenStore: worker.tokenStore, tokenStoreSet: worker.tokenStoreSet}
+	if err := stopPreviousWorker(out, pidFile, previous); err != nil {
 		return errors.Join(err, logFileHandle.Close())
 	}
 
@@ -2675,9 +2676,9 @@ const previousWorkerStopTimeout = 2 * time.Second
 // whose arguments are those of the worker for this name is signaled. A worker
 // in the middle of a request exits after it; it cannot store the result over
 // the new login's session, so the new worker does not wait longer for it.
-func stopPreviousWorker(out io.Writer, pidFile, name string) error {
+func stopPreviousWorker(out io.Writer, pidFile string, worker oidcLoginWorker) error {
 	pid, running := isProcessRunning(pidFile)
-	if !running || !isBackgroundWorker(pid, name) {
+	if !running || !isBackgroundWorker(pid, worker) {
 		return nil
 	}
 	process, err := os.FindProcess(pid)
@@ -2688,7 +2689,7 @@ func stopPreviousWorker(out io.Writer, pidFile, name string) error {
 		return &WrappedError{Msg: "failed to stop the previous background worker", Err: err}
 	}
 	deadline := time.Now().Add(previousWorkerStopTimeout)
-	for isBackgroundWorker(pid, name) {
+	for isBackgroundWorker(pid, worker) {
 		if time.Now().After(deadline) {
 			_, _ = fmt.Fprintf(out, "The worker of the previous login (PID %d) stops after its current refresh\n", pid)
 			return nil
@@ -2699,16 +2700,98 @@ func stopPreviousWorker(out io.Writer, pidFile, name string) error {
 	return nil
 }
 
-// isBackgroundWorker reports whether the process runs with the arguments
-// startBackgroundRefresh gives the worker for this name.
-func isBackgroundWorker(pid int, name string) bool {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	if err != nil {
-		return false
+// workerExecutable returns the path of the program a worker runs. Tests
+// replace it, as their stand-ins run another one.
+var workerExecutable = os.Executable
+
+// isBackgroundWorker reports whether process pid is the background worker of
+// the login that want describes.
+func isBackgroundWorker(pid int, want oidcLoginWorker) bool {
+	worker, ok := readLoginWorker(pid)
+	return ok && worker.sameAs(want)
+}
+
+// oidcLoginWorker says which login a background worker refreshes.
+type oidcLoginWorker struct {
+	name          string
+	tokenStore    string
+	tokenStoreSet bool // whether the login was given --token-store
+}
+
+// sameAs reports whether both workers refresh the same provider in the same
+// token store.
+func (w oidcLoginWorker) sameAs(other oidcLoginWorker) bool {
+	return cmp.Or(w.name, "default") == cmp.Or(other.name, "default") && w.sameStore(other)
+}
+
+// sameStore reports whether both workers use the same token store. Without
+// --token-store that is the barrier or the default directory, which differs
+// from the same directory given by the user.
+func (w oidcLoginWorker) sameStore(other oidcLoginWorker) bool {
+	if !w.tokenStoreSet || !other.tokenStoreSet {
+		return w.tokenStoreSet == other.tokenStoreSet
 	}
-	args := strings.Split(string(data), "\x00")
-	named := slices.Index(args, "--provider-name")
-	return slices.Contains(args, "--background-worker") && named >= 0 && named+1 < len(args) && args[named+1] == name
+	first, second := expandPath(w.tokenStore), expandPath(other.tokenStore)
+	if first == second {
+		return true
+	}
+	// One of the two may lead through a symbolic link.
+	firstInfo, firstErr := os.Stat(first)
+	secondInfo, secondErr := os.Stat(second)
+	return firstErr == nil && secondErr == nil && os.SameFile(firstInfo, secondInfo)
+}
+
+// readLoginWorker reads from the command line of process pid which login it
+// refreshes. ok is false when the process is not an `oidc login` background
+// worker of this program, or when the system does not tell.
+func readLoginWorker(pid int) (worker oidcLoginWorker, ok bool) {
+	proc := "/proc/" + strconv.Itoa(pid)
+	want, err := workerExecutable()
+	if err != nil {
+		return oidcLoginWorker{}, false
+	}
+	// An upgrade replaces the file under a running worker, and Linux then
+	// marks its path.
+	program, err := os.Readlink(proc + "/exe")
+	if err != nil || strings.TrimSuffix(program, " (deleted)") != want {
+		return oidcLoginWorker{}, false
+	}
+	data, err := os.ReadFile(proc + "/cmdline")
+	if err != nil {
+		return oidcLoginWorker{}, false
+	}
+	args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+	if len(args) < 3 || args[1] != "oidc" || args[2] != "login" {
+		return oidcLoginWorker{}, false
+	}
+	// startBackgroundRefresh gives every flag but --background-worker a value
+	// of its own. A value, such as the --exec command, is never read as a flag.
+	for i := 3; i < len(args); i++ {
+		flag := args[i]
+		if flag == "--background-worker" {
+			ok = true
+			continue
+		}
+		i++
+		if i == len(args) {
+			break
+		}
+		switch flag {
+		case "--provider-name":
+			worker.name = args[i]
+		case "--token-store":
+			worker.tokenStore, worker.tokenStoreSet = args[i], true
+		}
+	}
+	// A relative path starts at the worker's directory, not at this one's.
+	if ok && worker.tokenStoreSet && !filepath.IsAbs(worker.tokenStore) && !strings.HasPrefix(worker.tokenStore, "~/") {
+		dir, err := os.Readlink(proc + "/cwd")
+		if err != nil {
+			return oidcLoginWorker{}, false
+		}
+		worker.tokenStore = filepath.Join(dir, worker.tokenStore)
+	}
+	return worker, ok
 }
 
 // isProcessRunning checks if a process with the given PID file is running.

@@ -80,11 +80,36 @@ func startOIDCRefresh(t *testing.T, tokenStore, logFile string) (string, error) 
 }
 
 // startOldWorker starts a process that carries the arguments of the worker
-// named name, records it in pidFile and returns the channel its exit goes to.
-// setup is shell code the process runs first.
-func startOldWorker(t *testing.T, pidFile, name, setup string) (pid int, exited <-chan error) {
+// named name of tokenStore, records it in pidFile and returns the channel its
+// exit goes to. setup is shell code the process runs first.
+func startOldWorker(t *testing.T, pidFile, tokenStore, name, setup string) (pid int, exited <-chan error) {
 	t.Helper()
-	old := exec.Command("sh", "-c", setup+"while :; do sleep 0.05; done", "xkey", "--background-worker", "--provider-name", name)
+	return startWorkerProcess(t, withShellAsWorker(t), pidFile, setup,
+		"oidc", "login", "--background-worker", "--provider-name", name, "--token-store", tokenStore)
+}
+
+// withShellAsWorker makes the shell the program a worker is expected to run,
+// and returns its path.
+func withShellAsWorker(t *testing.T) string {
+	t.Helper()
+	shell, err := exec.LookPath("sh")
+	require.NoError(t, err)
+	shell, err = filepath.EvalSymlinks(shell)
+	require.NoError(t, err)
+	previous := workerExecutable
+	workerExecutable = func() (string, error) { return shell, nil }
+	t.Cleanup(func() { workerExecutable = previous })
+	return shell
+}
+
+// startWorkerProcess runs shell with exactly args, the first of which names
+// the script it runs in a directory of its own, records the process in
+// pidFile and returns the channel its exit goes to.
+func startWorkerProcess(t *testing.T, shell, pidFile, setup string, args ...string) (pid int, exited <-chan error) {
+	t.Helper()
+	old := exec.Command(shell, args...)
+	old.Dir = t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(old.Dir, args[0]), []byte(setup+"while :; do sleep 0.05; done\n"), 0600))
 	require.NoError(t, old.Start())
 	ended, done := make(chan error, 1), make(chan struct{})
 	go func() {
@@ -132,7 +157,7 @@ func TestStartBackgroundRefresh_ReplacesTheRunningWorker(t *testing.T) {
 	dir := t.TempDir()
 	tokenStore := filepath.Join(dir, "tokens")
 	pidFile := getPIDFile(tokenStore, "corp")
-	oldPID, exited := startOldWorker(t, pidFile, "corp", "")
+	oldPID, exited := startOldWorker(t, pidFile, tokenStore, "corp", "")
 
 	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "logs", "refresh.log"))
 	require.NoError(t, err)
@@ -157,7 +182,7 @@ func TestStartBackgroundRefresh_DoesNotWaitForABusyWorker(t *testing.T) {
 	tokenStore := filepath.Join(dir, "tokens")
 	pidFile := getPIDFile(tokenStore, "corp")
 	ready := filepath.Join(dir, "ready")
-	oldPID, _ := startOldWorker(t, pidFile, "corp", "trap '' TERM; : > '"+ready+"'; ")
+	oldPID, _ := startOldWorker(t, pidFile, tokenStore, "corp", "trap '' TERM; : > '"+ready+"'; ")
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(ready)
 		return err == nil
@@ -179,7 +204,7 @@ func TestStartBackgroundRefresh_LeavesAnotherProcessAlone(t *testing.T) {
 	dir := t.TempDir()
 	tokenStore := filepath.Join(dir, "tokens")
 	pidFile := getPIDFile(tokenStore, "corp")
-	_, exited := startOldWorker(t, pidFile, "another", "")
+	_, exited := startOldWorker(t, pidFile, tokenStore, "another", "")
 
 	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "logs", "refresh.log"))
 	require.NoError(t, err)
@@ -199,6 +224,7 @@ func TestStartBackgroundRefresh_LeavesAnotherProcessAlone(t *testing.T) {
 // is stopped. started returns those that were started, in order.
 func runningWorkers(t *testing.T) (started func() []*exec.Cmd) {
 	t.Helper()
+	shell := withShellAsWorker(t)
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "oidc"), []byte("while :; do sleep 0.05; done\n"), 0600))
 	var mu sync.Mutex
@@ -206,7 +232,7 @@ func runningWorkers(t *testing.T) (started func() []*exec.Cmd) {
 	withWorkerCommand(t, func(args ...string) (*exec.Cmd, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		worker := exec.Command("sh", args...)
+		worker := exec.Command(shell, args...)
 		worker.Dir = dir
 		workers = append(workers, worker)
 		return worker, nil
@@ -312,6 +338,108 @@ func TestStartBackgroundRefresh_WaitsForTheLock(t *testing.T) {
 	require.NoError(t, <-done)
 	assert.Empty(t, workers(), "a login whose session is gone starts no worker")
 	assert.NoFileExists(t, pidFile)
+}
+
+// copyOfShell copies shell to a path of its own and returns that.
+func copyOfShell(t *testing.T, shell string) string {
+	t.Helper()
+	program, err := os.ReadFile(shell)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "xkey")
+	require.NoError(t, os.WriteFile(path, program, 0700))
+	return path
+}
+
+// TestStartBackgroundRefresh_StopsOnlyItsOwnKindOfWorker proves that the PID
+// file alone stops nothing: the process must be this program's `oidc login`
+// worker for the same provider and token store.
+func TestStartBackgroundRefresh_StopsOnlyItsOwnKindOfWorker(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  func(tokenStore string) []string
+		other bool // the process runs another program
+	}{
+		{name: "another program", other: true, args: func(store string) []string {
+			return []string{"oidc", "login", "--background-worker", "--provider-name", "corp", "--token-store", store}
+		}},
+		{name: "AWS worker", args: func(string) []string {
+			return []string{"oidc", "aws", "--background-worker", "--region", "us-east-1", "--provider-name", "corp"}
+		}},
+		{name: "another command", args: func(store string) []string {
+			return []string{"login", "oidc", "--background-worker", "--provider-name", "corp", "--token-store", store}
+		}},
+		{name: "another token store", args: func(store string) []string {
+			return []string{"oidc", "login", "--background-worker", "--provider-name", "corp", "--token-store", store + "-2"}
+		}},
+		{name: "the default token store", args: func(string) []string {
+			return []string{"oidc", "login", "--background-worker", "--provider-name", "corp"}
+		}},
+		{name: "a login that is no worker", args: func(store string) []string {
+			return []string{"oidc", "login", "--exec", "--background-worker", "--provider-name", "corp", "--token-store", store}
+		}},
+		{name: "the name as another flag's value", args: func(store string) []string {
+			return []string{"oidc", "login", "--background-worker", "--provider-name", "other", "--token-store", store,
+				"--exec", "--provider-name", "--log-file", "corp"}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newPID := longStandInWorker(t)
+			dir := t.TempDir()
+			tokenStore := filepath.Join(dir, "tokens")
+			pidFile := getPIDFile(tokenStore, "corp")
+			shell := withShellAsWorker(t)
+			if tt.other {
+				shell = copyOfShell(t, shell)
+			}
+			oldPID, exited := startWorkerProcess(t, shell, pidFile, "", tt.args(tokenStore)...)
+
+			out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
+			require.NoError(t, err)
+			assert.NotContains(t, out, "previous login")
+			assert.NotEqual(t, oldPID, newPID())
+			select {
+			case err := <-exited:
+				t.Errorf("the process was stopped: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+		})
+	}
+}
+
+// TestStartBackgroundRefresh_StopsAWorkerOfAReplacedProgram proves that the
+// worker an upgrade left running, whose program file is gone, is stopped.
+func TestStartBackgroundRefresh_StopsAWorkerOfAReplacedProgram(t *testing.T) {
+	longStandInWorker(t)
+	dir := t.TempDir()
+	tokenStore := filepath.Join(dir, "tokens")
+	program := copyOfShell(t, withShellAsWorker(t))
+	workerExecutable = func() (string, error) { return program, nil }
+	oldPID, _ := startWorkerProcess(t, program, getPIDFile(tokenStore, "corp"), "",
+		"oidc", "login", "--background-worker", "--provider-name", "corp", "--token-store", tokenStore)
+	require.NoError(t, os.Remove(program))
+
+	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
+	require.NoError(t, err)
+	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+}
+
+// TestStartBackgroundRefresh_StopsAWorkerWithARelativeStore proves that a
+// relative --token-store is the one in the worker's own directory.
+func TestStartBackgroundRefresh_StopsAWorkerWithARelativeStore(t *testing.T) {
+	longStandInWorker(t)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "old.pid")
+	oldPID, _ := startOldWorker(t, pidFile, "tokens", "corp", "")
+	cwd, err := os.Readlink("/proc/" + strconv.Itoa(oldPID) + "/cwd")
+	require.NoError(t, err)
+	tokenStore := filepath.Join(cwd, "tokens")
+	require.NoError(t, os.MkdirAll(filepath.Dir(getPIDFile(tokenStore, "corp")), 0700))
+	require.NoError(t, os.Rename(pidFile, getPIDFile(tokenStore, "corp")))
+
+	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
+	require.NoError(t, err)
+	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
 }
 
 func TestStartBackgroundRefresh_ReportsUnusableDirectories(t *testing.T) {
