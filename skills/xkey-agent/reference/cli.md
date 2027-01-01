@@ -2604,7 +2604,7 @@ Usage: `xkey ssh profile add [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--folder` | string |  | Folder path (e.g. work/prod) |
-| `--host` | string |  | Target host (required) |
+| `--host` | string |  | Target host (required without --ssh-config-alias, and must differ from it) |
 | `--identity` | string |  | Local identity pin: an identity file path or agent:<SHA256-fingerprint> (implies --key-source=local) |
 | `--key` | string |  | SSH key name |
 | `--key-owner` | string |  | Key owner (default: none for a server profile, which uses the caller; local with --key-source=local) |
@@ -2614,7 +2614,7 @@ Usage: `xkey ssh profile add [flags]`
 | `--notes` | string |  | Free-form notes |
 | `--persist-session` | bool | false | Record embedded-console sessions from this profile in the persistent session store (GUI tabs restored after reload/restart; default memory-only) |
 | `--port` | int | 22 | Target port |
-| `--ssh-config-alias` | string |  | ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local) |
+| `--ssh-config-alias` | string |  | ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local); leave --host out to take the host from the ssh configuration |
 | `--user` | string |  | Remote user |
 
 ## xkey ssh profile get

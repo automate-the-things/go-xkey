@@ -41,6 +41,11 @@ var ErrSSHConnectTarget = errors.New("ssh connect: a profile name or user@host t
 // name or a way to reach the host.
 var ErrSSHProfileAddRequired = errors.New("ssh profile add: --name and (--host or --ssh-config-alias) are required")
 
+// ErrSSHProfileHostIsAlias is returned when `ssh profile add` gets the same
+// value for the host and the ssh_config alias. Such a profile is stored like
+// one with only the alias, so the host the user named would not be used.
+var ErrSSHProfileHostIsAlias = errors.New("ssh profile add: --host and --ssh-config-alias have the same value: leave --host out, so that the ssh configuration names the host")
+
 // ErrSSHProfileMoveFolder is returned when `ssh profile mv` gets no target folder.
 var ErrSSHProfileMoveFolder = errors.New("ssh profile mv: --folder is required")
 
@@ -134,14 +139,14 @@ func init() {
 	sshProfileCmd.AddCommand(sshProfileAddCmd, sshProfileListCmd, sshProfileGetCmd, sshProfileRemoveCmd, sshProfileMoveCmd)
 	sshProfileAddCmd.Flags().String("name", "", "Profile name (required)")
 	sshProfileAddCmd.Flags().String("folder", "", "Folder path (e.g. work/prod)")
-	sshProfileAddCmd.Flags().String("host", "", "Target host (required)")
+	sshProfileAddCmd.Flags().String("host", "", "Target host (required without --ssh-config-alias, and must differ from it)")
 	sshProfileAddCmd.Flags().Int("port", 22, "Target port")
 	sshProfileAddCmd.Flags().String("user", "", "Remote user")
 	sshProfileAddCmd.Flags().String("key", "", "SSH key name")
 	sshProfileAddCmd.Flags().String("key-scope", "user", "Key scope")
 	sshProfileAddCmd.Flags().String("key-owner", "", "Key owner (default: none for a server profile, which uses the caller; local with --key-source=local)")
 	sshProfileAddCmd.Flags().String("key-source", "", "Authentication key source: \"\" (xkey-managed, default) or \"local\" (ssh-agent/~/.ssh)")
-	sshProfileAddCmd.Flags().String("ssh-config-alias", "", "ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local)")
+	sshProfileAddCmd.Flags().String("ssh-config-alias", "", "ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local); leave --host out to take the host from the ssh configuration")
 	sshProfileAddCmd.Flags().String("identity", "", "Local identity pin: an identity file path or agent:<SHA256-fingerprint> (implies --key-source=local)")
 	sshProfileAddCmd.Flags().Bool("persist-session", false, "Record embedded-console sessions from this profile in the persistent session store (GUI tabs restored after reload/restart; default memory-only)")
 	sshProfileAddCmd.Flags().String("notes", "", "Free-form notes")
@@ -489,6 +494,9 @@ func runSSHProfileAdd(cmd *cobra.Command, _ []string) error {
 	persistSession, _ := cmd.Flags().GetBool("persist-session")
 	if name == "" || (host == "" && sshConfigAlias == "") {
 		return ErrSSHProfileAddRequired
+	}
+	if host != "" && host == sshConfigAlias {
+		return ErrSSHProfileHostIsAlias
 	}
 	// The profile store needs a host, and the system's ssh takes an alias in
 	// that place.
