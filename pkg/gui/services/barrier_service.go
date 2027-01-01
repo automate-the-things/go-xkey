@@ -860,13 +860,63 @@ func (s *BarrierService) bindStores(barrier *xkms.Barrier, base xkms.StorageBack
 	return &SentinelCauseError{Sentinel: ErrBarrierPostUnsealFailed, Cause: errors.Join(workErr, sealErr, closeErr)}
 }
 
-// ChangePassword re-seals the barrier root key with new credentials after
-// go-qrdb checks currentPassword. The barrier must be initialized and unsealed. For hardware-backed
-// strategies this is a no-op because those strategies do not use
-// password-derived wrapping keys.
+// ChangePassword re-wraps the barrier root key under newPassword after
+// go-qrdb checks currentPassword, and records that the barrier has a password
+// of its own. The barrier must be initialized and unsealed. A barrier that no
+// password wraps (TPM2, PKCS#11, a cloud KMS) is refused by go-qrdb and stays
+// as it was.
+//
+// A binding record that cannot be read stops the change with
+// ErrBarrierBindingUnreadable before currentPassword is tried. On a barrier
+// bound to the user PIN, a currentPassword that does not open it is
+// ErrBarrierCredentialNotVerified. When the record cannot be written, the
+// re-wrap is undone and the change fails.
 func (s *BarrierService) ChangePassword(currentPassword, newPassword string) error {
-	_, err := s.changePassword(currentPassword, newPassword)
+	// Seal waits until the root key and the record agree.
+	defer s.beginCredentialTx()()
+
+	binding, err := s.pinBinding()
+	if err != nil {
+		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
+	}
+
+	committed, err := s.changePassword(currentPassword, newPassword)
+	if !committed {
+		// go-qrdb refuses an empty password before it checks one.
+		if binding == BarrierPINBindingUserPIN && (currentPassword == "" || isBarrierCredentialMismatch(err)) {
+			return &SentinelCauseError{Sentinel: ErrBarrierCredentialNotVerified, Cause: err}
+		}
+		return err
+	}
+	if binding == BarrierPINBindingOwnPassword {
+		return err
+	}
+	if writeErr := s.writePINBinding(BarrierPINBindingOwnPassword); writeErr != nil {
+		s.log.Error("barrier: binding record not written, undoing the password change", "error", writeErr)
+		err = errors.Join(err, writeErr, s.undoPasswordChange(currentPassword, newPassword, binding))
+		return errors.Join(err, s.logBarrierEvent(audit.OpBarrierPasswordChanged, false, err, nil))
+	}
 	return err
+}
+
+// undoPasswordChange re-wraps the root key from newPassword back to
+// currentPassword and puts the binding record back to binding, since a write
+// that failed may still have stored its value. The record is left alone when
+// the barrier stays on newPassword. The caller holds the credential
+// transaction.
+func (s *BarrierService) undoPasswordChange(currentPassword, newPassword string, binding BarrierPINBinding) error {
+	committed, err := s.changePassword(newPassword, currentPassword)
+	if !committed {
+		s.log.Error("barrier: password change not undone", "error", err)
+		return errors.Join(ErrBarrierResealFailed, err)
+	}
+	if got, readErr := s.pinBinding(); readErr == nil && got == binding {
+		return err
+	}
+	if binding == BarrierPINBindingAbsent {
+		return errors.Join(err, s.GetBackend().Delete(s.context(), barrierPINBindingKey))
+	}
+	return errors.Join(err, s.writePINBinding(binding))
 }
 
 // changePassword is ChangePassword that also reports whether the new
@@ -881,9 +931,9 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	}
 
 	ctx := s.context()
-	// CredentialsFor: ChangePassword is a no-op for hardware-backed
-	// strategies, which are called with empty passwords by design (see
-	// the doc comment above); NewCredentials would reject that empty input.
+	// CredentialsFor, not NewCredentials: an empty password becomes the zero
+	// Credentials, which go-qrdb refuses with its own error, as it refuses a
+	// barrier that no password wraps (see ChangePassword).
 	// go-qrdb checks the current credentials before it re-wraps the root key.
 	current, credErr := xkms.CredentialsFor(ctx, []byte(currentPassword))
 	if credErr != nil {
