@@ -100,7 +100,8 @@ When you submit a login form with a user name xKey has not stored for that
 site, the extension can offer to save it. It does not offer to update a changed
 password for a user name it already has, and it saves nothing from a form
 without a user name. Change those entries in the app. Choosing "never for this
-site" adds the domain to an in-memory ignore list for the current session.
+site" adds the domain to an ignore list that the app saves in its data
+directory, so the choice is kept when you restart the app.
 
 ## Configure policy
 
