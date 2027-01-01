@@ -1865,9 +1865,10 @@
               </div>
               <Button variant="outline" icon={mdiTestTube} loading={testingNotification} on:click={async () => {
                 testingNotification = true;
-                const result = await callBackend('NotificationService', 'SendNotification', { title: 'xKey Test', message: 'Desktop notifications are working!' });
+                const ok = isWailsAvailable()
+                  && await callBackendVoid('NotificationService', 'SendNotification', { title: 'xKey Test', message: 'Desktop notifications are working!' });
                 testingNotification = false;
-                if (result !== null) {
+                if (ok) {
                   addNotification('success', 'Test notification sent');
                 } else {
                   addNotification('error', 'Failed to send test notification');

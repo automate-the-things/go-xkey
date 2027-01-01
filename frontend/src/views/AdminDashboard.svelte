@@ -20,7 +20,7 @@
   onMount(async () => {
     const [pinResult, tpmResult] = await Promise.all([
       callBackend<PINStatus>('PINService', 'GetPINStatus'),
-      callBackend<BackendTPMStatus>('TPMService', 'GetTPMStatus'),
+      callBackend<BackendTPMStatus>('TPMService', 'GetStatus'),
     ]);
     pinStatus = pinResult;
     tpmStatus = tpmResult;

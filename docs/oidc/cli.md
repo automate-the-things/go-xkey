@@ -95,8 +95,8 @@ delegated to the AWS DPoP flow automatically.
 ## `xkey oidc aws`
 
 Direct AWS Console native login (DPoP). See `pkg/oidc`'s DPoP documentation
-for the mechanism; this command's session (the DPoP private key and refresh
-token) is stored separately from the standard OIDC session, in its own
+for the mechanism; this command's session (the refresh token, and the DPoP
+private key or the name of the key [in the TPM](#the-dpop-key-in-the-tpm)) is stored separately from the standard OIDC session, in its own
 barrier-or-fallback store — the same decision the session storage flags
 table above describes for `--token-store`, applied to `--session-store`
 instead (see [architecture.md](architecture.md) for the full "where the
@@ -135,6 +135,7 @@ xkey oidc aws [flags]
 | `--exec` | | Execute a script after login |
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds |
 | `--session-store` | `~/.xkey/aws-session` | Session store directory; see the barrier-or-fallback decision above |
+| `--dpop-key` | `software` | What holds the DPoP key: `software`, `tpm` or `phone` (not available yet); see [The DPoP key in the TPM](#the-dpop-key-in-the-tpm) |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
 | `--barrier-password-file <path>` | | Read the barrier password from the first line of this file |
 | `--background` | `false` | Run auto-refresh in background |
@@ -233,7 +234,8 @@ Standard-OIDC flags (`--type oidc`): `--issuer` (required), `--client-id`
 `--callback-port`, `--scopes`, `--authorization-endpoint`,
 `--token-endpoint`, `--jwks-uri`, `--userinfo-endpoint`, `--token-encoding`.
 AWS flags (`--type aws`): `--region`/`-r` (required), `--profile`,
-`--credentials-file`, `--output`/`-o`, `--cross-device`, `--session-store`.
+`--credentials-file`, `--output`/`-o`, `--cross-device`, `--session-store`,
+`--dpop-key`.
 `remove` (aliases `rm`, `delete`) also stops any running background refresh
 for that provider.
 
@@ -285,6 +287,7 @@ xkey oidc aws [flags]
 | `--exec` | | Execute script after login |
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds |
 | `--session-store` | `~/.xkey/aws-session` | Directory of an unencrypted AWS session store (bypasses the barrier when set) |
+| `--dpop-key` | `software` | What holds the DPoP key: `software`, `tpm` or `phone` (not available yet) |
 | `--background` | `false` | Run auto-refresh in background |
 | `--log-file` | `~/.xkey/logs/aws-<region>.log` | Log file for background refresh |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
@@ -368,7 +371,60 @@ AWS sessions are stored for refresh token management:
 }
 ```
 
-The DPoP key is stored with the session because refresh requests must be signed with the same key that was used for the initial token request.
+A software DPoP key is stored with the session because refresh requests must be signed with the same key that was used for the initial token request.
+
+The session of a DPoP key that is held by hardware has three other fields instead:
+
+| Field | Description |
+|---|---|
+| `dpop_key_kind` | What holds the key: `software`, `tpm` or `phone`. A session without this field is a software session, and the refresh stops at any other value |
+| `dpop_key_ref` | The reference the hardware finds the key by |
+| `dpop_key_thumbprint` | The RFC 7638 thumbprint of the public key. A key with another thumbprint is refused |
+
+A `tpm` or `phone` session has these three fields and no `dpop_key_pem`: it never holds a private key.
+
+### The DPoP key in the TPM
+
+`--dpop-key` chooses what holds the DPoP key of the login:
+
+| Value | The key |
+|---|---|
+| `software` (default) | Is made in memory, and its private key is stored in the session |
+| `tpm` | Is made in this machine's TPM and cannot leave it. The session holds its name |
+| `phone` | Not available yet. The login is refused |
+
+```bash
+# Once per machine: the key is made under the Platform SRK
+xkey tpm install
+xkey tpm srk enroll
+
+# Log in with a key in the TPM
+xkey oidc aws --region us-east-1 --dpop-key tpm
+
+# Save the choice with a provider (field aws_dpop_key of oidc-providers.json)
+xkey oidc providers add --name aws-prod --type aws --region us-east-1 --dpop-key tpm
+xkey oidc login --provider aws-prod
+```
+
+Any other value is refused before the command does anything, and is never saved. `xkey oidc providers list` shows the choice as `DPoP key` when it is not `software`.
+
+With `tpm`, xkey never uses a software key instead:
+
+- When the TPM does not open, or has no Platform SRK, the login fails before the browser opens. It also fails there when the session store does not open, because the key is of no use without its session. `--session-store` names another directory.
+- A refresh opens the key by its name. When the TPM cannot use the key, the refresh fails, sends no request to AWS, and writes no credentials.
+- A login that replaces a stored session tries to delete the TPM key of that session, and a login that fails tries to delete its own key. When a deletion fails, xkey prints a warning with the name of the key. The next login tries again, with `--dpop-key tpm` or `software`, even while the earlier login still runs with `--auto-refresh`. It must use the same data directory (`XKEY_DATA_DIR`). The next login also tries to delete the key of a login that was stopped, once the process ID of that login is no longer in use. A login deletes its own key only while no session holds the key: after an error that comes later, the key stays with the stored session. A login that stops just before its session is stored can leave a key that no later login deletes, and xkey prints no message about it. The old session then stays stored and keeps its key.
+- `xkey oidc logout` does not remove an AWS session, so its key stays in the TPM until the next login replaces the session.
+
+**After an update of the firmware, the Secure Boot state or the kernel.** The TPM uses the key only while the machine boots as it did when the Platform SRK was enrolled. After a change, the session has ended, and the TPM also makes no new key until the Platform SRK is enrolled again. An enrolled Platform SRK is replaced only by these steps:
+
+```bash
+xkey tpm clear        # destroys every key in the TPM, not only the DPoP key
+xkey tpm install
+xkey tpm srk enroll
+xkey oidc aws --region us-east-1 --dpop-key tpm
+```
+
+To keep the other keys in the TPM, log in with `--dpop-key software` instead.
 
 ---
 
@@ -498,6 +554,7 @@ Direct AWS Console authentication using DPoP.
 - `--output` - Output mode (default: `aws-credentials`)
 - `--cross-device` - Enable cross-device authentication
 - `--session-store` - Session store directory
+- `--dpop-key` - What holds the DPoP key: `software` (default) or `tpm`; see [The DPoP key in the TPM](#the-dpop-key-in-the-tpm)
 
 ### Adding Providers
 
@@ -755,6 +812,7 @@ xkey oidc providers add [flags]
 | `--output`, `-o` | `aws-credentials` | Output mode |
 | `--cross-device` | `false` | Enable cross-device authentication |
 | `--session-store` | `~/.xkey/aws-session` | Session store directory |
+| `--dpop-key` | `software` | What holds the DPoP key: `software`, `tpm` or `phone` (not available yet) |
 
 ### oidc providers remove
 

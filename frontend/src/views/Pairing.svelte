@@ -214,7 +214,7 @@
     addNotification('info', `Connecting to ${device.name}...`);
     const ok = await callBackendVoid('PhoneService', 'Connect', device.name);
     if (ok) {
-      updateDeviceConnection(device.name, true);
+      updateDeviceConnection(device, true);
       addNotification('success', `Connected to ${device.name}`);
     } else {
       addNotification('error', `Failed to connect to ${device.name}`);
@@ -225,7 +225,7 @@
     closeMenu();
     const ok = await callBackendVoid('PhoneService', 'Disconnect', device.name);
     if (ok) {
-      updateDeviceConnection(device.name, false);
+      updateDeviceConnection(device, false);
       addNotification('info', `Disconnected from ${device.name}`);
     } else {
       addNotification('error', `Failed to disconnect from ${device.name}`);

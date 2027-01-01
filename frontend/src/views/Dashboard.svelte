@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import GradientHeader from '$lib/components/GradientHeader.svelte';
+  import Button from '$lib/components/Button.svelte';
   import Card from '$lib/components/Card.svelte';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -15,7 +16,8 @@
   import { navigateTo } from '$lib/stores/app';
   import { dashboardRefreshToken } from '$lib/stores/events';
   import { formatRelativeTime } from '$lib/utils/format';
-  import { isWailsAvailable, callBackend } from '$lib/api/backend';
+  import { auditReadRefusal } from '$lib/utils/auditRead';
+  import { isWailsAvailable, callBackend, callBackendWithError } from '$lib/api/backend';
   import type { AppStatus, BarrierSealInfo } from '$lib/api/backend';
 
   interface StatusCard {
@@ -39,9 +41,16 @@
 
   let statusCards: StatusCard[] = [];
   let recentActivity: ActivityEvent[] = [];
+  /** Why the last audit read failed, empty when it succeeded. */
+  let activityRefusal = '';
+  let activityLoaded = false;
   let appStatus: AppStatus | null = null;
   let barrierInfo: BarrierSealInfo | null = null;
   let showUnsealDialog = false;
+  // The dialog opens by itself at most once per visit, so a refresh does not
+  // bring back one the user cancelled.
+  let unsealOffered = false;
+  let loadSequence = 0;
 
   /** Map audit operation types to icons. */
   const auditIconMap: Record<string, string> = {
@@ -71,15 +80,31 @@
     await loadData();
   }
 
+  /** Opens the unseal dialog for a sealed barrier, and closes it once there is nothing to unseal. */
+  function updateUnsealDialog(info: BarrierSealInfo): void {
+    // Unseal creates a new barrier when there is none, so an uninitialized
+    // barrier must never reach the dialog.
+    if (!info.initialized || !info.sealed) {
+      showUnsealDialog = false;
+    } else if (!unsealOffered) {
+      unsealOffered = true;
+      showUnsealDialog = true;
+    }
+  }
+
   /** Fetch all dashboard data from the backend and rebuild reactive state. */
   async function loadData(): Promise<void> {
+    const sequence = ++loadSequence;
     if (isWailsAvailable()) {
       const [statusResult, barrierResult] = await Promise.all([
         callBackend<AppStatus>('AppService', 'GetStatus'),
         callBackend<BarrierSealInfo>('BarrierService', 'GetSealInfo'),
       ]);
+      // A newer load has started: its answer describes the current seal state.
+      if (sequence !== loadSequence) return;
       appStatus = statusResult;
       barrierInfo = barrierResult;
+      if (barrierInfo) updateUnsealDialog(barrierInfo);
     }
 
     const mode = appStatus?.mode || 'standalone';
@@ -182,33 +207,33 @@
       });
     }
 
-    // Load recent audit events.
-    if (isWailsAvailable()) {
-      const auditResult = await callBackend<Array<{
-        timestamp: string;
-        operation: string;
-        backend: string;
-        key_id: string;
-        device_name: string;
-        device_id: string;
-        success: boolean;
-        error?: string;
-      }>>('AuditService', 'GetEntries', {});
-      if (auditResult && auditResult.length > 0) {
-        recentActivity = auditResult
-          .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-          .slice(0, 5)
-          .map((e, i) => ({
-            id: 'dash-audit-' + i,
-            type: e.operation,
-            title: e.operation,
-            description: e.error || (e.operation + ' on ' + (e.backend || 'local')),
-            timestamp: e.timestamp,
-            icon: auditIcon(e.operation),
-            success: e.success,
-          }));
-      }
-    }
+    // Load recent audit events. Without a backend the read gives no entries and no error.
+    const audit = await callBackendWithError<Array<{
+      timestamp: string;
+      operation: string;
+      backend: string;
+      key_id: string;
+      device_name: string;
+      device_id: string;
+      success: boolean;
+      error?: string;
+    }>>('AuditService', 'GetEntries', {});
+    // A newer load has started: its read replaces this one.
+    if (sequence !== loadSequence) return;
+    activityRefusal = audit.error === undefined ? '' : auditReadRefusal(audit.error);
+    recentActivity = (audit.result ?? [])
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 5)
+      .map((e, i) => ({
+        id: 'dash-audit-' + i,
+        type: e.operation,
+        title: e.operation,
+        description: e.error || (e.operation + ' on ' + (e.backend || 'local')),
+        timestamp: e.timestamp,
+        icon: auditIcon(e.operation),
+        success: e.success,
+      }));
+    activityLoaded = true;
   }
 
   // Subscribe to the barrier-unseal / data-dir-initialized refresh token.
@@ -285,13 +310,18 @@
             <StatusBadge status={barrierInfo.sealed ? 'disconnected' : 'verified'} />
           </div>
         </Card>
+        {#if barrierInfo.sealed}
+          <div class="barrier-unseal">
+            <Button variant="outline" size="sm" on:click={() => (showUnsealDialog = true)}>Unseal barrier</Button>
+          </div>
+        {/if}
       </section>
     {/if}
 
     <!-- Unseal Dialog -->
     <UnsealDialog
       bind:open={showUnsealDialog}
-      strategy={appStatus?.seal_strategy || 'software'}
+      strategy={barrierInfo?.strategy ?? ''}
       on:close={() => (showUnsealDialog = false)}
       on:success={handleUnsealSuccess}
     />
@@ -361,7 +391,12 @@
             <span class="text-body-small activity-time">{formatRelativeTime(event.timestamp)}</span>
           </div>
         {/each}
-        {#if recentActivity.length === 0}
+        {#if activityRefusal}
+          <div class="activity-empty">
+            <p class="text-body-medium">Audit log unavailable</p>
+            <p class="text-body-small">{activityRefusal}</p>
+          </div>
+        {:else if activityLoaded && recentActivity.length === 0}
           <p class="text-body-medium activity-empty">No recent activity</p>
         {/if}
       </div>
@@ -618,6 +653,12 @@
   }
 
   /* Barrier Detail */
+  .barrier-unseal {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 8px;
+  }
+
   .barrier-detail-inner {
     display: flex;
     align-items: center;

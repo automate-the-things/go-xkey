@@ -245,35 +245,38 @@ func executeTrustFetch(cmd *cobra.Command, target string) (err error) {
 	}
 
 	for _, fp := range rootFingerprints {
-		certs, certsErr := store.Certificates()
-		if certsErr != nil {
-			return &SentinelCauseError{Sentinel: ErrTrustFetchFailed, Cause: certsErr}
-		}
-		var found bool
-		for _, c := range certs {
-			if truststore.Fingerprint(c) != fp {
-				continue
-			}
-			label := "xkey-" + fp[:16]
-			if installErr := osStore.Install(c, label); installErr != nil {
-				return &DetailError{Err: ErrTrustFetchFailed, Detail: fmt.Sprintf(": OS install failed: %v", installErr)}
-			}
-			if metaErr := store.SetSystemInstalled(fp, true); metaErr != nil {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-					"warning: failed to mark %s system-installed: %v\n", fp, metaErr)
-			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"  installed to OS trust store: %s (%s)\n",
-				label, c.Subject.CommonName)
-			found = true
-			break
-		}
-		if !found {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-				"warning: root %s not found in trust store after fetch\n", fp)
+		if err := updateOSTrust(store, ErrTrustFetchFailed, func(store truststore.TrustStore) error {
+			return installFetchedRoot(cmd, osStore, store, fp)
+		}); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+// installFetchedRoot installs one root of store to the OS trust store and
+// records that. A root that is gone from store is only reported.
+func installFetchedRoot(cmd *cobra.Command, osStore truststore.OSCertStore, store truststore.TrustStore, fp string) error {
+	cert, err := storedCertificate(store, fp)
+	if errors.Is(err, ErrTrustCertificateNotFound) {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			"warning: root %s not found in trust store after fetch\n", fp)
+		return nil
+	}
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrTrustFetchFailed, Cause: err}
+	}
+	label := osTrustLabel(fp)
+	if err := osStore.Install(cert, label); err != nil {
+		return &DetailError{Err: ErrTrustFetchFailed, Detail: fmt.Sprintf(": OS install failed: %v", err)}
+	}
+	if err := store.SetSystemInstalled(fp, true); err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+			"warning: failed to mark %s system-installed: %v\n", fp, err)
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+		"  installed to OS trust store: %s (%s)\n", label, cert.Subject.CommonName)
 	return nil
 }
 

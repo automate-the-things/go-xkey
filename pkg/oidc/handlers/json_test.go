@@ -262,6 +262,27 @@ func TestJSONHandler_Handle(t *testing.T) {
 	})
 }
 
+// TestJSONHandler_ExpirationUTC covers an expiry with a time zone offset,
+// which is printed as the UTC time its "Z" says it is.
+func TestJSONHandler_ExpirationUTC(t *testing.T) {
+	var buf bytes.Buffer
+	handler := NewJSONHandler()
+	handler.SetWriter(&buf)
+	expiry := time.Date(2026, 1, 2, 10, 0, 0, 0, time.FixedZone("", 2*60*60))
+	data := &TokenData{AWSCredentials: &AWSCredentials{
+		AccessKeyID:     "AKIAEXAMPLE",
+		SecretAccessKey: "secret",
+		SessionToken:    "session",
+		Expiration:      expiry,
+	}}
+	if err := handler.Handle(context.Background(), data); err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	if want := "2026-01-02T08:00:00Z"; !strings.Contains(buf.String(), want) {
+		t.Errorf("output = %s, want expiration %s", buf.String(), want)
+	}
+}
+
 func TestJSONHandler_SetWriter(t *testing.T) {
 	var buf bytes.Buffer
 	handler := NewJSONHandler()

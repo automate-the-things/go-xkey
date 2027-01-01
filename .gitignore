@@ -16,3 +16,10 @@
 /build/bin/
 /build/coverage/
 /build/xkey-backends
+
+# page snapshots of a browser session (playwright-cli)
+/.playwright-cli/
+/frontend/.playwright-cli/
+
+# key records and profiles that the window wrote into its working directory
+/ssh/

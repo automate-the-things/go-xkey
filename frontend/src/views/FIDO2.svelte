@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { get } from 'svelte/store';
   import GradientHeader from '$lib/components/GradientHeader.svelte';
   import Tabs from '$lib/components/Tabs.svelte';
   import Card from '$lib/components/Card.svelte';
@@ -17,13 +18,14 @@
   import { navigateTo, appState } from '$lib/stores/app';
   import {
     fido2State, fido2Credentials, fido2CredentialCount,
-    bridgeStatus, setCredentials, setFIDO2Search
+    bridgeStatus, setBridgeStatus, setCredentials, setFIDO2Search
   } from '$lib/stores/fido2';
+  import { applyBridgeStatus } from '$lib/stores/events';
   import { formatRelativeTime } from '$lib/utils/format';
   import { addNotification } from '$lib/stores/notifications';
   import type { FIDO2Credential as CredType } from '$lib/stores/fido2';
   import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError } from '$lib/api/backend';
-  import type { BackendFIDO2Credential, FIDO2DeviceStatus } from '$lib/api/backend';
+  import type { BackendBridgeStatus, BackendFIDO2Credential, FIDO2DeviceStatus } from '$lib/api/backend';
 
   const tabs = [
     { id: 'credentials', label: 'Credentials' },
@@ -61,6 +63,7 @@
       const [creds, status] = await Promise.all([
         callBackend<BackendFIDO2Credential[]>('FIDO2Service', 'ListCredentials'),
         callBackend<FIDO2DeviceStatus>('FIDO2DeviceService', 'GetStatus'),
+        refreshBridgeStatus(),
       ]);
       if (creds) {
         setCredentials(creds.map(mapCredential));
@@ -146,11 +149,37 @@
     }
   }
 
+  let bridgeRead = 0;
+
+  /** Shows the bridge's real state. The status is always set anew, because a
+   * click moves the switch at once and only a new status moves it back. */
+  async function refreshBridgeStatus(): Promise<void> {
+    const read = ++bridgeRead;
+    const before = get(bridgeStatus);
+    const status = await callBackend<BackendBridgeStatus>('FIDO2Service', 'GetBridgeStatus');
+    // A later read answers for this one.
+    if (read !== bridgeRead) return;
+    // An event reported a state meanwhile, and this answer may be older.
+    if (get(bridgeStatus) !== before) return refreshBridgeStatus();
+    if (status) {
+      applyBridgeStatus(status);
+    } else {
+      setBridgeStatus({ ...$bridgeStatus });
+    }
+  }
+
+  function selectTab(id: string): void {
+    activeTab = id;
+    // The bridge can change while the tab is closed.
+    if (id === 'bridge' && isWailsAvailable()) void refreshBridgeStatus();
+  }
+
   async function handleBridgeToggle(enabled: boolean): Promise<void> {
     if (!isWailsAvailable()) return;
     const { ok, error } = await callBackendVoidWithError(
       'FIDO2Service', enabled ? 'StartPhoneBridge' : 'StopPhoneBridge',
     );
+    await refreshBridgeStatus();
     if (ok) {
       addNotification(enabled ? 'success' : 'info', `Phone bridge ${enabled ? 'started' : 'stopped'}`);
     } else if (error?.includes('no server connection')) {
@@ -226,7 +255,7 @@
   {/if}
 
   <div class="fido2-content">
-    <Tabs {tabs} {activeTab} onChange={(id) => (activeTab = id)} />
+    <Tabs {tabs} {activeTab} onChange={selectTab} />
 
     <div class="tab-content">
       {#if activeTab === 'credentials'}

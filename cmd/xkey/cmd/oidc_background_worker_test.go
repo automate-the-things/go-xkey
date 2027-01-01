@@ -33,15 +33,16 @@ import (
 )
 
 // withStandInWorker records the arguments a background login spawns its
-// worker with, and starts the test binary with no tests selected in its
-// place: it starts, prints PASS and exits.
+// worker with, and starts echo in its place: it prints PASS and exits. The
+// race-instrumented test binary would do the same, but takes far longer to
+// start on a loaded runner.
 func withStandInWorker(t *testing.T) *[]string {
 	t.Helper()
 	var got []string
 	previous := backgroundWorkerCommand
 	backgroundWorkerCommand = func(args ...string) (*exec.Cmd, error) {
 		got = append([]string(nil), args...)
-		return exec.Command(os.Args[0], "-test.run=^$"), nil
+		return exec.Command("echo", "PASS"), nil
 	}
 	t.Cleanup(func() { backgroundWorkerCommand = previous })
 	return &got
@@ -54,6 +55,10 @@ func withWorkerCommand(t *testing.T, fn func(args ...string) (*exec.Cmd, error))
 	t.Cleanup(func() { backgroundWorkerCommand = previous })
 }
 
+// workerExitLimit is generous for a loaded runner: the wait ends as soon as
+// the PID file is gone, so only a real failure takes this long.
+const workerExitLimit = 3 * time.Minute
+
 // waitForWorkerExit waits for the stand-in to exit and for the spawner to
 // clean up after it.
 func waitForWorkerExit(t *testing.T, pidFile, logFile string) {
@@ -61,7 +66,7 @@ func waitForWorkerExit(t *testing.T, pidFile, logFile string) {
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(pidFile)
 		return errors.Is(err, os.ErrNotExist)
-	}, 30*time.Second, 10*time.Millisecond, "the PID file is removed when the worker exits")
+	}, workerExitLimit, 10*time.Millisecond, "the PID file is removed when the worker exits")
 
 	log, err := os.ReadFile(logFile)
 	require.NoError(t, err)
@@ -322,7 +327,7 @@ func TestBackgroundWorker_LoadsTheClientSecretFromTheSavedProvider(t *testing.T)
 	var args []string
 	withWorkerCommand(t, func(a ...string) (*exec.Cmd, error) {
 		args = append([]string(nil), a...)
-		spawned = exec.Command(os.Args[0], "-test.run=^$")
+		spawned = exec.Command("echo", "PASS")
 		return spawned, nil
 	})
 	idp := newConfidentialOIDCTestIdP(t)

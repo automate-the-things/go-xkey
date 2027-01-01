@@ -787,7 +787,7 @@ func pairOverTCP(t *testing.T, handset *tcgHandset) *tcgDesktop {
 	require.NoError(t, json.Unmarshal(reply.Result, &confirmed))
 	require.True(t, confirmed.Confirmed, "the handset must confirm the pairing")
 
-	verified, err := attestation.AttestOverSession(ctx, transport, session, mustTrust(t, handset), pairingproto.AttestPurposePair, logger)
+	verified, err := attestation.AttestOverSession(ctx, pairing.NewNoiseChannel(transport, session), mustTrust(t, handset), pairingproto.AttestPurposePair, logger)
 	require.NoError(t, err, "the desktop must verify the handset's pairing attestation")
 	require.NoError(t, <-handsetDone, "the handset's side of pairing must succeed")
 

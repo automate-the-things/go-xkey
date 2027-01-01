@@ -224,6 +224,31 @@ func assembleBarrierStrategy(id xkms.StrategyID, dataDir string) (xkms.SealingSt
 	}
 }
 
+// assembleCloudKMSStrategy builds the sealing strategy of a cloud KMS backend.
+// The backend does not close the metadata storage it was given, so the
+// returned io.Closer closes the backend and then the storage. Both are closed
+// here when the strategy cannot be built.
+func assembleCloudKMSStrategy(ctx context.Context, id xkms.StrategyID, store xkms.StoreType, backend xkms.KeyProvider, metaStorage io.Closer) (xkms.SealingStrategy, io.Closer, error) {
+	closer := barrierClosers{backend, metaStorage}
+	strategy, err := xkms.BuildCloudKMSStrategy(ctx, id, store, backend)
+	if err != nil {
+		return nil, nil, &BarrierError{Operation: "build_strategy", Err: errors.Join(err, closer.Close())}
+	}
+	return strategy, closer, nil
+}
+
+// barrierClosers closes all its members in order and joins their errors.
+type barrierClosers []io.Closer
+
+// Close closes every member, also after one of them failed.
+func (c barrierClosers) Close() error {
+	var err error
+	for _, closer := range c {
+		err = errors.Join(err, closer.Close())
+	}
+	return err
+}
+
 // makeBarrierStorage makes the barrier's storage in dataDir, also when the
 // login store of `xkey auth login` is there already, and refuses a directory
 // that holds anything else. It does nothing when dataDir does not exist.
@@ -244,6 +269,9 @@ func makeBarrierStorage(dataDir string) error {
 	return nil
 }
 
+// openBarrierStorage opens the file storage of a barrier. Tests replace it.
+var openBarrierStorage = xkms.NewFileStorageBackend
+
 // createBarrier creates a Barrier instance from the resolved data directory
 // and strategy preference. The dataDir is used directly as the storage root,
 // matching the GUI and extension serve barrier layout.
@@ -251,14 +279,21 @@ func makeBarrierStorage(dataDir string) error {
 // The returned io.Closer releases hardware resources held by the assembled
 // strategy (e.g. the TPM transport) and may be nil for software strategies.
 // Callers must close it after closing the barrier.
-func createBarrier(dataDir string) (*xkms.Barrier, io.Closer, error) {
-	backend, err := xkms.NewFileStorageBackend(dataDir)
+func createBarrier(dataDir string) (_ *xkms.Barrier, _ io.Closer, err error) {
+	backend, err := openBarrierStorage(dataDir)
 	if err != nil {
 		return nil, nil, &BarrierError{
 			Operation: "create_storage",
 			Err:       err,
 		}
 	}
+	// The barrier owns the backend once it is built; until then a failure
+	// closes it here.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, backend.Close())
+		}
+	}()
 
 	stratID, err := resolveBarrierStrategyID(dataDir)
 	if err != nil {
@@ -481,7 +516,7 @@ func probeBarrierRootKey(dataDir string) (bool, error) {
 // loadBarrierRootKey reads the sealed root key blob from the barrier's storage
 // under dataDir.
 func loadBarrierRootKey(dataDir string) ([]byte, error) {
-	backend, err := xkms.NewFileStorageBackend(dataDir)
+	backend, err := openBarrierStorage(dataDir)
 	if err != nil {
 		return nil, err
 	}

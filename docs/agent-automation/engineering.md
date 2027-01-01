@@ -237,7 +237,8 @@ initialization, while the local SSH store needs no barrier password.
 On a `--force` re-provision of an already-initialized home, SSH key
 generation is not attempted at all — `AgentProvisionResult.SSHNote` reports
 it as skipped, rather than failing the whole run. `xkey ssh keys generate`
-with the barrier password generates a key on such a home.
+generates a key on such a home; it takes the barrier password if the barrier
+needs one.
 
 FIDO2 token initialization normally waits on an interactive user-presence
 prompt (`requestUserPresence`, `go-xkms/pkg/fido2/authenticator/token.go`).

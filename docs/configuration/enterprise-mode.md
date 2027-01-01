@@ -24,9 +24,9 @@ No config flag is needed. The application infers the mode from filesystem state:
 ## Policy Section
 
 The `policy:` section of the unified config (`PolicySection`,
-`pkg/config/policy.go:32-134`) holds 41 SO-controlled fields. Every field
+`pkg/config/policy.go:32-147`) holds 43 SO-controlled fields. Every field
 is covered by the HMAC integrity tag. Defaults are `DefaultPolicy()`
-(`policy.go:166`).
+(`policy.go:179`).
 
 Where a field is gated in a GUI service, a denied call returns a typed
 `*PolicyDeniedError` (`pkg/gui/services/errors.go:783`) and the precondition check
@@ -125,17 +125,45 @@ by hiding the control in the GUI:
 ### Phone Pairing and Sync
 
 Each pair is an answer plus a lock: while the `lock_*` field is false the
-user's own setting governs (`devices.yaml`, or `--allow-sync` for sync); while
-it is true the sealed policy does. All default to false, the safe value
-(`policy.go:85-125`).
+user's own setting governs (`devices.yaml`, `--allow-sync` for sync, or the
+TCP opt-in for the transport); while it is true the sealed policy does. All
+default to false, the safe value (`policy.go:85-138`).
 
 | Field | Answer to |
 |-------|-----------|
 | `pairing_allow_unattestable_devices` / `lock_pairing_attestation_policy` | May `xkey device pair` accept a phone whose hardware attestation cannot be verified? |
 | `pairing_allowed_applications`, `pairing_allow_unpinned_signatures` / `lock_pairing_application_policy` | Which xkey-android builds attested pairing accepts; when locked, the policy list is used in full, never merged with `devices.yaml` |
 | `phone_sync_allow_secret_export` / `lock_phone_sync_policy` | May `xkey device listen`/`relay` export password-vault or OATH secrets to the phone? |
+| `phone_allow_tcp_transport` / `lock_phone_transport_policy` | May the TCP phone transport be enabled? The policy can refuse it, never turn it on |
 
-The answers of these fields (not the locks) form one `DeviceSharePolicy`
+The transport pair is resolved by `ResolveTCPTransport`
+(`pkg/config/tcp_transport.go`) for `xkey device relay` and `cmd/e2eprobe`,
+together with the config key `phone.tcp_transport_enabled` and the flag
+`--enable-tcp`:
+
+| Verified policy | Result |
+|-----------------|--------|
+| locked, not allowed | Refused, even with the key or the flag; the error names `lock_phone_transport_policy` |
+| locked, allowed | The key or the flag decides |
+| not locked, not allowed | The key or the flag decides; one warning is logged when TCP is enabled |
+| not locked, allowed | The key or the flag decides |
+
+**The policy pair on a sealed host.** Only a verified policy is consulted.
+Where the policy section is sealed and the run cannot verify it (no SO PIN, or
+a PIN that does not match), TCP is refused, also with the config key or the
+flag: the run cannot know whether the Security Officer locked it off. The error
+is typed (`*config.TCPTransportPolicyUnverifiedError`), matches
+`pairing.ErrTCPTransportDisabled`, and names the sealed policy and the ways to
+supply the SO PIN (`XKEY_SO_PIN`, or `--so-pin-stdin` for the relay). An
+unsealed section is the user's own file and decides nothing here: the key or
+the flag does. A run that nobody opted in to reads no policy. A policy sealed
+before the two fields existed is sealed again by the Security Officer; there is
+no second canonical form. A policy imported as a signed file (row
+`signed-policy-file`, planned) is verified at every start without a PIN, and
+the refusal for want of a PIN does not arise there.
+
+The answers of the pairing and sync fields (not the locks, and not the
+transport pair) form one `DeviceSharePolicy`
 (`pkg/config/device_share_policy.go:29`), read only from a sealed,
 verified section. No production code reads that value or merges it with a
 backend's policy (`DeviceSharePolicy.Stricter` has no caller outside its
@@ -178,7 +206,7 @@ HKDF provides domain separation, so the policy integrity key is independent of o
 ### Canonical JSON
 
 The section is serialized with `encoding/json`, which marshals struct fields
-in declaration order (`PolicyCanonicalJSON`, `policy.go:208`):
+in declaration order (`PolicyCanonicalJSON`, `policy.go:221`):
 
 ```
 HMAC-SHA256(key, canonical_json(PolicySection)) -> tag
@@ -186,7 +214,7 @@ HMAC-SHA256(key, canonical_json(PolicySection)) -> tag
 
 Adding, removing or reordering a field changes this encoding, so an
 enterprise deployment must re-seal its policy after upgrading to a build with
-a different field set; until then it reads as tampered (`policy.go:199-203`).
+a different field set; until then it reads as tampered (`policy.go:212-216`).
 
 ### HMAC File Format
 

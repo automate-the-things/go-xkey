@@ -16,13 +16,17 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -59,6 +63,18 @@ var (
 // copy_to_temp failure.
 var removeAllFn = os.RemoveAll
 
+// emptyDirFn is luks.EmptyDirExcept, held behind a variable so tests can replace
+// the data directory at the end of the removal.
+var emptyDirFn = luks.EmptyDirExcept
+
+// sealWaitLimit is how long the migration waits for a running write to the data
+// directory. It is a variable so that tests can shorten it.
+var sealWaitLimit = 30 * time.Second
+
+// sealLockTries is how often the command tries to lock a data directory that
+// another process removes or replaces each time.
+const sealLockTries = 5
+
 var sealCmd = &cobra.Command{
 	Use:   "seal",
 	Short: "Create encrypted LUKS storage",
@@ -67,7 +83,7 @@ var sealCmd = &cobra.Command{
 This command:
 1. Creates a new LUKS2 encrypted container
 2. If existing data exists in ~/.xkey, migrates it to the encrypted volume
-3. Removes the unencrypted data directory
+3. Removes the unencrypted data; its directory stays, empty except for a container in it
 4. Future xkey commands will auto-detect and prompt for passphrase
 
 Requires root privileges for LUKS operations.
@@ -108,8 +124,9 @@ func runSeal(cmd *cobra.Command, args []string) error {
 		return luks.ErrVolumeAlreadyExists
 	}
 
-	// Check for existing data to migrate
-	existingData := hasExistingData(vol.MountPoint)
+	// Only for the output: createAndMigrate decides about the data under the
+	// lock, after the passphrase was read.
+	hadData := hasExistingData(vol.MountPoint)
 
 	// Parse size
 	sizeBytes, err := parseSize(sealSize)
@@ -123,17 +140,30 @@ func runSeal(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Create the volume
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Creating encrypted volume at %s...\n", vol.LUKSPath)
-	if err := ops.Create(sizeBytes, passphrase); err != nil {
-		return &SealError{Operation: "create_volume", Err: err}
+	// Create the volume. Unless --skip-migrate is set, migrate the data that
+	// the directory has now.
+	create := func() error {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Creating encrypted volume at %s...\n", vol.LUKSPath)
+		if err := ops.Create(sizeBytes, passphrase); err != nil {
+			return &SealError{Operation: "create_volume", Err: err}
+		}
+		return nil
 	}
-
-	// If there's existing data, migrate it (unless --skip-migrate is set)
-	if existingData && !sealSkipMigrate {
-		if err := migrateExistingData(cmd.OutOrStdout(), ops, passphrase); err != nil {
+	var source *os.File
+	if !sealSkipMigrate {
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		source, err = createAndMigrate(ctx, cmd.OutOrStdout(), ops, vol.LUKSPath, passphrase, hadData, create)
+		if err != nil {
 			return err
 		}
+		// With --unseal nothing may be saved to the directory before the volume
+		// is mounted over it.
+		defer func() { _ = source.Close() }()
+	} else if err := create(); err != nil {
+		return err
 	}
 
 	// If --unseal is set, unlock and mount the volume so it's ready for use.
@@ -143,6 +173,14 @@ func runSeal(cmd *cobra.Command, args []string) error {
 			return &SealError{Operation: "check_mounted", Err: err}
 		}
 		if !mounted {
+			// The mount takes the path, so another process can still replace the
+			// directory between this check and the mount.
+			if source != nil {
+				if err := datadir.CheckPath(vol.MountPoint, source); err != nil {
+					return &SealError{Operation: "unseal_after_create", Err: fmt.Errorf(
+						"the volume was created, but it is not mounted: %w", err)}
+				}
+			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Unlocking volume...")
 			if err := ops.Unlock(passphrase); err != nil {
 				return &SealError{Operation: "unseal_after_create", Err: err}
@@ -278,7 +316,205 @@ type migrateVolume interface {
 // Compile-time check that *luks.Volume satisfies migrateVolume.
 var _ migrateVolume = (*luks.Volume)(nil)
 
-// migrateExistingData migrates data from the existing plaintext directory
+// createAndMigrate creates the volume with create and moves the data of the data
+// directory, if it has any, into it. It holds the exclusive lock of the directory
+// from before the creation until the migration has ended, so nothing is created
+// while a write to the directory runs. The passphrase and the wait for that write
+// can take long, so it looks for a container and for data under the lock. A
+// directory that does not exist is created for the lock, and removed again when
+// no volume is created. Every error before the creation ends the command: the
+// mounted volume would hide data that was not moved. hadData says that there was
+// data when the command started, so that the output reports when none is left.
+//
+// Without an error it returns the locked directory, and closing it ends the lock.
+// The migration keeps it and removes only what is in it, see
+// luks.EmptyDirExcept. After a migration it was still the one at the path.
+func createAndMigrate(ctx context.Context, out io.Writer, vol luksVolume, container, passphrase string, hadData bool, create func() error) (locked *os.File, err error) {
+	dataDir := vol.GetMountPoint()
+	if info, err := os.Stat(dataDir); err == nil && !info.IsDir() {
+		return nil, notADirectory(dataDir)
+	}
+	source, created, err := lockOrCreateSource(ctx, out, dataDir)
+	defer func() {
+		if err == nil {
+			return
+		}
+		// Before the lock ends: nothing can be saved there until then.
+		removeEmptyDirs(created)
+		if source != nil {
+			_ = source.Close()
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if vol.Exists() {
+		return nil, luks.ErrVolumeAlreadyExists
+	}
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return nil, &SealError{Operation: "read_source", Err: err}
+	}
+	hasData := len(entries) > 0
+	if !hasData && hadData {
+		_, _ = fmt.Fprintf(out, "No data is left in %s, so none is migrated.\n", dataDir)
+	}
+	if err := create(); err != nil {
+		return nil, err
+	}
+	closeDirs(created)
+	created = nil // the volume needs its mount point
+	if hasData {
+		if err := migrateLockedData(out, vol, source, container, passphrase); err != nil {
+			return nil, err
+		}
+	}
+	return source, nil
+}
+
+// lockOrCreateSource takes the exclusive lock of dataDir as lockMigrationSource
+// does, and creates the directory when it does not exist. When the directory is
+// gone or replaced at each of sealLockTries tries, it ends with an error. It
+// returns what it created also with an error, see createDirs.
+func lockOrCreateSource(ctx context.Context, out io.Writer, dataDir string) (source *os.File, created []createdDir, err error) {
+	path := trimSeparators(dataDir)
+	replaced := 0
+	for try := 1; ; try++ {
+		source, err = lockMigrationSource(ctx, out, dataDir)
+		if err == nil {
+			return source, created, nil
+		}
+		lockErr := err
+		switch {
+		case errors.Is(err, datadir.ErrReplaced):
+			replaced++ // the next try locks what is at the path now
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, created, &SealError{Operation: "lock_source", Err: err}
+		default:
+			// A link without a target does not exist for the open either. With a
+			// separator at the end, Lstat would follow it.
+			info, err := os.Lstat(path)
+			if err == nil && !info.IsDir() {
+				return nil, created, notADirectory(dataDir)
+			}
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, created, &SealError{Operation: "read_source", Err: err}
+			}
+		}
+		if try == sealLockTries {
+			state := "gone"
+			switch replaced {
+			case 0:
+			case sealLockTries:
+				state = "replaced by another directory"
+			default:
+				state = "gone or replaced by another directory"
+			}
+			return nil, created, &SealError{Operation: "lock_source", Err: fmt.Errorf(
+				"%s was %s at each of %d tries to lock it, no volume was created and no data was moved: %w",
+				dataDir, state, sealLockTries, lockErr)}
+		}
+		dirs, err := createDirs(path)
+		created = append(dirs, created...)
+		if err != nil {
+			return nil, created, &SealError{Operation: "create_source", Err: err}
+		}
+	}
+}
+
+// createdDir is a directory that the command created.
+type createdDir struct {
+	path string
+	// dir is the open directory. While it is open, the file system gives its
+	// identity to no other directory, also when it is removed.
+	dir *os.Root
+}
+
+// isAtPath reports whether the directory at the path is still the created one.
+func (d createdDir) isAtPath() bool {
+	want, err := d.dir.Stat(".")
+	if err != nil {
+		return false
+	}
+	now, err := os.Lstat(d.path)
+	return err == nil && os.SameFile(want, now)
+}
+
+// createDirs creates the directory path and the missing ones above it, with the
+// mode and the owner that the unlock gives a missing mount point. It returns the
+// ones it created itself, the deepest first, also with an error. The caller
+// closes them, see removeEmptyDirs and closeDirs.
+func createDirs(path string) (created []createdDir, err error) {
+	var missing []string
+	for dir := path; dir != ""; {
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		missing = append(missing, dir)
+		parent, _ := filepath.Split(dir)
+		dir = trimSeparators(parent)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		if err := os.Mkdir(missing[i], 0700); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return created, err
+		}
+		// Mkdir returns no open directory: another process can still replace the
+		// new one between the two calls, and this then opens the replacement.
+		dir, err := os.OpenRoot(missing[i])
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since, and the next try to lock finds that
+		}
+		if err != nil {
+			return created, err
+		}
+		created = append([]createdDir{{path: missing[i], dir: dir}}, created...)
+	}
+	return created, nil
+}
+
+// removeEmptyDirs removes the directories in their order, up to the first one
+// that is not empty, and closes them all. It leaves out one that is gone, and one
+// that another process replaced. Rmdir removes nothing else, in contrast to
+// os.Remove. It takes the path, so an empty directory that is put there between
+// the comparison and the call is still removed.
+func removeEmptyDirs(dirs []createdDir) {
+	defer closeDirs(dirs)
+	for _, dir := range dirs {
+		if !dir.isAtPath() {
+			continue
+		}
+		if err := syscall.Rmdir(dir.path); err != nil {
+			return
+		}
+	}
+}
+
+// closeDirs closes the directories and leaves them where they are.
+func closeDirs(dirs []createdDir) {
+	for _, dir := range dirs {
+		_ = dir.dir.Close()
+	}
+}
+
+// notADirectory is the error for a path of the data directory that has
+// something else, for example a file or a link without a target.
+func notADirectory(path string) error {
+	return &SealError{Operation: "read_source", Err: &fs.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}}
+}
+
+// trimSeparators returns path without the separators at its end. The root stays
+// as it is.
+func trimSeparators(path string) string {
+	end, first := len(path), len(filepath.VolumeName(path))+1
+	for end > first && os.IsPathSeparator(path[end-1]) {
+		end--
+	}
+	return path[:end]
+}
+
+// migrateLockedData migrates data from the existing plaintext directory
 // into the encrypted volume.
 //
 // dataDir and the volume's mount point are the same path: unlocking mounts
@@ -290,7 +526,16 @@ var _ migrateVolume = (*luks.Volume)(nil)
 // locked. If any step fails, the staging copy is left on disk and its path
 // is reported, and the plaintext source is never touched, so no copy of
 // the data is ever lost.
-func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) error {
+//
+// container is the path of the volume's LUKS container, by default in dataDir.
+// It is not part of the data: it is neither copied nor removed.
+//
+// The caller holds the exclusive lock of dataDir, on the open file locked, until
+// the function returns:
+// from before the copy until the source is removed nothing may save to it. The
+// directory itself stays, so that the lock is still on the one at the path. The
+// password imports of the running app hold the shared lock for each write.
+func migrateLockedData(out io.Writer, vol migrateVolume, locked *os.File, container, passphrase string) error {
 	_, _ = fmt.Fprintln(out, "Migrating existing data to encrypted volume...")
 	dataDir := vol.GetMountPoint()
 
@@ -299,13 +544,9 @@ func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) er
 	if err != nil {
 		return &SealError{Operation: "create_temp", Err: err}
 	}
-	// From before the copy until the source is removed nothing may save to it.
-	// The password imports of the running app hold the shared lock for each
-	// write.
-	source, err := datadir.Exclusive(dataDir)
+	containerInfo, err := os.Stat(container)
 	if err == nil {
-		defer func() { _ = source.Close() }()
-		err = copyDirContents(dataDir, tmpDir)
+		err = copyDirContents(dataDir, tmpDir, containerInfo)
 	}
 	if err != nil {
 		if rmErr := removeAllFn(tmpDir); rmErr != nil {
@@ -358,8 +599,14 @@ func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) er
 	}
 
 	// Only now, with a verified copy safely sealed inside the locked
-	// volume, remove the plaintext source.
-	if err := os.RemoveAll(dataDir); err != nil {
+	// volume, remove the plaintext source. The directory stays, because the
+	// lock of the caller is on it.
+	if err := emptyDirFn(dataDir, container, locked); err != nil {
+		return failMigration("remove_original", err)
+	}
+	// The locked directory can have been removed or replaced during the removal,
+	// with a container in it. Another process can still do that after this check.
+	if err := datadir.CheckPath(dataDir, locked); err != nil {
 		return failMigration("remove_original", err)
 	}
 
@@ -371,6 +618,67 @@ func migrateExistingData(out io.Writer, vol migrateVolume, passphrase string) er
 
 	_, _ = fmt.Fprintln(out, "Data migration complete.")
 	return nil
+}
+
+// lockMigrationSource takes the exclusive lock of dataDir. It says on out that
+// it waits, and gives up after sealWaitLimit, when ctx ends, or on SIGINT and
+// SIGTERM. When it returns, the signals do again what they did before. It is
+// called before the volume is created, and its errors say so. An error that wraps
+// fs.ErrNotExist means that dataDir does not exist and that nothing ended the
+// wait. One that wraps datadir.ErrReplaced means that the lock was taken, but
+// that another directory is at the path.
+func lockMigrationSource(ctx context.Context, out io.Writer, dataDir string) (*os.File, error) {
+	signalCtx, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	waitCtx, cancel := context.WithTimeout(signalCtx, sealWaitLimit)
+	defer cancel()
+
+	signals := make(chan os.Signal, 1)
+	received := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		defer close(received)
+		if sig, ok := <-signals; ok {
+			received <- sig
+			interrupt()
+		}
+	}()
+
+	source, err := datadir.ExclusiveContextOnce(waitCtx, dataDir, func() {
+		_, _ = fmt.Fprintf(out, "Waiting up to %s for a running write to %s to end...\n", sealWaitLimit, dataDir)
+	})
+
+	// No signal is sent to the channel after Stop. One that came before it must
+	// not be lost, even when the lock was taken at the same moment.
+	signal.Stop(signals)
+	close(signals)
+	if sig, ok := <-received; ok {
+		if source != nil {
+			_ = source.Close()
+		}
+		return nil, fmt.Errorf("%s: the wait for a write to %s was stopped, "+
+			"no volume was created and no data was moved: %w", sig, dataDir, context.Canceled)
+	}
+	// The end of the command or of its wait comes before what the file system
+	// says: the caller takes a missing directory for one without data. Only the
+	// limit of the wait does not count for a replaced directory: its lock was
+	// taken, so no write runs.
+	replaced := errors.Is(err, datadir.ErrReplaced) && ctx.Err() == nil
+	if ended := waitCtx.Err(); err != nil && ended != nil && !replaced && !errors.Is(err, ended) {
+		err = ended
+	}
+	switch {
+	case err == nil:
+		return source, nil
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("the wait for a write to %s was stopped, "+
+			"no volume was created and no data was moved: %w", dataDir, err)
+	case errors.Is(err, context.DeadlineExceeded):
+		return nil, fmt.Errorf("a write to %s still runs after %s, "+
+			"no volume was created and no data was moved: close the xkey app or let its import end, "+
+			"then run the command again: %w", dataDir, sealWaitLimit, err)
+	}
+	return nil, err
 }
 
 // verifyDirCopy confirms that every entry present in src also exists in
@@ -469,8 +777,9 @@ func parseSize(size string) (int64, error) {
 	}
 }
 
-// copyDirContents copies the contents of a directory to another directory.
-func copyDirContents(src, dst string) error {
+// copyDirContents copies the contents of a directory to another directory,
+// except the file keep, which can be nil.
+func copyDirContents(src, dst string, keep os.FileInfo) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
@@ -484,10 +793,10 @@ func copyDirContents(src, dst string) error {
 			if err := os.MkdirAll(dstPath, 0700); err != nil {
 				return err
 			}
-			if err := copyDirContents(srcPath, dstPath); err != nil {
+			if err := copyDirContents(srcPath, dstPath, keep); err != nil {
 				return err
 			}
-		} else {
+		} else if !luks.IsFile(srcPath, keep) {
 			if err := copyFileSeal(srcPath, dstPath); err != nil {
 				return err
 			}

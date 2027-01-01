@@ -543,7 +543,9 @@ func TestOATHService_AddAccountManual_RefusesBadParameters(t *testing.T) {
 			svc := NewOATHService(openTwoBackendOATHStore(t))
 
 			_, err := svc.AddAccountManual("user", "Okta", "AENQRKXVV3NCGL73", tc.digits, tc.period, tc.backendID)
-			if !fipstest.OutsideFIPSAfterRefusal(t, err, oath.ErrAlgorithmNotFIPSApproved) {
+			// The backend is looked up before the credential is checked, so an
+			// unknown one is refused the same way under GODEBUG=fips140=only.
+			if tc.backendID == "" && !fipstest.OutsideFIPSAfterRefusal(t, err, oath.ErrAlgorithmNotFIPSApproved) {
 				return
 			}
 			require.ErrorIs(t, err, tc.want)

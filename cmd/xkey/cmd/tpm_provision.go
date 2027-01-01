@@ -266,9 +266,6 @@ func runTPMInstall(cmd *cobra.Command, args []string) (err error) {
 		result.Success = true
 		result.Message = "TPM is already fully installed with all xKey keys"
 		result.EKPreserved = true
-		result.SRKCreated = true
-		result.IAKCreated = true
-		result.IDevIDCreated = true
 		return outputProvisionResult(out, result)
 	}
 
@@ -294,11 +291,12 @@ func runTPMInstall(cmd *cobra.Command, args []string) (err error) {
 
 	result.Success = true
 	result.Message = "TPM installation completed successfully"
+	// Install keeps a key it finds, and fails when it cannot create a missing one.
 	result.EKPreserved = ekPresent
 	result.EKCreated = !ekPresent
-	result.SRKCreated = true
-	result.IAKCreated = true
-	result.IDevIDCreated = true
+	result.SRKCreated = !srkPresent
+	result.IAKCreated = !iakPresent
+	result.IDevIDCreated = !idevidPresent
 
 	return outputProvisionResult(out, result)
 }

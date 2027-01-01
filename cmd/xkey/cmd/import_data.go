@@ -15,11 +15,14 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -34,6 +37,8 @@ import (
 var (
 	ErrImportDataNoSource = &ImportDataError{Operation: "validate", Message: "source directory does not exist or is empty"}
 	ErrImportDataNoVolume = &ImportDataError{Operation: "validate", Message: "LUKS volume does not exist"}
+
+	errLinkToDirectory = errors.New("a link to a directory cannot be imported: replace it with the directory, or move it out of the source")
 )
 
 var (
@@ -117,6 +122,10 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 	} else {
 		sourceDir = luks.ExpandPath(sourceDir)
 	}
+	sourceDir, err = resolveSourceDir(sourceDir)
+	if err != nil {
+		return &ImportDataError{Operation: "resolve_source", Err: err}
+	}
 
 	mountPoint := importDataMountPoint
 	if mountPoint == "" {
@@ -145,13 +154,23 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 
 	// From before the copy until after the clean-up nothing may save to the
 	// source: it would be removed with it. The password imports of the running
-	// app hold the shared lock for each write. The directory the clean-up
-	// leaves is another one, which they refuse.
-	source, err := datadir.Exclusive(sourceDir)
+	// app hold the shared lock for each write. After the clean-up they refuse
+	// the directory: it is another one, or it holds a volume that is locked.
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	source, err := datadir.ExclusiveContext(ctx, sourceDir, func() {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Waiting for a running write to %s to end...\n", sourceDir)
+	})
 	if err != nil {
 		return &ImportDataError{Operation: "lock_source", Err: err}
 	}
 	defer func() { _ = source.Close() }()
+
+	if err := refuseLinkedDirs(sourceDir); err != nil {
+		return &ImportDataError{Operation: "copy_data", Err: err}
+	}
 
 	// Create a temporary mount point so we don't conflict with the
 	// source directory (which may be the same as the default mount point).
@@ -174,7 +193,7 @@ func runImportData(cmd *cobra.Command, args []string) (err error) {
 	// BEFORE the final unlock to prevent the running app from recreating
 	// data in the brief window between cleanup and mount.
 	if importDataCleanup {
-		if err := cleanupSourceDir(cmd.OutOrStdout(), sourceDir, importDataBackup); err != nil {
+		if err := cleanupSourceDir(cmd.OutOrStdout(), sourceDir, luksPath, importDataBackup); err != nil {
 			return err
 		}
 	}
@@ -280,36 +299,85 @@ func removeTempMount(out io.Writer, vol importDataVolume, tmpMount string) {
 		_, _ = fmt.Fprintf(out, "Warning: %s is still mounted; leaving it in place. Run 'xkey luks2 lock' against it, then remove it manually once its contents are no longer at risk.\n", tmpMount)
 		return
 	}
-	if err := os.RemoveAll(tmpMount); err != nil {
+	// Not RemoveAll: the directory is empty unless the check above is wrong.
+	if err := os.Remove(tmpMount); err != nil {
 		_, _ = fmt.Fprintf(out, "Warning: failed to remove temporary mount point %s: %v\n", tmpMount, err)
 	}
 }
 
+// resolveSourceDir returns the absolute path of the source directory, which ends
+// in the name of a directory: the backup path is that path with a suffix. In a
+// path with a "..", it follows the symlinks first. Removed by text, a ".."
+// after a symlink would lead to another directory.
+func resolveSourceDir(path string) (string, error) {
+	if !slices.Contains(strings.Split(path, string(filepath.Separator)), "..") {
+		return filepath.Abs(path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.IsAbs(resolved) {
+		return resolved, err
+	}
+	// The result can still begin with "..", and the working directory can be
+	// known by a path with a symlink.
+	workDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	workDir, err = filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(workDir, resolved), nil
+}
+
+// refuseLinkedDirs returns an error that names the first link to a directory
+// below dir. The copy takes the content of a linked file, but cannot take a
+// linked directory. The link is not followed; dir itself can be a link. It reads
+// the directories as the copy does: fs.WalkDir refuses a name that is not valid
+// UTF-8.
+func refuseLinkedDirs(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			if err := refuseLinkedDirs(path); err != nil {
+				return err
+			}
+			continue
+		}
+		if entry.Type()&fs.ModeSymlink == 0 {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return &fs.PathError{Op: "import", Path: path, Err: errLinkToDirectory}
+		}
+	}
+	return nil
+}
+
 // cleanupSourceDir removes plaintext data from the source directory after
-// a successful import. If backup is true, the source is first renamed to
-// <source>-backup. The source directory is then recreated empty so the
-// LUKS volume can be mounted to it.
-func cleanupSourceDir(out io.Writer, sourceDir string, backup bool) error {
+// a successful import. If backup is true, the data is moved to
+// <source>-backup instead. The LUKS container at the path container stays where
+// it is, also in the source directory. A source directory that is gone after
+// that is recreated empty so the LUKS volume can be mounted to it.
+func cleanupSourceDir(out io.Writer, sourceDir, container string, backup bool) error {
 	if backup {
 		backupDir := sourceDir + "-backup"
 		_, _ = fmt.Fprintf(out, "Creating backup at %s...\n", backupDir)
-		// Remove any stale backup from a previous migration.
-		if _, err := os.Stat(backupDir); err == nil {
-			if err := os.RemoveAll(backupDir); err != nil {
-				return &ImportDataError{Operation: "remove_old_backup", Err: err}
-			}
-		}
-		if err := os.Rename(sourceDir, backupDir); err != nil {
+		if err := luks.BackupDirExcept(sourceDir, backupDir, container); err != nil {
 			return &ImportDataError{Operation: "backup_source", Err: err}
 		}
 	} else {
 		_, _ = fmt.Fprintf(out, "Removing original plaintext data from %s...\n", sourceDir)
-		if err := os.RemoveAll(sourceDir); err != nil {
+		if err := luks.RemoveDirExcept(sourceDir, container); err != nil {
 			return &ImportDataError{Operation: "cleanup_source", Err: err}
 		}
 	}
 
-	// Recreate the empty source directory so the LUKS volume can mount to it.
+	// Recreate the source directory if it is gone so the LUKS volume can mount to it.
 	if err := os.MkdirAll(sourceDir, 0700); err != nil {
 		return &ImportDataError{Operation: "recreate_source", Err: err}
 	}

@@ -332,6 +332,53 @@ describe('Settings extension pairing status', () => {
   });
 });
 
+describe('Settings test notification', () => {
+  const sent = 'Test notification sent';
+  const failed = 'Failed to send test notification';
+
+  async function sendTest(): Promise<string[]> {
+    render(Settings);
+    await openCategory('Notifications');
+    await fireEvent.click(screen.getByRole('button', { name: 'Send Test' }));
+    const messages = () => get(notifications).map((n) => n.message).filter((m) => m === sent || m === failed);
+    await waitFor(() => expect(messages()).toHaveLength(1));
+    return messages();
+  }
+
+  function installMock(SendNotification: ReturnType<typeof vi.fn>): void {
+    (window as any).go = { services: { NotificationService: { SendNotification } } };
+  }
+
+  beforeEach(() => {
+    clearAllNotifications();
+    // The services this backend does not have are logged as failed calls.
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearAllNotifications();
+    delete (window as any).go;
+    vi.restoreAllMocks();
+  });
+
+  it('shows success when the call gives null without an error', async () => {
+    const send = vi.fn().mockResolvedValue(null);
+    installMock(send);
+    expect(await sendTest()).toEqual([sent]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a failure when the call gives an error', async () => {
+    installMock(vi.fn().mockRejectedValue(new Error('no notifier')));
+    expect(await sendTest()).toEqual([failed]);
+  });
+
+  it('shows a failure without a backend', async () => {
+    expect(await sendTest()).toEqual([failed]);
+  });
+});
+
 describe('Settings auto-unseal', () => {
   const configured = { available: true, configured: true, blob_id: 'blob-1' };
   const notConfigured = { available: true, configured: false, blob_id: '' };

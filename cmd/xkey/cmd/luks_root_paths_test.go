@@ -31,6 +31,15 @@ import (
 func asLUKSRoot(t *testing.T) string {
 	t.Helper()
 	require.NotEqual(t, 0, os.Geteuid(), "this test must not run as root")
+	return fakeLUKSRoot(t)
+}
+
+// fakeLUKSRoot is asLUKSRoot for a test that opens only stand-in volumes, which
+// every user can run, root too. No file goes to the user who called sudo.
+func fakeLUKSRoot(t *testing.T) string {
+	t.Helper()
+	t.Setenv("SUDO_UID", "")
+	t.Setenv("PKEXEC_UID", "")
 	root := useXKeyHomeFallback(t)
 	withEUID(t, 0)
 

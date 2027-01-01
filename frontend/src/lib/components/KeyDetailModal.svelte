@@ -1,11 +1,8 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
   import Button from './Button.svelte';
-  import Icon from './Icon.svelte';
-  import {
-    mdiClose, mdiFingerprint, mdiShieldCheckOutline, mdiExport,
-    mdiDelete, mdiRefresh, mdiLockOutline, mdiKey
-  } from '$lib/utils/icons';
+  import Modal from './Modal.svelte';
+  import { mdiFingerprint, mdiShieldCheckOutline, mdiExport, mdiDelete, mdiRefresh } from '$lib/utils/icons';
   import { callBackend, callBackendVoid } from '$lib/api/backend';
   import { addNotification } from '$lib/stores/notifications';
   import type { RemoteKeyInfo } from '$lib/api/backend';
@@ -14,6 +11,9 @@
   export let key: RemoteKeyInfo | null = null;
 
   const dispatch = createEventDispatcher();
+
+  // An operation on the key runs: the dialog stays open until it is done.
+  let busy = false;
 
   function handleClose(): void {
     open = false;
@@ -27,7 +27,9 @@
 
   async function handleExport(): Promise<void> {
     if (!key) return;
-    const result = await callBackend<string>('KeyService', 'ExportKey', key.backend, key.key_id, 'pem');
+    busy = true;
+    const result = await callBackend<string>('KeyService', 'ExportKey', 'local', key.backend, key.key_id, 'pem');
+    busy = false;
     if (result) {
       addNotification('success', `Key exported: ${key.key_id}`);
     }
@@ -35,7 +37,9 @@
 
   async function handleRotate(): Promise<void> {
     if (!key) return;
-    const result = await callBackend<RemoteKeyInfo>('KeyService', 'RotateKey', key.backend, key.key_id);
+    busy = true;
+    const result = await callBackend<RemoteKeyInfo>('KeyService', 'RotateKey', 'local', key.backend, key.key_id);
+    busy = false;
     if (result) {
       addNotification('success', `Key rotated: ${key.key_id}`);
       dispatch('refresh');
@@ -44,7 +48,9 @@
 
   async function handleAttest(): Promise<void> {
     if (!key) return;
-    const result = await callBackend<unknown>('KeyService', 'AttestKey', key.backend, key.key_id, '');
+    busy = true;
+    const result = await callBackend<unknown>('KeyService', 'AttestKey', 'local', key.backend, key.key_id, '');
+    busy = false;
     if (result) {
       addNotification('success', `Attestation complete for ${key.key_id}`);
     }
@@ -52,115 +58,54 @@
 
   async function handleDelete(): Promise<void> {
     if (!key) return;
-    await callBackendVoid('KeyService', 'DeleteKey', key.backend, key.key_id);
+    busy = true;
+    await callBackendVoid('KeyService', 'DeleteKey', 'local', key.backend, key.key_id);
+    busy = false;
     addNotification('info', `Key deleted: ${key.key_id}`);
     dispatch('refresh');
     handleClose();
   }
 </script>
 
-{#if open && key}
-  <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-  <div class="dialog-overlay" role="presentation" tabindex="-1" on:click={handleClose} on:keydown={(e) => e.key === 'Escape' && handleClose()}>
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div class="dialog" on:click|stopPropagation on:keydown|stopPropagation role="dialog" tabindex="-1" aria-label="Key Details" aria-modal="true">
-      <div class="dialog-header">
-        <h2 class="text-title-large">Key Details</h2>
-        <button class="dialog-close" on:click={handleClose}>
-          <Icon path={mdiClose} size={20} />
-        </button>
+<Modal open={open && key !== null} title="Key Details" maxWidth="520px" {busy} on:close={handleClose}>
+  {#if key}
+    <div class="dialog-body">
+      <div class="detail-row">
+        <span class="text-label-small detail-label">KEY ID</span>
+        <span class="text-body-medium font-mono">{key.key_id}</span>
       </div>
-
-      <div class="dialog-body">
-        <div class="detail-row">
-          <span class="text-label-small detail-label">KEY ID</span>
-          <span class="text-body-medium font-mono">{key.key_id}</span>
-        </div>
-        <div class="detail-row">
-          <span class="text-label-small detail-label">TYPE</span>
-          <span class="text-body-medium">{key.key_type}</span>
-        </div>
-        <div class="detail-row">
-          <span class="text-label-small detail-label">ALGORITHM</span>
-          <span class="text-body-medium font-mono">{key.algorithm}</span>
-        </div>
-        <div class="detail-row">
-          <span class="text-label-small detail-label">BACKEND</span>
-          <span class="text-body-medium">{key.backend}</span>
-        </div>
-        {#if key.public_key_pem}
-          <div class="detail-row">
-            <span class="text-label-small detail-label">PUBLIC KEY</span>
-            <pre class="public-key-pem">{key.public_key_pem}</pre>
-          </div>
-        {/if}
+      <div class="detail-row">
+        <span class="text-label-small detail-label">TYPE</span>
+        <span class="text-body-medium">{key.key_type}</span>
       </div>
-
-      <div class="dialog-footer">
-        <div class="action-grid">
-          <Button variant="primary" icon={mdiFingerprint} on:click={handleSign}>Sign</Button>
-          <Button variant="secondary" icon={mdiShieldCheckOutline} on:click={handleAttest}>Attest</Button>
-          <Button variant="outline" icon={mdiExport} on:click={handleExport}>Export</Button>
-          <Button variant="outline" icon={mdiRefresh} on:click={handleRotate}>Rotate</Button>
-          <Button variant="outline" icon={mdiDelete} on:click={handleDelete}>Delete</Button>
-        </div>
+      <div class="detail-row">
+        <span class="text-label-small detail-label">ALGORITHM</span>
+        <span class="text-body-medium font-mono">{key.algorithm}</span>
       </div>
+      <div class="detail-row">
+        <span class="text-label-small detail-label">BACKEND</span>
+        <span class="text-body-medium">{key.backend}</span>
+      </div>
+      {#if key.public_key_pem}
+        <div class="detail-row">
+          <span class="text-label-small detail-label">PUBLIC KEY</span>
+          <pre class="public-key-pem">{key.public_key_pem}</pre>
+        </div>
+      {/if}
     </div>
+  {/if}
+
+  <div class="action-grid" slot="actions">
+    <Button variant="primary" icon={mdiFingerprint} disabled={busy} on:click={handleSign}>Sign</Button>
+    <Button variant="secondary" icon={mdiShieldCheckOutline} disabled={busy} on:click={handleAttest}>Attest</Button>
+    <Button variant="outline" icon={mdiExport} disabled={busy} on:click={handleExport}>Export</Button>
+    <Button variant="outline" icon={mdiRefresh} disabled={busy} on:click={handleRotate}>Rotate</Button>
+    <Button variant="outline" icon={mdiDelete} disabled={busy} on:click={handleDelete}>Delete</Button>
   </div>
-{/if}
+</Modal>
 
 <style>
-  .dialog-overlay {
-    position: fixed;
-    inset: 0;
-    background-color: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .dialog {
-    background-color: var(--color-surface-container-lowest);
-    border-radius: var(--radius-xl);
-    width: 520px;
-    max-width: 90vw;
-    max-height: 85vh;
-    overflow-y: auto;
-    box-shadow: var(--elevation-3);
-  }
-
-  .dialog-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 24px 24px 16px;
-  }
-
-  .dialog-header h2 {
-    margin: 0;
-    color: var(--color-on-surface);
-  }
-
-  .dialog-close {
-    width: 36px;
-    height: 36px;
-    border: none;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--color-on-surface-variant);
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .dialog-close:hover {
-    background-color: var(--color-surface-variant);
-  }
-
   .dialog-body {
-    padding: 0 24px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -189,10 +134,6 @@
     overflow-x: auto;
     white-space: pre-wrap;
     word-break: break-all;
-  }
-
-  .dialog-footer {
-    padding: 24px;
   }
 
   .action-grid {

@@ -132,6 +132,8 @@
   }
 
   async function handleSend(): Promise<void> {
+    // Enter in the URL field gets here while the Send button is disabled.
+    if (sending) return;
     if (!requestUrl.trim()) {
       addNotification('error', 'URL is required');
       return;
