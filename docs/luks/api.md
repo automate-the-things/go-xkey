@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — API
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No REST or gRPC surface: LUKS is a local, host-filesystem feature reachable
@@ -54,7 +54,9 @@ type CreateVolumeParams struct {
 `CreateVolume` and `MigrateToEncrypted` reject a size outside 1–100 GB
 (whole gigabytes) with `ErrStorageInvalidSize`, and they and `UnlockVolume`
 reject a passphrase shorter than 8 characters with
-`ErrStorageWeakPassphrase`, before touching the volume. `WipeVolume`
+`ErrStorageWeakPassphrase`, before touching the volume. `CreateVolume` and
+`MigrateToEncrypted` also return an error, and change nothing, when the data
+directory in use lies outside the xKey home. `WipeVolume`
 returns `ErrStorageInvalidStandard` for any other standard name, before it stops
 password imports or asks for elevation. `LockVolume`, `CreateVolume`,
 `MigrateToEncrypted` and `WipeVolume` stop running password imports first and
@@ -73,7 +75,8 @@ entry points. The unlock dialog needs neither: a successful `UnlockVolume`
 continues the startup. Both reach the unexported
 `App.initializeDataDir()`, which — after refusing a second initialization
 (`ErrDataDirAlreadyInit`) and whenever a `storageService` is wired — calls
-`a.storageService.RequireUnlocked()` before opening anything. A locked, configured volume makes
+`a.storageService.RequireUnlocked()` through `App.resolveDataDir()` before
+opening anything. A locked, configured volume makes
 either call return `xkms.ErrLUKSVolumeLocked`; the frontend surfaces it as
 an error from that IPC call exactly like any other Wails method error —
 there is no separate error-shaped event for it.

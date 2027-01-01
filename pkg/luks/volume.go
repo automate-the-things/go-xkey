@@ -66,12 +66,18 @@ func NewVolume() (*Volume, error) {
 }
 
 // NewVolumeWithPaths creates a Volume with custom paths. A mount point with a
-// ".." is resolved when it exists: the system lists a mount by that path, and
-// under another spelling it looks as not mounted.
+// "..", absolute or relative to the working directory, is resolved when it
+// exists: the system lists a mount by that path, and under another spelling it
+// looks as not mounted.
 func NewVolumeWithPaths(luksPath, mountPoint string) *Volume {
 	mountPoint = ExpandPath(mountPoint)
-	if filepath.IsAbs(mountPoint) && hasParentName(mountPoint) {
-		if resolved, err := filepath.EvalSymlinks(mountPoint); err == nil {
+	if hasParentName(mountPoint) {
+		full := mountPoint
+		if workDir, err := os.Getwd(); err == nil && !filepath.IsAbs(full) {
+			// filepath.Join would remove the ".." before the links are followed.
+			full = workDir + string(filepath.Separator) + full
+		}
+		if resolved, err := filepath.EvalSymlinks(full); err == nil {
 			mountPoint = resolved
 		}
 	}

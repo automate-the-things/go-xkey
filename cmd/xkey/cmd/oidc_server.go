@@ -199,6 +199,9 @@ func splitScopes(value string) []string {
 
 // runOIDCServerProvidersRemove deletes a server credential.
 func runOIDCServerProvidersRemove(cmd *cobra.Command, name string) error {
+	if err := refuseLocalOnlyFlags(cmd, "token-store"); err != nil {
+		return err
+	}
 	ref, err := oidcServerRef(cmd, name)
 	if err != nil {
 		return err
@@ -230,13 +233,15 @@ func printServerOIDCCredentials(cmd *cobra.Command) error {
 	})
 }
 
-// runOIDCServerLogin runs a server credential's device login.
+// runOIDCServerLogin runs a server credential's device login. A true
+// --background-worker selects the local worker before this is reached, so
+// only an explicit false one is refused here.
 func runOIDCServerLogin(cmd *cobra.Command) error {
 	if err := refuseLocalOnlyFlags(cmd, "issuer", "client-id", "client-secret", "redirect-url", "no-browser",
 		"exec", "auto-refresh", "background", "log-file", "authorization-endpoint", "token-endpoint",
 		"jwks-uri", "userinfo-endpoint", "token-encoding", "scopes", "callback-host", "callback-port",
 		"token-store", "barrier-password-stdin", "barrier-password-file", "provider-name", "session-id",
-		"provider-registration"); err != nil {
+		"provider-registration", "background-worker"); err != nil {
 		return err
 	}
 	ref, err := oidcServerRef(cmd, commandFlagString(cmd, "provider"))
@@ -309,6 +314,9 @@ func oidcServerDeviceLogin(ctx context.Context, client transport.Client, ref *tr
 // runOIDCServerToken shows a current access token of a server credential,
 // or writes the codex auth.json for it.
 func runOIDCServerToken(cmd *cobra.Command) error {
+	if err := refuseLocalOnlyFlags(cmd, "token-store", "barrier-password-stdin", "barrier-password-file"); err != nil {
+		return err
+	}
 	ref, err := oidcServerRef(cmd, commandFlagString(cmd, "provider"))
 	if err != nil {
 		return err
@@ -360,6 +368,9 @@ func truncateServerToken(token string) string {
 
 // runOIDCServerRefresh refreshes a server credential now.
 func runOIDCServerRefresh(cmd *cobra.Command) error {
+	if err := refuseLocalOnlyFlags(cmd, "token-store", "barrier-password-stdin", "barrier-password-file"); err != nil {
+		return err
+	}
 	ref, err := oidcServerRef(cmd, commandFlagString(cmd, "provider"))
 	if err != nil {
 		return err

@@ -814,7 +814,7 @@ func TestBridge_CreateBackup_TooLargeForTransport(t *testing.T) {
 		stores.passwords.passwords[fmt.Sprintf("entry-%02d", i)] = bytes.Repeat([]byte{'p'}, 1024)
 	}
 	laptopSession, phoneSession := setupHandshakedNoiseSessions(t)
-	router := NewMessageRouter(laptop, laptopSession, newBackupBridge(t, &mockTransportClient{}, stores), testLogger())
+	router := NewMessageRouter(NewNoiseChannel(laptop, laptopSession), newBackupBridge(t, &mockTransportClient{}, stores), testLogger())
 	router.Start()
 	t.Cleanup(router.Stop)
 

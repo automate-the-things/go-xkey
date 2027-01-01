@@ -31,6 +31,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	xkeysync "github.com/automate-the-things/go-xkey/pkg/sync"
+	xkeytrust "github.com/automate-the-things/go-xkey/pkg/truststore"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
 
@@ -101,9 +102,9 @@ func pemOf(cert *x509.Certificate) string {
 // newQuarantineSyncService wires a real file trust store into a real sync
 // service through the production trustStoreAdapter, exactly as
 // openSyncService does.
-func newQuarantineSyncService(t *testing.T) (*xkeysync.Service, *truststore.FileStore) {
+func newQuarantineSyncService(t *testing.T) (*xkeysync.Service, *xkeytrust.Store) {
 	t.Helper()
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
+	store, err := xkeytrust.Open(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, store.Close()) })
 
@@ -184,7 +185,7 @@ func TestSyncCADelta_CAAndChainAreQuarantined(t *testing.T) {
 // path surfaces a bundle with no certificate as an error instead of reporting
 // an empty success.
 func TestTrustStoreAdapter_ImportPEMRejectsInvalidPEM(t *testing.T) {
-	store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
+	store, err := xkeytrust.Open(t.TempDir())
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, store.Close()) }()
 

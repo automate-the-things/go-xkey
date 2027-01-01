@@ -55,10 +55,10 @@ var (
 
 	// ErrProvisionBarrierPasswordRequired indicates no barrier password was
 	// supplied through any of resolveBarrierPassword's sources
-	// (--barrier-password, --barrier-password-file, XKEY_BARRIER_PASSWORD, or
+	// (--barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD, or
 	// an interactive terminal prompt). It is never reused from the user PIN
 	// or the SO PIN.
-	ErrProvisionBarrierPasswordRequired = errors.New("provision: a barrier password is required (--barrier-password, --barrier-password-file, or XKEY_BARRIER_PASSWORD)")
+	ErrProvisionBarrierPasswordRequired = errors.New("provision: a barrier password is required (--barrier-password-stdin, --barrier-password-file, or XKEY_BARRIER_PASSWORD)")
 
 	// ErrProvisionConfigNotLoaded indicates the unified xkey config was not
 	// loaded for the resolved home. This should not happen once

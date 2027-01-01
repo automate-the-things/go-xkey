@@ -1,6 +1,6 @@
 # Phone as HSM — User Guide
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this does
@@ -82,7 +82,7 @@ administrator which builds the fleet allows.
 On a sealed (enterprise) machine, pairing and re-attestation refuse outright
 — never falling back to your own `attestation_policy` — until that section
 has actually been verified: on the CLI that means an operator with the SO PIN
-has supplied it with `--so-pin-stdin` or `XKEY_SO_PIN`; on the desktop GUI it means an SO has
+has supplied it in `XKEY_SO_PIN` (`--so-pin-stdin` is not read for this check); on the desktop GUI it means an SO has
 logged in since the app started. This is deliberate: your machine being
 sealed at all could mean the fleet locked this exact list, and using your own
 `devices.yaml` before that is confirmed would be exactly the loophole locking
@@ -120,7 +120,7 @@ $ xkey device pair --device "Pixel-8"
 pairing key stored unencrypted: no barrier is initialized on this host; run `xkey barrier init` to protect it
 ```
 
-`device listen` and `device attest-device` behave the same way on read: if a
+`device listen`, `device relay` and `device attest-device` behave the same way on read: if a
 barrier exists they open it, and if not they warn and continue. The desktop
 GUI mirrors this too — **Pair** and **Connect** use the barrier when the app
 has one set up (which in the ordinary case just means the app itself is
@@ -135,7 +135,7 @@ table below.
 A device you paired before setting up a barrier keeps working for as long as
 this host has none. Its stored key is **not** upgraded when you later run
 `xkey barrier init`: there is no migration between the two forms, so the next
-`device attest-device` or `device listen` against it refuses and asks you to
+`device attest-device`, `device listen` or `device relay` against it refuses and asks you to
 re-pair. Re-pair it with `xkey device pair` to write a fresh, protected record.
 
 **Under a sealed enterprise policy.** If your Security Officer sealed the
@@ -172,8 +172,8 @@ xkey device status --device "Pixel-8"
 `device status` prints the stored pairing record; it neither contacts the phone
 nor checks an attestation. Android hardware attestation proves the key was
 generated inside the phone's secure element, and the evidence chains to
-Google's roots — which have to be in your truststore, classified
-`android-hardware`. See
+a root xkey trusts for `android-hardware`: the Google root built into xkey, or
+one in your truststore with that purpose. See
 [`../platform-trust/user.md`](../platform-trust/user.md).
 
 ## PIV, OATH and sync
@@ -223,10 +223,15 @@ XKEY_PHONE_RELAY_LISTEN_ADDRESS=192.0.2.10:8444 xkey device relay --enable-tcp
 xkey device relay --enable-tcp --listen 192.0.2.10:8444
 ```
 
+`device listen` and `device relay` serve only ping and attestation unless the
+config key `xkmsd.enabled` is `true` (default `false`). The other bridge
+methods need it, with or without `--allow-sync`.
+
 `--allow-sync` opts the session in to serving `remote.syncPasswords`,
 `remote.syncOATH` and `remote.syncAll` -- the methods that export the
-password vault or OATH secrets to the phone. Without it those three refuse;
-every other bridge method is unaffected.
+password vault or OATH secrets to the phone. It also covers a
+`remote.createBackup` that includes the OATH or password store. Without it
+those requests are refused; every other bridge method is unaffected.
 
 The relay is this machine's end of the session, not a blind pipe: it
 performs the Noise XX handshake with the phone, decrypts each request and
@@ -283,7 +288,7 @@ to change in the same release, so it is coordinated work rather than a setting.
 | **pairing key stored unencrypted: no barrier is initialized...** (a warning, not an error) | no barrier exists on this host, so this desktop's own pairing key was written/read in plaintext | informational; run `xkey barrier init` if you want it protected |
 | **barrier password required** / **failed to unseal barrier** | a barrier exists but no password (or the wrong one) was supplied; the operation is refused, since a barrier you set up does not fall back to plaintext | `--barrier-password-stdin`, `--barrier-password-file`, or `XKEY_BARRIER_PASSWORD` |
 
-Those two rows are security events rather than nuisances, and the key mismatch
+The key mismatch and device fingerprint mismatch rows are security events rather than nuisances, and the key mismatch
 is the more serious of the two: it means the other end could not prove it holds
 the key you paired with. Re-pairing with `--force` will make either message go
 away and will not answer the question.

@@ -1,0 +1,1 @@
+**key-placement**: each line of `xkey ssh keys list` ends with the place that the key's own record names, or `unknown` when the record names none, and never the default backend of the day ([#576](https://github.com/automate-the-things/go-xkey/issues/576)). `xkey piv list` has a `Key Place` line for each slot, which is `unknown` as long as the slot record names no place.

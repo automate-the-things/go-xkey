@@ -26,9 +26,9 @@ import (
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
+	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/stretchr/testify/require"
 )
 

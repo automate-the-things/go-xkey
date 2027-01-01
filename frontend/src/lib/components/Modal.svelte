@@ -1,18 +1,26 @@
 <script context="module" lang="ts">
   import { get, writable } from 'svelte/store';
+  import { setupComplete } from '$lib/stores/app';
+  import { appLocked } from '$lib/stores/events';
 
   // The Escape action of each open dialog, the last opened one at the end.
   const openDialogs = writable<(() => void)[]>([]);
 
   // The z-index of the first open dialog. Each later one is one layer higher.
-  // Toasts start at 2000, so they stay above every dialog.
+  // Toasts are at 2000 (Toast.svelte), so they stay above the first 1000 open
+  // dialogs. Nothing here enforces that limit.
   const BASE_LAYER = 1000;
+
+  // Counts the instances, so that each dialog is named by its own title.
+  let instances = 0;
 
   // Escape is for the dialog on top only. Each Modal listens on the window, so
   // one event arrives here more than once: the first call marks it as handled.
   // A control in the dialog that used Escape itself has marked it as well.
   function handleKeydown(e: KeyboardEvent): void {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
+    // The lock screen (AppLockOverlay.svelte) covers every dialog: the key is not for them.
+    if (get(appLocked) && get(setupComplete)) return;
     const escapeTop = get(openDialogs).at(-1);
     if (!escapeTop) return;
     e.preventDefault();
@@ -32,6 +40,8 @@
   // Blocks every way to close the dialog here, the X button too. Set it only
   // while an operation runs that the user must not leave.
   export let busy: boolean = false;
+
+  const titleId = `modal-title-${++instances}`;
 
   // Sent when the user closes the dialog here, not when the parent sets `open`.
   const dispatch = createEventDispatcher<{ close: void }>();
@@ -73,11 +83,11 @@
       on:keydown|stopPropagation={handleKeydown}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
       {...$$restProps}
     >
       <div class="modal-header">
-        <h2 id="modal-title" class="text-title-large modal-title">{title}</h2>
+        <h2 id={titleId} class="text-title-large modal-title">{title}</h2>
         <button class="modal-close" on:click={close} disabled={busy} aria-label="Close dialog">
           <Icon path={mdiClose} size={20} />
         </button>

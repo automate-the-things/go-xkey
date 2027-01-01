@@ -1,6 +1,6 @@
 # Headless WebAuthn — User Guide
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this is for
@@ -11,7 +11,8 @@ a file.
 
 ## Prerequisites
 
-- A running `xkey fido2` daemon — it holds the credential. See
+- An attached security key or a running `xkey fido2` daemon — it holds the
+  credential. See
   [`../virtual-authenticator/user.md`](../virtual-authenticator/user.md).
 - The server's URL and its **SPKI pin**.
 - A server that accepts new accounts. `--setup-token` does not change that.
@@ -34,8 +35,8 @@ the pin you are creating a credential for whatever answered.
 
 **Pass `--email`.** It is the canonical login key the server resolves the
 account by, and it has no default: an OS account name (in a container usually
-`root` or a bare number) is a different identifier, and the ceremony would look
-it up as an email and miss.
+`root` or a bare number) is a different identifier, and the command refuses it
+before it connects.
 
 ## When your key has a PIN
 
@@ -54,8 +55,9 @@ read out of `ps` by anyone on the machine.
 
 If you leave the PIN out, the command tells you so by name rather than reporting
 a CTAP error. If you get it wrong, it tells you how many attempts remain. **Do
-not keep guessing**: a key that runs out locks itself, and getting it back means
-a power cycle or a factory reset that destroys the credentials on it.
+not keep guessing**: after too many wrong PINs in a row the key needs a power
+cycle, and a key that runs out of attempts needs a factory reset that destroys
+the credentials on it.
 
 A key with no PIN configured needs none of this and works as before.
 
@@ -166,7 +168,7 @@ SRK PIN with `--pin-file`, because standard input carries the CTAP2 PIN.
 | SPKI pin mismatch | the server did not verify | **stop.** Confirm the pin out of band |
 | "no FIDO2 authenticator available" | no security key attached and no `xkey fido2` daemon running | start it first |
 | a bare 401 with no detail | intentional — the server does not say why | read the client's error, then the server log |
-| routes return 404 | the server has no token issuer configured | server-side |
+| the server does not have the login route | WebAuthn is not configured there, or for `--piv` no token issuer is | server-side |
 | it hangs at login | the authenticator is waiting for a touch: no PIN was sent, or `--require-touch` is still on | send the PIN with `--pin-stdin` and run the daemon with `--require-touch=false`; or answer with `xkey touch` |
 | the token works, then stops | the session expired | `xkey auth login` again; `xkey auth refresh --server URL` renews only `--piv` sessions |
 | refresh or logout says the server has a different key, or that the session does not record it | the server's key changed, or the stored session does not name the server that issued it | find out why the key changed. For refresh, then run `xkey auth login --piv` again with the options of the first login. For logout, first have the old session ended at the server |

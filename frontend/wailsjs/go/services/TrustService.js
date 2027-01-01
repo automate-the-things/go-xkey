@@ -78,6 +78,10 @@ export function SetBrowserExport(arg1, arg2) {
   return window['go']['services']['TrustService']['SetBrowserExport'](arg1, arg2);
 }
 
+export function SetCertificatePurpose(arg1, arg2, arg3) {
+  return window['go']['services']['TrustService']['SetCertificatePurpose'](arg1, arg2, arg3);
+}
+
 export function SetContext(arg1) {
   return window['go']['services']['TrustService']['SetContext'](arg1);
 }

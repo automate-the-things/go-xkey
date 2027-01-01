@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
@@ -205,6 +206,61 @@ func TestFIDO2DeviceService_TouchRequestOrderGrows(t *testing.T) {
 			require.ErrorIs(t, awaitTouch(t, done), authenticator.ErrUserPresenceDenied)
 		}
 	}
+}
+
+// TestFIDO2DeviceService_TouchResolvedCarriesTheRequestOrder resolves request A
+// while the newer request B is current, then B: each fido2:touch_resolved carries
+// the number that fido2:touch_request carried for the same request.
+func TestFIDO2DeviceService_TouchResolvedCarriesTheRequestOrder(t *testing.T) {
+	h := newTouchHost(t)
+	type numbered struct {
+		Request string `json:"request"`
+		Order   uint64 `json:"order"`
+	}
+	requested := make(chan numbered, 2)
+	resolved := make(chan numbered, 2)
+	h.svc.SetEmitFunc(func(eventType string, data any) {
+		// Read what the frontend gets, not the Go fields.
+		wire, err := json.Marshal(data)
+		assert.NoError(t, err)
+		var event numbered
+		assert.NoError(t, json.Unmarshal(wire, &event))
+		switch eventType {
+		case "fido2:touch_request":
+			h.named = event.Request
+			requested <- event
+		case "fido2:touch_resolved":
+			resolved <- event
+		}
+	})
+	h.svc.AttachPresenceHandler(h)
+
+	ctxA, cancelA := context.WithCancel(t.Context())
+	defer cancelA()
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := h.svc.presenceHandler().RequestUserPresence(ctxA, &authenticator.UserPresenceRequest{
+			Operation: "register", RPID: "example.com", Timeout: time.Hour,
+		})
+		doneA <- err
+	}()
+	<-h.prompts
+	eventA := <-requested
+
+	promptB, doneB := h.request(t)
+	eventB := <-requested
+	require.Equal(t, promptB.request, eventB.Request)
+	require.Positive(t, eventA.Order)
+	require.Greater(t, eventB.Order, eventA.Order)
+
+	cancelA()
+	require.ErrorIs(t, awaitTouch(t, doneA), context.Canceled)
+	require.Equal(t, eventA, <-resolved)
+	require.True(t, h.svc.HasPendingTouch(), "the end of A took B with it")
+
+	require.True(t, h.svc.DenyTouchRequest())
+	require.ErrorIs(t, awaitTouch(t, doneB), authenticator.ErrUserPresenceDenied)
+	require.Equal(t, eventB, <-resolved)
 }
 
 func TestFIDO2DeviceService_AnswerByName_NoHandler(t *testing.T) {

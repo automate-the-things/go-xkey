@@ -70,6 +70,10 @@ export function HandleAutofillTOTPByID(arg1) {
   return window['go']['services']['AutoFillService']['HandleAutofillTOTPByID'](arg1);
 }
 
+export function HandleAutofillUpdate(arg1, arg2, arg3, arg4) {
+  return window['go']['services']['AutoFillService']['HandleAutofillUpdate'](arg1, arg2, arg3, arg4);
+}
+
 export function IgnoreDomain(arg1) {
   return window['go']['services']['AutoFillService']['IgnoreDomain'](arg1);
 }
@@ -120,4 +124,8 @@ export function SetRegistrationDir(arg1) {
 
 export function SetRequireAuthentication(arg1) {
   return window['go']['services']['AutoFillService']['SetRequireAuthentication'](arg1);
+}
+
+export function UpdateCredential(arg1, arg2, arg3, arg4) {
+  return window['go']['services']['AutoFillService']['UpdateCredential'](arg1, arg2, arg3, arg4);
 }

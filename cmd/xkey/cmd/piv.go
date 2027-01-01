@@ -760,6 +760,10 @@ func runPIVList(cmd *cobra.Command, args []string) (err error) {
 		if slot.Fingerprint != "" {
 			_, _ = fmt.Fprintf(out, "  Fingerprint: %s\n", slot.Fingerprint)
 		}
+		// The record of a slot describes its certificate and does not name the
+		// place of the key. The configured backend and the certificate storage
+		// can both be another place, so neither is shown as the key's.
+		_, _ = fmt.Fprintf(out, "  Key Place:   %s\n", unknownKeyPlace)
 		_, _ = fmt.Fprintln(out)
 	}
 

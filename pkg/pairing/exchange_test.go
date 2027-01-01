@@ -31,6 +31,22 @@ var (
 
 // echoPhone is the far end of an InlineExchange: it decrypts each request
 // with its own Noise session and answers it with the request's method name.
+// funcTransport is a transport made of the two functions a test gives it.
+type funcTransport struct {
+	pairingproto.Transport
+	send    func(ctx context.Context, ciphertext []byte) error
+	receive func(ctx context.Context) ([]byte, error)
+}
+
+func (f funcTransport) Send(ctx context.Context, m []byte) error    { return f.send(ctx, m) }
+func (f funcTransport) Receive(ctx context.Context) ([]byte, error) { return f.receive(ctx) }
+func (f funcTransport) SendAndReceive(ctx context.Context, m []byte) ([]byte, error) {
+	if err := f.send(ctx, m); err != nil {
+		return nil, err
+	}
+	return f.receive(ctx)
+}
+
 type echoPhone struct {
 	t       *testing.T
 	session *bootstrap.NoiseSession
@@ -62,7 +78,7 @@ func TestInlineExchange_RoundTripsThroughTheSession(t *testing.T) {
 	}
 	laptop, phoneSession := setupHandshakedNoiseSessions(t)
 	phone := &echoPhone{t: t, session: phoneSession}
-	exchange := InlineExchange(laptop, phone.send, phone.receive)
+	exchange := InlineExchange(NewNoiseChannel(funcTransport{send: phone.send, receive: phone.receive}, laptop))
 
 	req := pairingproto.NewRequest(pairingproto.MethodLocalSyncStatus, nil)
 	resp, err := exchange(context.Background(), req)
@@ -85,14 +101,14 @@ func TestInlineExchange_PropagatesTransportErrors(t *testing.T) {
 	phone := &echoPhone{t: t, session: phoneSession}
 
 	failSend := func(context.Context, []byte) error { return errExchangeSend }
-	_, err := InlineExchange(laptop, failSend, phone.receive)(
+	_, err := InlineExchange(NewNoiseChannel(funcTransport{send: failSend, receive: phone.receive}, laptop))(
 		context.Background(), pairingproto.NewRequest(pairingproto.MethodLocalSyncStatus, nil))
 	assert.ErrorIs(t, err, errExchangeSend)
 
 	laptop, phoneSession = setupHandshakedNoiseSessions(t)
 	phone = &echoPhone{t: t, session: phoneSession}
 	failReceive := func(context.Context) ([]byte, error) { return nil, errExchangeReceive }
-	_, err = InlineExchange(laptop, phone.send, failReceive)(
+	_, err = InlineExchange(NewNoiseChannel(funcTransport{send: phone.send, receive: failReceive}, laptop))(
 		context.Background(), pairingproto.NewRequest(pairingproto.MethodLocalSyncStatus, nil))
 	assert.ErrorIs(t, err, errExchangeReceive)
 }
@@ -108,7 +124,7 @@ func TestInlineExchange_RefusesAReplyTheSessionCannotDecrypt(t *testing.T) {
 		return []byte("not a noise ciphertext, just bytes on the wire"), nil
 	}
 
-	_, err := InlineExchange(laptop, send, receive)(
+	_, err := InlineExchange(NewNoiseChannel(funcTransport{send: send, receive: receive}, laptop))(
 		context.Background(), pairingproto.NewRequest(pairingproto.MethodLocalSyncStatus, nil))
 	assert.True(t, sent)
 	assert.Error(t, err)
@@ -124,7 +140,7 @@ func TestInlineExchange_RefusesARequestThatDoesNotEncode(t *testing.T) {
 		return nil
 	}
 
-	_, err := InlineExchange(laptop, send, nil)(
+	_, err := InlineExchange(NewNoiseChannel(funcTransport{send: send, receive: nil}, laptop))(
 		context.Background(), pairingproto.NewRequest(pairingproto.MethodLocalSyncStatus, make(chan int)))
 	assert.Error(t, err)
 }
