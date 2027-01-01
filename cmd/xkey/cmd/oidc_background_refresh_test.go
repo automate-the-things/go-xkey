@@ -19,7 +19,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -49,11 +51,25 @@ func writeBlocker(t *testing.T, path string) {
 	require.NoError(t, os.WriteFile(path, []byte("a file, not a directory"), 0600))
 }
 
-func startOIDCRefresh(tokenStore, logFile string) (string, error) {
+// storeHolding returns a token store of its own that holds session.
+func storeHolding(t *testing.T, session oidcSession) *oidcCLITokenStore {
+	t.Helper()
+	store := newFileOIDCStore(t)
+	token := mustOIDCStoredToken(t, "", session.issuer, session.clientID, "access", "refresh", "", time.Now().Add(time.Hour), nil)
+	defer token.Destroy()
+	token.SessionID = session.id
+	require.NoError(t, store.Save(token))
+	return store
+}
+
+func startOIDCRefresh(t *testing.T, tokenStore, logFile string) (string, error) {
+	t.Helper()
+	session := oidcSession{issuer: "https://idp.example.com", clientID: "client"}
 	var out bytes.Buffer
 	err := startBackgroundRefresh(&out, oidcBackgroundRefresh{
 		name:          "corp",
-		session:       oidcSession{issuer: "https://idp.example.com", clientID: "client"},
+		session:       session,
+		store:         storeHolding(t, session),
 		tokenEndpoint: "https://idp.example.com/token",
 		tokenStore:    tokenStore,
 		tokenStoreSet: true,
@@ -118,7 +134,7 @@ func TestStartBackgroundRefresh_ReplacesTheRunningWorker(t *testing.T) {
 	pidFile := getPIDFile(tokenStore, "corp")
 	oldPID, exited := startOldWorker(t, pidFile, "corp", "")
 
-	out, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "logs", "refresh.log"))
+	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "logs", "refresh.log"))
 	require.NoError(t, err)
 	assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
 	assert.Contains(t, out, "Background refresh started for 'corp'")
@@ -147,7 +163,7 @@ func TestStartBackgroundRefresh_DoesNotWaitForABusyWorker(t *testing.T) {
 		return err == nil
 	}, 10*time.Second, 10*time.Millisecond)
 
-	out, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "logs", "refresh.log"))
+	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "logs", "refresh.log"))
 	require.NoError(t, err)
 	assert.Contains(t, out, "The worker of the previous login (PID "+strconv.Itoa(oldPID)+") stops after its current refresh")
 	pid, running := isProcessRunning(pidFile)
@@ -165,7 +181,7 @@ func TestStartBackgroundRefresh_LeavesAnotherProcessAlone(t *testing.T) {
 	pidFile := getPIDFile(tokenStore, "corp")
 	_, exited := startOldWorker(t, pidFile, "another", "")
 
-	out, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "logs", "refresh.log"))
+	out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "logs", "refresh.log"))
 	require.NoError(t, err)
 	assert.NotContains(t, out, "previous login")
 	select {
@@ -178,13 +194,133 @@ func TestStartBackgroundRefresh_LeavesAnotherProcessAlone(t *testing.T) {
 	assert.Equal(t, newPID(), pid)
 }
 
+// runningWorkers makes each background login start a process that carries the
+// worker's whole command line, as `<shell> oidc login ...`, and runs until it
+// is stopped. started returns those that were started, in order.
+func runningWorkers(t *testing.T) (started func() []*exec.Cmd) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "oidc"), []byte("while :; do sleep 0.05; done\n"), 0600))
+	var mu sync.Mutex
+	var workers []*exec.Cmd
+	withWorkerCommand(t, func(args ...string) (*exec.Cmd, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		worker := exec.Command("sh", args...)
+		worker.Dir = dir
+		workers = append(workers, worker)
+		return worker, nil
+	})
+	started = func() []*exec.Cmd {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.DeleteFunc(slices.Clone(workers), func(worker *exec.Cmd) bool { return worker.Process == nil })
+	}
+	t.Cleanup(func() {
+		for _, worker := range started() {
+			if err := worker.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Errorf("kill a worker: %v", err)
+			}
+		}
+	})
+	return started
+}
+
+// waitForFile waits until path exists.
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}, 20*time.Second, 10*time.Millisecond, path)
+}
+
+// TestOIDCLogin_ALateLoginLeavesTheNewerWorker holds one login back after it
+// stored its tokens until a second login of the same provider has started its
+// worker. The first then starts no worker and stops none.
+func TestOIDCLogin_ALateLoginLeavesTheNewerWorker(t *testing.T) {
+	workers := runningWorkers(t)
+	idp, _, _ := newHeldOIDCTestIdP(t, 0)
+	dir := t.TempDir()
+	stored, proceed := filepath.Join(dir, "stored"), filepath.Join(dir, "proceed")
+	flags := map[string]string{"provider": "corp", "auto-refresh": "60", "background": "true"}
+
+	late, store := oidcFlowCmd(t, flags)
+	setOIDCFlags(t, late, map[string]string{
+		"exec": ": > '" + stored + "'; while [ ! -e '" + proceed + "' ]; do sleep 0.02; done",
+	})
+	newer, _ := oidcFlowCmd(t, flags)
+	setOIDCFlags(t, newer, map[string]string{"token-store": store, "redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/callback"})
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+		"redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/callback",
+	})
+
+	lateFlow := completeOIDCLogin(t, late, idp)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			writeBlocker(t, proceed)
+		}
+	}
+	defer release()
+	waitForFile(t, stored)
+	require.NoError(t, completeOIDCLogin(t, newer, idp).result(t))
+	require.Len(t, workers(), 1)
+	newerPID := workers()[0].Process.Pid
+
+	release()
+	require.NoError(t, lateFlow.result(t))
+	assert.Len(t, workers(), 1, "the late login starts no worker")
+	pid, running := isProcessRunning(getPIDFile(store, "corp"))
+	assert.True(t, running, "the newer login's worker still runs")
+	assert.Equal(t, newerPID, pid, "the PID file names the newer login's worker")
+	assert.NotContains(t, lateFlow.out.String(), "Background refresh started")
+	assert.Contains(t, lateFlow.out.String(), "No background refresh started for 'corp'")
+}
+
+// TestStartBackgroundRefresh_WaitsForTheLock proves that a login replaces
+// nothing while another command holds the lock of its worker, and that it
+// looks at the stored session only once it has the lock.
+func TestStartBackgroundRefresh_WaitsForTheLock(t *testing.T) {
+	workers := runningWorkers(t)
+	dir := t.TempDir()
+	tokenStore := filepath.Join(dir, "tokens")
+	pidFile := getPIDFile(tokenStore, "corp")
+	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
+	release, err := lockWorkerPIDFile(pidFile, os.O_CREATE)
+	require.NoError(t, err)
+
+	session := oidcSession{issuer: "https://idp.example.com", clientID: "client", id: "session-1"}
+	store := storeHolding(t, session)
+	done := make(chan error, 1)
+	go func() {
+		done <- startBackgroundRefresh(&bytes.Buffer{}, oidcBackgroundRefresh{
+			name: "corp", session: session, store: store, tokenStore: tokenStore, tokenStoreSet: true,
+			tokenEndpoint: "https://idp.example.com/token", logFile: filepath.Join(dir, "refresh.log"), autoRefresh: 60,
+		})
+	}()
+	select {
+	case err := <-done:
+		t.Errorf("the login did not wait: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	_, err = store.Clear()
+	require.NoError(t, err)
+	release()
+	require.NoError(t, <-done)
+	assert.Empty(t, workers(), "a login whose session is gone starts no worker")
+	assert.NoFileExists(t, pidFile)
+}
+
 func TestStartBackgroundRefresh_ReportsUnusableDirectories(t *testing.T) {
 	t.Run("log directory", func(t *testing.T) {
 		dir := t.TempDir()
 		blocker := filepath.Join(dir, "blocker")
 		writeBlocker(t, blocker)
 
-		_, err := startOIDCRefresh(filepath.Join(dir, "tokens"), filepath.Join(blocker, "refresh.log"))
+		_, err := startOIDCRefresh(t, filepath.Join(dir, "tokens"), filepath.Join(blocker, "refresh.log"))
 		assert.ErrorContains(t, err, "failed to create log directory")
 	})
 
@@ -193,7 +329,7 @@ func TestStartBackgroundRefresh_ReportsUnusableDirectories(t *testing.T) {
 		tokenStore := filepath.Join(dir, "tokens")
 		writeBlocker(t, getPIDDir(tokenStore))
 
-		_, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "refresh.log"))
+		_, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
 		assert.ErrorContains(t, err, "failed to create PID directory")
 	})
 
@@ -202,7 +338,7 @@ func TestStartBackgroundRefresh_ReportsUnusableDirectories(t *testing.T) {
 		logFile := filepath.Join(dir, "refresh.log")
 		require.NoError(t, os.Mkdir(logFile, 0700))
 
-		_, err := startOIDCRefresh(filepath.Join(dir, "tokens"), logFile)
+		_, err := startOIDCRefresh(t, filepath.Join(dir, "tokens"), logFile)
 		assert.ErrorContains(t, err, "failed to open log file")
 	})
 }

@@ -147,6 +147,7 @@ func TestStartBackgroundRefresh_SpawnsTheLoginWorker(t *testing.T) {
 		savedProvider:       "corp",
 		registration:        "registration-1",
 		session:             oidcSession{issuer: "https://idp.example.com", clientID: "client-1", id: "session-1"},
+		store:               storeHolding(t, oidcSession{issuer: "https://idp.example.com", clientID: "client-1", id: "session-1"}),
 		tokenEndpoint:       "https://idp.example.com/token",
 		tokenStore:          tokenStore,
 		tokenStoreSet:       true,
@@ -208,6 +209,7 @@ func TestRunBackgroundWorker_RunsWhatTheLoginHandedIt(t *testing.T) {
 	require.NoError(t, startBackgroundRefresh(&bytes.Buffer{}, oidcBackgroundRefresh{
 		name:          "corp",
 		session:       oidcSession{issuer: "https://idp.example.com", clientID: "client-1"},
+		store:         store,
 		tokenEndpoint: "https://idp.example.com/token",
 		tokenStore:    tokenStore,
 		tokenStoreSet: true,
@@ -286,6 +288,7 @@ func TestStartBackgroundRefresh_ForwardsTheTokenStoreOnlyWhenSet(t *testing.T) {
 			require.NoError(t, startBackgroundRefresh(&bytes.Buffer{}, oidcBackgroundRefresh{
 				name:          "default",
 				session:       oidcSession{issuer: "https://idp.example.com", clientID: "client", id: "session-1"},
+				store:         storeHolding(t, oidcSession{issuer: "https://idp.example.com", clientID: "client", id: "session-1"}),
 				tokenEndpoint: "https://idp.example.com/token",
 				tokenStore:    tt.value,
 				tokenStoreSet: tt.set,
@@ -448,7 +451,7 @@ func TestStartBackgroundRefresh_WorkerDoesNotStart(t *testing.T) {
 		dir := t.TempDir()
 		tokenStore := filepath.Join(dir, "tokens")
 
-		_, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "refresh.log"))
+		_, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
 		require.ErrorIs(t, err, os.ErrNotExist)
 		assert.ErrorContains(t, err, "failed to get executable path")
 		assert.NoFileExists(t, getPIDFile(tokenStore, "corp"))
@@ -460,7 +463,7 @@ func TestStartBackgroundRefresh_WorkerDoesNotStart(t *testing.T) {
 		dir := t.TempDir()
 		tokenStore := filepath.Join(dir, "tokens")
 
-		out, err := startOIDCRefresh(tokenStore, filepath.Join(dir, "refresh.log"))
+		out, err := startOIDCRefresh(t, tokenStore, filepath.Join(dir, "refresh.log"))
 		assert.ErrorContains(t, err, "failed to start background process")
 		assert.Empty(t, out)
 		assert.NoFileExists(t, getPIDFile(tokenStore, "corp"))
