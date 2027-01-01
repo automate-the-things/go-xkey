@@ -236,7 +236,7 @@ func init() {
 
 	// Global xkmsd flags - apply to ALL subcommands
 	RootCmd.PersistentFlags().StringVar(&xkmsdURL, "xkmsd-url", "",
-		"xkmsd server URL (unix:// or grpc://) - enables server mode for all commands; usb:// (a phone over USB) is only for the platform-store and password commands")
+		"xkmsd server URL (unix:// or grpc://) - enables server mode for all commands; the platform-store and password commands do not reach a phone over USB (usb://) yet, and all other commands refuse that URL")
 	RootCmd.PersistentFlags().StringVar(&xkmsBackend, "backend", "",
 		"xkmsd backend to use (software, tpm2, pkcs11)")
 
