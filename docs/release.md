@@ -1,7 +1,7 @@
 # Releases
 
 > **Status: REFERENCE** · Last verified: 2026-12-25
-> How `main` is released: `.github/workflows/release-on-push.yml` tags `main`'s head as an `-alpha` after each green CI run, and `.github/workflows/release.yml` builds and publishes it. SPEC row `release`.
+> How `main` is released: `.github/workflows/release-on-push.yml` tags `main`'s head as an `-alpha` after a green CI run (a waiting run that a newer one replaces, and a commit older than the highest tag, get none), and `.github/workflows/release.yml` builds and publishes it. SPEC row `release`.
 
 ## Release on push
 
