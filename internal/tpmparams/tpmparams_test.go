@@ -73,7 +73,6 @@ func TestOpenStored_StoreFailureIsMarked(t *testing.T) {
 	assert.False(t, opened, "the TPM is not opened when its store will not open")
 }
 
-
 // closeTPM is a TPM whose only method a test calls is Close.
 type closeTPM struct {
 	xkms.TrustedPlatformModule
