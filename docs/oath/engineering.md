@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — Engineering
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the component map before reading
@@ -10,6 +10,9 @@ this document.
 
 ```go
 // credential.go
+const TypeTOTP, TypeHOTP = "totp", "hotp"
+const AlgorithmSHA1, AlgorithmSHA256, AlgorithmSHA512 = "SHA1", "SHA256", "SHA512"
+const DefaultDigits, DefaultPeriod, DefaultAlgorithm = 6, 30, AlgorithmSHA1
 type Credential struct {
 	ID, Name, Issuer, AccountName string
 	Type, Algorithm                string // "totp"|"hotp"; "SHA1"|"SHA256"|"SHA512"
@@ -117,6 +120,12 @@ type Scanner struct {
 	AllowMultiple bool     // true: every code of each display; false: one per display, and codes on several displays return ErrMultipleQRCodesFound
 	Mode          ScanMode // ScanModeOTP (default), ScanModePairing, ScanModeAny
 }
+type ScanMode int
+type ScanResult struct {
+	URI          string
+	DisplayIndex int
+	RawContent   string // before validation
+}
 func NewScanner() *Scanner
 func NumDisplays() int
 func (s *Scanner) ScanScreen(displayIndex int) ([]*ScanResult, error)
@@ -153,7 +162,8 @@ func ScanScreenForPairing() (string, error)
 - **A HOTP code is shown only after its counter is saved.** `UseCounter`
   stores the next counter when the account still has the counter, secret,
   type, algorithm and digits of the code. Otherwise it changes nothing and
-  returns `ErrCounterChanged`. It also fails at the largest counter, and for
+  returns `ErrCounterChanged`, or `ErrCredentialNotFound` when the account
+  was deleted. It also fails at the largest counter, and for
   an account that is not HOTP. Two secrets are the same when their decoded
   keys are, however the Base32 text is written.
 - **A change starts from what is stored now.** `FileStore` takes
@@ -192,12 +202,14 @@ func ScanScreenForPairing() (string, error)
 | `ErrCredentialExists`, `ErrCredentialNotFound` | Store add/lookup |
 | `ErrCounterChanged` | `UseCounter`: the counter was used, or the account was replaced, after the code was made. Show no code; `Get` the account again |
 | `ErrProtectedMemory` | mlocked secret allocation failed (never falls back to the heap) |
-| `ErrStoreNotInitialized`, `ErrStoreClosed` | `FileStore`/`MemoryStore` lifecycle |
+| `ErrStoreClosed` | `FileStore`/`MemoryStore` used after `Close` |
+| `ErrNilBackend`, `ErrBackendStoreClosed`, `ErrDuplicateCredential` | `BackendStore`: no storage backend given, used after `Close`, an ID or name it already holds |
 | `ErrStoreNotFound` | `CompositeStore`: no store registered for the credential's `BackendID`, wrapped in `*BackendError` naming it |
 | `ErrInvalidBackendID` | `OpenStores`: a backend ID that cannot name a key prefix or file, wrapped in `*BackendError` |
 | `ErrBackendStoreOpen` | `OpenStores`: one backend's partition failed to open, wrapped in `*BackendError` |
 | `ErrInvalidStorePath` | `OpenStores`/`FilePartitionPath`: an empty store path, or one whose file name contains `@` |
-| `ErrInvalidCode`, `ErrCodeExpired` | `Generator.Validate`/`ValidateWithSkew` |
+| `ErrInvalidCode` | `Generator.Validate`/`ValidateWithSkew` |
+| `ErrStoreNotInitialized`, `ErrCodeExpired` | Declared; no function returns them |
 
 `pkg/gui/services` (`oath_service.go`): `ErrOATHStoreNotSet`,
 `ErrOATHInvalidURI`, `ErrOATHInvalidID`, `ErrOATHAccountNotFound`,
@@ -249,6 +261,8 @@ counter was not saved, so no code is shown) and `errOATHIndexOutOfRange`
 | `cmd/xkey/cmd/oath_test.go`, `oath_barrier_test.go`, `oath_run_test.go`, `oath_cov_test.go`, `oath_secret_helper_test.go` | (none) | CLI verbs, barrier-vs-file store resolution, generate/list/remove flows |
 | `cmd/xkey/cmd/oath_code_save_test.go` | (none) | no HOTP code is shown when its counter was not saved |
 | `cmd/xkey/cmd/oath_release_test.go` | (none) | the commands release their protected memory |
+| `pkg/gui/services/oath_service_test.go`, `oath_release_test.go` | (none) | `OATHService` methods, release of protected memory, one HOTP counter value used once |
+| `pkg/qrscan/scanner_test.go`, `scanner_display_test.go` | (none) | QR decoding, scan modes, display selection, several codes |
 | `test/integration/oath/oath_test.go`, `testutil.go` | `integration` | the `xkey` binary end to end; `TestOATHCLI_MultiBackend` drives `--backend` across two backends via `--config` |
 | `cmd/xkey/cmd/oath_multibackend_864_test.go` | (none) | `--backend` add/scan/list/generate/remove over two backends (file and barrier), unknown-backend refusal, existing default-backend credentials, a `token1` credential through `xkey backup` create/restore and listed by the extension server |
 
