@@ -2320,6 +2320,22 @@ Aliases: ls
 | `--barrier-password-file` | string |  | Read barrier password from file (first line) |
 | `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
 
+## xkey share request
+
+Make the keys and the files that register you as a holder
+
+Usage: `xkey share request <name> [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--csr-file` | string |  | File to write the certificate request to (required) |
+| `--encryption-key-file` | string |  | File to write the public envelope key to (required) |
+| `--kem` | string |  | Suite of the envelope key: dhkem-p256, dhkem-p384, dhkem-x25519, mlkem768-x25519 (default: the hybrid one) |
+| `--key-backend` | string |  | Where the certificate key is made: tpm, piv, pkcs11 or software (default: the TPM, or software without one) |
+| `--piv-slot` | string | 9a | PIV slot for --key-backend piv |
+
 ## xkey ssh
 
 SSH key, host-key, and authorized-key management

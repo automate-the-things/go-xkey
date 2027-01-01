@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2320,6 +2321,29 @@ func TestVerifyTPM_ImportedCAFollowsItsStoredPurpose(t *testing.T) {
 	requireVerified(t, svc, true)
 	require.NoError(t, store.RemoveCertificate(fp))
 	requireVerified(t, svc, false)
+}
+
+// TestVerifyTPM_WhileManufacturerCAIsImported verifies while another goroutine
+// imports, as two calls of the frontend do. The race detector judges it.
+func TestVerifyTPM_WhileManufacturerCAIsImported(t *testing.T) {
+	svc, caPEM, _, store := newVerifyService(t)
+	svc.SetTrustStore(store)
+
+	const rounds = 20
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range rounds {
+			assert.NoError(t, svc.ImportManufacturerCA(caPEM))
+		}
+	})
+	wg.Go(func() {
+		for range rounds {
+			_, err := svc.VerifyTPM()
+			assert.NoError(t, err)
+		}
+	})
+	wg.Wait()
+	requireVerified(t, svc, true)
 }
 
 // A CA imported before the store was there is trusted until the store holds

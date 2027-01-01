@@ -77,10 +77,13 @@ type ShareStore interface {
 	Save(ctx context.Context, holding *Holding) error
 	// Load returns the holding of the given name, or ErrHoldingNotFound.
 	Load(ctx context.Context, name string) (*Holding, error)
-	// List returns every holding, ordered by name.
+	// List returns every holding that can be read, ordered by name. Each record
+	// that cannot be read adds a HoldingError with its name to the error, so
+	// the holdings are complete only when the error is nil.
 	List(ctx context.Context) ([]*Holding, error)
 	// Delete removes the holding of the given name, or returns
-	// ErrHoldingNotFound.
+	// ErrHoldingNotFound. A record that Load and List report with
+	// ErrHoldingUnreadable is removed by the name they report it with.
 	Delete(ctx context.Context, name string) error
 	// Close releases the underlying storage backend.
 	Close() error
@@ -113,11 +116,51 @@ func (s *backendShareStore) key(name string) string {
 // nameOf returns the name that key was built from, or the key itself when it
 // was not built by the store.
 func (s *backendShareStore) nameOf(key string) string {
-	name, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, s.prefix))
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, s.prefix))
 	if err != nil {
 		return key
 	}
-	return string(name)
+	name := string(decoded)
+	if validateText("name", name) != nil || s.key(name) != key {
+		return key
+	}
+	return name
+}
+
+// find returns the storage key and the record of the given name. A name that
+// List reported for a key the store did not build is that key itself.
+func (s *backendShareStore) find(ctx context.Context, name string) (string, []byte, error) {
+	keys := []string{s.key(name)}
+	if strings.HasPrefix(name, s.prefix) && s.nameOf(name) == name {
+		keys = append(keys, name)
+	}
+	for _, key := range keys {
+		exists, err := s.backend.Exists(ctx, key)
+		if err != nil {
+			return "", nil, err
+		}
+		if !exists {
+			continue
+		}
+		data, err := s.backend.Get(ctx, key)
+		if errors.Is(err, xkms.ErrStorageNotFound) {
+			continue
+		}
+		return key, data, err
+	}
+	return "", nil, &HoldingError{Name: name, Err: ErrHoldingNotFound}
+}
+
+// isOtherHolding reports whether data is the holding of another name whose
+// storage key differs from key in the case of its letters only. A backend that
+// ignores case answers for key with that record.
+func (s *backendShareStore) isOtherHolding(key string, data []byte) bool {
+	var record holdingRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return false
+	}
+	other := s.key(record.Name)
+	return other != key && strings.EqualFold(other, key)
 }
 
 func (s *backendShareStore) Save(ctx context.Context, holding *Holding) error {
@@ -139,22 +182,26 @@ func (s *backendShareStore) Save(ctx context.Context, holding *Holding) error {
 }
 
 func (s *backendShareStore) Load(ctx context.Context, name string) (*Holding, error) {
-	data, err := s.backend.Get(ctx, s.key(name))
+	key, data, err := s.find(ctx, name)
 	if err != nil {
-		if errors.Is(err, xkms.ErrStorageNotFound) {
-			return nil, &HoldingError{Name: name, Err: ErrHoldingNotFound}
-		}
 		return nil, err
+	}
+	if s.isOtherHolding(key, data) {
+		return nil, &HoldingError{Name: name, Err: ErrHoldingNotFound}
 	}
 	return decodeHolding(name, data)
 }
 
 func (s *backendShareStore) List(ctx context.Context) ([]*Holding, error) {
-	var holdings []*Holding
+	var (
+		holdings   []*Holding
+		unreadable []error
+	)
 	err := s.backend.Scan(ctx, s.prefix, func(key string, value []byte) error {
 		holding, err := decodeHolding(s.nameOf(key), value)
 		if err != nil {
-			return err
+			unreadable = append(unreadable, err)
+			return nil
 		}
 		holdings = append(holdings, holding)
 		return nil
@@ -163,19 +210,18 @@ func (s *backendShareStore) List(ctx context.Context) ([]*Holding, error) {
 		return nil, err
 	}
 	sortHoldings(holdings)
-	return holdings, nil
+	return holdings, errors.Join(unreadable...)
 }
 
 func (s *backendShareStore) Delete(ctx context.Context, name string) error {
-	k := s.key(name)
-	exists, err := s.backend.Exists(ctx, k)
+	key, data, err := s.find(ctx, name)
 	if err != nil {
 		return err
 	}
-	if !exists {
+	if s.isOtherHolding(key, data) {
 		return &HoldingError{Name: name, Err: ErrHoldingNotFound}
 	}
-	return s.backend.Delete(ctx, k)
+	return s.backend.Delete(ctx, key)
 }
 
 // Close releases the underlying storage backend.

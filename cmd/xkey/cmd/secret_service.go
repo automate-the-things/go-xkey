@@ -167,9 +167,15 @@ func runSecretService(cmd *cobra.Command, args []string) (err error) {
 	// daemon starts unlocked instead of forcing the first client through a
 	// Prompt round-trip. Starting sealed is not an error: every collection
 	// simply reports Locked=true until a client unlocks it.
-	if password, pwErr := resolveSecretServicePassword(cmd); pwErr == nil && password != "" {
+	// The log names the reason when a given password could not be used.
+	password, pwErr := resolveSecretServicePassword(cmd)
+	if pwErr != nil {
+		logger.Warn("secret-service: reading the startup password failed, starting sealed", slog.String("error", pwErr.Error()))
+	} else if password != "" {
 		creds, credErr := xkms.CredentialsFor(cmd.Context(), []byte(password))
-		if credErr == nil {
+		if credErr != nil {
+			logger.Warn("secret-service: preparing the startup credentials failed, starting sealed", slog.String("error", credErr.Error()))
+		} else {
 			if unsealErr := barrier.Unseal(cmd.Context(), creds); unsealErr != nil {
 				logger.Warn("secret-service: startup unseal failed, starting sealed", slog.String("error", unsealErr.Error()))
 			}
@@ -244,7 +250,7 @@ func secretServiceUnlockFunc(cmd *cobra.Command) secretservice.UnlockFunc {
 // "--barrier-password" value flag (go-xkms#1209): a value on the command
 // line is visible to every other process on the host via 'ps'. An empty
 // result with a nil error means "no password configured", not a failure: the
-// unlock function falls back to readBarrierPassword, and the startup starts
+// unlock function falls back to readBarrierPassword, and the daemon starts
 // sealed.
 func resolveSecretServicePassword(cmd *cobra.Command) (string, error) {
 	fromStdin, err := cmd.Flags().GetBool(barrierPasswordSource.stdinFlag)
