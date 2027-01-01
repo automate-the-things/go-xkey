@@ -1549,8 +1549,8 @@ func (t loggedTransport) SendAndReceive(ctx context.Context, message []byte) ([]
 }
 
 // acquireActiveConnection takes a reference to the live transport and session,
-// and returns the channel over both, so they can be used outside connMu without teardown freeing the static key
-// underneath. The release function must be called exactly once, and until it
+// and returns the channel over both, so they can be used outside connMu without
+// teardown freeing the static key underneath. The release function must be called exactly once, and until it
 // is, closeActiveConnectionLocked will block rather than destroy.
 //
 // It reports false when nothing is connected.

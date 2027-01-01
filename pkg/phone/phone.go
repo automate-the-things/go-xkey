@@ -512,8 +512,9 @@ func (t directTransport) SendAndReceive(ctx context.Context, message []byte) ([]
 }
 
 // acquireSession takes a reference to the live transport and session, and
-// returns the channel over both, so they can be used outside mu without Close tearing them down underneath. The
-// release function must be called exactly once; until it is, Close blocks
+// returns the channel over both, so they can be used outside mu without Close
+// tearing them down underneath. The release function must be called exactly
+// once; until it is, Close blocks
 // rather than clearing the session or destroying an owned key.
 //
 // It reports false once the backend is closed or disconnected.
