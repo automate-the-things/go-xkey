@@ -1,6 +1,6 @@
 # Phone as HSM — CLI
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`, group `device` (`cmd/xkey/cmd/device*.go`).
@@ -26,31 +26,35 @@ config key `device.trust_new_devices`, `false`).
 xkey device scan
 xkey device pair
 xkey device pair --device "Pixel-8" --timeout 60s
-echo -n "$SO_PIN" | xkey device pair --so-pin-stdin   # sealed enterprise policy, verified
+XKEY_SO_PIN="$SO_PIN" xkey device pair   # sealed enterprise policy, verified
 xkey device list
 xkey device status --device "Pixel-8"
 ```
 
 Pairing is the moment of trust: both ends exchange and verify static public
-keys, and the phone's attestation fingerprint is bound into the session.
+keys, and the phone's attestation fingerprint is recorded. Every later
+session is bound to that fingerprint.
 
 In an enterprise deployment the config directory is sealed (`xkey_policy.hmac`
 is present) and the SO-controlled pairing policy is consulted only after it has
-been verified with the Security Officer PIN. Supply it with `--so-pin-stdin`
-(preferred) or `XKEY_SO_PIN`; a sealed policy that does not verify
-refuses the pairing (`ErrPairingPolicyRefused`). Without an SO PIN the sealed
-policy is not consulted and an unattestable device is refused whatever
-`devices.yaml` says.
+been verified with the Security Officer PIN. Supply it with `XKEY_SO_PIN`.
+`--so-pin-stdin` verifies the policy for `allow_unattestable_devices` and for
+phone sync, but the check of the phone's attestation reads the SO PIN from
+`XKEY_SO_PIN` only. Without that variable, no phone passes the attestation
+check on a sealed host (`ErrApplicationPolicyUnverifiable`), at pairing or
+on a later connection. A sealed policy that does not verify refuses the
+pairing (`ErrPairingPolicyRefused`). Without an SO PIN the sealed policy is
+not consulted and the phone is refused whatever `devices.yaml` says.
 
 `--force` only when you mean to replace an existing pairing — it discards the
 old binding.
 
 ## The barrier, when one exists
 
-`device pair`, `device listen` and `device attest-device` open this host's
+`device pair`, `device listen`, `device relay` and `device attest-device` open this host's
 barrier, if one has been initialized, **before** doing anything else with a
 paired device's Noise static private key — pairing to seal the new key into
-it, the other two to unseal an existing one.
+it, the others to unseal an existing one.
 
 **A host that has never run `xkey barrier init` is not refused.** Pairing
 writes the key in plaintext form (raw base64, no prefix) and
@@ -62,8 +66,8 @@ $ xkey device pair --device "Pixel-8"
 level=WARN msg="pairing key stored unencrypted: no barrier is initialized on this host; run \`xkey barrier init\` to protect it" device=Pixel-8
 ```
 
-`device listen` and `device attest-device` warn the same way when reading
-such a record, and none of the three prompt for a barrier password in this
+`device listen`, `device relay` and `device attest-device` warn the same way when reading
+such a record, and none of the four prompt for a barrier password in this
 case — there is nothing to unseal.
 
 **A barrier that exists but cannot currently be opened is always a
@@ -95,12 +99,17 @@ stored record: with a barrier open, only the sealed form is accepted; with
 none open, only the plaintext form is. A device paired before a
 barrier existed keeps connecting as long as that stays true — but running
 `xkey barrier init` on a host with existing plaintext pairings does
-**not** upgrade them: the next `device listen` or `device attest-device`
+**not** upgrade them: the next `device listen`, `device relay` or `device attest-device`
 against one refuses with a re-pair message (`pairing:` `... re-pair this
 device`) instead of connecting. Re-pair the device (`xkey device pair`) to
-write a fresh sealed record. Every other device-backed verb below
-(`oath sync`, `share`, `import`, `sync-*`, `enroll-phone`, `fido2 --backend
-phone`) follows the same rule through `unsealDeviceLocalKey`.
+write a fresh sealed record.
+
+The other verbs below that connect to the phone (`oath sync`, `share`,
+`import`, `sync`, `device attest`, `enroll-phone`, `piv phone-*`) open a
+sealed pairing key with `XKEY_BARRIER_PASSWORD` only. On the `oath` and
+`sync` verbs, the `--barrier-password-*` flags do not open the pairing key.
+`fido2 --backend phone` opens it with `XKEY_BARRIER_PASSWORD` or with its own
+barrier password flags.
 
 ## Using the phone as the key backend
 
@@ -122,13 +131,14 @@ the verbs below are the phone-specific ones this folder owns.
 | `device attest <key-id>` | `--device` (specific paired device), `--no-verify` (skip certificate chain verification), `--timeout` (default `1m0s`, includes biometric wait) |
 | `device attest-device` | `--device` (defaults to the default device), `--force` (ignore the grace period and re-attest anyway), `--set-grace-period` (duration, e.g. `5m`, `30m`; default `0s`), `--barrier-password-stdin` / `--barrier-password-file` (opens a barrier if one exists, see above) |
 | `device device-info [device-name]` | — |
-| `device enroll-phone` | `--device` (defaults to the default device), `--ca` (`local` or `xkms`, default `local`), `--subject` (subject DN to request), `--validity` (credential lifetime and re-attestation cadence; duration, default `0s` meaning 90 days), `--min-security-level` (`software`, `trusted_environment`, or `strongbox`; default `trusted_environment`), `--require-verified-boot` (default `true`), `--allow-package` (Android package name, repeatable), `--allow-signer` (hex SHA-256 signing digest, repeatable), `--allow-unpinned` (permit an allow-listed package with no signing digest; development only, default `false`) |
+| `device enroll-phone` | `--device` (defaults to the default device), `--ca` (`local` or `xkms`, default `local`), `--subject` (subject DN to request), `--validity` (credential lifetime and re-attestation cadence; duration, default `0s` meaning 90 days), `--min-security-level` (`software`, `trusted_environment`, or `strongbox`; default `trusted_environment`), `--require-verified-boot` (default `true`), `--allow-package` (Android package name, repeatable; at least one is required, `devices.yaml` is not read for it), `--allow-signer` (hex SHA-256 signing digest, repeatable), `--allow-unpinned` (permit an allow-listed package with no signing digest; development only, default `false`) |
 
 ```
 xkey device attest my-key
 xkey device attest-device --device "Pixel-8"
 xkey device device-info "Pixel-8"
-xkey device enroll-phone --device "Pixel-8" --ca xkms --validity 2160h
+xkey device enroll-phone --device "Pixel-8" --ca xkms --validity 2160h \
+    --allow-package com.automatethethings.xkey --allow-signer <hex SHA-256>
 ```
 
 ## PIV on the phone
@@ -220,6 +230,7 @@ On both `device listen` and `device relay`, the phone's
 
 | Code | Message | When |
 |---|---|---|
+| -32602 | `Nonce must be 32 bytes` | The nonce in the request is not 32 bytes |
 | -32010 | `this host gives no device attestation: no TPM evidence` | No TPM evidence: the host has no TPM device node, or `--attestation-mode software` |
 | -32010 | `TPM2 required but not available` | `--attestation-mode tpm2` and no usable TPM |
 | -32009 | `this host has a TPM but xkey cannot reach it` | A TPM is present but would not open |
@@ -240,11 +251,16 @@ file over the built-in default. The address must be `host:port`; a bare
 choice -- pass a non-loopback address (for example `0.0.0.0:8444`) only when
 you intend the relay to accept connections from other hosts.
 
+`device listen` and `device relay` serve only ping and attestation unless the
+config key `xkmsd.enabled` is `true` (default `false`). The other bridge
+methods need it, with or without `--allow-sync`.
+
 `--allow-sync` opts the session in to serving `remote.syncPasswords`,
 `remote.syncOATH` and `remote.syncAll` -- the bridge methods that export the
-password vault or OATH secrets to the phone. Without it those three methods
-are refused; every other bridge method (signing, FIDO2, PIV, trust-store
-sync, and so on) is unaffected. An enterprise policy sealed under the SO PIN
+password vault or OATH secrets to the phone. It also covers a
+`remote.createBackup` that includes the OATH or password store. Without it
+those requests are refused; every other bridge method (signing, FIDO2, PIV,
+trust-store sync, and so on) is unaffected. An enterprise policy sealed under the SO PIN
 can lock this decision either way (`phone_sync_allow_secret_export` /
 `lock_phone_sync_policy`), overriding `--allow-sync`.
 
@@ -261,8 +277,9 @@ commands against one paired device will not go faster, and may fail.
 
 ## Exit codes
 
-`0` on success. Non-zero for no device found, a scan timeout, a handshake
-mismatch, or a phone-side error.
+`0` on success. A `device scan` that finds nothing also exits `0`. Non-zero
+for a `device pair` that finds no device, a handshake mismatch, or a
+phone-side error.
 
 **A handshake or fingerprint mismatch is a security event**, not a connectivity
 problem. Do not resolve it by re-pairing with `--force` without finding out why
