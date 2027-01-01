@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +238,89 @@ func TestRunBackgroundWorker_RunsWhatTheLoginHandedIt(t *testing.T) {
 	status, err := loadRefreshStatus(tokenStore, "corp")
 	require.NoError(t, err)
 	assert.Equal(t, "no refresh token available", status.LastError)
+}
+
+// TestBackgroundWorkers_ALoginKeepsTheAWSRecord proves that a login named
+// "default" and the AWS provider of that name, whose PID files have the same
+// path, both keep their worker: each is listed, replaced and stopped alone.
+func TestBackgroundWorkers_ALoginKeepsTheAWSRecord(t *testing.T) {
+	type fixture struct {
+		awsFile, awsLog  string
+		awsPID, loginPID int
+		awsExited        <-chan error
+		newPID           func() int
+	}
+	login := func(t *testing.T) string {
+		t.Helper()
+		out, err := startNamedOIDCRefresh(t, "default", defaultOIDCTokenStorePath, filepath.Join(t.TempDir(), "login.log"))
+		require.NoError(t, err)
+		return out
+	}
+	start := func(t *testing.T) fixture {
+		t.Helper()
+		storesInOneDirectory(t)
+		f := fixture{newPID: longStandInWorker(t), awsFile: getAWSPIDFile("~/.xkey/aws-session", "us-east-1", "default"),
+			awsLog: filepath.Join(t.TempDir(), "aws.log")}
+		f.awsPID, f.awsExited = startWorkerProcess(t, withShellAsWorker(t), f.awsFile, "",
+			"oidc", "aws", "--background-worker", "--region", "us-east-1", "--log-file", f.awsLog, "--provider-name", "default")
+		login(t)
+		f.loginPID = f.newPID()
+		return f
+	}
+	keepsItsRecord := func(t *testing.T, f fixture) {
+		t.Helper()
+		assertStillRuns(t, f.awsExited)
+		recorded, err := os.ReadFile(f.awsFile)
+		require.NoError(t, err)
+		assert.Equal(t, strconv.Itoa(f.awsPID), string(recorded))
+	}
+
+	t.Run("status and stop", func(t *testing.T) {
+		f := start(t)
+		keepsItsRecord(t, f)
+		status := statusOfStore(t, defaultOIDCTokenStorePath)
+		assert.Contains(t, status, "Background Refresh Processes (2):")
+		assert.Contains(t, status, pidLine(f.awsPID))
+		assert.Contains(t, status, pidLine(f.loginPID))
+		assert.Contains(t, status, f.awsLog)
+		assert.Contains(t, status, "login.log")
+
+		cmd, out := storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, runOIDCStop(cmd, []string{"default"}))
+		assert.Contains(t, out.String(), "Stopped background refresh for 'default' (PID "+strconv.Itoa(f.loginPID)+")")
+		assert.Contains(t, out.String(), "the worker of 'xkey oidc aws' (PID "+strconv.Itoa(f.awsPID)+")")
+		keepsItsRecord(t, f)
+		cmd, out = storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, runOIDCStop(cmd, []string{"default"}))
+		assert.Contains(t, out.String(), "Stopped background refresh for 'default' (PID "+strconv.Itoa(f.awsPID)+")")
+		assertEnds(t, f.awsExited)
+		assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), "No background refresh processes running.")
+	})
+	t.Run("stop all", func(t *testing.T) {
+		f := start(t)
+		cmd, out := storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, cmd.Flags().Set("all", "true"))
+		require.NoError(t, runOIDCStop(cmd, nil))
+		assert.Contains(t, out.String(), "(PID "+strconv.Itoa(f.loginPID)+")")
+		assert.Contains(t, out.String(), "(PID "+strconv.Itoa(f.awsPID)+")")
+		assert.Contains(t, out.String(), "Stopped 2 background refresh process(es).")
+		assertEnds(t, f.awsExited)
+	})
+	t.Run("next login", func(t *testing.T) {
+		f := start(t)
+		assert.Contains(t, login(t), "Stopped the worker of the previous login (PID "+strconv.Itoa(f.loginPID)+")")
+		keepsItsRecord(t, f)
+		assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), pidLine(f.newPID()))
+	})
+	t.Run("removal of the AWS provider", func(t *testing.T) {
+		f := start(t)
+		require.NoError(t, saveOIDCConfig(getConfigPath(defaultOIDCTokenStorePath),
+			OIDCConfig{Providers: []OIDCProvider{{Name: "default", Type: OIDCProviderTypeAWS, AWSRegion: "us-east-1"}}}))
+		cmd, _ := storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, runOIDCProvidersRemove(cmd, []string{"default"}))
+		assertEnds(t, f.awsExited)
+		assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), pidLine(f.loginPID))
+	})
 }
 
 func TestRunBackgroundWorker_Refusals(t *testing.T) {

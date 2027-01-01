@@ -1467,10 +1467,14 @@ func runOIDCProvidersRemove(cmd *cobra.Command, args []string) error {
 	}
 
 	found := false
+	startedBy := loginWorker
 	newProviders := make([]OIDCProvider, 0, len(config.Providers))
 	for _, p := range config.Providers {
 		if p.Name == name {
 			found = true
+			if p.Type == OIDCProviderTypeAWS {
+				startedBy = awsWorker
+			}
 			continue
 		}
 		newProviders = append(newProviders, p)
@@ -1483,9 +1487,9 @@ func runOIDCProvidersRemove(cmd *cobra.Command, args []string) error {
 	// Stop any running background refresh process for this provider
 	worker := loginWorkerOf(cmd, name)
 	if slices.ContainsFunc(worker.records(), func(record workerRecord) bool {
-		return record.state == processWorker || record.state == processUnknown
+		return record.isWorker(startedBy) || record.state == processUnknown
 	}) {
-		if err := worker.stop(out); err != nil {
+		if err := worker.stop(out, startedBy); err != nil {
 			// Log warning but don't fail the removal
 			fmt.Fprintf(os.Stderr, "Warning: failed to stop background refresh for '%s': %v\n", name, err)
 		} else {
@@ -2519,6 +2523,12 @@ func (r workerRecord) unknownMessage() string {
 		r.pid, r.file, r.name)
 }
 
+// isWorker reports whether r names the worker it is looked up for and kind
+// started it. An empty kind stands for either command.
+func (r workerRecord) isWorker(kind string) bool {
+	return r.state == processWorker && (kind == "" || r.worker.kind == kind)
+}
+
 // readRecord reads pidFile and finds out whether the process it names is a
 // worker of w's provider, in w's token store if it is one of `oidc login`.
 func (w oidcLoginWorker) readRecord(pidFile string) workerRecord {
@@ -2594,13 +2604,18 @@ func (w oidcLoginWorker) allRecords() ([]workerRecord, error) {
 
 // newPIDFile returns the file for the PID of w's new worker, and makes its
 // directory. That is w.pidFile() unless the login must leave the process it
-// names alone.
+// names alone: an unknown one, or the worker of the AWS provider of that name.
 func (w oidcLoginWorker) newPIDFile() (string, error) {
 	first := w.pidFile()
 	var taken error
 	for _, file := range []string{first, filepath.Join(filepath.Dir(first), sparePIDDir, filepath.Base(first))} {
-		if record := w.readRecord(file); record.state == processUnknown {
+		record := w.readRecord(file)
+		if record.state == processUnknown {
 			taken = errors.Join(taken, &MessageError{Msg: record.unknownMessage()})
+			continue
+		}
+		if record.isWorker(awsWorker) {
+			taken = errors.Join(taken, &MessageError{Msg: fmt.Sprintf("%s names the worker of 'xkey oidc aws' (PID %d)", file, record.pid)})
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
@@ -2875,19 +2890,7 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 		if closeErr := logFileHandle.Close(); closeErr != nil {
 			slog.Warn("oidc login: failed to close background worker log file", "error", closeErr)
 		}
-		release, lockErr := lockWorkerPIDFile(pidFile, 0)
-		if lockErr != nil {
-			slog.Debug("oidc login: left the PID file of an ended worker", "error", lockErr)
-			return
-		}
-		defer release()
-		// A newer worker may have written its own PID by now.
-		if data, readErr := os.ReadFile(pidFile); readErr != nil || string(data) != strconv.Itoa(cmd.Process.Pid) {
-			return
-		}
-		if rmErr := os.Remove(pidFile); rmErr != nil {
-			slog.Warn("oidc login: failed to remove PID file", "error", rmErr)
-		}
+		removeEndedWorker(pidFile, cmd.Process.Pid)
 	}()
 
 	_, _ = fmt.Fprintf(out, "Background refresh started for '%s'\n", worker.name)
@@ -2897,6 +2900,23 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 	_, _ = fmt.Fprintf(out, "Use 'xkey oidc stop %s' to stop\n", worker.name)
 
 	return nil
+}
+
+// removeEndedWorker removes pidFile once its worker, process pid, has ended.
+func removeEndedWorker(pidFile string, pid int) {
+	release, err := lockWorkerPIDFile(pidFile, 0)
+	if err != nil {
+		slog.Debug("oidc: left the PID file of an ended worker", "error", err)
+		return
+	}
+	defer release()
+	// A newer worker may have written its own PID by now.
+	if data, err := os.ReadFile(pidFile); err != nil || string(data) != strconv.Itoa(pid) {
+		return
+	}
+	if err := os.Remove(pidFile); err != nil {
+		slog.Warn("oidc: failed to remove PID file", "error", err)
+	}
 }
 
 // runBackgroundWorker runs the actual auto-refresh loop (called by background
@@ -3133,6 +3153,7 @@ const (
 type backgroundWorker struct {
 	oidcLoginWorker        // only the name is set for an awsWorker
 	kind            string // loginWorker or awsWorker
+	logFile         string
 }
 
 // readLoginWorker reads from the command line of process pid which login it
@@ -3207,6 +3228,8 @@ func readWorker(pid int) (worker backgroundWorker, ok bool) {
 			worker.name = args[i]
 		case "--region":
 			region = args[i]
+		case "--log-file":
+			worker.logFile = args[i]
 		case "--token-store":
 			worker.tokenStore, worker.tokenStoreSet = args[i], true
 		}
@@ -3264,7 +3287,10 @@ func removeStalePIDFile(pidFile string) error {
 	if _, running := isProcessRunning(pidFile); running {
 		return nil
 	}
-	return os.Remove(pidFile)
+	if err := os.Remove(pidFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // runOIDCStatus shows running background refresh processes.
@@ -3300,9 +3326,14 @@ func runOIDCStatus(cmd *cobra.Command, args []string) error {
 			startTime = info.ModTime()
 		}
 
-		// Try to get log file from provider config, fall back to default
-		logFile := ""
-		if provider, err := loadProvider(tokenStore, providerName); err == nil && provider.LogFile != "" {
+		// The worker knows its log file. A relative path of an earlier
+		// version starts at a directory that does not show here, so try the
+		// provider config then, and fall back to the default.
+		logFile := record.worker.logFile
+		if !filepath.IsAbs(logFile) {
+			logFile = ""
+		}
+		if provider, err := loadProvider(tokenStore, providerName); logFile == "" && err == nil && provider.LogFile != "" {
 			// Provider log file is already stored as absolute path
 			logFile = provider.LogFile
 		}
@@ -3389,15 +3420,20 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 
-		names := make([]string, len(records))
-		for i, record := range records {
-			names[i] = record.name
-		}
-		slices.Sort(names)
+		slices.SortStableFunc(records, func(a, b workerRecord) int { return strings.Compare(a.name, b.name) })
 		stopped := 0
-		for _, providerName := range slices.Compact(names) {
-			if err := loginWorkerOf(cmd, providerName).stop(out); err != nil {
-				fmt.Fprintf(os.Stderr, "  %s: %v\\n", providerName, err)
+		for _, record := range records {
+			var err error
+			switch record.state {
+			case processWorker:
+				err = loginWorkerOf(cmd, record.name).stop(out, record.worker.kind)
+			case processUnknown:
+				err = &MessageError{Msg: record.unknownMessage()}
+			default:
+				err = errors.Join(noWorkerError(record.name), removeStalePIDFile(record.file))
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "  %s: %v\n", record.name, err)
 			} else {
 				stopped++
 			}
@@ -3415,14 +3451,17 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 		return ErrOIDCMissingProviderArg
 	}
 
-	return loginWorkerOf(cmd, args[0]).stop(out)
+	return loginWorkerOf(cmd, args[0]).stop(out, "")
 }
 
 // stop ends w's background worker. It chooses the PID file and ends the
 // process under the locks that every command which moves or replaces a worker
 // takes, so the worker it ends is the one it chose. A process that is not
 // known to be that worker gets no signal.
-func (w oidcLoginWorker) stop(out io.Writer) error {
+//
+// kind is the command that started the worker. When it is empty, the worker of
+// a login goes before the one of the AWS provider of the same name.
+func (w oidcLoginWorker) stop(out io.Writer, kind string) error {
 	if len(w.records()) == 0 {
 		return noWorkerError(w.name)
 	}
@@ -3432,10 +3471,13 @@ func (w oidcLoginWorker) stop(out io.Writer) error {
 	}
 	defer release()
 	notStopped := noWorkerError(w.name)
+	var workers []workerRecord
 	for _, record := range w.records() {
 		switch record.state {
 		case processWorker:
-			return stopProcess(out, record.file, w.name)
+			if record.isWorker(kind) {
+				workers = append(workers, record)
+			}
 		case processUnknown:
 			notStopped = errors.Join(notStopped, &MessageError{Msg: record.unknownMessage()})
 		case processEnded:
@@ -3444,7 +3486,19 @@ func (w oidcLoginWorker) stop(out io.Writer) error {
 			}
 		}
 	}
-	return notStopped
+	if len(workers) == 0 {
+		return notStopped
+	}
+	chosen := max(0, slices.IndexFunc(workers, func(record workerRecord) bool { return record.isWorker(loginWorker) }))
+	if err := stopProcess(out, workers[chosen].file, w.name); err != nil {
+		return err
+	}
+	for _, record := range slices.Delete(workers, chosen, chosen+1) {
+		if record.isWorker(awsWorker) {
+			_, _ = fmt.Fprintf(out, "Note: the worker of 'xkey oidc aws' (PID %d) has the same name and still runs; run this command again to stop it\n", record.pid)
+		}
+	}
+	return nil
 }
 
 // stopProcess stops a process by PID file, whose lock the caller holds.
