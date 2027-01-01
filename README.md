@@ -5,7 +5,7 @@
 [![CI](https://github.com/automate-the-things/go-xkey/actions/workflows/ci.yml/badge.svg)](https://github.com/automate-the-things/go-xkey/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/automate-the-things/go-xkey?include_prereleases)](https://github.com/automate-the-things/go-xkey/releases)
 [![Go](https://img.shields.io/github/go-mod/go-version/automate-the-things/go-xkey)](go.mod)
-[![License: AGPL-3.0 or commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20commercial-blue)](#license)
+[![License: AGPL-3.0-only or commercial](https://img.shields.io/badge/license-AGPL--3.0--only%20%7C%20commercial-blue)](#license)
 
 xKey is a security key on your computer. One `xkey` binary is a desktop app
 and a command-line tool; the `xkey-cli` release binaries are the command-line
@@ -227,7 +227,7 @@ in [docs/testing/](docs/testing/).
 
 ## License
 
-xKey is dual-licensed: the GNU Affero General Public License v3.0
-([LICENSE](LICENSE)) or a commercial licence
+xKey is dual-licensed: the GNU Affero General Public License, version 3 only
+(`AGPL-3.0-only`, [LICENSE](LICENSE)), or a commercial licence
 ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). See [NOTICE](NOTICE) for
 third-party components.
