@@ -15,7 +15,10 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -321,6 +324,80 @@ func TestBackgroundWorkers_ALoginKeepsTheAWSRecord(t *testing.T) {
 		assertEnds(t, f.awsExited)
 		assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), pidLine(f.loginPID))
 	})
+}
+
+// TestBackgroundWorkers_EachStoreHasItsOwnStatus runs the workers of two
+// stores in one directory. One refresh succeeds and the other fails, and
+// `oidc status` shows each store the result of its own worker.
+func TestBackgroundWorkers_EachStoreHasItsOwnStatus(t *testing.T) {
+	workers := runningWorkers(t)
+	ticks := withRefreshTicks(t)
+	stores := storesInOneDirectory(t)
+	session := oidcSession{issuer: "https://idp.example.com", clientID: "client"}
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("refresh_token") != "valid" {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"next","expires_in":3600}`))
+	}))
+	defer idp.Close()
+	for i, refreshToken := range []string{"valid", "expired"} {
+		tokenStore := stores[i+1]
+		cmd, _ := storeCommand(t, tokenStore)
+		store, err := openOIDCTokenStore(cmd, tokenStore)
+		require.NoError(t, err)
+		seed := mustOIDCStoredToken(t, "", session.issuer, session.clientID, "access", refreshToken, "", time.Now().Add(time.Hour), nil)
+		defer seed.Destroy()
+		require.NoError(t, store.Save(seed))
+		require.NoError(t, startBackgroundRefresh(&bytes.Buffer{}, oidcBackgroundRefresh{
+			name: "corp", session: session, store: store, tokenEndpoint: idp.URL,
+			tokenStore: tokenStore, tokenStoreSet: true, logFile: filepath.Join(t.TempDir(), "refresh.log"), autoRefresh: 60,
+		}))
+
+		// One refresh of this worker, done here with the arguments it got.
+		_, worker := parseWorkerArgs(t, workers()[i].Args[1:])
+		stop := withRefreshLoopStop(t)
+		done := make(chan error, 1)
+		go func() { done <- runBackgroundWorker(worker, nil) }()
+		ticks <- time.Now()
+		stop()
+		require.NoError(t, <-done)
+	}
+
+	assert.Contains(t, statusOfStore(t, stores[1]), "Refreshes:    1 successful")
+	assert.Contains(t, statusOfStore(t, stores[2]), "(last error: refresh failed:")
+}
+
+// writeStatusFile writes the status file of an older version, which every
+// store of a directory shared.
+func writeStatusFile(t *testing.T, tokenStore string, refreshes int) {
+	t.Helper()
+	data, err := json.Marshal(&OIDCRefreshStatus{LastRefresh: time.Now(), RefreshCount: refreshes, LastStatus: "success"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(getPIDDir(tokenStore), "corp.status.json"), data, 0600))
+}
+
+// TestBackgroundWorkers_StatusOfAnOlderVersionIsRead proves that the status
+// an older worker writes is shown for its store, until the worker of the
+// default store, which still has that file, runs beside it.
+func TestBackgroundWorkers_StatusOfAnOlderVersionIsRead(t *testing.T) {
+	newPID := longStandInWorker(t)
+	stores := storesInOneDirectory(t)
+	pid, _ := startOldWorker(t, filepath.Join(getPIDDir(stores[1]), "corp.pid"), stores[1], "corp", "")
+	writeStatusFile(t, stores[1], 4)
+	assert.Contains(t, statusOfStore(t, stores[1]), "Refreshes:    4 successful")
+
+	_, err := startOIDCRefresh(t, stores[0], filepath.Join(t.TempDir(), "refresh.log"))
+	require.NoError(t, err)
+	writeStatusFile(t, stores[0], 7)
+	status := statusOfStore(t, stores[1])
+	assert.Contains(t, status, pidLine(pid))
+	assert.NotContains(t, status, "Refreshes:    7")
+	status = statusOfStore(t, stores[0])
+	assert.Contains(t, status, pidLine(newPID()))
+	assert.Contains(t, status, "Refreshes:    7 successful")
 }
 
 func TestRunBackgroundWorker_Refusals(t *testing.T) {

@@ -510,12 +510,7 @@ func runAWSAutoRefreshSaving(client *aws.Client, refreshToken, region, profile, 
 			LastError:    lastError,
 			IntervalSecs: intervalSecs,
 		}
-		// Use session store directory for status file
-		statusName := providerName
-		if statusName == "" {
-			statusName = fmt.Sprintf("aws-%s", region)
-		}
-		if err := saveRefreshStatus(sessionStore, statusName, status); err != nil {
+		if err := saveStatusFile(statusFileOf(getAWSPIDFile(sessionStore, region, providerName)), status); err != nil {
 			log("  Warning: failed to save status: %v\n", err)
 		}
 	}

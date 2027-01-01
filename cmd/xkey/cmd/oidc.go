@@ -920,6 +920,10 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 		// tokenCLIStore is opened once, here, and reused for every refresh
 		// tick below -- not reopened (and, for a barrier-backed store, not
 		// re-unsealed) on every interval.
+		if cmd.Flags().Changed("token-store") {
+			// The user may give the path of the default store.
+			tokenStore = expandPath(tokenStore)
+		}
 		return runAutoRefresh(discovery.TokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, nil, tokenEncoding, refreshLoopStop)
 	}
 
@@ -2143,14 +2147,14 @@ func (r *oidcSessionRecord) replace(store *oidcCLITokenStore) error {
 // number of ticks instead of sending the process a real signal.
 func runAutoRefresh(tokenEndpoint, clientID, clientSecret string, session *oidcSession, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	secret := func() (string, error) { return clientSecret, nil }
-	return runAutoRefreshWithSecret(tokenEndpoint, clientID, secret, session, store, tokenStorePath, execCmd, providerName, interval, logWriter, encoding, stop)
+	return runAutoRefreshWithSecret(tokenEndpoint, clientID, secret, session, store, loginWorkerAt(tokenStorePath, providerName), execCmd, interval, logWriter, encoding, stop)
 }
 
 // runAutoRefreshWithSecret is runAutoRefresh with a client secret that can
 // change while the loop runs: currentSecret is called before each request to
 // the token endpoint. ErrOIDCProviderChanged from it ends the loop; after any
 // other error the loop sends nothing and tries again at the next tick.
-func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func() (string, error), session *oidcSession, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
+func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func() (string, error), session *oidcSession, store *oidcCLITokenStore, worker oidcLoginWorker, execCmd string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	if logWriter == nil {
 		logWriter = os.Stdout
 	}
@@ -2178,7 +2182,7 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 			LastError:    lastError,
 			IntervalSecs: intervalSecs,
 		}
-		if err := saveRefreshStatus(tokenStorePath, providerName, status); err != nil {
+		if err := saveStatusFile(worker.statusFile(), status); err != nil {
 			log("  Warning: failed to save status: %v\n", err)
 		}
 	}
@@ -2497,6 +2501,13 @@ func loginWorkerOf(cmd *cobra.Command, name string) oidcLoginWorker {
 	return oidcLoginWorker{name: name, tokenStore: tokenStore, tokenStoreSet: cmd.Flags().Changed("token-store")}
 }
 
+// loginWorkerAt returns the worker of provider name in the token store at
+// tokenStore. The path of the default store, as the flag has it, stands for a
+// login without --token-store.
+func loginWorkerAt(tokenStore, name string) oidcLoginWorker {
+	return oidcLoginWorker{name: name, tokenStore: tokenStore, tokenStoreSet: tokenStore != defaultOIDCTokenStorePath}
+}
+
 // processState says what is known of the process a PID file names.
 type processState int
 
@@ -2680,19 +2691,33 @@ func movePIDFile(from, to string) error {
 	return errors.Join(os.Chtimes(to, info.ModTime(), info.ModTime()), os.Remove(from))
 }
 
-// getStatusFile returns the status file path for a provider.
-func getStatusFile(tokenStore, providerName string) string {
-	if providerName == "" {
-		providerName = "default"
-	}
-	return filepath.Join(getPIDDir(tokenStore), providerName+".status.json")
+// statusFileOf returns the file for the refresh status of the worker that
+// pidFile names.
+func statusFileOf(pidFile string) string {
+	return strings.TrimSuffix(pidFile, ".pid") + ".status.json"
 }
 
-// saveRefreshStatus saves the refresh status to disk.
-func saveRefreshStatus(tokenStore, providerName string, status *OIDCRefreshStatus) error {
-	statusFile := getStatusFile(tokenStore, providerName)
-	dir := filepath.Dir(statusFile)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+// statusFile returns the status file of this process, which refreshes w's
+// session. It is beside the PID file that names the process, if there is one.
+func (w oidcLoginWorker) statusFile() string {
+	self := strconv.Itoa(os.Getpid())
+	for _, pidFile := range w.ownPIDFiles() {
+		if pid, err := os.ReadFile(pidFile); err == nil && string(pid) == self {
+			return statusFileOf(pidFile)
+		}
+	}
+	return statusFileOf(w.pidFile())
+}
+
+// getStatusFile returns the status file path for a provider in the token store
+// at tokenStore.
+func getStatusFile(tokenStore, providerName string) string {
+	return statusFileOf(loginWorkerAt(tokenStore, providerName).pidFile())
+}
+
+// saveStatusFile saves the refresh status to statusFile.
+func saveStatusFile(statusFile string, status *OIDCRefreshStatus) error {
+	if err := os.MkdirAll(filepath.Dir(statusFile), 0700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(status, "", "  ")
@@ -2702,9 +2727,8 @@ func saveRefreshStatus(tokenStore, providerName string, status *OIDCRefreshStatu
 	return fsutil.WriteFileAtomic(statusFile, data, 0600)
 }
 
-// loadRefreshStatus loads the refresh status from disk.
-func loadRefreshStatus(tokenStore, providerName string) (*OIDCRefreshStatus, error) {
-	statusFile := getStatusFile(tokenStore, providerName)
+// loadStatusFile loads the refresh status from statusFile.
+func loadStatusFile(statusFile string) (*OIDCRefreshStatus, error) {
 	data, err := os.ReadFile(statusFile)
 	if err != nil {
 		return nil, err
@@ -2714,6 +2738,37 @@ func loadRefreshStatus(tokenStore, providerName string) (*OIDCRefreshStatus, err
 		return nil, err
 	}
 	return &status, nil
+}
+
+// loadRefreshStatus loads the refresh status of a provider. Where its token
+// store has none, that is the one earlier versions, and `oidc aws`, keep for
+// every store in the directory.
+func loadRefreshStatus(tokenStore, providerName string) (*OIDCRefreshStatus, error) {
+	status, err := loadStatusFile(getStatusFile(tokenStore, providerName))
+	if errors.Is(err, os.ErrNotExist) {
+		return loadStatusFile(filepath.Join(getPIDDir(tokenStore), cmp.Or(providerName, "default")+".status.json"))
+	}
+	return status, err
+}
+
+// refreshStatus returns the status that the worker r names has saved since
+// started. The worker of an earlier version saves it in a file that the worker
+// of another token store can write too, so that one does not count while the
+// PID file beside it names another process.
+func (r workerRecord) refreshStatus(started time.Time) (*OIDCRefreshStatus, error) {
+	status, err := loadStatusFile(statusFileOf(r.file))
+	if !errors.Is(err, os.ErrNotExist) || !r.worker.tokenStoreSet {
+		return status, err
+	}
+	shared := filepath.Join(getPIDDir(r.worker.tokenStore), r.name+".pid")
+	if pid, running := isProcessRunning(shared); running && pid != r.pid {
+		return nil, err
+	}
+	status, err = loadRefreshStatus(r.worker.tokenStore, r.name)
+	if err == nil && status.LastRefresh.Before(started) {
+		return nil, os.ErrNotExist
+	}
+	return status, err
 }
 
 // backgroundWorkerCommand builds the detached worker a --background login
@@ -2989,7 +3044,7 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
-	return runAutoRefreshWithSecret(tokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
+	return runAutoRefreshWithSecret(tokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, loginWorkerOf(cmd, providerName), execCmd, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
 }
 
 // workerLockTimeout bounds the wait for another command that replaces or
@@ -3343,7 +3398,7 @@ func runOIDCStatus(cmd *cobra.Command, args []string) error {
 
 		// Try to load refresh status
 		var status *OIDCRefreshStatus
-		if s, err := loadRefreshStatus(tokenStore, providerName); err == nil {
+		if s, err := record.refreshStatus(startTime); err == nil {
 			status = s
 		}
 

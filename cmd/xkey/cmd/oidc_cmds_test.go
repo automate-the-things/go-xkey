@@ -116,13 +116,13 @@ func TestOIDCPathHelpers_DeriveFromTokenStore(t *testing.T) {
 
 	assert.Equal(t, "/var/lib/xkey/pids", getPIDDir(store))
 	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/okta.pid", getPIDFile(store, "okta"))
-	assert.Equal(t, "/var/lib/xkey/pids/okta.status.json", getStatusFile(store, "okta"))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/okta.status.json", getStatusFile(store, "okta"))
 	assert.Equal(t, "/var/lib/xkey/logs/okta.log", getDefaultLogFile(store, "okta"))
 
 	// An unnamed provider falls back to "default" so the files never collide
 	// with the PID directory itself.
 	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/default.pid", getPIDFile(store, ""))
-	assert.Equal(t, "/var/lib/xkey/pids/default.status.json", getStatusFile(store, ""))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/default.status.json", getStatusFile(store, ""))
 	assert.Equal(t, "/var/lib/xkey/logs/default.log", getDefaultLogFile(store, ""))
 }
 
@@ -149,7 +149,7 @@ func TestSaveAndLoadRefreshStatus(t *testing.T) {
 		LastStatus:   "success",
 		IntervalSecs: 3600,
 	}
-	require.NoError(t, saveRefreshStatus(store, "okta", want))
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), want))
 
 	got, err := loadRefreshStatus(store, "okta")
 	require.NoError(t, err)
@@ -230,7 +230,7 @@ func TestRunOIDCStatus_ReportsLiveProcessWithStatus(t *testing.T) {
 	pidFile := getPIDFile(store, "okta")
 	pid, _ := startOldWorker(t, pidFile, store, "okta", "")
 
-	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-5 * time.Minute),
 		NextRefresh:  time.Now().Add(10 * time.Minute),
 		RefreshCount: 4,
@@ -254,7 +254,7 @@ func TestRunOIDCStatus_ShowsLastErrorFromStatusFile(t *testing.T) {
 	pidFile := getPIDFile(store, "okta")
 	startOldWorker(t, pidFile, store, "okta", "")
 
-	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-time.Minute),
 		RefreshCount: 2,
 		LastStatus:   "error",
