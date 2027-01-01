@@ -162,6 +162,8 @@ xkey ssh keys list --barrier-password-stdin < ~/barrier-password
 
 `connect` and `console` read standard input for the session,
 so they refuse `--barrier-password-stdin`; use the file or the variable.
+`keys import` of an encrypted key refuses it too when standard input is not a
+terminal, because it reads the key's passphrase there.
 `connect` with a target and `console` open the barrier with `--server` too,
 because saved profiles and host-key pins are local. With a server, `keys`,
 `host-keys` and `authorized-keys` do not open it. See [`../seal/user.md`](../seal/user.md).

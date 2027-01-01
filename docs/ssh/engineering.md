@@ -100,8 +100,8 @@ directly — only the SDK.
   and for a `tpm2` barrier only when it was made with one and no TPM
   auto-unseal policy opens it (`openBarrier`, `barrier_store.go`).
 - `connect`, `console` and `keys import` of an encrypted key off a terminal
-  refuse `--barrier-password-stdin` for every kind of barrier and without one
-  (`refuseSSHStdinConflict`, `ssh.go`).
+  refuse `--barrier-password-stdin` for every kind of barrier, without one,
+  and with a server (`refuseSSHStdinConflict`, `ssh.go`).
 - `connect` and `console` take a target for a plain hostname only when no
   profile has that name; a store that cannot be opened or read is an error
   (`lookupSSHProfile`, `ssh_connect.go`).

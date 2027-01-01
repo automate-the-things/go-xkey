@@ -68,7 +68,7 @@ Use `--barrier-password-file` or `XKEY_BARRIER_PASSWORD` there.
 |---|---|
 | `generate` | Generate a new SSH key |
 | `import [file]` | Import a PEM-encoded private key |
-| `list` (`ls`) | List keys |
+| `list` (`ls`) | List keys. Each line ends with `place:` and the backend that the key's record names, or `unknown` when it names none |
 | `get` | Show metadata for one key |
 | `delete` (`rm`, `remove`) | Delete a key |
 | `export` | Print the `authorized_keys`-format public half |
@@ -87,7 +87,7 @@ mean to use with them.
 | `--type` | `generate` | `ed25519` | `ed25519`, `rsa`, `ecdsa-p256`, `ecdsa-p384`, `ecdsa-p521` |
 | `--bits` | `generate` | `0` (server default; `4096` for `rsa`) | RSA key size |
 | `--comment` | `generate`, `import` | *(empty)* | Free-form key comment |
-| `--backend` | `generate` | *(empty — server/embedded default)* | Crypto backend, e.g. `software`, `tpm2`, `pkcs11`. With an xkmsd (`--server` or a configured one), a backend of the server. Without one, a key backend of this machine, which needs an initialized barrier (`ErrSSHKeyBackendRequiresBarrier`); one that is unknown or did not start here fails with `SSHKeyBackendError` |
+| `--backend` | `generate` | *(empty — the server's default; on the local store, a software key)* | Crypto backend, e.g. `software`, `tpm2`, `pkcs11`. With an xkmsd (`--server` or a configured one), a backend of the server. Without one, a key backend of this machine, which needs an initialized barrier (`ErrSSHKeyBackendRequiresBarrier`); one that is unknown or did not start here fails with `SSHKeyBackendError` |
 
 ```bash
 xkey ssh keys generate --name laptop --type ed25519 --owner local
@@ -179,7 +179,7 @@ Flags of `add`:
 |---|---|---|
 | `--name` | *(required)* | Profile name |
 | `--folder` | *(empty)* | Folder path, e.g. `work/prod` |
-| `--host` | *(required)* | Target host. With `--ssh-config-alias` too, `connect` uses the alias and `console` uses this host |
+| `--host` | *(required without `--ssh-config-alias`)* | Target host. With `--ssh-config-alias` too, `connect` uses the alias and `console` uses this host |
 | `--port` | `22` | Target port |
 | `--user` | *(empty)* | Remote user |
 | `--key` | *(empty)* | xkey-managed key name |
@@ -264,11 +264,18 @@ handshake with no prompt. Connect once with `xkey ssh connect --key
 xkey key records a pin: with no key, `--local`, `--identity` or
 `--ssh-config-alias` it runs plain `ssh`, and `--known-hosts-policy system`
 skips xkey's store. The `--local` and `--identity` examples below therefore
-need a `host-keys add` first. For a profile saved with
-`--ssh-config-alias`, `connect` runs `ssh <alias>`, while `console` connects
-to the profile's host and does not use the alias. A stored profile with an
-alias and no host is resolved from the local ssh configuration (host, port,
-user; `--port` and `--user` win), and an alias not found there is an error.
+need a `host-keys add` first.
+
+For a profile saved with `--ssh-config-alias`, `connect` runs `ssh <alias>`.
+What `console` does depends on the profile:
+
+- **Only an alias** (added without `--host`): `console` takes the host name,
+  port and user from the local ssh configuration. `--port` and `--user` on the
+  command line win. An alias not found there is an error; it is never used as a
+  host name. When the configuration names no user for the alias, `console` uses
+  the profile's user, or else your login name.
+- **A host that differs from the alias**: `console` connects to that host and
+  does not use the alias.
 
 ```bash
 xkey ssh console prod-web

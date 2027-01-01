@@ -72,6 +72,10 @@ only for the root key, so it is the same whether the app is locked or
 unlocked. A needed password that is missing or a barrier that does not open is
 an error, never a plain store.
 
+`connect`, `console` and the import of an encrypted key off a terminal read
+standard input themselves, so they refuse `--barrier-password-stdin`, with or
+without a server (`refuseSSHStdinConflict`).
+
 `connect` and `console` can open the store more than once, so a password is
 kept in the command's context and read once. The local key backends run over
 the barrier the store already opened. With `--server`, `keys`, `host-keys`
