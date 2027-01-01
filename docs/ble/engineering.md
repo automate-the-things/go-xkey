@@ -12,16 +12,38 @@
 | `phone.BLETransportConfig` | type | `DeviceAddress`, `ScanTimeout`, `ConnectTimeout`, `OperationTimeout`, `MTU`, `Logger` |
 | `phone.DefaultBLETransportConfig()` | func | `ScanTimeout=30s`, `ConnectTimeout=10s`, `OperationTimeout=60s`, `MTU=247` (`ble_transport.go`; the constants are in `phone.go`) |
 | `phone.NewBLETransport(cfg)` | func | enables the default adapter; returns `ErrBLEUnavailable` if it can't |
-| `phone.BLETransport` | type | implements `pairingproto.Transport` and the package-local `BLECapableTransport` |
+| `phone.BLETransport` | type | implements `pairingproto.Transport` and `phone.BLECapableTransport` (`transport.go`) |
 | `(*BLETransport).Scan/ScanAll/ScanWithOptions(ctx, ...)` | methods | `Scan` stops on first match, `ScanAll` runs the full timeout |
 | `phone.ScanResult` | type | `Address`, `LocalName`, `RSSI`; `DisplayName()` falls back to `"xKey (<last 5 of address>)"` |
 | `(*BLETransport).Connect(ctx, address)` / `ConnectWithBondedAddress(ctx, address, bondedAddress)` | methods | see architecture.md "BlueZ integration quirks" |
 | `(*BLETransport).Send/Receive/SendAndReceive(ctx, ...)` | methods | fragment, write with a 10s per-fragment timeout, reassemble |
-| `(*BLETransport).Disconnect()` / `DisconnectAndRemove()` | methods | the latter also removes the BlueZ device object to clear stale GATT handles |
+| `(*BLETransport).Disconnect()` / `DisconnectAndRemove()` | methods | the latter also removes the BlueZ device object to clear stale GATT handles, but only when BlueZ reports the device as neither paired nor bonded, and never after `ConnectUnconfirmed`; otherwise it only disconnects the device |
 | `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | nothing outside the tests calls `StatusChannel` or `SetMTU` |
-| `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry before a scan |
+| `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry; it has no result |
+| `(*BLETransport).RemoveStaleBlueZEntry(address)` | method | does the same and returns whether it removed the entry |
+| `(*BLETransport).ConnectUnconfirmed(ctx, address)` | method | connects to a saved address where no scan found the phone; a failure disconnects the BlueZ entry and never removes it |
+| `phone.StaleEntryRemover` | interface | optional for a `BLECapableTransport` (`transport.go`, no build tag): `RemoveStaleBlueZEntry(address) bool`; see "The saved BlueZ entry" below |
+| `phone.UnconfirmedConnector` | interface | optional for a `BLECapableTransport` (`transport.go`, no build tag): `ConnectUnconfirmed(ctx, address) error`; see "The saved BlueZ entry" below |
 | `(*BLETransport).KeepTrust()` | method | keeps the BlueZ trust granted for this connection; without it `Close` takes the trust back |
 | `phone.XKeyServiceUUID` / `ControlPointUUID` / `ResponseUUID` / `StatusUUID` | vars | the GATT UUIDs (architecture.md "Two roles, one GATT service") |
+
+#### The saved BlueZ entry
+
+`PhoneKeyBackend.Connect` scans first (`connectBLE`, `pkg/phone/phone.go`).
+
+- **The scan found the phone at the saved address.** The stale entry is cleaned
+  once for each connect, and the phone is scanned again. A transport that
+  implements `StaleEntryRemover` and reports that it removed nothing saves the
+  second scan.
+- **The scan failed or found no phone.** The saved address is the fallback, and
+  only a transport that implements `UnconfirmedConnector` connects to it. With
+  any other transport that attempt is skipped, and the connect ends with
+  `ErrDeviceNotFound` when no later scan finds the phone. The saved entry is
+  kept: a failed attempt only disconnects it.
+
+`BLETransport` implements both interfaces. A transport whose
+`CleanStaleBlueZEntry` returns a bool is accepted too; `boolCleanupAdapter`
+(`transport.go`) makes it a `StaleEntryRemover`.
 
 ### `pkg/phone` — peripheral (`ble_peripheral.go`, build tag `ble`)
 
@@ -109,6 +131,8 @@ relay alternatives are separate commands and flags documented in
 | `pkg/phone` | `ble_peripheral_advertising_test.go`, `ble_peripheral_shutdown_test.go` | advertising lifecycle; shutdown / `OwnsStaticKey` release semantics |
 | `pkg/phone` | `ble_transport_central_test.go`, `ble_transport_seams_test.go` | central connect, trust/remove/disconnect `bluetoothctl` calls and notification epochs, against fakes |
 | `pkg/phone` | `phone_connect_ble_test.go` | central `Connect` retry logic: handshake retry, stale D-Bus recovery, scan-failure fallback to a saved address |
+| `pkg/phone` | `ble_cache_entry_test.go` | a transport without the optional interfaces is scanned again after the cleanup (`TestPhoneKeyBackend_ConnectBLE_PlainTransport`) and never connects to a saved address no scan confirmed (`TestPhoneKeyBackend_ConnectBLE_PlainTransportKeepsTheSavedEntry`); a skipped attempt leaves an existing link alone (`TestPhoneKeyBackend_ConnectBLE_SkippedConnectKeepsTheLink`); the saved entry is only disconnected when no scan found the phone (`TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan`) |
+| `pkg/phone` | `ble_cleanup_test.go` | both forms of `CleanStaleBlueZEntry` are accepted (`TestNewPhoneKeyBackendWithTransport_CleanupForms`, `TestBoolCleanupAdapter_CleanStaleBlueZEntry`); the form with a bool keeps its optional methods (`TestNewPhoneKeyBackendWithTransport_BoolCleanupKeepsOptionalMethods`) |
 | `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` | `fragmentation_test.go`; `noise_session_test.go`, `noise_session_android_test.go` | wire-format round-trips; Noise handshake compatibility with the Android app's expected byte sequences |
 | `test/integration/ble` | `ble_integration_test.go` (build tags `integration linux ble`) | a virtual-HCI harness (`TestVirtualHCIHarness`) and peripheral round-trip and repeated-request tests against it (`TestBLEPeripheral_VirtualHCIRoundTrip`, `TestBLEPeripheral_VirtualHCIRepeatedRequests`) — no physical hardware, but a real BlueZ stack |
 
