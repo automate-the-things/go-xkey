@@ -1,6 +1,6 @@
 # BLE Transport — User Guide
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This page covers pairing over Bluetooth specifically. For what pairing
@@ -21,7 +21,8 @@ data, sharing keys, re-attesting — see [phone-hsm/user.md](../phone-hsm/user.m
 - Pairing is refused until the phone app is allow-listed: create
   `~/.xkey/devices.yaml` (or `$XKEY_HOME/devices.yaml`) with an
   `attestation_policy.allowed_applications` entry first, as
-  [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app) shows.
+  [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app) shows. If your
+  organization's policy locks this list, its own list applies instead.
 - xkey must be built with the `ble` tag: `make build` includes it, or
   `go build -tags ble ./cmd/xkey/` from the repository root.
 
@@ -127,12 +128,13 @@ xkey device listen --timeout 5m       # give up after 5 minutes instead of waiti
 - **Nothing found when scanning**: make sure the app is open and actively
   advertising on the phone, Bluetooth is on on both ends, and you're
   within range.
-- **Connects, then drops, then works on retry**: this usually resolves
-  itself — xKey automatically works around a couple of known BlueZ
-  quirks around Android's rotating Bluetooth address (see
-  [architecture.md](architecture.md#bluez-integration-quirks) if you're curious about the mechanics). If it never
+- **Connects, then drops, then works on retry**: this usually comes from
+  known BlueZ quirks around Android's rotating Bluetooth address (see
+  [architecture.md](architecture.md#bluez-integration-quirks) if you're curious about the mechanics).
+  `xkey fido2 --backend phone` scans again and retries by itself. If
+  `xkey device pair` stops with a connection error, run it again. If it never
   recovers, `bluetoothctl remove <address>` (find the address with
   `xkey device scan` or `bluetoothctl devices`) clears a stuck cache entry.
-- **"BLE unavailable"**: either this build wasn't made with Bluetooth
+- **"bluetooth unavailable"**: either this build wasn't made with Bluetooth
   support, or Bluetooth is disabled on this machine. Check `bluetoothctl
   show` or your desktop's Bluetooth settings.
