@@ -473,6 +473,11 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}()
 
+	// An account that fails does not stop the others. The cause of each failure
+	// is printed here, once; the returned error names the accounts, so the exit
+	// status shows that a code is missing.
+	var failed oathGenerateError
+
 	if all {
 		// Generate for all credentials
 		creds, err := store.List()
@@ -498,12 +503,14 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 			gen, err := oath.NewGenerator(cred)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  %-*s  ERROR: %v\n", maxLen, cred.Name, err)
+				failed.add(cred.Name, err)
 				continue
 			}
 
 			code, err := nextOATHCode(store, cred, gen)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  %-*s  ERROR: %v\n", maxLen, cred.Name, err)
+				failed.add(cred.Name, err)
 				continue
 			}
 
@@ -515,7 +522,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 			}
 		}
 
-		return nil
+		return failed.orNil()
 	}
 
 	// Generate for specific credential(s)
@@ -527,6 +534,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		cred, err := store.Get(name)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failed.add(name, err)
 			continue
 		}
 
@@ -534,6 +542,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		if err != nil {
 			cred.Destroy()
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failed.add(name, err)
 			continue
 		}
 
@@ -541,6 +550,7 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		cred.Destroy()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "  %s: %v\n", name, err)
+			failed.add(name, err)
 			continue
 		}
 
@@ -552,7 +562,40 @@ func runOATHGenerate(cmd *cobra.Command, args []string) (err error) {
 		}
 	}
 
-	return nil
+	return failed.orNil()
+}
+
+// oathGenerateError reports the accounts that gave no code. Like
+// passwordRemoveError, it leaves out the causes, because the command prints
+// each one as it happens; errors.Is and errors.As still reach
+// ErrOATHGenerateFailed and every cause.
+type oathGenerateError struct {
+	names  []string
+	causes []error
+}
+
+// add records that the account name gave no code because of cause.
+func (e *oathGenerateError) add(name string, cause error) {
+	e.names = append(e.names, escapeControl(name))
+	e.causes = append(e.causes, cause)
+}
+
+// orNil returns e, or nil when every account gave a code.
+func (e *oathGenerateError) orNil() error {
+	if len(e.causes) == 0 {
+		return nil
+	}
+	return e
+}
+
+// Error names the accounts that gave no code.
+func (e *oathGenerateError) Error() string {
+	return ErrOATHGenerateFailed.Error() + ": no code for: " + strings.Join(e.names, ", ")
+}
+
+// Unwrap returns ErrOATHGenerateFailed and the cause of each failure.
+func (e *oathGenerateError) Unwrap() []error {
+	return append([]error{ErrOATHGenerateFailed}, e.causes...)
 }
 
 // nextOATHCode returns the next code of cred. An HOTP code is returned only
