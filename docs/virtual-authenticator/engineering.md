@@ -481,8 +481,11 @@ backend that cannot reach its TPM does not silently become `software`.
   TPM auto-unseal policy, otherwise directly. A barrier made by
   `xkey barrier init` has the password typed at init bound to the sealed
   object, so the direct unseal needs that password. A barrier without a
-  password opens with the TPM alone, and a password given for it causes a
-  warning. `FIDO2Config.Validate` does not ask for a password.
+  password opens with the TPM alone. When the TPM unseals the barrier without
+  the password that was given, by the policy or directly, the log has the
+  warning `the given barrier password was not used: the TPM unsealed the
+  barrier without it` (`warnUnusedBarrierPassword`,
+  `cmd/xkey/cmd/barrier_store.go`). `FIDO2Config.Validate` does not ask for a password.
   `openFIDO2Barrier` fails with `ErrFIDO2BarrierPasswordRequired` when the
   barrier needs a password and none is configured.
 
@@ -499,8 +502,9 @@ material through `keybackend` to software, TPM or phone. RP policies are
 - **Browser end to end** — Playwright specs in `test/integration/webauthn`,
   and `go-xkms/test/integration/webauthn-browser`. The specs in
   `test/integration/webauthn` use virtual authenticators that Chrome makes
-  itself, not xkey's CDP bridge. Go tests in `pkg/cdp` and
-  `cmd/xkey/cmd/fido2_cdp_test.go` cover the bridge.
+  itself, not xkey's CDP bridge. Go tests in `pkg/cdp`,
+  `cmd/xkey/cmd/fido2_cdp_test.go` and `cmd/xkey/cmd/fido2_cdp_close_test.go`
+  cover the bridge.
 - **Cross-module** — `test/xkmsd/logins` drives xkey against a
   real relying party.
 - **Daemon end to end** — `test/integration/fido2` starts `xkey fido2` and

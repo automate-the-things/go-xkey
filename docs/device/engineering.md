@@ -70,6 +70,8 @@ Agent-enrollment surface (`cmd/xkey/cmd/device_enroll.go`):
   builds the production CA client.
 - `deviceEnrollMasterProbe` — package-level `var` wrapping
   `probeMasterWithClientCert`, the mTLS confirmation dial against `--server`.
+- `deviceEnrollWriteFile` — package-level `var` over `fsutil.WriteFileAtomic`,
+  swappable in tests, that writes each file of an enrollment.
 - Errors: `ErrDeviceEnrollServerRequired`, `ErrDeviceEnrollServerInvalid`,
   `ErrDeviceEnrollCodeUnsupported`, `ErrDeviceEnrollMasterUnreachable`,
   `ErrDeviceEnrollTrustAnchorInvalid`.
@@ -211,6 +213,9 @@ configuration key. `sync`'s `--trust-store`/`--oath`/`--passwords`/`--all`/
   config file the same way every other leaf does.
 - `cmd/xkey/cmd/device_enroll_test.go` — the CSR/CA/probe flow with a fake
   `deviceEnrollCAFactory` and a fake `deviceEnrollMasterProbe`.
+  `TestDeviceEnroll_HoldsLockWhileItWrites` replaces `deviceEnrollWriteFile`
+  to pause a first enrollment between its key and its certificate, and proves
+  that a second one is refused with `ErrDeviceEnrollInUse` and changes no file.
 - `cmd/xkey/cmd/device_enroll_phone_test.go`,
   `device_enroll_phone_ca_test.go` — `ble`-tagged; `device enroll-phone`,
   documented in [phone-hsm](../phone-hsm/).
