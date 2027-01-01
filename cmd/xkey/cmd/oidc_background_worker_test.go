@@ -25,6 +25,7 @@ import (
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -395,10 +396,71 @@ func TestBackgroundWorker_DefaultNameLoadsNoProvider(t *testing.T) {
 }
 
 func TestRunBackgroundWorker_MissingSavedProviderIsTyped(t *testing.T) {
-	cmd, _, _ := oidcTestCmd(t)
-	setOIDCFlags(t, cmd, map[string]string{"provider": "gone", "log-file": filepath.Join(t.TempDir(), "worker.log")})
+	cmd, _, store := oidcTestCmd(t)
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": "https://idp.example.com", "client-id": "client",
+		"redirect-url": "http://localhost:8085/callback",
+	})
+	logFile := filepath.Join(t.TempDir(), "worker.log")
+	setOIDCFlags(t, cmd, map[string]string{"provider": "gone", "log-file": logFile})
 
-	require.ErrorIs(t, runBackgroundWorker(cmd, nil), ErrOIDCConfigLoadFailed)
+	require.ErrorIs(t, runBackgroundWorker(cmd, nil), ErrOIDCProviderChanged)
+	log, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(log), "Stopping auto-refresh.")
+}
+
+// TestBackgroundWorker_OutlivesAnUnreadableConfigAtItsStart proves that a
+// worker that cannot read the saved provider when it starts tries again, and
+// refreshes once it can.
+func TestBackgroundWorker_OutlivesAnUnreadableConfigAtItsStart(t *testing.T) {
+	got := withStandInWorker(t)
+	idp := newConfidentialOIDCTestIdP(t)
+	cmd, store := oidcFlowCmd(t, map[string]string{
+		"provider":      "corp",
+		"client-secret": testClientSecret, // the saved value, so the worker can load it
+		"auto-refresh":  "1",
+		"background":    "true",
+	})
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+		"redirect-url": "http://127.0.0.1:" + freeLoopbackPort(t) + "/cb",
+	})
+	flow := completeOIDCLogin(t, cmd, idp)
+	require.NoError(t, flow.result(t))
+	waitForWorkerExit(t, getPIDFile(store, "corp"), getDefaultLogFile(store, "corp"))
+
+	configPath := getConfigPath(store)
+	saved, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, []byte("{"), 0600))
+
+	_, worker := parseWorkerArgs(t, *got)
+	stop := withRefreshLoopStop(t)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- runBackgroundWorker(worker, nil) }()
+	waitForStatus := func(want string) *OIDCRefreshStatus {
+		t.Helper()
+		deadline := time.After(20 * time.Second)
+		for {
+			if status, err := loadRefreshStatus(store, "corp"); err == nil && status.LastStatus == want {
+				return status
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("the worker ended: %v", err)
+			case <-deadline:
+				t.Fatalf("the worker recorded no %s", want)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	assert.Contains(t, waitForStatus("error").LastError, ErrOIDCConfigLoadFailed.Error())
+	require.NoError(t, fsutil.WriteFileAtomic(configPath, saved, 0600))
+	waitForStatus("success")
+	stop()
+	require.NoError(t, <-done)
 }
 
 // TestBackgroundWorker_UsesTheStoreOfALoginWithoutTokenStore proves that the

@@ -2726,9 +2726,15 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 			return readSavedSecret(tokenStore, savedProvider, registration)
 		}
 	}
+	// Only a changed provider ends the worker. Any other failure to read the
+	// secret may pass, and the refresh loop reads it again each time. Without
+	// an interval there is no loop to do so.
 	if _, secretErr := clientSecret(); secretErr != nil {
-		_, _ = fmt.Fprintf(logWriter, "  %v. Stopping auto-refresh.\n", secretErr)
-		return secretErr
+		if errors.Is(secretErr, ErrOIDCProviderChanged) || autoRefresh <= 0 {
+			_, _ = fmt.Fprintf(logWriter, "  %v. Stopping auto-refresh.\n", secretErr)
+			return secretErr
+		}
+		_, _ = fmt.Fprintf(logWriter, "  Error reading the saved provider: %v\n", secretErr)
 	}
 
 	// Opened once for the life of this (detached) process, exactly as the
