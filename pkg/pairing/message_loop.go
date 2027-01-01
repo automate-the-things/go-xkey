@@ -16,6 +16,7 @@ package pairing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -24,7 +25,6 @@ import (
 
 	"github.com/automate-the-things/go-xkey/internal/lifecycle"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
-	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -36,14 +36,13 @@ type RequestHandler interface {
 }
 
 // MessageRouter handles bidirectional JSON-RPC message routing over an
-// encrypted Noise channel. It runs a background receive loop that
+// encrypted Channel. It runs a background receive loop that
 // demultiplexes incoming messages into responses (matched to pending
 // outbound requests) and inbound requests (dispatched to a handler).
 //
 // MessageRouter is safe for concurrent use from multiple goroutines.
 type MessageRouter struct {
-	transport        pairingproto.Transport
-	session          *bootstrap.NoiseSession
+	channel          Channel
 	logger           *slog.Logger
 	requestHandler   RequestHandler
 	biometricHandler *BiometricPendingHandler
@@ -59,7 +58,7 @@ type MessageRouter struct {
 	// one connection could coincide on another.
 	generationCounter atomic.Uint64
 
-	sendMu sync.Mutex // serializes encrypt+send (Noise CipherState is not concurrent-safe)
+	sendMu sync.Mutex // serializes sends: calls of Channel.Send must not overlap
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -95,16 +94,14 @@ type pendingRequest struct {
 }
 
 // NewMessageRouter creates a new bidirectional message router.
-// The transport and session must have completed the Noise handshake.
 // The handler processes inbound requests (can be nil to reject all
 // inbound requests with a warning log).
-func NewMessageRouter(transport pairingproto.Transport, session *bootstrap.NoiseSession, handler RequestHandler, logger *slog.Logger) *MessageRouter {
+func NewMessageRouter(channel Channel, handler RequestHandler, logger *slog.Logger) *MessageRouter {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &MessageRouter{
-		transport:      transport,
-		session:        session,
+		channel:        channel,
 		logger:         logger.With("component", "message_router"),
 		requestHandler: handler,
 		pending:        make(map[uint64]pendingRequest),
@@ -116,8 +113,8 @@ func NewMessageRouter(transport pairingproto.Transport, session *bootstrap.Noise
 // with a notifier for biometric pending notifications from the phone.
 // It delegates the construction rather than repeating it: one initialization
 // site cannot drift from itself the way two struct literals could.
-func NewMessageRouterWithNotifier(transport pairingproto.Transport, session *bootstrap.NoiseSession, handler RequestHandler, notifier notify.Notifier, logger *slog.Logger) *MessageRouter {
-	router := NewMessageRouter(transport, session, handler, logger)
+func NewMessageRouterWithNotifier(channel Channel, handler RequestHandler, notifier notify.Notifier, logger *slog.Logger) *MessageRouter {
+	router := NewMessageRouter(channel, handler, logger)
 	if notifier != nil {
 		router.biometricHandler = NewBiometricPendingHandler(notifier, logger)
 	}
@@ -327,14 +324,9 @@ func (r *MessageRouter) SendRequest(ctx context.Context, req *pairingproto.Reque
 		return nil, pairingproto.ErrProtocolError
 	}
 
-	// Serialize encrypt+send: Noise CipherState nonce is sequential.
+	// Serialize sends: a channel protects its messages in sequence.
 	r.sendMu.Lock()
-	ciphertext, err := r.session.Encrypt(plaintext)
-	if err != nil {
-		r.sendMu.Unlock()
-		return nil, err
-	}
-	sendErr := r.transport.Send(ctx, ciphertext)
+	sendErr := r.channel.Send(ctx, plaintext)
 	r.sendMu.Unlock()
 	if sendErr != nil {
 		return nil, sendErr
@@ -395,16 +387,15 @@ func (r *MessageRouter) receiveLoop() {
 		//
 		// Making this cancellable means threading a context through every
 		// Transport implementation. Tracked as go-xkms#30.
-		ciphertext, err := r.transport.Receive(context.Background())
+		plaintext, err := r.channel.Receive(context.Background())
+		var unopened *OpenError
+		if errors.As(err, &unopened) {
+			r.logger.Error("failed to decrypt received message", "error", unopened.Err)
+			continue
+		}
 		if err != nil {
 			r.fail(err)
 			return
-		}
-
-		plaintext, err := r.session.Decrypt(ciphertext)
-		if err != nil {
-			r.logger.Error("failed to decrypt received message", "error", err)
-			continue
 		}
 
 		r.dispatchMessage(plaintext)
@@ -461,8 +452,8 @@ func (r *MessageRouter) handleInboundRequest(plaintext []byte, method string) {
 }
 
 // sendResponse encodes, encrypts, and sends resp. A response larger than one
-// Noise message is refused with a *MessageTooLargeError before it is
-// encrypted, so no session nonce is spent on it. The encoded result can
+// message of the channel is refused with a *MessageTooLargeError before it is
+// handed to the channel, so the session spends nothing on it. The encoded result can
 // carry a shared secret or plaintext, so each plaintext copy is wiped as soon
 // as it has been consumed.
 func (r *MessageRouter) sendResponse(resp *pairingproto.Response) error {
@@ -471,19 +462,15 @@ func (r *MessageRouter) sendResponse(resp *pairingproto.Response) error {
 	if err != nil {
 		return err
 	}
-	if len(respBytes) > bootstrap.NoiseMaxMessageSize {
+	if limit := r.channel.MaxMessageSize(); len(respBytes) > limit {
 		secure.Wipe(respBytes)
-		return &pairingproto.MessageTooLargeError{Size: len(respBytes), Limit: bootstrap.NoiseMaxMessageSize}
+		return &pairingproto.MessageTooLargeError{Size: len(respBytes), Limit: limit}
 	}
 
 	r.sendMu.Lock()
 	defer r.sendMu.Unlock()
-	ciphertext, err := r.session.Encrypt(respBytes)
-	secure.Wipe(respBytes)
-	if err != nil {
-		return err
-	}
-	return r.transport.Send(context.Background(), ciphertext)
+	// Send wipes respBytes as soon as it is encrypted.
+	return r.channel.Send(context.Background(), respBytes)
 }
 
 // biometricPendingRequest is used specifically for unmarshalling
