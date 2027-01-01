@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,9 +58,10 @@ var usbOwnAddressRuns = map[string][]string{
 	"trust import-platform": {"usb://"},
 }
 
-// usbPhoneBridgeVerbs read xkmsd.address for the bridge of the phone, which
-// does not refuse a usb URL here.
-var usbPhoneBridgeVerbs = []string{"device listen", "device share", "fido2", "fido2 start"}
+// usbPhoneBridgeVerbs read xkmsd.address for the bridge of the phone.
+// dialXKMSd refuses a usb URL there, when the bridge is on
+// (TestUSBRefusal_PhoneBridge).
+var usbPhoneBridgeVerbs = []string{"device listen", "device relay", "device share", "fido2", "fido2 start"}
 
 // usbNoAddressVerbs read no server address.
 var usbNoAddressVerbs = map[string]string{ // group: commands
@@ -73,7 +75,7 @@ var usbNoAddressVerbs = map[string]string{ // group: commands
 	"browser":             "launch",
 	"cert":                "export show",
 	"config":              "init path show",
-	"device":              "attest attest-device device-info import list pair relay scan status sync sync-pull sync-push sync-status unpair",
+	"device":              "attest attest-device device-info import list pair scan status sync sync-pull sync-push sync-status unpair",
 	"device share-policy": "list remove set",
 	"extension":           "host install pair-status serve status uninstall unpair",
 	"fido2":               "change-so-pin init-token status",
@@ -461,6 +463,62 @@ func TestUSBRefusal_AccessMode(t *testing.T) {
 	shown := capturedErrors(t, cmd, func() { err = runPasswordAccessMode(cmd, nil) })
 	requireUSBRefusal(t, err, "password access-mode", usbTCPRoute)
 	assert.Empty(t, shown, "the command asked for something")
+}
+
+// TestUSBRefusal_PhoneBridge has the shared dial and the bridge of device
+// listen and device relay. The ble build has the other users of the dial:
+// TestUSBRefusal_PhoneBridgeUsers.
+func TestUSBRefusal_PhoneBridge(t *testing.T) {
+	t.Run("dialXKMSd", func(t *testing.T) {
+		requireBridgeRefusesUSB(t, func(logger *slog.Logger) error {
+			_, err := dialXKMSd(loadXKMSdBridgeConfig(), logger)
+			return err
+		})
+	})
+	t.Run("device listen and relay", func(t *testing.T) {
+		requireBridgeRefusesUSB(t, listenBridgeError)
+	})
+	t.Run("bridge not enabled", func(t *testing.T) {
+		requireBridgeOffIgnoresUSB(t, listenBridgeError)
+	})
+}
+
+// listenBridgeError connects the bridge of device listen and device relay.
+func listenBridgeError(logger *slog.Logger) error {
+	_, _, _, err := connectListenBridge(&cobra.Command{}, logger, testListenDevice, nil, nil, nil)
+	return err
+}
+
+// requireBridgeRefusesUSB asserts that run refuses a usb xkmsd.address
+// before the log line of a dial.
+func requireBridgeRefusesUSB(t *testing.T, run func(logger *slog.Logger) error) {
+	t.Helper()
+	for _, address := range []string{"usb://", " USB://1:4", "usb://serial/abc"} {
+		t.Run(address, func(t *testing.T) {
+			isolateUSBRefusal(t)
+			resetViperForTest(t)
+			viper.Set("xkmsd.enabled", true)
+			viper.Set("xkmsd.address", address)
+			log := &bytes.Buffer{}
+
+			err := run(slog.New(slog.NewTextHandler(log, nil)))
+			requireUSBRefusal(t, err, "", "a Unix socket path in xkmsd.address")
+			assert.NotErrorIs(t, err, ErrXKMSdConnectionFailed)
+			assert.Empty(t, log.String())
+		})
+	}
+}
+
+// requireBridgeOffIgnoresUSB asserts that run does not refuse a usb
+// xkmsd.address when the bridge is not enabled.
+func requireBridgeOffIgnoresUSB(t *testing.T, run func(logger *slog.Logger) error) {
+	t.Helper()
+	isolateUSBRefusal(t)
+	resetViperForTest(t)
+	viper.Set("xkmsd.enabled", false)
+	viper.Set("xkmsd.address", "usb://")
+
+	assert.NoError(t, run(discardLogger()))
 }
 
 func TestRefuseUSBURL_PhoneRoute(t *testing.T) {

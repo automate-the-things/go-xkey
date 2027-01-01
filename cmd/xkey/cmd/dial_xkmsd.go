@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -121,7 +122,8 @@ func (c *XKMSdBridgeConfig) applyDefaults() {
 
 // dialXKMSd creates and connects an SDK transport client from the given
 // configuration, filling in defaults first. The caller owns the returned
-// client and must close it.
+// client and must close it. A usb:// address is a *USBRefusalError: the unix
+// protocol would take it for a socket path.
 //
 // dialXKMSd has no BLE dependency of its own: it only wraps the xkmsd SDK
 // transport dial. It lives in this untagged file, rather than alongside the
@@ -129,6 +131,9 @@ func (c *XKMSdBridgeConfig) applyDefaults() {
 // tests can exercise the "xkey dials xkmsd" path without the ble build tag
 // (go-xkms#1081).
 func dialXKMSd(cfg *XKMSdBridgeConfig, logger *slog.Logger) (transport.Client, error) {
+	if isUSBURL(strings.TrimSpace(cfg.Address)) {
+		return nil, &USBRefusalError{Route: usbRouteBridge}
+	}
 	cfg.applyDefaults()
 
 	logger.Info("connecting to xkmsd",

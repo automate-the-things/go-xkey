@@ -27,6 +27,9 @@ var ErrXKMSdUSBNotCarried = errors.New("xkmsd: this command does not work with a
 // usbRoutePhone is the route of a command that works on the phone itself.
 const usbRoutePhone = "the phone over Bluetooth (xkey device)"
 
+// usbRouteBridge is the route of the phone bridge, which takes only a socket.
+const usbRouteBridge = "a Unix socket path in xkmsd.address"
+
 // usbCarriedVerbs are the commands a phone over USB can answer, by their path
 // below the root command. The two groups are in the set because the client
 // factories resolve the server address with the group command.
