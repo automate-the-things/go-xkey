@@ -139,6 +139,31 @@ func TestInitializeDataDir_LoadsIgnoredSites(t *testing.T) {
 	assert.True(t, app.autofillService.IsIgnoredDomain("one.example"))
 }
 
+// TestInitializeDataDir_UnreadableIgnoredSites verifies that an ignored-sites
+// file that cannot be read does not keep the stores from opening, and that the
+// file is left as it is.
+func TestInitializeDataDir_UnreadableIgnoredSites(t *testing.T) {
+	app := newMinimalApp(t)
+	app.dataDir = t.TempDir()
+	path := filepath.Join(app.dataDir, "extension", "autofill", "ignored.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	damaged := []byte(`{"domains": ["one.exa`)
+	require.NoError(t, os.WriteFile(path, damaged, 0600))
+
+	require.NoError(t, app.initializeDataDir())
+	t.Cleanup(xkmssdk.Reset)
+
+	assert.True(t, app.dataDirInit)
+	_, err := app.staticPWService.AddPassword(services.AddPasswordParams{Name: "mail", Password: "secret"})
+	require.NoError(t, err, "the password store is open")
+	entries, err := app.staticPWService.ListPasswords()
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+	kept, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, damaged, kept)
+}
+
 func TestParseFirmwareVersion_ValidSemver(t *testing.T) {
 	result := ParseFirmwareVersion("1.2.3")
 	assert.Equal(t, uint32(10203), result)
