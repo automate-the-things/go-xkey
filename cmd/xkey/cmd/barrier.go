@@ -525,9 +525,15 @@ func probeBarrierRootKey(dataDir string) (bool, error) {
 
 // checkBarrierInitialized is probeBarrierRootKey for the barrier commands: a
 // failed lookup is a BarrierError that keeps its cause, so that it is not taken
-// for a barrier that was never initialized.
+// for a barrier that was never initialized. A directory that the storage engine
+// refuses although it holds only the login store has no barrier yet.
 func checkBarrierInitialized(dataDir string) (bool, error) {
 	exists, err := probeBarrierRootKey(dataDir)
+	if xhome.IsForeignDirError(err) {
+		// CheckStorage gets the refusal at hand, so nothing is opened again.
+		refusal := err
+		err = xhome.CheckStorage(dataDir, func() error { return refusal })
+	}
 	if err != nil {
 		return false, &BarrierError{
 			Operation: "check_initialized",
