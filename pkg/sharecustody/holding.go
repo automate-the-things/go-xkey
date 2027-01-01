@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	qrdb "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -130,6 +131,8 @@ func validateText(field, value string) error {
 	switch {
 	case value == "":
 		return &HoldingFieldError{Field: field, Reason: "is required"}
+	case !utf8.ValidString(value):
+		return &HoldingFieldError{Field: field, Reason: "must be valid UTF-8"}
 	case strings.TrimSpace(value) != value:
 		return &HoldingFieldError{Field: field, Reason: "must not start or end with a space"}
 	case strings.ContainsFunc(value, func(r rune) bool { return !unicode.IsPrint(r) }):
