@@ -20,9 +20,11 @@ import (
 	"crypto/elliptic"
 	"crypto/fips140"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -233,12 +235,7 @@ func (s *LinkKeyStore) Open(record *LinkKeyRecord) (*LinkKey, error) {
 		wipeLinkKeySigner(signer)
 		return nil, invalidLinkKeyRecord(errLinkKeyNotTheCertificates)
 	}
-	pin, err := xkms.ComputeSPKIPin(cert)
-	if err != nil {
-		wipeLinkKeySigner(signer)
-		return nil, invalidLinkKeyRecord(err)
-	}
-	return &LinkKey{signer: signer, cert: cert, pin: pin, heldBy: record.HeldBy}, nil
+	return &LinkKey{signer: signer, cert: cert, heldBy: record.HeldBy}, nil
 }
 
 func (s *LinkKeyStore) logger() *slog.Logger {
@@ -252,7 +249,6 @@ func (s *LinkKeyStore) logger() *slog.Logger {
 // for use by several goroutines.
 type LinkKey struct {
 	cert   *x509.Certificate
-	pin    string
 	heldBy LinkKeyHolder
 
 	mu     sync.RWMutex
@@ -283,7 +279,10 @@ func (k *LinkKey) TLSCertificate() tls.Certificate {
 
 // Pin returns the SHA-256 of the key's SubjectPublicKeyInfo in lowercase hex,
 // by which the phone recognises this desktop.
-func (k *LinkKey) Pin() string { return k.pin }
+func (k *LinkKey) Pin() string {
+	sum := sha256.Sum256(k.cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
+}
 
 // HeldBy says what protects the private half at rest.
 func (k *LinkKey) HeldBy() LinkKeyHolder { return k.heldBy }
