@@ -161,6 +161,9 @@ func strategyDisplayName(id xkms.StrategyID) string {
 //  2. The strategy recorded in an existing sealed root key blob.
 //  3. Auto-detect: TPM 2.0 hardware when available, otherwise software.
 //
+// When it is not known whether there is a root key blob, no strategy is chosen
+// and the error of checkBarrierInitialized is returned.
+//
 // The hardware-first auto-detect matches the GUI's bestStrategy selection
 // and the documented preference order (tpm2, pkcs11, software).
 func resolveBarrierStrategyID(dataDir string) (xkms.StrategyID, error) {
@@ -175,7 +178,11 @@ func resolveBarrierStrategyID(dataDir string) (xkms.StrategyID, error) {
 		return id, nil
 	}
 
-	if barrierRootKeyExists(dataDir) {
+	initialized, err := checkBarrierInitialized(dataDir)
+	if err != nil {
+		return "", err
+	}
+	if initialized {
 		id, err := readBarrierStrategy(dataDir)
 		if err != nil {
 			return "", &BarrierError{
@@ -504,13 +511,28 @@ func probeBarrierRootKey(dataDir string) (bool, error) {
 		}
 		return false, err
 	}
-	backend, err := xkms.NewFileStorageBackend(dataDir)
+	backend, err := openBarrierStorage(dataDir)
 	if err != nil {
 		return false, err
 	}
 	defer closeBarrierProbeBackend(backend, dataDir)
 
 	return backend.Exists(context.Background(), defaultBarrierRootKeyPath)
+}
+
+// checkBarrierInitialized is probeBarrierRootKey for the barrier commands: a
+// failed lookup is a BarrierError that keeps its cause, so that it is not taken
+// for a barrier that was never initialized.
+func checkBarrierInitialized(dataDir string) (bool, error) {
+	exists, err := probeBarrierRootKey(dataDir)
+	if err != nil {
+		return false, &BarrierError{
+			Operation: "check_initialized",
+			Message:   "cannot tell whether the barrier is initialized",
+			Err:       err,
+		}
+	}
+	return exists, nil
 }
 
 // loadBarrierRootKey reads the sealed root key blob from the barrier's storage
