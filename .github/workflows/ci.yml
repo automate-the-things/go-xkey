@@ -5893,7 +5893,7 @@ jobs:
                 ./pkg/nativemsg ./pkg/notify ./pkg/nssdb \
                 ./pkg/oidc/aws ./pkg/oidc/handlers \
                 ./pkg/pwimport ./pkg/qrgen ./pkg/qrscan ./pkg/secretservice \
-                ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/sync \
+                ./pkg/serverregistry ./pkg/shellquote ./pkg/sshlocal ./pkg/sshstore ./pkg/standalone ./pkg/sync \
                 ./pkg/tokenstore ./pkg/usb ./pkg/xhome
           # go test exits 0 when a test skips or -run matches nothing, so the
           # leg reads the PASS lines of Socket and Address from the output, and
