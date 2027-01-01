@@ -104,7 +104,7 @@ eq "assert-tests-in-ci checks the Makefile's list, not the selection" "GO_TEST_P
 unset GO_TEST_PKGS
 
 section "the parts of a split package"
-# The two packages of go-test-parts.sh, heavy enough that a split by weight
+# The packages of go-test-parts.sh, heavy enough that a split by weight
 # alone would put two parts on one shard: solo outweighs all of them.
 while read -r p _; do
 	mkdir -p "$MOD/$p"
@@ -112,8 +112,8 @@ while read -r p _; do
 	printf 'package p\n\n// %4000s\n' '' >"$MOD/$p/p_test.go"
 done < <("$PARTS" --packages)
 pkg solo 90000
-words() { printf '%s\n' a b c notest racy solo {cmd/xkey/cmd,pkg/gui/services}@{1,2,3,4}/4 | sort | xargs; }
-eq "both packages have 4 parts" "cmd/xkey/cmd 4 pkg/gui/services 4" "$("$PARTS" --packages | sort | xargs)"
+words() { printf '%s\n' a b c notest racy solo {cmd/xkey/cmd,pkg/gui,pkg/gui/services}@{1,2,3,4}/4 | sort | xargs; }
+eq "each split package has 4 parts" "cmd/xkey/cmd 4 pkg/gui 4 pkg/gui/services 4" "$("$PARTS" --packages | sort | xargs)"
 for n in 1 2 4 5; do exact "$n shard(s), with parts" "$n" "$(words)"; done
 # together N prints the most parts of one package that a shard of N holds.
 together() {
@@ -126,7 +126,21 @@ for n in 4 5; do eq "$n shards: no shard holds two parts of a package" 1 "$(toge
 eq "2 shards: each holds two parts of a package" 2 "$(together 2)"
 export GO_TEST_PKGS='./b ./cmd/xkey/cmd'
 exact "a scoped selection with a split package" 4 "b $(echo cmd/xkey/cmd@{1,2,3,4}/4)"
+# pkg/gui is the parent directory of pkg/gui/services: neither is the other.
+export GO_TEST_PKGS='./pkg/gui'
+exact "pkg/gui alone" 4 "$(echo pkg/gui@{1,2,3,4}/4)"
+export GO_TEST_PKGS='./pkg/gui/services'
+exact "pkg/gui/services alone" 4 "$(echo pkg/gui/services@{1,2,3,4}/4)"
 unset GO_TEST_PKGS
+for part in 1 2 3 4; do
+	gui=$("$PARTS" --select "example.test/m/pkg/gui@$part/4")
+	services=$("$PARTS" --select "example.test/m/pkg/gui/services@$part/4")
+	if [ -n "$gui" ] && [ -n "$services" ] && [ "$gui" != "$services" ]; then
+		ok "part $part: pkg/gui and pkg/gui/services have their own patterns"
+	else
+		no "part $part: pkg/gui and pkg/gui/services have their own patterns" "two patterns" "$gui / $services"
+	fi
+done
 
 section "the patterns on this repository's tests"
 # picks PACKAGE prints, for each top-level name on stdin, how many parts run
@@ -144,9 +158,10 @@ picks() {
 		fi
 	done | sort | uniq -c | awk '{ print $1, $2 }'
 }
-for p in cmd/xkey/cmd pkg/gui/services; do
+# Each package with a number of names it is known to exceed.
+while read -r p least; do
 	names=$(cat "$ROOT/$p"/*_test.go | grep -oE '^func (Test|Example|Fuzz|Benchmark)[A-Za-z0-9_]*' | cut -d' ' -f2 | grep -vx TestMain | sort -u)
-	if [ "$(printf '%s\n' "$names" | wc -l)" -gt 1000 ]; then ok "$p: its names are found"; else no "$p: its names are found" "over 1000 names" "$names"; fi
+	if [ "$(printf '%s\n' "$names" | wc -l)" -gt "$least" ]; then ok "$p: its names are found"; else no "$p: its names are found" "over $least names" "$names"; fi
 	eq "$p: each name in exactly one part" "" \
 		"$(diff <(printf '%s\n' "$names" | sort) <(printf '%s\n' "$names" | picks "$p" | awk '$1 == 1 { print $2 }' | sort))"
 	eq "$p: no name in two parts" "" "$(printf '%s\n' "$names" | picks "$p" | awk '$1 != 1')"
@@ -156,7 +171,11 @@ for p in cmd/xkey/cmd pkg/gui/services; do
 		pattern=$("$PARTS" --select "$p@$part/4")
 		if [ "${#pattern}" -lt 100 ]; then ok "$p: pattern $part is short"; else no "$p: pattern $part is short" "under 100 characters" "$pattern"; fi
 	done
-done
+done <<'EOF'
+cmd/xkey/cmd 1000
+pkg/gui 400
+pkg/gui/services 1000
+EOF
 
 section "the runner"
 S=pkg/gui/services

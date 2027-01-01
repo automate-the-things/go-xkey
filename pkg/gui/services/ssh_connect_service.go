@@ -221,8 +221,11 @@ func (s *SSHConnectService) ConnectProfile(profileID string) error {
 		return ErrSSHConnectNotConfigured
 	}
 	p, err := s.profiles.GetProfile(profileID)
-	if err != nil {
+	if errors.Is(err, sshclient.ErrProfileNotFound) {
 		return ErrSSHConnectProfileNotFound
+	}
+	if err != nil {
+		return err
 	}
 	return s.launch(SSHConnectParams{
 		Host:     p.Host,

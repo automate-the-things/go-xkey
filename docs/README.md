@@ -216,6 +216,7 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | browser-trust-injection | [browser-trust-injection/](browser-trust-injection/) | CA certificates into Chrome- and Firefox-family browsers |
 | device | [device/](device/) | `xkey device`: phone pairing over Bluetooth, paired-device commands and agent certificates |
 | fido2 | [fido2/](fido2/) | The `xkey fido2` daemon, its IPC verbs, the GUI's FIDO2 host |
+| backup | [configuration/backup.md](configuration/backup.md) | Encrypted backup and restore, to a file or a paired phone |
 | gui | [gui/](gui/) | The Wails desktop app, its bound services, IPC, events, the Svelte frontend |
 | headless-webauthn | [headless-webauthn/](headless-webauthn/) | WebAuthn ceremonies without a browser or a person |
 | xkey-luks | [luks/](luks/) | The fail-closed LUKS2 lock gate shared by the CLI and the GUI |
@@ -246,15 +247,20 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | media-signing | [roadmap/media.md](roadmap/media.md) | Future: photo and video signing |
 | piv-i | [roadmap/piv.md](roadmap/piv.md) | Future: PIV-I profiles |
 | browser-mode | [roadmap/web.md](roadmap/web.md) | Future: the GUI as a browser web app |
-| continual-attestation | [phone-hsm/](phone-hsm/), [agent/](agent/) | Planned: go-xkms's keeper for this machine, the phone and agent hosts; requirements in its SPEC row |
+| continual-attestation | [phone-hsm/](phone-hsm/), [agent/](agent/) | Planned: xkey verifies a device at a connection or an operation that needs an attested one, with an accepted age, and runs no timer; requirements in its SPEC row |
 | tpm-auto-config | [setup-wizard/](setup-wizard/) | Planned: one TPM configuration from go-xkms with `auto: true`; requirements in its SPEC row |
 | tpm-simulator-tests-only | [configuration/](configuration/) | The TPM simulator is for tests only; a software TPM (swtpm) is named by socket path, address or device path; status in its SPEC row |
 | tls-no-fallback | [agent/](agent/) | The agent connection: neither side starts without its certificate, TLS 1.3 only, no early data |
 | tpm-honest-results | [phone-hsm/](phone-hsm/), [setup-wizard/](setup-wizard/) | The attestation answer to the phone, which claims no verified boot state, and what the wizard does when TPM provisioning fails |
+| share-custody | [seal/](seal/) | Planned: a share holder's share of a split unseal or recovery key; requirements in its SPEC row |
+| tpm-policy-reference-values | [seal/](seal/) | Planned: a branch of a TPM policy set from a signed CoRIM with no server; requirements in its SPEC row |
 | barrier-pin-binding | [seal/](seal/) | Planned: the record of whether the barrier is bound to the user PIN; requirements in its SPEC row |
+| pin-change-atomic, password-key-derivation | [seal/](seal/) | Planned: requirements in their SPEC rows |
+| local-vault, phone-vault-read | [password/](password/) | Planned: requirements in their SPEC rows |
 | xkey-ci-coverage | [testing/](testing/) | The CI coverage gate, in [testing/coverage.md](testing/coverage.md) |
 | ca, xkey-sdk-only, authz-xkey-uid0 | none | No folder: each one's SPEC row holds its detail |
-| sbom | none | Planned, no folder: its SPEC row holds its requirements |
+| sbom, public-surface-stability | none | Planned, no folder: each one's SPEC row holds its requirements |
+| maintenance | none | Standing, no folder: dependency updates, scan findings and CI; its SPEC row holds its requirements |
 | docs-match-main | none | This index's own row: the documentation describes what `main` does today |
 
 ## Cross-cutting

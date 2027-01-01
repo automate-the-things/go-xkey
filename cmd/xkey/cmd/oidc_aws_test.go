@@ -17,12 +17,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/oidc/handlers"
 )
@@ -496,5 +499,50 @@ func TestIsAWSProcessRunning_StalePID(t *testing.T) {
 	}
 	if pid != 999999999 {
 		t.Errorf("Expected PID 999999999, got %d", pid)
+	}
+}
+
+// TestRunAWSLogin_StoreFailureStopsBackground covers a login that cannot store
+// its session while an older one is stored: with --background it fails and
+// starts no worker, and in every other mode it still succeeds.
+func TestRunAWSLogin_StoreFailureStopsBackground(t *testing.T) {
+	tests := []struct {
+		name        string
+		autoRefresh int
+		background  bool
+		wantErr     error
+	}{
+		{name: "background", autoRefresh: 60, background: true, wantErr: ErrAWSSessionNotStored},
+		{name: "background without auto-refresh", background: true},
+		{name: "foreground"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newAWSLoginHarness(t, awsTokenHandler("AKIASTOREFAILURE", "refresh-new"))
+			workerArgs := withStandInWorker(t)
+			dir := t.TempDir()
+			sessionStore := filepath.Join(dir, "session")
+			require.NoError(t, storeAWSSession(&cobra.Command{}, sessionStore, AWSStoredSession{Region: "us-east-1", RefreshToken: "refresh-old"}))
+			// A directory in the place of the lock file makes every save fail.
+			lockFile := filepath.Join(sessionStore, awsSessionLockName)
+			require.NoError(t, os.RemoveAll(lockFile))
+			require.NoError(t, os.Mkdir(lockFile, 0o700))
+
+			var out bytes.Buffer
+			login := awsLoginFunc(t, h, &out, filepath.Join(dir, "credentials"), awsLoginArgs{
+				output: "none", autoRefresh: tt.autoRefresh, sessionStore: sessionStore, background: tt.background,
+				logFile: filepath.Join(dir, "logs", "aws.log"),
+			})
+
+			err := completeAWSLogin(t, h, login, url.Values{"code": {"auth-code"}})
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, ErrAWSSessionStoreFailed)
+			}
+			assert.Empty(t, *workerArgs)
+			session, err := loadAWSSession(&cobra.Command{}, sessionStore)
+			require.NoError(t, err)
+			assert.Equal(t, "refresh-old", session.RefreshToken)
+		})
 	}
 }

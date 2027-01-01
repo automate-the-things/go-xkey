@@ -12,6 +12,10 @@ if [ $# -gt 0 ]; then
 	echo "error: unknown argument: $*" >&2
 	exit 2
 fi
+if ! command -v node >/dev/null; then
+	echo "error: node is not installed: extension/build.sh and this self-test need it" >&2
+	exit 1
+fi
 PASS=0
 FAIL=0
 ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
@@ -80,13 +84,12 @@ must tee "$BIN/npm" >/dev/null <<'EOF'
 mkdir -p node_modules/typescript/lib && cp "$WORK/tsc.js" node_modules/typescript/lib/tsc.js
 EOF
 
-# zip -qr ARCHIVE .: the archive is a list of the packed files. Like zip, it
-# adds to an archive that is already there.
+# zip -qr ARCHIVE .: the archive is a tar of the packed files, names and
+# contents. Like zip, it adds to an archive that is already there.
 must tee "$BIN/zip" >/dev/null <<'EOF'
 #!/bin/sh
 [ $# -eq 3 ] && [ "$1" = -qr ] && [ "$3" = . ] || { echo "unexpected: zip $*" >&2; exit 1; }
-list=$( { [ ! -f "$2" ] || cat "$2"; find . -type f; } | sort -u) || exit 1
-printf '%s\n' "$list" >"${2:?}"
+find . -type f | sort | tar -rf "${2:?}" -T -
 EOF
 must chmod +x "$BIN/npm" "$BIN/zip"
 
@@ -100,6 +103,14 @@ built() {
 	build "$2"
 	eq "$1" 0 "$RC"
 	[ "$RC" -eq 0 ] || cat "$WORK/out" >&2
+}
+# unpack puts the files of the Firefox package in $WORK/package and their names
+# in $WORK/package.list.
+unpack() {
+	must rm -rf "${WORK:?}/package"
+	must mkdir "$WORK/package"
+	must tar -xf "$EXT/xkey-autofill.xpi" -C "$WORK/package"
+	must tar -tf "$EXT/xkey-autofill.xpi" >"${WORK:?}/package.list"
 }
 
 must cp -r "$ROOT/extension/src" "$ROOT/extension/build.sh" "$ROOT/extension/manifest.json" \
@@ -118,7 +129,9 @@ has "dist-firefox/ has the source maps" "$EXT/dist-firefox/popup.js.map" "{}"
 hasnt "the Firefox build does not write to dist/" "$EXT/dist/popup.js" marker-two
 has "dist/ keeps the Chrome manifest" "$EXT/dist/manifest.json" service_worker
 hasnt "dist-firefox/ has the Firefox manifest" "$EXT/dist-firefox/manifest.json" service_worker
-has "the package has the code" "$EXT/xkey-autofill.xpi" ./popup.js
+unpack
+has "the package has the changed string" "$WORK/package/popup.js" marker-two
+hasnt "the package has the Firefox manifest" "$WORK/package/manifest.json" service_worker
 
 section "a build for both browsers"
 must tee -a "$EXT/src/popup.ts" >/dev/null <<<'// marker-three'
@@ -129,11 +142,13 @@ has "dist-firefox/ has the changed string" "$EXT/dist-firefox/popup.js" marker-t
 hasnt "dist-firefox/ has the Firefox manifest" "$EXT/dist-firefox/manifest.json" service_worker
 
 section "a Firefox build after an icon was removed"
-has "the package of the earlier build has the icon" "$EXT/xkey-autofill.xpi" ./icons/icon-48.png
+unpack
+has "the package of the earlier build has the icon" "$WORK/package.list" ./icons/icon-48.png
 must rm "${EXT:?}/src/icons/icon-48.png"
 built "the build passes" firefox
-hasnt "the package no longer has the icon" "$EXT/xkey-autofill.xpi" ./icons/icon-48.png
-has "the package keeps the other icons" "$EXT/xkey-autofill.xpi" ./icons/icon-16.png
+unpack
+hasnt "the package no longer has the icon" "$WORK/package.list" ./icons/icon-48.png
+has "the package keeps the other icons" "$WORK/package.list" ./icons/icon-16.png
 
 section "a source that does not compile"
 must touch "$WORK/tsc-fails"

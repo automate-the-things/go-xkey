@@ -114,8 +114,8 @@ func TestVerifyUser_ReconnectsAfterALostSession(t *testing.T) {
 		return
 	}
 	cases := map[string]func(*PhoneKeyBackend, *droppableTransport){
-		"session marked lost": func(b *PhoneKeyBackend, link *droppableTransport) {
-			b.sessionLost(nil, link, ErrTimeout)
+		"session marked lost": func(b *PhoneKeyBackend, _ *droppableTransport) {
+			b.sessionLost(b.currentSession(), ErrTimeout)
 		},
 		"link down": func(_ *PhoneKeyBackend, link *droppableTransport) {
 			link.down.Store(true)
@@ -141,6 +141,27 @@ func TestVerifyUser_ReconnectsAfterALostSession(t *testing.T) {
 			assert.Empty(t, phoneSide.recvCh, "the request was sent more than once")
 		})
 	}
+}
+
+// TestPhoneKeyBackend_LateLossNoticeLeavesTheNewSession proves the failure of
+// a session that was already replaced does not end the one in use.
+func TestPhoneKeyBackend_LateLossNoticeLeavesTheNewSession(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	backend, link, phoneSide, phoneKey := newDroppableBackend(t, 5*time.Second, nil)
+	old := backend.currentSession()
+	link.down.Store(true)
+	sessions := serveReconnect(t, phoneSide, phoneKey)
+	_, err := backend.GetDeviceInfo(context.Background())
+	require.NoError(t, err)
+	<-sessions
+
+	backend.sessionLost(old, ErrTimeout)
+
+	assert.True(t, backend.IsConnected())
+	assert.False(t, backend.currentSession().lost())
+	assert.Equal(t, int32(1), link.disconnects.Load(), "the new session's link must stay up")
 }
 
 // TestVerifyUser_FailedConnectIsUnavailable proves a phone that cannot be

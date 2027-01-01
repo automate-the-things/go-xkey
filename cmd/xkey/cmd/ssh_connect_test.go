@@ -223,6 +223,31 @@ func TestResolveSSHConnect_ManagedFlowUnaffected(t *testing.T) {
 	}
 }
 
+// TestSSHProfileAdd_AliasOnlyConnectsThroughTheAlias connects with a profile
+// that was added with only an ssh_config alias. The ssh client gets the alias
+// as its only argument, so the port, user and key come from ssh_config.
+func TestSSHProfileAdd_AliasOnlyConnectsThroughTheAlias(t *testing.T) {
+	withCLIHome(t)
+	runs := recordSSHClientRuns(t)
+
+	add, _ := newSSHProfileTestCmd(t)
+	for flag, value := range map[string]string{"name": "legacy", "ssh-config-alias": "legacy-host"} {
+		if err := setFlagForTest(t, add.Flags(), flag, value); err != nil {
+			t.Fatalf("set --%s: %v", flag, err)
+		}
+	}
+	if err := runSSHProfileAdd(add, nil); err != nil {
+		t.Fatalf("runSSHProfileAdd: %v", err)
+	}
+
+	if err := runSSHConnect(newSSHConnectCmd(t), []string{"legacy"}); err != nil {
+		t.Fatalf("runSSHConnect: %v", err)
+	}
+	if want := [][]string{{"legacy-host"}}; !reflect.DeepEqual(*runs, want) {
+		t.Fatalf("ssh client runs = %q, want %q", *runs, want)
+	}
+}
+
 // TestSSHConnectResult pins the exit status after ssh exits. The case that
 // matters is the last one: a successful ssh with a failed host-key sync used to
 // exit zero, telling the user their trust decision was recorded when the store

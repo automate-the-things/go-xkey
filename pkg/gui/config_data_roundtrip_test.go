@@ -213,7 +213,7 @@ func TestApp_UpdateConfig_KeepsServerSPKIPin(t *testing.T) {
 	cfg, err := LoadGUIConfig()
 	require.NoError(t, err)
 	require.Equal(t, pin, cfg.ServerSPKIPin)
-	app := NewApp(cfg)
+	app := offWails(t, NewApp(cfg))
 
 	data := *app.GetConfig()
 	data.Theme = ThemeDark

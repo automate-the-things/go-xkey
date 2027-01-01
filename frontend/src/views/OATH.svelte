@@ -92,13 +92,16 @@
     oathState.update((s) => ({ ...s, searchQuery: value }));
   }
 
-  async function handleCopy(code: string): Promise<void> {
+  /** Copies the code, and answers whether that worked. */
+  async function handleCopy(code: string): Promise<boolean> {
     try {
       // Without a clipboard this throws too.
       await navigator.clipboard.writeText(code);
       addNotification('success', 'Code copied to clipboard');
+      return true;
     } catch {
       addNotification('error', 'Failed to copy code');
+      return false;
     }
   }
 

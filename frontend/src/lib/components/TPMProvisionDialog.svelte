@@ -80,7 +80,7 @@
   }
 </script>
 
-<Modal bind:open title="Provision TPM" maxWidth="480px" persistent={true}>
+<Modal bind:open title="Provision TPM" maxWidth="480px" persistent={true} busy={step === 'progress'} on:close={handleFinish}>
   {#if step === 'input'}
     <div class="provision-form">
       <div class="step-indicator">

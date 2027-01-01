@@ -16,7 +16,8 @@
   import { navigateTo } from '$lib/stores/app';
   import { dashboardRefreshToken } from '$lib/stores/events';
   import { formatRelativeTime } from '$lib/utils/format';
-  import { isWailsAvailable, callBackend } from '$lib/api/backend';
+  import { auditReadRefusal } from '$lib/utils/auditRead';
+  import { isWailsAvailable, callBackend, callBackendWithError } from '$lib/api/backend';
   import type { AppStatus, BarrierSealInfo } from '$lib/api/backend';
 
   interface StatusCard {
@@ -40,6 +41,9 @@
 
   let statusCards: StatusCard[] = [];
   let recentActivity: ActivityEvent[] = [];
+  /** Why the last audit read failed, empty when it succeeded. */
+  let activityRefusal = '';
+  let activityLoaded = false;
   let appStatus: AppStatus | null = null;
   let barrierInfo: BarrierSealInfo | null = null;
   let showUnsealDialog = false;
@@ -203,33 +207,33 @@
       });
     }
 
-    // Load recent audit events.
-    if (isWailsAvailable()) {
-      const auditResult = await callBackend<Array<{
-        timestamp: string;
-        operation: string;
-        backend: string;
-        key_id: string;
-        device_name: string;
-        device_id: string;
-        success: boolean;
-        error?: string;
-      }>>('AuditService', 'GetEntries', {});
-      if (auditResult && auditResult.length > 0) {
-        recentActivity = auditResult
-          .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-          .slice(0, 5)
-          .map((e, i) => ({
-            id: 'dash-audit-' + i,
-            type: e.operation,
-            title: e.operation,
-            description: e.error || (e.operation + ' on ' + (e.backend || 'local')),
-            timestamp: e.timestamp,
-            icon: auditIcon(e.operation),
-            success: e.success,
-          }));
-      }
-    }
+    // Load recent audit events. Without a backend the read gives no entries and no error.
+    const audit = await callBackendWithError<Array<{
+      timestamp: string;
+      operation: string;
+      backend: string;
+      key_id: string;
+      device_name: string;
+      device_id: string;
+      success: boolean;
+      error?: string;
+    }>>('AuditService', 'GetEntries', {});
+    // A newer load has started: its read replaces this one.
+    if (sequence !== loadSequence) return;
+    activityRefusal = audit.error === undefined ? '' : auditReadRefusal(audit.error);
+    recentActivity = (audit.result ?? [])
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 5)
+      .map((e, i) => ({
+        id: 'dash-audit-' + i,
+        type: e.operation,
+        title: e.operation,
+        description: e.error || (e.operation + ' on ' + (e.backend || 'local')),
+        timestamp: e.timestamp,
+        icon: auditIcon(e.operation),
+        success: e.success,
+      }));
+    activityLoaded = true;
   }
 
   // Subscribe to the barrier-unseal / data-dir-initialized refresh token.
@@ -387,7 +391,12 @@
             <span class="text-body-small activity-time">{formatRelativeTime(event.timestamp)}</span>
           </div>
         {/each}
-        {#if recentActivity.length === 0}
+        {#if activityRefusal}
+          <div class="activity-empty">
+            <p class="text-body-medium">Audit log unavailable</p>
+            <p class="text-body-small">{activityRefusal}</p>
+          </div>
+        {:else if activityLoaded && recentActivity.length === 0}
           <p class="text-body-medium activity-empty">No recent activity</p>
         {/if}
       </div>

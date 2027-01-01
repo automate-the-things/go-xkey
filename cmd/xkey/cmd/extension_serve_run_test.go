@@ -16,6 +16,7 @@ package cmd
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -163,6 +164,23 @@ func requireLockState(t *testing.T, client *ipc.Client, want string) {
 	require.Equal(t, want, resp.Action)
 }
 
+// serveRequest sends msg to the daemon at socketPath and returns its response.
+// ipc.Client gives a request ipc.DefaultTimeout, which a PIN attempt passes on
+// a slow disk because the daemon syncs its state before it answers. This wait
+// is bounded by the test's own deadline instead.
+func serveRequest(t *testing.T, socketPath string, msg *ipc.Message) *ipc.Response {
+	t.Helper()
+	bound := daemonWaitBound(t)
+	conn, err := ipc.Dial(socketPath, bound)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, conn.Close()) }()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(bound)))
+	require.NoError(t, json.NewEncoder(conn).Encode(msg))
+	var resp ipc.Response
+	require.NoError(t, json.NewDecoder(conn).Decode(&resp))
+	return &resp
+}
+
 // TestExtensionServe_ReopensAnExistingPassphraseBarrier is the restart path:
 // the first run initializes the barrier, and every later run must unseal that
 // same barrier with the same password -- or refuse to start.
@@ -283,18 +301,26 @@ func TestExtensionServe_LocksAtStartupWhenAUserPINIsSet(t *testing.T) {
 			require.NoError(t, pins.SetUserPIN("so-pin-12345678", "user-pin-1234"))
 
 			socketPath = filepath.Join(privateTempDir(t), "serve.sock")
-			client, _ := startServe(t, serveRunCmd(t, socketPath, noBarrier), socketPath)
-			requireLockState(t, client, ipc.ActionLocked)
+			startServe(t, serveRunCmd(t, socketPath, noBarrier), socketPath)
+			unlock := func(pin string) *ipc.Response {
+				return serveRequest(t, socketPath, &ipc.Message{
+					Type:   ipc.MessageTypeUnlock,
+					Unlock: &ipc.UnlockPayload{PIN: pin},
+				})
+			}
+			requireState := func(want string) {
+				resp := serveRequest(t, socketPath, &ipc.Message{Type: ipc.MessageTypeStatus})
+				require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
+				require.Equal(t, want, resp.Action)
+			}
+			requireState(ipc.ActionLocked)
 
-			resp, err := client.Unlock("not-the-pin")
-			require.NoError(t, err)
-			assert.NotEqual(t, ipc.StatusOK, resp.Status)
-			requireLockState(t, client, ipc.ActionLocked)
+			assert.NotEqual(t, ipc.StatusOK, unlock("not-the-pin").Status)
+			requireState(ipc.ActionLocked)
 
-			resp, err = client.Unlock("user-pin-1234")
-			require.NoError(t, err)
+			resp := unlock("user-pin-1234")
 			require.Equal(t, ipc.StatusOK, resp.Status, resp.Error)
-			requireLockState(t, client, ipc.ActionUnlocked)
+			requireState(ipc.ActionUnlocked)
 		})
 	}
 }

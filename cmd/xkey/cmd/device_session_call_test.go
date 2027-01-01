@@ -26,8 +26,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/attestation"
-	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
@@ -88,7 +89,7 @@ func callThroughPhone(t *testing.T, params any, respond func(*bootstrap.NoiseSes
 		return nil, nil, false, nil
 	}
 	tr := &sessionPhone{respond: respond, phone: phone}
-	s := &deviceSession{transport: tr, session: laptop, logger: slog.Default()}
+	s := &deviceSession{channel: pairing.NewNoiseChannel(tr, laptop), logger: slog.Default()}
 	result, err := s.Call(context.Background(), pairingproto.MethodLocalOATHList, params)
 	return result, tr, true, err
 }
@@ -197,7 +198,7 @@ func TestDeviceSessionCall_SessionWithoutHandshakeCannotEncrypt(t *testing.T) {
 	tr := &sessionPhone{respond: func(*bootstrap.NoiseSession, []byte) ([]byte, error) {
 		return nil, errors.New("must not be called")
 	}}
-	s := &deviceSession{transport: tr, session: laptop, logger: slog.Default()}
+	s := &deviceSession{channel: pairing.NewNoiseChannel(tr, laptop), logger: slog.Default()}
 
 	_, err = s.Call(context.Background(), pairingproto.MethodLocalOATHList, nil)
 	require.Error(t, err)
@@ -212,7 +213,7 @@ func TestEnforceReattestation_LegacyRecordIsRefusedBeforeTheTrustStore(t *testin
 		return nil, errors.New("must not be called")
 	}}
 
-	err := enforceReattestation(context.Background(), tr, nil, &PairedDevice{Name: "Old Phone"}, slog.Default())
+	err := enforceReattestation(context.Background(), pairing.NewNoiseChannel(tr, nil), &PairedDevice{Name: "Old Phone"}, slog.Default())
 	require.ErrorIs(t, err, attestation.ErrDeviceAttestationVersionUnsupported)
 	assert.Zero(t, tr.calls)
 }
@@ -229,7 +230,7 @@ func TestEnforceReattestation_UnreadableDevicesConfigStopsTheProof(t *testing.T)
 		AttestationProtocolVersion: pairingproto.AttestProtocolV2,
 	}
 
-	err := enforceReattestation(context.Background(), tr, nil, device, slog.Default())
+	err := enforceReattestation(context.Background(), pairing.NewNoiseChannel(tr, nil), device, slog.Default())
 	require.ErrorIs(t, err, ErrDeviceConfigLoadFailed)
 	assert.Zero(t, tr.calls)
 }

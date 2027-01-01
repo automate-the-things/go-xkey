@@ -52,12 +52,25 @@ type pairingRecord struct {
 // recordPairing stores the desktop a pairing.confirm came from.
 func (p *Phone) recordPairing(desktopPub, fingerprint []byte) error {
 	p.mu.Lock()
+	previous := p.paired
 	p.paired = &pairingRecord{
 		desktopPub:  append([]byte(nil), desktopPub...),
 		fingerprint: append([]byte(nil), fingerprint...),
 	}
 	p.mu.Unlock()
-	return p.persist()
+	return p.persistOr(func() { p.paired = previous })
+}
+
+// persistOr saves the phone's state. If the save fails it runs undo, which
+// puts the state in memory back to what is saved, with the lock held.
+func (p *Phone) persistOr(undo func()) error {
+	err := p.persist()
+	if err != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		undo()
+	}
+	return err
 }
 
 // PairedDesktop is the static Noise key of the desktop this phone confirmed a
@@ -126,7 +139,7 @@ func (p *Phone) generateKey(req *pairingproto.Request, _ *exchangeSession) (any,
 	p.credentials[id] = &credentialKey{key: key, algorithm: params.Algorithm}
 	p.mu.Unlock()
 
-	if err := p.persist(); err != nil {
+	if err := p.persistOr(func() { delete(p.credentials, id) }); err != nil {
 		return nil, err
 	}
 	return &pairingproto.GenerateKeyResult{PublicKeyCOSE: cose}, nil
@@ -176,13 +189,15 @@ func (p *Phone) deleteKey(req *pairingproto.Request, _ *exchangeSession) (any, e
 	if err := decodeParams(req, &params); err != nil {
 		return nil, &rpcRefusal{code: pairingproto.ErrorCodeInvalidParams, message: "invalid params"}
 	}
-	if _, refusal := p.credential(params.CredentialID); refusal != nil {
+	cred, refusal := p.credential(params.CredentialID)
+	if refusal != nil {
 		return nil, refusal
 	}
+	id := hex.EncodeToString(params.CredentialID)
 	p.mu.Lock()
-	delete(p.credentials, hex.EncodeToString(params.CredentialID))
+	delete(p.credentials, id)
 	p.mu.Unlock()
-	if err := p.persist(); err != nil {
+	if err := p.persistOr(func() { p.credentials[id] = cred }); err != nil {
 		return nil, err
 	}
 	return &pairingproto.DeleteKeyResult{Deleted: true}, nil

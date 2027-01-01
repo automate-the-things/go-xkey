@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"sort"
 	"strconv"
@@ -44,6 +45,14 @@ var (
 	ErrAdminInvalidBackendType  = errors.New("admin_service: unsupported backend type")
 	ErrAdminMissingField        = errors.New("admin_service: required field missing")
 	ErrAdminEmptyDisplayName    = errors.New("admin_service: display name must not be empty")
+)
+
+// ListBackends marks the backends of this machine with this metadata entry.
+// The backends of a connected server do not have it, so an action on a local
+// backend can refuse them.
+const (
+	backendSourceKey   = "source"
+	backendSourceLocal = "local"
 )
 
 // ServerStatus describes the xkmsd server state.
@@ -314,7 +323,8 @@ func (s *AdminService) GetServerStatus() (*ServerStatus, error) {
 
 // ListBackends returns all registered key backends. When connected
 // to a remote server, the server's backends are returned. Otherwise
-// dynamic local backends are returned based on available hardware.
+// dynamic local backends are returned based on available hardware, each
+// marked as local in its metadata.
 func (s *AdminService) ListBackends() ([]BackendInfo, error) {
 	if s.remoteBackendsFn != nil {
 		backends, err := s.remoteBackendsFn()
@@ -324,6 +334,13 @@ func (s *AdminService) ListBackends() ([]BackendInfo, error) {
 		// Fall through to dynamic local backends on error.
 	}
 	backends := s.dynamicBackends()
+	for i := range backends {
+		// A copy: the map can belong to the registry.
+		metadata := map[string]string{}
+		maps.Copy(metadata, backends[i].Metadata)
+		metadata[backendSourceKey] = backendSourceLocal
+		backends[i].Metadata = metadata
+	}
 	// Sort alphabetically by display name for consistent UI ordering.
 	sort.Slice(backends, func(i, j int) bool {
 		return backends[i].DisplayName < backends[j].DisplayName
@@ -475,11 +492,16 @@ func (s *AdminService) dynamicBackends() []BackendInfo {
 			// Check if any slot in this module is connected
 			connected := false
 			var connectedSlot string
+			metadata := map[string]string{
+				"library_path": mod.LibraryPath,
+				"slot_count":   fmt.Sprintf("%d", len(mod.Slots)),
+			}
 			for _, slot := range mod.Slots {
 				key := fmt.Sprintf("%s:%d", mod.ID, slot.SlotID)
 				if connectedSlots[key] {
 					connected = true
 					connectedSlot = slot.Label
+					metadata["connected_slot"] = fmt.Sprintf("%d", slot.SlotID)
 					break
 				}
 			}
@@ -524,10 +546,7 @@ func (s *AdminService) dynamicBackends() []BackendInfo {
 					OATH:           true,
 					Passwords:      true,
 				},
-				Metadata: map[string]string{
-					"library_path": mod.LibraryPath,
-					"slot_count":   fmt.Sprintf("%d", len(mod.Slots)),
-				},
+				Metadata: metadata,
 			})
 		}
 	}
@@ -679,7 +698,9 @@ func (s *AdminService) RenameBackend(backendID string, newName string) error {
 	}
 
 	// Persist to config file.
-	ucfg, loadErr := config.Load()
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+	ucfg, loadErr := config.LoadForEdit()
 	if loadErr != nil {
 		return &SentinelCauseError{Sentinel: ErrAdminConfigLoadFailed, Cause: loadErr}
 	}
@@ -1186,28 +1207,8 @@ func (s *AdminService) ConfigureBackend(backendType string, params map[string]st
 		return err
 	}
 
-	// Load the unified config from disk.
-	ucfg, loadErr := config.Load()
-	if loadErr != nil {
-		return &SentinelCauseError{Sentinel: ErrAdminConfigLoadFailed, Cause: loadErr}
-	}
-
-	// Check for duplicate IDs and replace if updating.
-	replaced := false
-	for i, existing := range ucfg.Backends.Local {
-		if existing.ID == localCfg.ID {
-			ucfg.Backends.Local[i] = *localCfg
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		ucfg.Backends.Local = append(ucfg.Backends.Local, *localCfg)
-	}
-
-	// Persist the updated config to disk.
-	if saveErr := config.Save(ucfg); saveErr != nil {
-		return &SentinelCauseError{Sentinel: ErrAdminConfigSaveFailed, Cause: saveErr}
+	if err := saveLocalBackend(localCfg); err != nil {
+		return err
 	}
 
 	// Register the backend in the in-memory registry.
@@ -1224,6 +1225,35 @@ func (s *AdminService) ConfigureBackend(backendType string, params map[string]st
 		s.pivRegisterFn(rb.ID, string(rb.Category))
 	}
 
+	return nil
+}
+
+// saveLocalBackend adds the backend to the unified config file, or replaces
+// the entry that has its ID.
+func saveLocalBackend(localCfg *config.LocalBackendConfig) error {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
+	ucfg, loadErr := config.LoadForEdit()
+	if loadErr != nil {
+		return &SentinelCauseError{Sentinel: ErrAdminConfigLoadFailed, Cause: loadErr}
+	}
+
+	replaced := false
+	for i, existing := range ucfg.Backends.Local {
+		if existing.ID == localCfg.ID {
+			ucfg.Backends.Local[i] = *localCfg
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		ucfg.Backends.Local = append(ucfg.Backends.Local, *localCfg)
+	}
+
+	if saveErr := config.Save(ucfg); saveErr != nil {
+		return &SentinelCauseError{Sentinel: ErrAdminConfigSaveFailed, Cause: saveErr}
+	}
 	return nil
 }
 

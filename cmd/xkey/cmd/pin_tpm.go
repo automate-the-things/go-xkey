@@ -14,9 +14,11 @@
 package cmd
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
 )
@@ -75,12 +77,53 @@ func tpmDeviceParams(logger *slog.Logger, dataDir, device string) localtpm.Devic
 // points are either a one-shot CLI command or the daemon's own single
 // PIN-service init, so there is no cross-service TPM contention to
 // serialize.
-func newPINTPMProvider(logger *slog.Logger, dataDir, device string, persistedTPM2 bool) xkms.PINTPMProvider {
+//
+// A PIN service over the TPM uses the connection for each verification, so
+// the connection stays open until the caller closes the returned connections,
+// after its last use of the service.
+func newPINTPMProvider(logger *slog.Logger, dataDir, device string, persistedTPM2 bool) (xkms.PINTPMProvider, *pinTPMConnections) {
+	opened := &pinTPMConnections{}
 	return xkms.NewPINTPMProvider(func() (xkms.PINPlatformKeyStoreProvider, error) {
-		tpm, _, err := openTPMModule(logger, dataDir, device)
+		tpm, closer, err := openPINTPM(logger, dataDir, device)
 		if err != nil {
 			return nil, err
 		}
+		opened.closers = append(opened.closers, closer)
 		return tpm, nil
-	}, persistedTPM2, logger)
+	}, persistedTPM2, logger), opened
+}
+
+// openPINTPM is openTPMModule, through which the PIN commands open the TPM.
+// Only tests replace it, to count what is opened and closed.
+var openPINTPM = openTPMModule
+
+// pinTPMConnections are the TPM connections one PIN service opened.
+type pinTPMConnections struct {
+	closers []io.Closer
+}
+
+// Close closes every connection once.
+func (c *pinTPMConnections) Close() error {
+	var errs []error
+	for _, closer := range c.closers {
+		errs = append(errs, closer.Close())
+	}
+	c.closers = nil
+	return errors.Join(errs...)
+}
+
+// cliPINService is the PIN service of one command, with the TPM connections
+// it holds. The command closes it after its last use.
+type cliPINService struct {
+	*qrdbsdk.PINService
+	tpm    *pinTPMConnections
+	logger *slog.Logger
+}
+
+// Close releases the TPM. A failure is logged and does not change the result
+// of the command, whose work is done by then.
+func (s *cliPINService) Close() {
+	if err := s.tpm.Close(); err != nil {
+		s.logger.Warn("failed to close the PIN service's TPM connection", slog.String("error", err.Error()))
+	}
 }

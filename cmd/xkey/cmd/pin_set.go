@@ -97,6 +97,7 @@ func runPINSetSO(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer svc.Close()
 
 	// If SO PIN is already set, prompt for the current one.
 	var currentSOPIN string
@@ -139,6 +140,7 @@ func runPINSetUser(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer svc.Close()
 
 	// Check that SO PIN is set first.
 	if !svc.SOPINSet() {
@@ -173,10 +175,11 @@ func runPINSetUser(cmd *cobra.Command, args []string) error {
 	// carries the same authority as an explicit lockout reset: it also
 	// clears the app lock's own unlock-attempt budget for the "unlock" IPC
 	// verb (#272), persisted at <dataDir>/pin/unlock_attempts outside this
-	// process.
+	// process. The new PIN is active at this point, whatever happens here.
 	if err := services.ResetAppLockAttempts(dataDir); err != nil {
 		return &PINCommandError{
 			Operation: "set_user",
+			Message:   "the User PIN was changed, but the lockout counter was not reset",
 			Err:       err,
 		}
 	}

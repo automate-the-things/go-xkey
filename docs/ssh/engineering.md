@@ -93,10 +93,15 @@ directly — only the SDK.
   barrier-routed and plain-engine forms — see
   [architecture.md](architecture.md#shape-chosen-one-shared-storage-resolver-routed-by-barrier-state).
 - Once a barrier root key exists, the CLI opens the SSH store only inside
-  the barrier, with the barrier password; a missing password or a
+  the barrier; a needed password that is missing or a
   barrier that does not open is `ErrBarrierStoreOpenFailed`, never a plain
   store (`xkeySSHBackend`,
-  `ssh.go`). The password is read once per command (`sshBarrierPassword`).
+  `ssh.go`). The password is read once per command (`sshBarrierPassword`),
+  and for a `tpm2` barrier only when it was made with one and no TPM
+  auto-unseal policy opens it (`openBarrier`, `barrier_store.go`).
+- `connect`, `console` and `keys import` of an encrypted key off a terminal
+  refuse `--barrier-password-stdin` for every kind of barrier and without one
+  (`refuseSSHStdinConflict`, `ssh.go`).
 - `connect` and `console` take a target for a plain hostname only when no
   profile has that name; a store that cannot be opened or read is an error
   (`lookupSSHProfile`, `ssh_connect.go`).

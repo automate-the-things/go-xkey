@@ -212,6 +212,12 @@ describe('OATH view: copy', () => {
     return get(notifications).map((n) => [n.type, n.message]);
   }
 
+  /** Checks, after the card has the answer, that it confirms no copy. */
+  async function expectNoConfirmation(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByRole('button', { name: 'Copy code' })).not.toHaveTextContent('Copied');
+  }
+
   afterEach(() => {
     delete (navigator as any).clipboard;
   });
@@ -222,19 +228,23 @@ describe('OATH view: copy', () => {
     await copyWith({ writeText });
     expect(writeText.mock.calls).toEqual([['123456']]);
     expect(shown()).toEqual([]);
+    await expectNoConfirmation();
 
     finish();
     await waitFor(() => expect(shown()).toEqual([['success', 'Code copied to clipboard']]));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy code' })).toHaveTextContent('Copied'));
   });
 
   it('copy failure shows an error', async () => {
     await copyWith({ writeText: vi.fn().mockRejectedValue(new Error('denied')) });
     await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+    await expectNoConfirmation();
   });
 
   it('a missing clipboard shows an error', async () => {
     await copyWith(undefined);
     await waitFor(() => expect(shown()).toEqual([['error', 'Failed to copy code']]));
+    await expectNoConfirmation();
   });
 });
 
@@ -269,9 +279,10 @@ describe('OATH view: delete', () => {
   });
 
   it('late older reply does not replace a newer code', async () => {
-    // The clock stands still, so both requests are made in the same period.
+    // The clock stands still and both accounts have a period of 60 seconds, so
+    // both requests are made in the same period.
     vi.useFakeTimers({ now: 1_200_000_000, toFake: ['Date'] });
-    const oath = installMock([backendAccount('Okta')]);
+    const oath = installMock([backendAccount('Okta', { period: 60 })]);
     const replies: ((code: unknown) => void)[] = [];
     oath.GenerateTOTP.mockImplementation(() => new Promise((resolve) => { replies.push(resolve); }));
     render(OATH);
@@ -281,9 +292,9 @@ describe('OATH view: delete', () => {
     const card = await findCard('Okta');
     await waitFor(() => expect(replies).toHaveLength(2));
 
-    replies[1]({ code: '222222', time_left: 30, period: 30, account_id: 'Okta' });
+    replies[1]({ code: '222222', time_left: 60, period: 60, account_id: 'Okta' });
     await waitFor(() => expect(card).toHaveTextContent('222 222'));
-    replies[0]({ code: '111111', time_left: 30, period: 30, account_id: 'Okta' });
+    replies[0]({ code: '111111', time_left: 60, period: 60, account_id: 'Okta' });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(card).toHaveTextContent('222 222');
   });

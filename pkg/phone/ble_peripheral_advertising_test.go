@@ -241,6 +241,9 @@ func TestASecondStartIsRefusedRatherThanOverwritingTheHandle(t *testing.T) {
 // protected pages for the life of the process every time an advertisement
 // failed to come down.
 func TestStopReportsIncompleteWhenAdvertisingCannotBeStopped(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	shrinkPeripheralTimeout(t, 5*time.Second)
 
 	p := newTestPeripheral(t, &echoHandler{}, newCaptureWriter())
@@ -272,6 +275,9 @@ func TestStopReportsIncompleteWhenAdvertisingCannotBeStopped(t *testing.T) {
 // TestStopRetainsTheKeyWhenAConnectionDidNotFinish is the other side of that
 // line: the join, not the advertisement, is what licenses freeing the pages.
 func TestStopRetainsTheKeyWhenAConnectionDidNotFinish(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	shrinkPeripheralTimeout(t, 100*time.Millisecond)
 
 	p := newTestPeripheral(t, &echoHandler{}, newCaptureWriter())
@@ -307,6 +313,9 @@ func TestStopRetainsTheKeyWhenAConnectionDidNotFinish(t *testing.T) {
 // from being unconditional, and it pins the ordering: advertising comes down
 // BEFORE the key is freed, never after.
 func TestStopReleasesTheKeyWhenAdvertisingStops(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
 	shrinkPeripheralTimeout(t, 5*time.Second)
 
 	p := newTestPeripheral(t, &echoHandler{}, newCaptureWriter())

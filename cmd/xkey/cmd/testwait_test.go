@@ -43,6 +43,14 @@ func (l *eventLog) String() string {
 	return l.buf.String()
 }
 
+// Reset drops what was logged so far. It leaves want and reached alone: an
+// event that was already seen stays seen.
+func (l *eventLog) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.Reset()
+}
+
 // completeLineWithPrefix returns the first fully written line of log (one
 // ended by a newline) that starts with prefix.
 func completeLineWithPrefix(log, prefix string) (string, bool) {

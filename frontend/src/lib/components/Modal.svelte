@@ -1,5 +1,35 @@
+<script context="module" lang="ts">
+  import { get, writable } from 'svelte/store';
+  import { setupComplete } from '$lib/stores/app';
+  import { appLocked } from '$lib/stores/events';
+
+  // The Escape action of each open dialog, the last opened one at the end.
+  const openDialogs = writable<(() => void)[]>([]);
+
+  // The z-index of the first open dialog. Each later one is one layer higher.
+  // Toasts are at 2000 (Toast.svelte), so they stay above the first 1000 open
+  // dialogs. Nothing here enforces that limit.
+  const BASE_LAYER = 1000;
+
+  // Counts the instances, so that each dialog is named by its own title.
+  let instances = 0;
+
+  // Escape is for the dialog on top only. Each Modal listens on the window, so
+  // one event arrives here more than once: the first call marks it as handled.
+  // A control in the dialog that used Escape itself has marked it as well.
+  function handleKeydown(e: KeyboardEvent): void {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    // The lock screen (AppLockOverlay.svelte) covers every dialog: the key is not for them.
+    if (get(appLocked) && get(setupComplete)) return;
+    const escapeTop = get(openDialogs).at(-1);
+    if (!escapeTop) return;
+    e.preventDefault();
+    escapeTop();
+  }
+</script>
+
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
   import Icon from './Icon.svelte';
   import { mdiClose } from '$lib/utils/icons';
 
@@ -7,45 +37,58 @@
   export let title: string = '';
   export let maxWidth: string = '480px';
   export let persistent: boolean = false;
+  // Blocks every way to close the dialog here, the X button too. Set it only
+  // while an operation runs that the user must not leave.
+  export let busy: boolean = false;
+
+  const titleId = `modal-title-${++instances}`;
 
   // Sent when the user closes the dialog here, not when the parent sets `open`.
   const dispatch = createEventDispatcher<{ close: void }>();
 
   function close(): void {
-    // The key handler is on the window, so it also runs while the dialog is closed.
-    if (!open) return;
+    if (!open || busy) return;
     open = false;
     dispatch('close');
   }
 
-  function handleBackdrop(): void {
+  // The backdrop and Escape do not close a persistent dialog.
+  function dismiss(): void {
     if (!persistent) close();
   }
 
-  function handleKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Escape' && !persistent) close();
+  function track(isOpen: boolean): void {
+    const tracked = get(openDialogs).includes(dismiss);
+    if (isOpen && !tracked) openDialogs.update((dialogs) => [...dialogs, dismiss]);
+    if (!isOpen && tracked) openDialogs.update((dialogs) => dialogs.filter((d) => d !== dismiss));
   }
+
+  $: track(open);
+  // The dialog that gets Escape is also the one painted on top, whatever the
+  // order of the dialogs in the document.
+  $: layer = BASE_LAYER + $openDialogs.indexOf(dismiss);
+  onDestroy(() => track(false));
 </script>
 
 <svelte:window on:keydown={handleKeydown} />
 
 {#if open}
   <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-  <div class="modal-backdrop" on:click={handleBackdrop} on:keydown role="presentation">
+  <div class="modal-backdrop" style="z-index: {layer}" on:click={dismiss} on:keydown role="presentation">
     <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
     <div
       class="modal-surface"
       style="max-width: {maxWidth}"
       on:click|stopPropagation
-      on:keydown|stopPropagation
+      on:keydown|stopPropagation={handleKeydown}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
       {...$$restProps}
     >
       <div class="modal-header">
-        <h2 id="modal-title" class="text-title-large modal-title">{title}</h2>
-        <button class="modal-close" on:click={close} aria-label="Close dialog">
+        <h2 id={titleId} class="text-title-large modal-title">{title}</h2>
+        <button class="modal-close" on:click={close} disabled={busy} aria-label="Close dialog">
           <Icon path={mdiClose} size={20} />
         </button>
       </div>
@@ -67,7 +110,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 1000;
     animation: fade-in 200ms ease;
     padding: 24px;
   }
@@ -111,8 +153,13 @@
     flex-shrink: 0;
   }
 
-  .modal-close:hover {
+  .modal-close:hover:not(:disabled) {
     background-color: var(--color-surface-variant);
+  }
+
+  .modal-close:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .modal-body {

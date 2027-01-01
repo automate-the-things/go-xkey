@@ -40,6 +40,7 @@ import (
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -448,6 +449,31 @@ func (c *fakeChrome) credentials() []cdp.Credential {
 	return append([]cdp.Credential(nil), c.added...)
 }
 
+// address returns the host and port of the fake DevTools endpoint.
+func (c *fakeChrome) address(t *testing.T) (string, int) {
+	t.Helper()
+	addr, err := net.ResolveTCPAddr("tcp", c.srv.Listener.Addr().String())
+	require.NoError(t, err)
+	return addr.IP.String(), addr.Port
+}
+
+// cdpOutsideFIPS reports whether the calling test may connect the CDP bridge
+// to Chrome in this process. The WebSocket handshake mandates SHA-1, so under
+// GODEBUG=fips140=only the client refuses with cdp.ErrCDPFIPSUnsupported: the
+// helper asserts that, re-runs the test with fips140=off and reports false, so
+// the caller returns at once.
+func cdpOutsideFIPS(t *testing.T) bool {
+	t.Helper()
+	host, port := newFakeChrome(t).address(t)
+	client, err := cdp.NewClient(host, port, discardLogger())
+	if !fipstest.OutsideFIPSAfterRefusal(t, err, cdp.ErrCDPFIPSUnsupported) {
+		return false
+	}
+	require.NoError(t, err)
+	require.NoError(t, client.Close())
+	return true
+}
+
 // startCDPDaemon runs a --cdp daemon over the file store in dir. The returned
 // function ends it as a kill does: nothing is closed and nothing is swept.
 func startCDPDaemon(t *testing.T, chrome *fakeChrome, dir string) (*fido2Device, func()) {
@@ -456,9 +482,7 @@ func startCDPDaemon(t *testing.T, chrome *fakeChrome, dir string) (*fido2Device,
 	require.NoError(t, err)
 	d := testCDPDevice(storage)
 	d.cfg.SocketPath = filepath.Join(privateTempDir(t), "xkey-test.sock")
-	addr, err := net.ResolveTCPAddr("tcp", chrome.srv.Listener.Addr().String())
-	require.NoError(t, err)
-	d.cfg.CDPHost, d.cfg.CDPPort = addr.IP.String(), addr.Port
+	d.cfg.CDPHost, d.cfg.CDPPort = chrome.address(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -473,6 +497,9 @@ func startCDPDaemon(t *testing.T, chrome *fakeChrome, dir string) (*fido2Device,
 // with it, ends the daemon without its shutdown sweep, and starts another one
 // over the same file store: Chrome gets the counter of the last sign-in.
 func TestCDPDaemon_CounterSurvivesKill(t *testing.T) {
+	if !cdpOutsideFIPS(t) {
+		return
+	}
 	isolatedBackupHome(t)
 	dir := privateTempDir(t)
 	id := []byte("signed-in")

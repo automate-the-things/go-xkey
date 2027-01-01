@@ -17,12 +17,17 @@
   import type { RemoteCertificateInfo } from '$lib/api/backend';
 
   let certificates: RemoteCertificateInfo[] = [];
+  // Backends that could not be read. These entries are not certificates.
+  let failures: RemoteCertificateInfo[] = [];
   let selectedBackend = 'all';
   let loading = true;
 
   $: filteredCertificates = selectedBackend === 'all'
     ? certificates
     : certificates.filter((c) => c.backend === selectedBackend);
+  $: filteredFailures = selectedBackend === 'all'
+    ? failures
+    : failures.filter((f) => f.backend === selectedBackend);
 
   async function loadData(): Promise<void> {
     if (!isWailsAvailable()) {
@@ -31,7 +36,9 @@
     }
     loading = true;
     const certList = await callBackend<RemoteCertificateInfo[]>('CertificateService', 'ListAllCertificates');
-    certificates = certList ?? [];
+    const entries = certList ?? [];
+    certificates = entries.filter((c) => !c.error);
+    failures = entries.filter((c) => c.error);
     loading = false;
   }
 
@@ -93,8 +100,17 @@
         on:change={(e) => (selectedBackend = e.detail)}
       />
 
+      {#each filteredFailures as failure (failure.backend)}
+        <div class="backend-error" role="alert">
+          <Icon path={mdiAlert} size={20} />
+          <span class="text-body-medium">
+            Certificates of the "{failure.backend}" backend could not be read: {failure.error}
+          </span>
+        </div>
+      {/each}
+
       <!-- Certificate list -->
-      {#if filteredCertificates.length === 0}
+      {#if filteredCertificates.length === 0 && filteredFailures.length === 0}
         <Card variant="outlined">
           <EmptyState
             icon={mdiCertificate}
@@ -104,7 +120,7 @@
               : `No certificates found in the "${selectedBackend}" backend.`}
           />
         </Card>
-      {:else}
+      {:else if filteredCertificates.length > 0}
         <div class="cert-list">
           <!-- Two backends may hold the same certificate: key by backend too. -->
           {#each filteredCertificates as cert (`${cert.backend}\u0000${cert.key_id}\u0000${cert.fingerprint}`)}
@@ -206,6 +222,16 @@
   .loading-text {
     color: var(--color-on-surface-variant);
     margin: 0;
+  }
+
+  .backend-error {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: var(--radius-md);
+    background-color: var(--color-error-container);
+    color: var(--color-on-error-container);
   }
 
   /* Certificate list */

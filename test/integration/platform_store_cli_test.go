@@ -42,18 +42,22 @@ import (
 // client stub. No test may ever see it again.
 const stubConnectMessage = "transport client creation requires a running xkmsd server"
 
-// isolatePlatformStoreEnv gives the CLI a clean home and clears every
-// ambient xkmsd endpoint source so tests observe only what they configure.
+// isolatePlatformStoreEnv gives the CLI a clean home and removes every xKey
+// and xkmsd setting of the caller (see clearXKeyEnv): the endpoint sources,
+// the token, the TLS files and the value to store. Tests observe only what
+// they configure.
+//
+// The home gets an empty config.yaml: without one the commands read the
+// system-wide configuration, which can name a server.
 func isolatePlatformStoreEnv(t *testing.T) string {
 	t.Helper()
 
 	xkeyHome := SetupCleanEnvironment(t)
+	require.NoError(t, os.WriteFile(filepath.Join(xkeyHome, "config.yaml"), nil, 0600))
+
+	clearXKeyEnv(t)
 	t.Setenv("XKEY_HOME", xkeyHome)
 	t.Setenv("HOME", xkeyHome)
-	t.Setenv("XKMSD_URL", "")
-	t.Setenv("XKEY_XKMSD_URL", "")
-	t.Setenv("XKMSD_TOKEN", "")
-	t.Setenv("XKMSD_TLS_CA", "")
 
 	return xkeyHome
 }
@@ -88,6 +92,21 @@ func TestPlatformStoreCLI_Status_NoXkmsdURL(t *testing.T) {
 	assert.Contains(t, errOutput, "xkmsd: server URL is required")
 	assert.Contains(t, errOutput, "--xkmsd-url")
 	assert.NotContains(t, errOutput, stubConnectMessage)
+}
+
+// TestPlatformStoreCLI_Status_IgnoresCallerXkmsdAddress verifies that
+// isolatePlatformStoreEnv removes a server address the caller has set for
+// the xkmsd.address config key: the command must report the missing endpoint
+// and not try to reach the caller's server.
+func TestPlatformStoreCLI_Status_IgnoresCallerXkmsdAddress(t *testing.T) {
+	binary := getOrBuildBinary(t)
+	t.Setenv("XKEY_XKMSD_ADDRESS", unreachableSocketURL(t))
+	isolatePlatformStoreEnv(t)
+
+	errOutput := RunXKeyExpectFailure(t, binary, "", "platform-store", "status")
+
+	assert.Contains(t, errOutput, "xkmsd: server URL is required")
+	assert.NotContains(t, errOutput, "connection failed")
 }
 
 // TestPlatformStoreCLI_Status_UnreachableServer verifies that supplying
@@ -165,7 +184,7 @@ func TestPlatformStoreCLI_Status_UnreadableTLSCA(t *testing.T) {
 }
 
 // TestPlatformStoreCLI_Put_MissingValueAndFile verifies that "put" is
-// rejected locally, before any connection attempt, when neither --value
+// rejected locally, before any connection attempt, when neither a value
 // nor --file is supplied.
 func TestPlatformStoreCLI_Put_MissingValueAndFile(t *testing.T) {
 	binary := getOrBuildBinary(t)
@@ -173,11 +192,12 @@ func TestPlatformStoreCLI_Put_MissingValueAndFile(t *testing.T) {
 
 	errOutput := RunXKeyExpectFailure(t, binary, "", "platform-store", "put", "my-secret")
 
-	assert.Contains(t, errOutput, "--value or --file is required")
+	assert.Contains(t, errOutput,
+		"platform-store: a value (--value-stdin or XKEY_PLATFORM_STORE_VALUE) or --file is required")
 }
 
 // TestPlatformStoreCLI_Put_ValueAndFileMutuallyExclusive verifies that
-// "put" rejects --value and --file being supplied together, before any
+// "put" rejects --value-stdin and --file being supplied together, before any
 // connection attempt.
 func TestPlatformStoreCLI_Put_ValueAndFileMutuallyExclusive(t *testing.T) {
 	binary := getOrBuildBinary(t)
@@ -186,10 +206,11 @@ func TestPlatformStoreCLI_Put_ValueAndFileMutuallyExclusive(t *testing.T) {
 	tempFile := filepath.Join(xkeyHome, "secret-source.txt")
 	require.NoError(t, os.WriteFile(tempFile, []byte("file-secret"), 0600))
 
-	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"platform-store", "put", "my-secret", "--value", "inline-secret", "--file", tempFile)
+	errOutput := RunXKeyExpectFailure(t, binary, "inline-secret",
+		"platform-store", "put", "my-secret", "--value-stdin", "--file", tempFile)
 
-	assert.Contains(t, errOutput, "--value and --file are mutually exclusive")
+	assert.Contains(t, errOutput,
+		"platform-store: a value (--value-stdin or XKEY_PLATFORM_STORE_VALUE) and --file are mutually exclusive")
 }
 
 // TestPlatformStoreCLI_Put_FileReadFailure verifies that "put --file" with
@@ -212,8 +233,8 @@ func TestPlatformStoreCLI_Put_NoXkmsdURL(t *testing.T) {
 	binary := getOrBuildBinary(t)
 	isolatePlatformStoreEnv(t)
 
-	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"platform-store", "put", "my-secret", "--value", "s3cret")
+	errOutput := RunXKeyExpectFailure(t, binary, "s3cret",
+		"platform-store", "put", "my-secret", "--value-stdin")
 
 	assert.Contains(t, errOutput, "platform-store: failed to connect to xkmsd")
 	assert.Contains(t, errOutput, "xkmsd: server URL is required")
@@ -227,8 +248,8 @@ func TestPlatformStoreCLI_Put_UnreachableServer(t *testing.T) {
 	binary := getOrBuildBinary(t)
 	isolatePlatformStoreEnv(t)
 
-	errOutput := RunXKeyExpectFailure(t, binary, "",
-		"platform-store", "put", "my-secret", "--value", "s3cret",
+	errOutput := RunXKeyExpectFailure(t, binary, "s3cret",
+		"platform-store", "put", "my-secret", "--value-stdin",
 		"--xkmsd-url", unreachableSocketURL(t))
 
 	assert.Contains(t, errOutput, "platform-store: failed to connect to xkmsd")
