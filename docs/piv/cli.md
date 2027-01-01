@@ -1,6 +1,6 @@
 # PIV Certificate Management — CLI
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey piv` (`PIVCmd`, `cmd/xkey/cmd/piv.go:281`).
@@ -239,13 +239,13 @@ its PIV settings from the config file or `XKEY_PIV_*`, plus the root's
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--slot string` | `9a` | PIV slot to read the certificate from: `9a`, `9c`, `9d` or `9e` (case-insensitive) |
+| `--slot string` | `9a` | PIV slot to read the certificate from: `9a`, `9c`, `9d`, `9e`, `f9` or a retired slot `82`–`95` (case-insensitive) |
 
 ```bash
 xkey cert show --slot 9c
 ```
 
-Errors: `ErrPIVInvalidSlot` for another slot; `ErrPIVStorageCreationFailed`
+Errors: `ErrPIVInvalidSlot` for any other value; `ErrPIVStorageCreationFailed`
 (`piv: storage creation failed`); `ErrCertNotFound`
 (`cert: no certificate found in slot`).
 
