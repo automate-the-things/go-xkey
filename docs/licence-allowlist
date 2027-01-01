@@ -111,3 +111,19 @@ MPL-2.0
 #   - Approval: owner ruling 2160 (2026-12-23).
 #   This exception covers go-qrdb only. It does not allow AGPL-3.0 in general:
 #   any other AGPL-3.0 dependency needs its own approved exception.
+#
+# modernc.org/sqlite
+#   - Dependency: modernc.org/sqlite. The owner approved the module by name,
+#     so no version is named here. (go.mod has v1.64.0 when this is recorded.)
+#   - Licence: blessing (SPDX): SQLite's dedication to the public domain,
+#     which the module carries beside its own licence. A dedication is no
+#     licence, so it cannot be on the list above.
+#   - Linked: pkg/nssdb, in all four release variants (standard, fips, cli
+#     and cli-fips), on amd64 and arm64.
+#   - Reason: a browser keeps its certificates in SQLite databases (NSS
+#     cert9.db and key4.db), and xKey writes its trusted CA certificates
+#     there.
+#   - Approval: owner ruling 2394 (2026-12-30).
+#   This exception covers modernc.org/sqlite only. It does not allow
+#   public-domain dedications in general: any other such dependency needs its
+#   own approved exception.
