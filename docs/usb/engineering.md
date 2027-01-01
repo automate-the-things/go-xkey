@@ -1,6 +1,6 @@
 # USB — Engineering
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — virtual CCID device
@@ -17,11 +17,13 @@
 | `ccid.PKCS11Bridge` | type | implements `APDUHandler` |
 | `ccid.NewPKCS11Bridge(t PKCS11Transport, logger)` | func | — |
 | `(*PKCS11Bridge).SetDefaultBackend(backend)` / `SessionCount()` / `CloseAllSessions()` | methods | backend selection and card-session bookkeeping |
-| `ccid.SessionState` | type | per-session login and applet state |
+| `ccid.SessionState` | type | per-session login, key and backend state |
 | `ccid.CommandAPDU` / `ccid.ResponseAPDU` | type | ISO 7816 command and response (`apdu.go`) |
+| `ccid.ParseCommandAPDU`, `NewSuccessResponse`, `NewErrorResponse` | func | parse a command, build a response (`apdu.go`) |
 | `ccid.AppletID` | type | `AppletNone`, `AppletPIV`, `AppletOpenPGP` |
 | `ccid.VendorIDCCID`, `ProductIDCCID`, `CCIDDeviceName`, `CCIDDeviceSerial`, `CCIDMaxIFSD` | const | `0xF1D0`, `0x0004`, `"xKey CCID Smartcard Reader"`, `"XKEYCCID001"`, `254` (`descriptor.go`) |
 | `ccid.AIDPIV`, `ccid.AIDOpenPGP` | var | applet AID byte slices |
+| `ccid.DefaultATR`, `CCIDDescriptor`, `CCIDHIDReportDescriptor` | func/func/var | ATR and descriptor bytes (`descriptor.go`) |
 
 Supported APDU instructions (`bridge.go:164-169`, dispatched by a
 `map[byte]apduHandlerFunc` built by `apduHandlers()`, matching this project's map-dispatch convention):
@@ -37,7 +39,7 @@ surrounding).
 |---|---|---|
 | `gadget.Transport` | interface | `Read(ctx) ([]byte, error)`, `Write(data) error`, `Close() error` (`transport.go:21-33`) — deliberately small "to accommodate future transports such as NFC" |
 | `gadget.TransportType` | type | `TransportUHID` (`"uhid"`), `TransportGadget` (`"gadget"`) |
-| `gadget.UHIDTransport` / `NewUHIDTransport(dev *uhid.Device, logger)` | type/func | wraps `go-xkms/pkg/fido2/uhid`; `Device()` returns the wrapped device |
+| `gadget.UHIDTransport` / `NewUHIDTransport(dev *uhid.Device, logger)` | type/func | wraps `go-xkms/sdk/go/fido2/uhid`; `Device()` returns the wrapped device |
 | `gadget.FunctionFSTransport` / `NewFunctionFSTransport(mountDir, fs, logger)` | type/func | ConfigFS/FunctionFS gadget I/O; `Initialize(ctx)` writes the descriptors, `MountDir()` |
 | `gadget.HIDGadgetTransport` / `NewHIDGadgetTransport(devPath, logger)` | type/func | the HID function's `/dev/hidgN` I/O; `DevicePath()` |
 | `gadget.ConfigFS` / `NewConfigFS(config, fs, logger)` | type/func | `Create`, `Bind`, `Unbind`, `Destroy`, `GadgetDir`, `IsBound` — manages the kernel gadget's ConfigFS tree |
@@ -51,12 +53,14 @@ surrounding).
 
 | Sentinel | Meaning |
 |---|---|
-| `ccid.ErrDeviceNotAvailable` / `ErrDeviceAlreadyRunning` / `ErrDeviceNotRunning` | device lifecycle |
-| `ccid.ErrAPDUTooLong` / `ErrAPDUMalformed` / `ErrUnsupportedInstruction` | APDU parsing/dispatch |
-| `ccid.ErrSessionNotFound` / `ErrAppletNotSelected` | bridge session state — `VERIFY`/PSO before `SELECT` |
+| `ccid.ErrDeviceAlreadyRunning` / `ErrDeviceNotRunning` | device lifecycle |
+| `ccid.ErrAPDUTooLong` / `ErrAPDUMalformed` | APDU parsing |
 | `ccid.ErrNilHandler` / `ErrNilLogger` / `ErrNilService` | construction-time nil checks |
-| `ccid.ErrCCIDMessageTooShort` / `ErrCCIDUnsupportedMessage` | CCID framing |
-| `ccid.ErrLoginFailed` / `ErrSignFailed` / `ErrVerifyFailed` / `ErrEncryptFailed` / `ErrDecryptFailed` / `ErrKeyGenerationFailed` / `ErrCertificateReadFailed` | PKCS#11 operation failures surfaced back through the bridge |
+| `ccid.ErrDeviceNotAvailable` / `ErrUnsupportedInstruction` / `ErrSessionNotFound` / `ErrAppletNotSelected` / `ErrCCIDMessageTooShort` / `ErrCCIDUnsupportedMessage` / `ErrLoginFailed` / `ErrSignFailed` / `ErrVerifyFailed` / `ErrEncryptFailed` / `ErrDecryptFailed` / `ErrKeyGenerationFailed` / `ErrCertificateReadFailed` | declared, but not returned by the package |
+
+`ccid.CCIDError` (built with `NewCCIDError`) wraps an operation and its cause;
+the package itself does not return it. The bridge reports a failed command to the client as an ISO 7816 status word, not
+as one of these errors.
 
 `gadget` has its own error types (`GadgetError` with `NewGadgetError`, `DetailError`,
 `SentinelCauseError`, `WrappedError`, `pkg/gadget/errors.go`) used to
@@ -90,13 +94,12 @@ the caller's `context.Context` first and opens the passphrase under it.
 | Sentinel | Meaning |
 |---|---|
 | `usb.ErrDeviceNotFound` / `ErrImageNotFound` / `ErrImageExists` | path resolution |
-| `usb.ErrInvalidSize` | below `MinImageSize`, or an unparseable `--size` |
+| `usb.ErrInvalidSize` | below `MinImageSize`, an unparseable `--size`, or a `nil` passphrase |
 | `usb.ErrPartitionFailed` / `ErrFormatFailed` / `ErrMountFailed` / `ErrUnmountFailed` | `sgdisk`/`mkfs`/mount pipeline failures |
 | `usb.ErrPermissionDenied` | not root |
 | `usb.ErrSystemDisk` | `ValidateBlockDevice` refused the target |
 | `usb.ErrCopyFailed` / `ErrBinaryNotFound` | binary staging onto the FAT32 partition |
-| `usb.ErrLoopSetupFailed` | loop device setup for a file-backed image |
-| `usb.ErrDeviceBusy` | device already in use |
+| `usb.ErrLoopSetupFailed` / `ErrDeviceBusy` | declared, but not returned by the package |
 
 The sentinels are wrapped in `usb.USBError` (operation, path, cause),
 `usb.DetailError` (cause plus detail text) and `usb.SentinelCauseError`
@@ -122,9 +125,12 @@ flags or `ImageConfig` fields, with no config keys.
 | `pkg/ccid` | `ccid_test.go` | CCID message framing, event loop, `handleIccPowerOn`/`handleXfrBlock`/etc. |
 | `pkg/ccid` | `bridge_test.go` | APDU dispatch, applet selection, PSO sub-operations, PKCS#11 delegation and error mapping |
 | `pkg/ccid` | `apdu_test.go` | `CommandAPDU`/`ResponseAPDU` wire encode/decode |
-| `pkg/gadget` | `*_test.go` (per file: `configfs`, `functionfs`, `gadget`, `hid_gadget`, `uhid_transport`, `descriptor`, `filesystem`, `errors`) | ConfigFS tree construction against a fake `FileSystem`, descriptor byte layout, transport `Read`/`Write`/`Close` |
-| `pkg/usb` | `image_test.go` | partition/format/populate pipeline against fake command execution; `Status`/`UpdateBinaries` |
-| `pkg/usb` | `device_test.go`, `size_test.go`, `launcher_test.go`, `hooks_test.go`, `errors_test.go` | block-device detection/validation, size parsing/formatting, launcher/README generation, command-hook error wrapping |
+| `pkg/ccid` | `descriptor_test.go`, `errors_test.go` | CCID and HID report descriptor bytes, ATR, device constants, error sentinels |
+| `pkg/ccid` | `coverage_boost_test.go` | more APDU parsing, bridge and device cases |
+| `pkg/gadget` | `*_test.go` (per file: `configfs`, `functionfs`, `gadget`, `hid_gadget`, `uhid_transport`, `descriptor`, `filesystem`, plus `functionfs_coverage` and `coverage_boost`) | ConfigFS tree construction against a fake `FileSystem`, descriptor byte layout, transport `Read`/`Write`/`Close` |
+| `pkg/usb` | `image_test.go`, `image_failure_test.go` | partition/format/populate pipeline against fake command execution; `Status`/`UpdateBinaries`; mount, unmount and write failures |
+| `pkg/usb` | `image_budget_test.go` | the passphrase copy and its memory budget |
+| `pkg/usb` | `device_test.go`, `device_sysfs_test.go`, `size_test.go`, `launcher_test.go`, `hooks_test.go`, `hooks_wrappers_test.go`, `errors_test.go` | block-device detection/validation, size parsing/formatting, launcher/README generation, command-hook error wrapping |
 | `test/integration/gadget` | `gadget_integration_test.go` | real ConfigFS/FunctionFS gadget bring-up in a privileged container |
 
 `make test-ccid` and `make test-gadget` run the `pkg/ccid` and
@@ -138,5 +144,5 @@ unit-test targets.
 - No REST/gRPC/GUI IPC surface for either sub-feature; the CLI ([cli.md](cli.md)) is the only entry point.
 - No support for USB gadget mode on non-Linux hosts (ConfigFS/FunctionFS
   are Linux kernel interfaces).
-- The FAT32 boot partition is deliberately unencrypted — only the LUKS2
+- The FAT32 partition is deliberately unencrypted — only the LUKS2
   data partition protects data at rest ([`docs/luks/`](../luks/)).

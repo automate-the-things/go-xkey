@@ -1,6 +1,6 @@
 # ACME Client — User Guide
 
-> **Status: NORMATIVE** · Feature: `acme` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Verbs and flags: [cli.md](cli.md). Design: [architecture.md](architecture.md). Code and tests: [engineering.md](engineering.md).
 
@@ -17,8 +17,11 @@ app has the same functions in its ACME view.
 - An account key, which you make yourself. xKey reads it and never creates it.
 - For `enroll` and `endorse`: a server that offers the challenge you ask for,
   and a TPM prepared with `xkey tpm install`
-  ([../seal/tpm.md](../seal/tpm.md)). `--data-dir` must name the
-  data directory that `install` used, if it is not the default.
+  ([../seal/tpm.md](../seal/tpm.md)). `install` has no
+  `--data-dir` flag: it takes the data directory from `XKEY_DATA_DIR`, then from
+  `data_dir` in the configuration, else the default. `enroll` and `endorse` do
+  the same when you give no `--data-dir`, and must use the directory that
+  `install` used.
 
 ## 1. Register an account
 
@@ -56,7 +59,7 @@ ACME=(--directory https://ca.example.com/acme/directory
 |---|---|---|
 | `enroll-01` | `--ip`, an EK certificate in the TPM | `idevid.pem` and `iak.pem`; `chain.pem` when the server returns a chain |
 | `endorse-01` | `--ip` | `ek.pem` |
-| `device-attest-01` | `--common-name` (no `--ip`) | `attested.pem` |
+| `device-attest-01` | `--common-name` (no `--ip`), an IAK certificate (`enroll-01` stores it) | `attested.pem` |
 
 ```bash
 xkey acme enroll "${ACME[@]}" --challenge enroll-01 --ip 192.0.2.10 --out-dir ./certs

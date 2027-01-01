@@ -185,7 +185,11 @@ func readBarrierStatusFromDisk() (barrierStatusInfo, string, error) {
 		RootKeyEntry: defaultBarrierRootKeyPath,
 	}
 
-	if !barrierRootKeyExists(dataDir) {
+	initialized, err := checkBarrierInitialized(dataDir)
+	if err != nil {
+		return info, dataDir, err
+	}
+	if !initialized {
 		info.Sealed = true
 		return info, dataDir, nil
 	}

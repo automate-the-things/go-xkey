@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — User Guide
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Install the browser extension
@@ -90,8 +90,8 @@ touch/PIN ceremony a real WebAuthn login uses.
 ## Fill a TOTP code
 
 When xKey detects a one-time-code field and you have a matching OATH
-account (added via `xkey oath add` or the GUI — see [oath/](../oath/)), it
-offers to fill the code automatically or on request, depending on your
+account (added via `xkey oath add` or the GUI — see [oath/](../oath/)), click
+the xKey icon on that field to fill the code. The extension does not read the
 `totp_policy` setting.
 
 ## Save a new credential from a form
@@ -103,8 +103,8 @@ without a user name; add that entry in the app. If the form loads a new page of
 the same site, the offer appears there too. It ends when you answer it, one
 minute after you submitted the form, when you close the tab, or when the tab
 goes to another site. Until then the extension keeps the password in memory
-only. Choosing "never for this site" adds the domain to an in-memory ignore
-list for the current session.
+only. Choosing "never for this site" adds the domain to an ignore list that the
+app saves in its data directory, so the choice is kept when you restart the app.
 
 ## Configure policy
 

@@ -1,6 +1,6 @@
 # Phone as HSM — API
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
@@ -53,9 +53,9 @@ the seal store (`SealStorePut`, `SealStoreGet`, `SealStoreList`,
 `SealStoreDelete`, `SealStoreReseal`, `SealStoreStatus`) to the phone as
 JSON-RPC requests over the Noise session.
 
-Every other server method it implements (`PasswordStoreSetAccessMode`, and the TPM policy, trust root, OIDC
-credential, attestation endorsement and reference value, signing key binding
-and tenant TPM methods) returns `ErrNotSupported`, *"operation not supported by
+Every other server method it implements (`PasswordStoreSetAccessMode`, and the TPM policy, crypto policy, trust root, OIDC
+credential, attestation endorsement and reference value, quote appraisal,
+release CoRIM signing, signing key binding, offline CA and tenant TPM methods) returns `ErrNotSupported`, *"operation not supported by
 this protocol"*. That is a design statement rather than a gap, which is why it
 is implemented as an explicit error rather than a missing method.
 
@@ -112,6 +112,7 @@ the session.
 | encrypt failed | `transport.ErrInvalidRequest` |
 | decrypt or decode failed | `transport.ErrInvalidResponse` |
 | phone returned a JSON-RPC error | `ErrRequestFailed` with `[code] message` |
+| phone refused a password vault request | `*VaultError` with the phone's code and message; it also matches `ErrRequestFailed` |
 | a server method not carried over USB | `ErrNotSupported` |
 
 A failed send disconnects rather than retrying: a Noise session cannot be
@@ -122,7 +123,8 @@ resumed mid-nonce-sequence.
 Several `remote.*` methods depend on a collaborator the desktop CLI wires in
 optionally: `remote.oath*` needs an OATH store, `remote.pivListSlots`/
 `pivGetCert` need PIV certificate storage, and `remote.sync*` needs a sync
-service. A phone that calls one of these against a host where the
+service, except `remote.syncStatus`, which reports an empty status without
+one. A phone that calls one of these against a host where the
 collaborator was never configured gets a JSON-RPC error with code `-32035`
 (`ErrorCodeFeatureUnavailable`) rather than a fabricated empty success — treat
 it as "not offered here," the same as a phone declining an operation its

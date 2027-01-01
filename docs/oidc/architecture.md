@@ -8,8 +8,10 @@
 xkey's OIDC has a **local** backend — everything below: providers, browser
 logins, refresh loops and tokens on this host — and, when an xkmsd is
 configured (`--xkmsd-url`, `XKMSD_URL` or the config), a **server** backend:
-the same `xkey oidc` commands then act on the server's OIDC credentials,
-which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+`login`, `token`, `refresh` and `providers` then act on the server's OIDC
+credentials, which xkmsd holds and refreshes ([go-xkms/docs/oidc-credentials](https://github.com/automate-the-things/go-xkms/tree/main/docs/oidc-credentials/)).
+`import` works only with a server. `logout` is refused without `--local`
+(`ErrOIDCServerLogout`), and `aws`, `status` and `stop` are always local.
 `providers list` shows both; `--local` keeps a command on the local backend.
 Without an xkmsd only the local backend exists. Both run
 on the one OIDC core, `go-xkms/pkg/oidc` from the pinned go-xkms module
@@ -200,10 +202,11 @@ the child through ordinary environment inheritance (`exec.Command` with no
 argument.
 
 `xkey oidc aws` has its own loop, `runAWSAutoRefreshSaving` (`oidc_aws.go`).
-The background worker (`runAWSBackgroundWorker`) also saves each new refresh
-token to the AWS session store, unless the stored session was removed or no
-longer holds the token that the worker put there. A failed save is logged as a
-warning and does not stop the refresh.
+The background worker (`runAWSBackgroundWorker`) and the foreground loop both run
+it. Each new refresh token is saved to the AWS session store, unless the stored
+session was removed or no longer holds a token of this login or its refresh. The
+foreground loop saves nothing when its login stored no session. A failed save is
+logged as a warning and does not stop the refresh.
 
 ## Rejected alternatives
 
@@ -286,7 +289,7 @@ of a CLI login. The GUI login always uses a software key.
 | Value | Private key | What the stored session holds |
 |---|---|---|
 | `software` (default) | Made in the memory of the process | The private key (`dpop_key_pem`) |
-| `tpm` | Made in the TPM, which it cannot leave unwrapped | The kind, the name and the thumbprint of the key (`dpop_key_kind`, `dpop_key_ref`, `dpop_key_thumbprint`), and no private key |
+| `tpm` | Made in the TPM, which it cannot leave unwrapped. It has the platform policy, so the session ends after a change of the boot state | The kind, the name and the thumbprint of the key (`dpop_key_kind`, `dpop_key_ref`, `dpop_key_thumbprint`), and no private key |
 
 A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
 
@@ -301,15 +304,18 @@ A TPM key works as follows (`oidc_aws_dpop_tpm.go`, `pkg/oidc/aws/tpm_key.go`):
   `--session-store` is empty, no session store is opened and no session is
   stored. No session is stored either when AWS returns no refresh token. The
   login does not fail for these two reasons.
-- **Refresh.** The key is found by its name, and its thumbprint must be the one in
-  the session. xkey opens the TPM for each use and closes it after.
+- **Refresh.** The key is found by its name. The background worker compares its
+  thumbprint with the one in the session once, when it starts
+  (`awsHeldSessionKey`). The foreground loop goes on with the key of its own
+  login. xkey opens the TPM for each use and closes it after.
 - **Change of the boot state.** When PCR 7 or PCR 11 changes, the TPM refuses the
   key. The refresh fails before a request is sent to AWS. The session has ended,
   and a new login is needed. A running refresh loop does not stop: it reports the
   error at each interval. The TPM makes no new key until the Platform SRK is
   enrolled again.
 - **Deletion.** The cleanup of keys is best effort. A login that replaces the
-  session tries to delete the TPM key of the old session. A login that fails, or
+  session tries to delete the TPM key of the old session. It opens the TPM for
+  that only after the new session is stored. A login that fails, or
   that ends without a stored session, tries to delete its own key, but only while
   no session holds the key. An error after the session was stored leaves the key.
   When the TPM does not answer in time while it makes the key, the login leaves
@@ -347,7 +353,7 @@ The commands are in [cli.md](cli.md#the-dpop-key-in-the-tpm).
 ### Standard OIDC Authorization Code Flow with PKCE
 
 1. Discovers endpoints via `/.well-known/openid-configuration`, unless manual endpoints are given
-2. Generates PKCE code verifier (32 random bytes, 43 base64url characters) and challenge (SHA-256)
+2. Generates PKCE code verifier (43 random bytes, 58 base64url characters; the GUI uses 32 bytes, 43 characters) and challenge (SHA-256)
 3. Generates cryptographic state parameter (32 bytes)
 4. Starts the local callback server on `oidc.callback_host` at the redirect URL's port
 5. Opens browser to authorization endpoint

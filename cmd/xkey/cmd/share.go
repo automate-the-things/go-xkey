@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -49,10 +50,66 @@ var (
 	ErrShareStdinConflict = errors.New("share: --barrier-password-stdin takes the standard input that the confirmation is read from; use --force or --barrier-password-file")
 )
 
-// newShareAuditLogger makes the audit logger of the share commands. It is a
-// variable so that tests can make the audit log fail.
-var newShareAuditLogger = func() audit.Logger {
-	return audit.NewSlogLogger(slog.Default())
+// shareAuditLogger writes the audit events of the share commands. An error means
+// that the event is not confirmed.
+type shareAuditLogger interface {
+	LogKeyOperation(op audit.OperationType, backend, keyID string, success bool, err error, durationMs int64) error
+}
+
+// newShareAuditLogger makes the audit logger of the share commands for the open
+// barrier of a data directory. It is a variable so that tests can make the
+// audit log fail.
+var newShareAuditLogger = func(storage xkms.StorageBackend, dataDir string) shareAuditLogger {
+	return storedShareAudit{storage: storage, dataDir: dataDir}
+}
+
+// openShareStorage opens the barrier of a data directory. It is a variable so
+// that tests can make the storage fail.
+var openShareStorage = openBarrier
+
+// storedShareAudit writes each event to the audit records of the data directory
+// and to the log of the program. The log reports no failure, so only the records
+// confirm an event.
+type storedShareAudit struct {
+	storage xkms.StorageBackend
+	dataDir string
+}
+
+// LogKeyOperation returns an error when the event is not in the audit records.
+func (a storedShareAudit) LogKeyOperation(op audit.OperationType, backend, keyID string, success bool, opErr error, durationMs int64) error {
+	// A record is stored as JSON, which has no place for other bytes.
+	keyID = strings.ToValidUTF8(keyID, "\uFFFD")
+	if opErr != nil {
+		opErr = errors.New(strings.ToValidUTF8(opErr.Error(), "\uFFFD"))
+	}
+	storeErr := a.store(func(records audit.Logger) error {
+		return records.LogKeyOperation(op, backend, keyID, success, opErr, durationMs)
+	})
+	logErr := audit.NewSlogLogger(slog.Default()).LogKeyOperation(op, backend, keyID, success, opErr, durationMs)
+	return errors.Join(storeErr, logErr)
+}
+
+// store opens the audit records for one event, so that no other program has to
+// wait for them longer than that.
+func (a storedShareAudit) store(write func(audit.Logger) error) error {
+	// The event is recorded also when the command was interrupted.
+	sink, err := audit.OpenDataDirSink(context.Background(), a.storage, a.dataDir, 1)
+	if err != nil {
+		return err
+	}
+	records, err := audit.NewQRDBStore(sink)
+	if err == nil {
+		err = write(records)
+	}
+	closeErr := sink.Close()
+	if err != nil {
+		return errors.Join(err, closeErr)
+	}
+	if closeErr != nil {
+		// The event is stored; only the release of the records failed.
+		slog.Default().Warn("share: close the audit records", "error", closeErr)
+	}
+	return nil
 }
 
 // shareCmd is the parent command for Shamir share management.
@@ -153,7 +210,7 @@ func openShareBarrier(cmd *cobra.Command) (backend xkms.StorageBackend, dataDir 
 		return nil, "", sharecustody.ErrShareBarrierRequired
 	}
 
-	backend, err = openBarrier(barrierPasswordOf(cmd, resolveBarrierPassword), dataDir, "")
+	backend, err = openShareStorage(barrierPasswordOf(cmd, resolveBarrierPassword), dataDir, "")
 	if err != nil {
 		return nil, "", &SentinelCauseError{
 			Sentinel: ErrShareStoreOpen,
@@ -281,7 +338,7 @@ func runShareDelete(cmd *cobra.Command, args []string) (err error) {
 	var auditErr error
 	if share.stored {
 		deleteErr := store.Delete(ctx, name)
-		auditErr = newShareAuditLogger().LogKeyOperation(audit.OpKeyDeleted, shareAuditBackend, name, deleteErr == nil, deleteErr, 0)
+		auditErr = newShareAuditLogger(storage, dataDir).LogKeyOperation(audit.OpKeyDeleted, shareAuditBackend, name, deleteErr == nil, deleteErr, 0)
 		if deleteErr != nil {
 			return errors.Join(&SentinelCauseError{Sentinel: ErrShareDeleteFailed, Cause: deleteErr}, auditErr)
 		}
@@ -328,7 +385,11 @@ func findShareToDelete(ctx context.Context, store sharecustody.ShareStore, stora
 		}
 		share.keysErr = err
 	case err != nil:
-		return nil, err
+		if missing {
+			return nil, err
+		}
+		// The holding does not wait for a storage that cannot read the keys.
+		share.keysErr = err
 	}
 	return share, nil
 }
@@ -378,7 +439,7 @@ func (s *shareToDelete) deleteKeys(cmd *cobra.Command, storage xkms.StorageBacke
 	if err == nil {
 		err = removeShareKeys(cmd, storage, dataDir, s.keys)
 	}
-	auditErr := newShareAuditLogger().LogKeyOperation(audit.OpKeyDeleted, shareAuditBackend, sharecustody.KeysPrefix+s.name, err == nil, err, 0)
+	auditErr := newShareAuditLogger(storage, dataDir).LogKeyOperation(audit.OpKeyDeleted, shareAuditBackend, sharecustody.KeysPrefix+s.name, err == nil, err, 0)
 	if err != nil {
 		return errors.Join(&SentinelCauseError{Sentinel: ErrShareKeysRemain, Cause: err}, auditErr)
 	}

@@ -30,7 +30,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2823,28 +2822,37 @@ func (s *TPMService) markManufacturerCAStored(fingerprint string) {
 	s.mfgCAStored[fingerprint] = struct{}{}
 }
 
-// importedManufacturerCAs returns a copy of the manufacturer CAs that this
-// session imported, and of the fingerprints that the trust store has taken.
-func (s *TPMService) importedManufacturerCAs() ([]*x509.Certificate, map[string]struct{}) {
+// manufacturerCAStored reports whether the trust store has ever taken the
+// manufacturer CA with this fingerprint from this session.
+func (s *TPMService) manufacturerCAStored(fingerprint string) bool {
 	s.mfgCAMu.Lock()
 	defer s.mfgCAMu.Unlock()
-	return slices.Clone(s.mfgCACerts), maps.Clone(s.mfgCAStored)
+	_, stored := s.mfgCAStored[fingerprint]
+	return stored
+}
+
+// importedManufacturerCAs returns a copy of the manufacturer CAs that this
+// session imported.
+func (s *TPMService) importedManufacturerCAs() []*x509.Certificate {
+	s.mfgCAMu.Lock()
+	defer s.mfgCAMu.Unlock()
+	return slices.Clone(s.mfgCACerts)
 }
 
 // storeDecides reports whether the trust store, not this session's import,
-// says if ca is a manufacturer CA: it holds ca, or held it once, which taken
-// tells. A store that cannot tell decides too, so that ca is not trusted on a
-// guess.
-func (s *TPMService) storeDecides(ca *x509.Certificate, taken map[string]struct{}) bool {
+// says if ca is a manufacturer CA: it holds ca, or took it once. A store that
+// cannot tell decides too, so that ca is not trusted on a guess.
+func (s *TPMService) storeDecides(ca *x509.Certificate) bool {
 	if s.trustStore == nil {
 		return false
 	}
 	fingerprint := truststore.Fingerprint(ca)
-	if _, stored := taken[fingerprint]; stored {
+	if held, err := s.trustStore.Contains(fingerprint); held || err != nil {
 		return true
 	}
-	held, err := s.trustStore.Contains(fingerprint)
-	return held || err != nil
+	// Asked after the store: an import may have ended since, and its
+	// certificate may be removed again.
+	return s.manufacturerCAStored(fingerprint)
 }
 
 // VerifyTPM verifies the TPM EK certificate against the loaded manufacturer
@@ -2877,9 +2885,8 @@ func (s *TPMService) VerifyTPM() (retVal *VerificationStatus, retErr error) {
 
 	roots := x509.NewCertPool()
 	certsLoaded := 0
-	imported, taken := s.importedManufacturerCAs()
-	for _, ca := range imported {
-		if s.storeDecides(ca, taken) {
+	for _, ca := range s.importedManufacturerCAs() {
+		if s.storeDecides(ca) {
 			continue
 		}
 		roots.AddCert(ca)

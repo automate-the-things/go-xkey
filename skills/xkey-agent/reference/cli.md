@@ -2097,10 +2097,10 @@ Usage: `xkey piv generate <slot> [flags]`
 |---|---|---|---|
 | `--algorithm`, `-a` | string | ECCP256 | Key algorithm (ECCP256, ECCP384, Ed25519, RSA2048, RSA4096) |
 | `--country` | string |  | X.509 Country (2-letter ISO code) for certificate subject |
-| `--force`, `-f` | bool | false | Overwrite existing key without confirmation |
+| `--force`, `-f` | bool | false | Replace the key and certificate in the slot without confirmation |
 | `--organization` | string |  | X.509 Organization for certificate subject |
 | `--output`, `-o` | string |  | Output file for CSR or public key (default: stdout) |
-| `--output-format` | string | self-signed | Output format: self-signed, public-key, csr, ca-signed |
+| `--output-format` | string | self-signed | Output format: self-signed, public-key, csr |
 | `--pin-policy` | string | once | PIN policy (never, once, always) |
 | `--subject` | string |  | Certificate subject CN (default: slot name) |
 | `--touch-policy` | string | never | Touch policy (never, cached, always) |

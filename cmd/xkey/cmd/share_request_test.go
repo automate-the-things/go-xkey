@@ -29,7 +29,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -193,11 +195,72 @@ func captureShareAudit(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	log := &bytes.Buffer{}
 	previous := newShareAuditLogger
-	newShareAuditLogger = func() audit.Logger {
+	newShareAuditLogger = func(xkms.StorageBackend, string) shareAuditLogger {
 		return audit.NewSlogLogger(slog.New(slog.NewTextHandler(log, nil)))
 	}
 	t.Cleanup(func() { newShareAuditLogger = previous })
 	return log
+}
+
+// shareTestStorage is the storage of a barrier that fails on demand.
+type shareTestStorage struct {
+	xkms.StorageBackend
+	putPrefix, getPrefix string
+	putErr, getErr       error
+	closeErr             error
+}
+
+func (s *shareTestStorage) Put(ctx context.Context, key string, value []byte) error {
+	if s.putErr != nil && strings.HasPrefix(key, s.putPrefix) {
+		return s.putErr
+	}
+	return s.StorageBackend.Put(ctx, key, value)
+}
+
+func (s *shareTestStorage) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.getErr != nil && strings.HasPrefix(key, s.getPrefix) {
+		return nil, s.getErr
+	}
+	return s.StorageBackend.Get(ctx, key)
+}
+
+func (s *shareTestStorage) Close() error {
+	return errors.Join(s.StorageBackend.Close(), s.closeErr)
+}
+
+// useShareStorage gives the share commands the faults of storage until the
+// returned function is called.
+func useShareStorage(t *testing.T, storage shareTestStorage) (restore func()) {
+	t.Helper()
+	previous := openShareStorage
+	openShareStorage = func(password barrierPassword, dataDir, tpmDevice string) (xkms.StorageBackend, error) {
+		backend, err := previous(password, dataDir, tpmDevice)
+		if err != nil {
+			return nil, err
+		}
+		opened := storage
+		opened.StorageBackend = backend
+		return &opened, nil
+	}
+	restore = func() { openShareStorage = previous }
+	t.Cleanup(restore)
+	return restore
+}
+
+// storedShareEvents returns the events of an operation from the audit records,
+// after it has verified the chain of the records.
+func storedShareEvents(t *testing.T, dataDir string, op audit.OperationType) []xkms.QRDBNodeAuditEvent {
+	t.Helper()
+	barrier, err := openBarrierBackend(shareTestPassword, dataDir, "")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, barrier.Close()) }()
+	sink, err := audit.OpenDataDirSink(t.Context(), barrier, dataDir, 100)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, sink.Close()) }()
+	require.NoError(t, sink.VerifyChain(t.Context()))
+	page, err := sink.Query(t.Context(), xkms.QRDBNodeAuditFilter{Action: string(op)})
+	require.NoError(t, err)
+	return page.Events
 }
 
 // withSharePIVSlots opens the software PIV slots the way the commands do.
@@ -353,7 +416,7 @@ func TestShareRequest_KeyBackendFlag(t *testing.T) {
 		{name: "software with a TPM", backend: "software", machine: working,
 			wantOut: []string{"software, under the barrier", "sealed by the TPM"}},
 		{name: "software with a broken TPM", backend: "software", machine: broken,
-			wantOut: []string{"software, under the barrier", "not sealed: " + errBroken.Error()}},
+			wantErrs: []error{ErrShareTPMUnavailable, errBroken}},
 		{name: "piv", backend: "piv", machine: noShareTPM, wantOut: []string{"PIV slot 9a in software"}},
 		{name: "piv without keys", backend: "piv", machine: func(t *testing.T) {
 			noShareTPM(t)
@@ -396,6 +459,34 @@ func TestShareRequest_KeyBackendFlag(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, publicKeysEqual(public, r.request(t).PublicKey))
 		})
+	}
+}
+
+// TestShareRequest_TPMFaultRefusesEveryBackend verifies that no backend goes
+// around a TPM that cannot seal the envelope key.
+func TestShareRequest_TPMFaultRefusesEveryBackend(t *testing.T) {
+	errBroken := errors.New("the TPM does not answer")
+	for state, machine := range map[string]func(*testing.T){
+		"does not open": func(t *testing.T) { useShareTPM(t, nil, errBroken) },
+		"is not ready":  func(t *testing.T) { useShareTPM(t, &shareTestKeys{ready: errBroken}, nil) },
+	} {
+		for _, backend := range []string{"piv", "pkcs11", "software", ""} {
+			t.Run(state+"/"+backend, func(t *testing.T) {
+				initShareTestBarrier(t)
+				machine(t)
+				token := &shareTestToken{}
+				if backend == "pkcs11" {
+					useShareToken(t, token)
+				}
+				r := requestShare(t, "ops", "key-backend", backend)
+				require.ErrorIs(t, r.err, ErrShareTPMUnavailable)
+				require.ErrorIs(t, r.err, errBroken)
+				r.requireNoFiles(t)
+				assert.Empty(t, r.out)
+				assert.Nil(t, storedShareKeys(t, "ops"))
+				assert.Empty(t, token.store.keys)
+			})
+		}
 	}
 }
 
@@ -466,7 +557,7 @@ func TestShareRequest_FailureLeavesNothing(t *testing.T) {
 
 	errAudit := errors.New("audit log is full")
 	previous := newShareAuditLogger
-	newShareAuditLogger = func() audit.Logger { return &failingAuditLogger{err: errAudit} }
+	newShareAuditLogger = func(xkms.StorageBackend, string) shareAuditLogger { return &failingAuditLogger{err: errAudit} }
 	t.Cleanup(func() { newShareAuditLogger = previous })
 	r = requestShare(t, "ops")
 	require.ErrorIs(t, r.err, errAudit)
@@ -497,6 +588,144 @@ func TestShareRequest_IsAudited(t *testing.T) {
 	uses := storedKeyUses(t, shareTestPassword, dataDir)
 	require.Len(t, uses, 1)
 	requireKeyUse(t, uses[0], "software", "share-keys/ops", "sign")
+}
+
+// TestShare_EventsAreInTheAuditRecords verifies that a request and a deletion
+// are in the records that confirm a write, and not in the log alone.
+func TestShare_EventsAreInTheAuditRecords(t *testing.T) {
+	dataDir := initShareTestBarrier(t)
+	noShareTPM(t)
+	require.NoError(t, requestShare(t, "ops").err)
+	events := storedShareEvents(t, dataDir, audit.OpKeyCreated)
+	require.Len(t, events, 1)
+	assert.Equal(t, "success", events[0].Outcome)
+	assert.Equal(t, "ops", events[0].Attributes["key_id"])
+
+	cmd, _ := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.NoError(t, runShareDelete(cmd, []string{"ops"}))
+	events = storedShareEvents(t, dataDir, audit.OpKeyDeleted)
+	require.Len(t, events, 1)
+	assert.Equal(t, sharecustody.KeysPrefix+"ops", events[0].Attributes["key_id"])
+}
+
+// TestShareRequest_UnconfirmedEventLeavesNothing makes the storage refuse the
+// event at the sink of the audit records, while the log still takes it.
+func TestShareRequest_UnconfirmedEventLeavesNothing(t *testing.T) {
+	for _, backend := range []string{"tpm", "piv", "pkcs11", "software"} {
+		t.Run(backend, func(t *testing.T) {
+			initShareTestBarrier(t)
+			tpm, token := &shareTestKeys{}, &shareTestToken{}
+			useShareTPM(t, tpm, nil)
+			if backend == "pkcs11" {
+				useShareToken(t, token)
+			}
+			errFull := errors.New("the storage is full")
+			restore := useShareStorage(t, shareTestStorage{putPrefix: audit.BarrierPrefix, putErr: errFull})
+
+			r := requestShare(t, "ops", "key-backend", backend)
+			require.ErrorIs(t, r.err, ErrShareRequestMake)
+			require.ErrorIs(t, r.err, errFull)
+			require.NotErrorIs(t, r.err, ErrShareKeysRemain)
+			r.requireNoFiles(t)
+			assert.Empty(t, r.out)
+			assert.Nil(t, storedShareKeys(t, "ops"))
+			assert.Empty(t, tpm.keys)
+			assert.Empty(t, token.store.keys)
+
+			restore()
+			require.NoError(t, requestShare(t, "ops", "key-backend", backend).err)
+		})
+	}
+}
+
+// closeFunc is a device whose Close is the function.
+type closeFunc func() error
+
+func (f closeFunc) Close() error { return f() }
+
+// TestShareRequest_FailedClose verifies that a close that fails is a warning
+// once the keys and the files are kept, and part of the error before that.
+func TestShareRequest_FailedClose(t *testing.T) {
+	errClose := errors.New("the device is gone")
+	for _, device := range []string{"the TPM", "the storage"} {
+		t.Run(device, func(t *testing.T) {
+			initShareTestBarrier(t)
+			useShareTPM(t, &shareTestKeys{}, nil)
+			restore := func() {}
+			if device == "the storage" {
+				restore = useShareStorage(t, shareTestStorage{closeErr: errClose})
+			} else {
+				open := openShareTPM
+				openShareTPM = func(dataDir string) (shareTPMKeys, io.Closer, error) {
+					keys, _, err := open(dataDir)
+					return keys, closeFunc(func() error { return errClose }), err
+				}
+			}
+
+			dir := t.TempDir()
+			r := shareRequest{csrPath: filepath.Join(dir, "holder.csr"), keyPath: filepath.Join(dir, "holder.pub")}
+			cmd, out := newShareTestCmd(t, shareRequestCmd, "")
+			warnings := &bytes.Buffer{}
+			cmd.SetErr(warnings)
+			require.NoError(t, cmd.Flags().Set("csr-file", r.csrPath))
+			require.NoError(t, cmd.Flags().Set("encryption-key-file", r.keyPath))
+			require.NoError(t, runShareRequest(cmd, []string{"ops"}))
+			assert.Contains(t, warnings.String(), "Warning:")
+			assert.Contains(t, warnings.String(), device)
+			assert.Contains(t, warnings.String(), errClose.Error())
+			assert.Contains(t, out.String(), "Made the keys")
+			assert.NotContains(t, out.String(), "Warning:")
+			r.request(t)
+			assert.FileExists(t, r.keyPath)
+
+			again := requestShare(t, "ops")
+			require.ErrorIs(t, again.err, sharecustody.ErrKeysExist)
+			require.ErrorIs(t, again.err, errClose)
+			again.requireNoFiles(t)
+			assert.Empty(t, again.out)
+
+			restore()
+			assert.NotNil(t, storedShareKeys(t, "ops"))
+		})
+	}
+}
+
+// TestShareRequest_PrintedCommandIsQuoted gives the printed command to a shell.
+func TestShareRequest_PrintedCommandIsQuoted(t *testing.T) {
+	initShareTestBarrier(t)
+	noShareTPM(t)
+	dir := filepath.Join(t.TempDir(), "the holder's \"files\" $HOME")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	csrPath, keyPath := filepath.Join(dir, "holder.csr"), filepath.Join(dir, "holder.pub")
+	r := requestShare(t, "ops", "csr-file", csrPath, "encryption-key-file", keyPath)
+	require.NoError(t, r.err)
+
+	_, command, found := strings.Cut(r.out, "registers them with:\n")
+	require.True(t, found)
+	script := "barrier() { printf '%s\\n' \"$@\"; }\n" + command
+	args, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"officer", "register", "--csr-file", csrPath, "--encryption-key-file", keyPath,
+		"--encryption-kem", storedShareKeys(t, "ops").Suite,
+	}, strings.Split(strings.TrimSuffix(string(args), "\n"), "\n"))
+}
+
+// TestShareRequest_NameOfInvalidUTF8IsRefused verifies that the refusal keeps no
+// key, and that its event does not break the audit records.
+func TestShareRequest_NameOfInvalidUTF8IsRefused(t *testing.T) {
+	dataDir := initShareTestBarrier(t)
+	tpm := &shareTestKeys{}
+	useShareTPM(t, tpm, nil)
+	r := requestShare(t, "ops\xff")
+	require.ErrorIs(t, r.err, sharecustody.ErrInvalidHolding)
+	r.requireNoFiles(t)
+	assert.Empty(t, tpm.keys)
+	assert.Nil(t, storedShareKeys(t, "ops\xff"))
+
+	events := storedShareEvents(t, dataDir, audit.OpKeyCreated)
+	require.Len(t, events, 1)
+	assert.Equal(t, "ops\uFFFD", events[0].Attributes["key_id"])
 }
 
 // TestShareRequest_PIVSlotWithAKeyIsRefused verifies that the key in the slot

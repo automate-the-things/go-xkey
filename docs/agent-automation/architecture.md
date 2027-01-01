@@ -1,6 +1,6 @@
 # Agent Automation — Architecture
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -111,7 +111,7 @@ agent / CI                      xkey fido2 (--require-touch=false --notify none)
    │                                     │      └─► relying party (unmodified)
    ├─ xkey touch ───────────────────────►│  presence for a ceremony that carried no PIN
    │                                     │
-   └─ xkey auth token ──────────────────►│
+   └─ xkey auth token   (reads the local token store, not the daemon)
         └─► xkmsctl --token …, or SDK via XKEY_IPC_SOCKET
 ```
 
@@ -120,9 +120,11 @@ a named password through `pkg/keyboard`, which is what makes the vault
 usable from a non-browser context. `xkey unlock` is for an xkey instance that
 owns an app lock (the GUI or headless app); `xkey fido2` owns none and says so.
 
-A programmatic device — `go-xkms/pkg/fido2/virtualdevice`, or the Chrome virtual
-authenticator behind `--cdp` — has no daemon and no socket. It states
-auto-grant at construction and drives ceremonies in-process.
+A programmatic device — `go-xkms/pkg/fido2/virtualdevice` — has no daemon and
+no socket. It states auto-grant at construction and drives ceremonies
+in-process. With `--cdp`, the Chrome virtual authenticator answers the
+ceremonies inside Chrome; `xkey fido2` runs beside it, with its IPC socket but
+no UHID device, and syncs credentials with it.
 
 ## Trust boundaries
 
@@ -150,7 +152,7 @@ auto-grant at construction and drives ceremonies in-process.
   needs a Security Officer to clear it. The socket being reachable was never
   the same fact as the credential being guessable — this closes the second
   one.
-- **`--cdp` opens a debugging port** (default `9222`). Anything that reaches it
+- **`--cdp` uses Chrome's debugging port** (default `9222`). Anything that reaches it
   drives the authenticator. Loopback only. Chrome's virtual authenticator
   simulates presence and verification itself; it is a test device.
 - **The credential's strength is still the backend's.** `--require-touch=false`

@@ -1,6 +1,6 @@
 # xkeysigner — Architecture
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -9,8 +9,8 @@
 **xKey GUI application** over a Unix domain socket, so a go-xkms process
 can authenticate with an mTLS client certificate backed by a PIV key the
 GUI holds — without importing any `pkg/*` package (no import cycle:
-`go-xkms/pkg/xkeysigner` lives in the **root `go-xkms` module**, not the `xkey`
-submodule, and only talks to xkey over IPC bytes).
+`go-xkms/pkg/xkeysigner` lives in the **root `go-xkms` module**, not in
+`go-xkey`, and only talks to xkey over IPC bytes).
 
 ```
 Application (go-xkms SDK client, xkmsd, CLI, ...)
@@ -64,8 +64,8 @@ request with the app's `PIVService`:
   service to the key (`admitSlotKey`) and counts the use, so a request with a
   wrong hash, padding or length is not a use. If only FIPS 140 is allowed
   (`GODEBUG=fips140=only`), the handler also refuses a PSS salt longer than the
-  hash, a BLAKE2 hash with RSA, and Ed25519 with a context but no prehash, before
-  the use is counted. A key without a record is treated
+  hash, a BLAKE2 hash with RSA, an RSA signature without a hash by a key in
+  memory, and Ed25519 with a context but no prehash, before the use is counted. A key without a record is treated
   as the service treats it. A key that is not the current version is refused. The
   key must also be in the backend's list. A key with a name of its own is used
   only if the list leaves no doubt: it is the only key with that public key, it
@@ -160,12 +160,16 @@ the private key.
 - Each `Sign` call opens a **fresh** socket connection, sends one JSON
   request, reads one response, and closes — there is no persistent session
   or connection pooling (`Signer.sendIPC` in `signer.go`).
-- A 5-second IPC deadline (`ipcTimeout`) applies to the whole
-  connect+send+receive round trip, so a hung or absent GUI process fails
-  fast rather than blocking a caller indefinitely.
-- The barrier gates every operation on the GUI side: `PKCS11IPCHandler`
-  runs each one through `invokePKCS11`, which calls `checkBarrier()` before
-  delegating to the embedded transport
+- A 5-second limit (`ipcTimeout`) applies to the connect, and then a new
+  5-second deadline to the send and receive together, so a hung or absent GUI
+  process fails fast rather than blocking a caller indefinitely.
+- The GUI app runs its IPC server only while local app access is on, the app is
+  unlocked and the barrier is unsealed (`ipcServerWanted`, `pkg/gui/app.go`). A
+  lock or a seal removes the socket, and `xkeysigner` then fails with
+  `ErrSocketNotFound`.
+- The barrier also gates every key and certificate operation on the GUI side:
+  `PKCS11IPCHandler` runs each one through `invokePKCS11`, which calls
+  `checkBarrier()` before delegating to the embedded transport
   (`pkg/gui/services/pkcs11_ipc_handler.go`), so a sealed
   barrier makes `xkeysigner` fail exactly as any other PKCS#11 consumer of
   a sealed key would — there is no separate bypass for this path.
@@ -176,5 +180,5 @@ the private key.
 ## See also
 
 - [PKCS#11 Module](https://github.com/automate-the-things/go-xkms/blob/main/docs/pkcs11-provider-module/user.md) -- PKCS#11 token integration
-- [TLS Configuration](../configuration/README.md) -- server TLS setup
+- [xkey configuration](../configuration/README.md) -- the connection to an xkmsd server and its CA bundle
 - [piv](../piv/architecture.md) -- PIV itself

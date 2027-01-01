@@ -51,9 +51,9 @@ func TestShortAuthString_BothPeersComputeTheSameCode(t *testing.T) {
 	}
 	initiator, responder := newHandshakenSessionPairForTest(t)
 
-	initiatorCode, err := ShortAuthString(initiator)
+	initiatorCode, err := NewNoiseChannel(nil, initiator).ComparisonCode()
 	require.NoError(t, err)
-	responderCode, err := ShortAuthString(responder)
+	responderCode, err := NewNoiseChannel(nil, responder).ComparisonCode()
 	require.NoError(t, err)
 
 	assert.Equal(t, initiatorCode, responderCode)
@@ -71,9 +71,9 @@ func TestShortAuthString_DiffersForDifferentPeers(t *testing.T) {
 	initiatorA, _ := newHandshakenSessionPairForTest(t)
 	initiatorB, _ := newHandshakenSessionPairForTest(t)
 
-	codeA, err := ShortAuthString(initiatorA)
+	codeA, err := NewNoiseChannel(nil, initiatorA).ComparisonCode()
 	require.NoError(t, err)
-	codeB, err := ShortAuthString(initiatorB)
+	codeB, err := NewNoiseChannel(nil, initiatorB).ComparisonCode()
 	require.NoError(t, err)
 
 	assert.NotEqual(t, codeA, codeB)
@@ -93,7 +93,7 @@ func TestShortAuthString_RefusesBeforeHandshakeCompletes(t *testing.T) {
 	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{LocalStaticKey: key, IsInitiator: true})
 	require.NoError(t, err)
 
-	_, err = ShortAuthString(session)
+	_, err = NewNoiseChannel(nil, session).ComparisonCode()
 	require.Error(t, err)
 }
 

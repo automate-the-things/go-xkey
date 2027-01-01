@@ -452,7 +452,7 @@ func probeWith(ctx context.Context, tr pairingproto.Transport, staticKey *bootst
 	}
 	c.printf("OK   noise handshake (identity exchange + XX)\n")
 
-	router = pairing.NewMessageRouter(tr, session, noopHandler{}, logger)
+	router = pairing.NewMessageRouter(pairing.NewNoiseChannel(tr, session), noopHandler{}, logger)
 	router.Start()
 
 	p := &prober{}

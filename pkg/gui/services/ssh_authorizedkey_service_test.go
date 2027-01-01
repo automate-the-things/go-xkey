@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -135,6 +136,63 @@ func TestSSHAuthorizedKeyService_InvalidKeyRefused(t *testing.T) {
 	stored, err := client.AuthorizedKeys().List(context.Background(), sshclient.ListAuthorizedKeysRequest{})
 	require.NoError(t, err)
 	require.Empty(t, stored)
+}
+
+// A text that is not exactly one line with one key is refused whole, and the
+// refusal is recorded without the text.
+func TestSSHAuthorizedKeyService_OnlyOneKeyPerText(t *testing.T) {
+	first, firstFP := newAuthorizedLine(t, "first@host")
+	second, _ := newAuthorizedLine(t, "second@host")
+	blob := strings.Fields(first)[1]
+
+	for name, text := range map[string]string{
+		"two keys":                       first + "\n" + second,
+		"two keys and a break":           first + "\n" + second + "\n",
+		"two keys with carriage returns": first + "\r\n" + second + "\r\n",
+		"text after the key":             first + "\nnot a key",
+		"two line breaks at the end":     first + "\n\n",
+		"line break before the key":      "\n" + first,
+		"line break in the comment":      first + "\nmore",
+		"carriage return in the comment": first + "\rmore",
+		"carriage return in the key":     strings.Replace(first, blob, blob[:20]+"\r"+blob[20:], 1),
+		"NUL in the comment":             first + "\x00more",
+		"NUL at the end":                 first + "\x00",
+		"the key as its own type":        blob + " " + blob,
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := setupAuthorizedKeys(t, storage.New())
+			stored, _ := newAuthorizedLine(t, "stored@host")
+			require.NoError(t, svc.AddAuthorizedKey("stored", stored))
+			before, err := svc.ListAuthorizedKeys()
+			require.NoError(t, err)
+			log := &recordingAuditLogger{}
+			svc.SetAuditLogger(log)
+
+			err = svc.AddAuthorizedKey("laptop", text)
+			var invalid *SSHAuthorizedKeyInvalidError
+			require.ErrorAs(t, err, &invalid)
+			require.NotContains(t, err.Error(), text)
+			require.NotContains(t, err.Error(), blob)
+			requireNoKeyLine(t, log, first)
+			requireSSHAudit(t, log, audit.OpKeyCreated, sshAuditAuthorizedKeys, "laptop", "", err)
+
+			after, err := svc.ListAuthorizedKeys()
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+
+	for name, end := range map[string]string{"no break": "", "line feed": "\n", "carriage return and line feed": "\r\n"} {
+		t.Run("accepted with "+name+" at the end", func(t *testing.T) {
+			svc, _ := setupAuthorizedKeys(t, storage.New())
+			require.NoError(t, svc.AddAuthorizedKey("laptop", first+end))
+			got, err := svc.ListAuthorizedKeys()
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Equal(t, first, got[0].Line)
+			require.Equal(t, firstFP, got[0].Fingerprint)
+		})
+	}
 }
 
 func TestSSHAuthorizedKeyService_WithoutClient(t *testing.T) {
@@ -292,6 +350,101 @@ func TestSSHAuthorizedKeyService_ChangesAreAudited(t *testing.T) {
 		require.NoError(t, svc.RemoveAuthorizedKey(name))
 		requireNoKeyLine(t, log, name)
 		requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditAuthorizedKeys, nameFingerprint, nameFingerprint, nil)
+	})
+}
+
+// The caller gets the error of the store as it is, and the audit entry has the
+// fingerprint in the place of the line and of the key in it.
+func TestSSHAuthorizedKeyService_AuditHidesTheLineInAStoreError(t *testing.T) {
+	line, fingerprint := newAuthorizedLine(t, "laptop@host")
+	blob := strings.Fields(line)[1]
+
+	for name, tc := range map[string]struct{ text, fault, reason string }{
+		"line":                  {line, "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
+		"line with a break":     {line + "\n", "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
+		"quoted line":           {"from=\"10.0.0.1\" " + line, fmt.Sprintf("cannot write %q", "from=\"10.0.0.1\" "+line), "cannot write \"" + fingerprint + "\""},
+		"key data":              {line, "cannot write <" + blob + ">", "cannot write <" + fingerprint + ">"},
+		"line and the key data": {line, line + ": " + blob, fingerprint + ": " + fingerprint},
+	} {
+		t.Run(name, func(t *testing.T) {
+			errStore := errors.New(tc.fault)
+			svc, _ := setupAuthorizedKeys(t, &faultyAuthorizedKeyStore{
+				faultyHostKeyStore: &faultyHostKeyStore{Backend: storage.New()}, writeErr: errStore,
+			})
+			log := &recordingAuditLogger{}
+			svc.SetAuditLogger(log)
+
+			err := svc.AddAuthorizedKey("laptop", tc.text)
+			require.ErrorIs(t, err, errStore)
+			require.ErrorContains(t, err, tc.fault)
+			requireNoKeyLine(t, log, line)
+			requireSSHAudit(t, log, audit.OpKeyCreated, sshAuditAuthorizedKeys, "laptop", fingerprint,
+				errors.New(strings.ReplaceAll(err.Error(), tc.fault, tc.reason)))
+		})
+	}
+}
+
+// A key in the name does not reach the audit log, wherever it stands in it.
+func TestSSHAuthorizedKeyService_AuditHidesAKeyInTheName(t *testing.T) {
+	line, fingerprint := newKeyLineName(t)
+	blob := strings.Fields(line)[1]
+	require.NotContains(t, blob, "=")
+
+	for name, entry := range map[string]string{
+		"one word before the line":   "laptop " + line,
+		"some words before the line": "the key of my laptop " + line,
+		"words before the key data":  "the key of my laptop " + blob,
+		"key data alone":             blob,
+		"key data in brackets":       "my laptop (" + blob + ")",
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := setupAuthorizedKeys(t, storage.New())
+			log := &recordingAuditLogger{}
+			svc.SetAuditLogger(log)
+
+			err := svc.RemoveAuthorizedKey(entry)
+			require.ErrorContains(t, err, entry)
+			requireNoKeyLine(t, log, line)
+			requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditAuthorizedKeys, fingerprint, "",
+				errors.New(strings.ReplaceAll(err.Error(), entry, fingerprint)))
+		})
+	}
+}
+
+// runWithSetters calls operation again and again while set runs in another
+// goroutine, for the race detector.
+func runWithSetters(t *testing.T, set func(), operation func()) {
+	t.Helper()
+	const rounds = 50
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range rounds {
+			set()
+		}
+	}()
+	for range rounds {
+		operation()
+	}
+	wg.Wait()
+}
+
+func TestSSHAuthorizedKeyService_SettersDuringOperations(t *testing.T) {
+	svc, client := setupAuthorizedKeys(t, storage.New())
+	line, _ := newAuthorizedLine(t, "laptop")
+	log := &recordingAuditLogger{}
+
+	runWithSetters(t, func() {
+		svc.SetContext(context.Background())
+		svc.SetEmbeddedClient(client)
+		svc.SetAuditLogger(log)
+	}, func() {
+		require.NoError(t, svc.AddAuthorizedKey("laptop", line))
+		got, err := svc.ListAuthorizedKeys()
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.NoError(t, svc.RemoveAuthorizedKey("laptop"))
 	})
 }
 

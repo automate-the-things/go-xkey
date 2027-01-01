@@ -1,6 +1,6 @@
 # Platform Trust — API
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
@@ -95,8 +95,7 @@ The URL must be `https`; anything else is `ErrInvalidURL`.
 | Thing | Where | Notes |
 |---|---|---|
 | Stored certificates, purposes, sources | `go-xkms/pkg/attestation/truststore` | keyed by fingerprint |
-| NSS database integration | `pkg/nssdb` | `trust install` / `uninstall` |
-| OS trust store | system-dependent | mutated by `trust install` |
+| OS trust store | system-dependent, through `truststore.NewOSCertStore` | mutated by `trust install` / `uninstall` and `--install-system` |
 
 xkey serves no network API for its truststore. With an xkmsd endpoint
 configured, the `trust` verbs act on the server's trust-root store through its
@@ -117,6 +116,8 @@ RPCs instead of the local store, and never fall back to it:
 Bootstrap returns the library's typed errors — `ErrInvalidMode`,
 `ErrModeNotConfigured`, `ErrServerURLRequired`, and `*FetchError` (carrying the
 attempted `Mode`, matching `ErrFetch`, unwrapping to the truststrap cause).
+`trust bootstrap` always runs the library in `auto` mode, so its `*FetchError`
+has the `Mode` `auto`. When the methods fail, the cause names each of them.
 Before that, `trust bootstrap` checks its settings. A server URL that is not
 `https` or has no host name is `ErrTrustServerURLNotHTTPS`, and nothing is sent.
 A server that does not prove the configured identity is
@@ -148,6 +149,6 @@ separate error set: CLI-level sentinels `ErrTrustFetchInvalidArgs`,
 `/v1/ca/bootstrap` sits on its own prefix, deliberately — it is the one route a
 bare client hard-codes, versioned independently of the authenticated API.
 
-The purpose vocabulary is xkey's own and is a closed set. Adding a purpose is
+The purpose vocabulary comes from `go-xkms/pkg/attestation/truststore` and is a closed set. Adding a purpose is
 additive; removing or renaming one invalidates existing classifications, which
 is a data migration rather than a code change.
