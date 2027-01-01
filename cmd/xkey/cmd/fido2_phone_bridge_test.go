@@ -18,6 +18,8 @@ package cmd
 import (
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -127,7 +129,11 @@ func TestCreateFIDO2PhoneKeyBackend_BridgeFollowsTheLoadedConfig(t *testing.T) {
 			if tc.env != "" {
 				t.Setenv("XKEY_XKMSD_ENABLED", tc.env)
 			}
-			loadTestConfigFile(t, tc.file)
+			// Loading a file replaces the configuration pairedSignerPhone set up,
+			// so the file names a local status list: the test downloads nothing.
+			statusFile := filepath.Join(t.TempDir(), "status.json")
+			require.NoError(t, os.WriteFile(statusFile, []byte(`{"entries":{}}`), 0o600))
+			loadTestConfigFile(t, tc.file+"phone:\n  attestation_status_file: "+statusFile+"\n")
 
 			var dialled *XKMSdBridgeConfig
 			saved := dialPhoneBridgeXKMSd
