@@ -30,6 +30,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
+	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 )
 
 // isolateDeviceBarrierHome gives a test its own xkey home so
@@ -268,6 +269,87 @@ func TestOpenDeviceLinkKeyStore_CloseReleasesBoth(t *testing.T) {
 	require.Error(t, err, "the barrier is sealed again")
 }
 
+// simulatedTPM2Barrier makes the device barrier under a provisioned TPM
+// simulator, with password unless it is empty, and returns the simulator. The
+// auto-unseal policy finds no TPM, and the direct way finds this one.
+func simulatedTPM2Barrier(t *testing.T, password string) (tpm xkms.TrustedPlatformModule, opened *int, closed *closeCounter) {
+	t.Helper()
+	t.Setenv("XKEY_BARRIER_PASSWORD", "")
+	device, err := localtpm.OpenDevice(localtpm.DeviceParams{DataDir: t.TempDir(), UseSimulator: true, Logger: discardLogger()})
+	require.NoError(t, err, "the TPM simulator must be available; build with -tags tpm_simulator")
+	t.Cleanup(func() { assert.NoError(t, device.Close()) })
+	tpm = device.TPM()
+	require.NoError(t, tpm.Provision(nil))
+	cfg := xkms.DefaultTPMConfig
+	require.NoError(t, xkmstest.EnrollPlatformSRK(tpm, &cfg))
+
+	home, err := resolveInvokingUserHome()
+	require.NoError(t, err)
+	dataDir, err := home.EnsureDataDir()
+	require.NoError(t, err)
+	svc := services.NewBarrierService(home.Root, discardLogger())
+	svc.SetDataDir(dataDir)
+	svc.SetTPMSealerFunc(func() xkms.Sealer { return tpm })
+	require.NoError(t, svc.Initialize(password, string(xkms.StrategyTPM2)))
+	require.NoError(t, svc.Seal())
+
+	previousHost := openLocalTPMHost
+	openLocalTPMHost = func(params localtpm.DeviceParams, _ func(string) (xkms.StorageBackend, error)) (*localtpm.Host, error) {
+		return nil, &localtpm.DeviceError{Device: params.Device, Err: fs.ErrNotExist}
+	}
+	t.Cleanup(func() { openLocalTPMHost = previousHost })
+	opened, closed = countLinkKeyTPM(t)
+	openLinkKeyTPM = func(*slog.Logger, string, string) (xkms.TrustedPlatformModule, io.Closer, error) {
+		*opened++
+		return tpm, closed, nil
+	}
+	return tpm, opened, closed
+}
+
+func TestOpenDeviceLinkKeyStore_BarrierOfTheTPM(t *testing.T) {
+	for name, password := range map[string]string{
+		"without a password": "",
+		"with a password":    "correct-horse-battery-staple",
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateDeviceBarrierHome(t)
+			tpm, opened, closed := simulatedTPM2Barrier(t, password)
+			t.Setenv("XKEY_BARRIER_PASSWORD", password)
+			storages := recordDeviceBarrierStorage(t)
+
+			store, closeStore, err := openDeviceLinkKeyStore(deviceBarrierCommand(t))
+			require.NoError(t, err)
+			require.NotNil(t, store.Barrier)
+			assert.Same(t, tpm, store.TPM, "the barrier and the store share one connection")
+
+			for keyType, heldBy := range map[pairing.LinkKeyType]pairing.LinkKeyHolder{
+				pairing.DefaultLinkKeyType: pairing.LinkKeyHeldByTPM,
+				pairing.LinkKeyEd25519:     pairing.LinkKeyHeldByBarrier,
+			} {
+				record, err := store.Create(keyType)
+				require.NoError(t, err)
+				assert.Equal(t, heldBy, record.HeldBy)
+				key, err := store.Open(record)
+				require.NoError(t, err)
+				key.Destroy()
+			}
+			assert.Equal(t, 1, *opened)
+			assert.Zero(t, closed.closed, "the store still needs the TPM")
+
+			closeStore()
+			closeStore()
+			assert.Equal(t, 1, *opened)
+			assert.Equal(t, 1, closed.closed)
+			_, err = store.Barrier.Encrypt([]byte("data"))
+			require.Error(t, err, "the barrier is sealed again")
+			require.NotEmpty(t, *storages)
+			for _, storage := range *storages {
+				_, err = storage.Exists(t.Context(), "any")
+				require.Error(t, err, "the storage is closed")
+			}
+		})
+	}
+}
 
 func TestOpenDeviceLinkKeyStore_CloseReleasesTheStorage(t *testing.T) {
 	isolateDeviceBarrierHome(t)
