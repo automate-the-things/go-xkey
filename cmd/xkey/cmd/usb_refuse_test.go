@@ -79,12 +79,14 @@ var usbNoAddressVerbs = map[string]string{ // group: commands
 	"fido2":               "change-so-pin init-token status",
 	"fido2 policy":        "delete get list set",
 	"fido2 profile":       "set show",
+	"git-signing":         "disable status",
 	"luks2":               "import-data lock migrate seal unseal wipe",
 	"oath":                "add generate list pull push remove scan sync",
 	"oidc":                "aws status stop",
 	"password":            "type",
 	"pin":                 "change-so change-user reset-lockout set-so set-user status verify",
 	"piv":                 "csr delete export generate import list phone-generate phone-list phone-pull-cert phone-push-cert show status store",
+	"share":               "delete list",
 	"ssh local":           "hosts keys",
 	"ssh profile":         "add list mv remove",
 	"ssh sessions":        "list remove",
@@ -378,6 +380,15 @@ func TestUSBRefusal_SSHServerFlag(t *testing.T) {
 		err := executeRoot(t, "ssh", "keys", "list", "--server", " usb://1:4")
 		requireUSBRefusal(t, err, "ssh keys list", usbTCPRoute)
 	})
+	t.Run("the endpoint checks the flag too", func(t *testing.T) {
+		isolateUSBRefusal(t)
+		storeServerLogin(t)
+		store := gitSigningStoreCmd(t.Context())
+		require.NoError(t, store.Flags().Set("server", "usb://"))
+
+		_, _, err := sshServerEndpoint(store)
+		requireUSBRefusal(t, err, "", usbTCPRoute)
+	})
 	t.Run("the flag wins over a shared usb URL", func(t *testing.T) {
 		isolateUSBRefusal(t)
 		t.Setenv(envXKMSdURL, "usb://")
@@ -392,6 +403,38 @@ func TestUSBRefusal_SSHServerFlag(t *testing.T) {
 
 		assert.NoError(t, executeRoot(t, "ssh", "keys", "list", "--local"))
 	})
+}
+
+// TestUSBRefusal_GitSigningEnable has the flags of git-signing enable that
+// decide which store holds the key. Its --local is the repository.
+func TestUSBRefusal_GitSigningEnable(t *testing.T) {
+	tests := []struct {
+		name    string
+		shared  string
+		args    []string
+		refused bool
+	}{
+		{name: "--local is not the local store", shared: "usb://", args: []string{"--local"}, refused: true},
+		{name: "--global", shared: "usb://", args: []string{"--global"}, refused: true},
+		{name: "--server", args: []string{"--server", " usb://1:4"}, refused: true},
+		{name: "--server wins over --local-store", args: []string{"--server", "usb://", "--local-store"}, refused: true},
+		{name: "--server wins over the shared address", shared: "usb://", args: []string{"--server", "http://127.0.0.1:1"}},
+		{name: "--local-store reads no server address", shared: "usb://", args: []string{"--local-store"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateUSBRefusal(t)
+			t.Setenv(envXKMSdURL, tt.shared)
+
+			err := executeRoot(t, append([]string{"git-signing", "enable", "--key", "none", "--dry-run"}, tt.args...)...)
+			if tt.refused {
+				requireUSBRefusal(t, err, "git-signing enable", usbTCPRoute)
+				return
+			}
+			require.Error(t, err, "there is no such key")
+			assert.NotErrorIs(t, err, ErrXKMSdUSBNotCarried)
+		})
+	}
 }
 
 func TestUSBRefusal_TrustFetchBeforeFetch(t *testing.T) {

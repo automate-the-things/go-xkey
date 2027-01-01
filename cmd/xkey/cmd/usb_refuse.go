@@ -78,6 +78,8 @@ var usbRefusedSharedVerbs = map[string]bool{
 
 	"fido2 provision-attestation": true,
 
+	"git-signing enable": true,
+
 	"key ota-image create": true,
 	"key ota-image export": true,
 	"key ota-image rotate": true,
@@ -191,12 +193,17 @@ func refuseSharedUSBURL(cmd *cobra.Command) error {
 	if !usbRefusedSharedVerbs[verb] {
 		return nil
 	}
-	if local, err := commandFlagBool(cmd, "local"); err == nil && local {
-		return nil
+	localFlag, serverWins := "local", strings.HasPrefix(verb, "ssh ")
+	if verb == "git-signing enable" {
+		// Its --local is the repository, not the store.
+		localFlag, serverWins = gitSigningLocalStoreFlag, true
 	}
-	// sshServerEndpoint checks the --server value, which wins over the shared
-	// address there. device enroll has a --server too and reads both.
-	if strings.HasPrefix(verb, "ssh ") && strings.TrimSpace(commandFlagString(cmd, "server")) != "" {
+	// The order of sshServerEndpoint: --server wins over the local store and the
+	// shared address. device enroll has a --server too and reads both.
+	if server := strings.TrimSpace(commandFlagString(cmd, "server")); serverWins && server != "" {
+		return refuseUSBURL(cmd, server)
+	}
+	if local, err := commandFlagBool(cmd, localFlag); err == nil && local {
 		return nil
 	}
 	return refuseUSBURL(cmd, resolveXKMSdURL())
