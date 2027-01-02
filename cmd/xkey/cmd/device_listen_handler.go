@@ -241,9 +241,16 @@ func initTPMForAttestation(
 		storeDir, enrollErr = enrollmentTPMStoreDir()
 	}
 	tpmModule, err := openAttestationTPM(devicePath, pcrBank, storeDir, logger)
-	if err != nil && errors.Is(err, tpmparams.ErrStoreOpen) {
-		enrollErr = err
+	if err != nil && storeDir != "" {
+		// The store can fail the open in more ways than by not opening
+		// itself, for example with a key in it that this TPM does not load.
+		// When the TPM does not open without it either, the store was not
+		// the reason and the second error is the TPM's own.
+		storeErr := err
 		tpmModule, err = openAttestationTPM(devicePath, pcrBank, "", logger)
+		if err == nil {
+			enrollErr = storeErr
+		}
 	}
 	if err != nil {
 		// Check if it's a "not initialized" error which means TPM is present but not provisioned
