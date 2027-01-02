@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,6 +62,7 @@ var (
 // Compile-time interface checks.
 var (
 	_ pairingproto.Transport = (*BLETransport)(nil)
+	_ pairedPhoneScanner     = (*BLETransport)(nil)
 	_ BLECapableTransport    = (*BLETransport)(nil)
 )
 
@@ -357,8 +359,22 @@ func (t *BLETransport) ScanAll(ctx context.Context) ([]ScanResult, error) {
 	return t.ScanWithOptions(ctx, false)
 }
 
+// scanUntil searches for all xKey devices until timeout, or until the one with
+// address is found. With an empty address it does what ScanAll does.
+func (t *BLETransport) scanUntil(ctx context.Context, address string) ([]ScanResult, error) {
+	return t.scan(ctx, func(device ScanResult) bool {
+		return address != "" && strings.EqualFold(device.Address, address)
+	})
+}
+
 // ScanWithOptions searches for xKey devices with configurable behavior.
 func (t *BLETransport) ScanWithOptions(ctx context.Context, stopOnFirst bool) ([]ScanResult, error) {
+	return t.scan(ctx, func(ScanResult) bool { return stopOnFirst })
+}
+
+// scan searches for xKey devices until timeout, or until stopAt reports true
+// for a new device.
+func (t *BLETransport) scan(ctx context.Context, stopAt func(ScanResult) bool) ([]ScanResult, error) {
 	if t.adapter == nil {
 		return nil, ErrBLEUnavailable
 	}
@@ -387,7 +403,7 @@ func (t *BLETransport) ScanWithOptions(ctx context.Context, stopOnFirst bool) ([
 		}
 	}()
 
-	t.log.Debug("starting BLE scan", "timeout", t.cfg.ScanTimeout, "stopOnFirst", stopOnFirst)
+	t.log.Debug("starting BLE scan", "timeout", t.cfg.ScanTimeout)
 
 	// Start scan in goroutine because Scan() blocks until StopScan() is called
 	go func() {
@@ -416,27 +432,29 @@ func (t *BLETransport) ScanWithOptions(ctx context.Context, stopOnFirst bool) ([
 			if result.HasServiceUUID(XKeyServiceUUID) {
 				mu.Lock()
 				// Check for duplicates (same address)
-				isDuplicate := false
-				for _, d := range devices {
-					if d.Address == result.Address.String() {
-						isDuplicate = true
-						break
+				known := slices.IndexFunc(devices, func(d ScanResult) bool {
+					return d.Address == result.Address.String()
+				})
+				if known >= 0 {
+					// The name often comes only with a later advertisement.
+					if devices[known].LocalName == "" {
+						devices[known].LocalName = result.LocalName()
 					}
-				}
-				if !isDuplicate {
-					devices = append(devices, ScanResult{
+				} else {
+					device := ScanResult{
 						Address:   result.Address.String(),
 						LocalName: result.LocalName(),
 						RSSI:      result.RSSI,
-					})
+					}
+					devices = append(devices, device)
 					t.log.Info("found xKey device",
-						"address", result.Address.String(),
-						"name", result.LocalName(),
+						"address", device.Address,
+						"name", device.LocalName,
 					)
-					// Signal that we found a device. The send never blocks: one
+					// Signal that the scan can end. The send never blocks: one
 					// pending signal is enough to stop the scan, and a blocked
 					// callback would hold mu and leak the scan goroutine.
-					if stopOnFirst {
+					if stopAt(device) {
 						select {
 						case found <- struct{}{}:
 						default:
@@ -449,10 +467,10 @@ func (t *BLETransport) ScanWithOptions(ctx context.Context, stopOnFirst bool) ([
 		scanErr <- err
 	}()
 
-	// Wait for first device found, context cancellation, or timeout
+	// Wait for the device that ends the scan, context cancellation, or timeout
 	select {
 	case <-found:
-		t.log.Debug("stopping scan - xKey device found")
+		t.log.Debug("stopping scan - device found")
 	case <-scanCtx.Done():
 		t.log.Debug("scan timeout reached")
 	case err := <-scanErr:
@@ -469,8 +487,11 @@ func (t *BLETransport) ScanWithOptions(ctx context.Context, stopOnFirst bool) ([
 	}
 	t.log.Debug("StopScan completed")
 
+	// A callback may still run after the scan stopped.
+	mu.Lock()
+	defer mu.Unlock()
 	t.log.Info("scan complete", "devicesFound", len(devices))
-	return devices, nil
+	return slices.Clone(devices), nil
 }
 
 // parseMACAddress parses a MAC address string into a bluetooth.Address.

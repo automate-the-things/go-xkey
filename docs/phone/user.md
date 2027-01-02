@@ -94,6 +94,8 @@ every flag, including `--device` and `--allow-sync`; the config key
 | `device '<name>' not found in paired devices` | `--phone-device` does not match any name or address in your paired devices; run `xkey device list` |
 | Pairing refuses with "barrier password required" | A barrier is initialized on this host and no password was given. Pass `--barrier-password-stdin` or `--barrier-password-file` to `xkey device pair`, or set `XKEY_BARRIER_PASSWORD`. In the GUI, unlock the barrier first. `xkey barrier unseal` only checks the password; it does not leave the barrier open for later commands |
 | Connection drops when the phone's Bluetooth address changes | Expected on Android — it rotates its BLE address periodically; xkey rescans and updates the saved address automatically |
+| Connecting takes as long as the scan time (30 seconds by default) | No phone with the saved address was found, so xkey looks at every xKey phone nearby to find the paired one. This is normal after the phone changed its address |
+| `phones were found, but none is the paired one` | Other phones with the xKey app are nearby and the paired one is not, or its app was set up again and has a new key. Bring the paired phone near, or pair it again |
 
 ## See also
 

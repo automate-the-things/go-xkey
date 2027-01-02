@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -273,6 +274,48 @@ func TestBLETransport_ScanAll_CollectsUntilTimeout(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].Address != phoneAddr || got[1].Address != bondedAddr {
 		t.Fatalf("ScanAll() = %+v, want %s then %s once each", got, phoneAddr, bondedAddr)
+	}
+}
+
+// TestBLETransport_ScanUntil proves that the scan goes on after the first xKey
+// device, and ends before its time only at the asked address.
+func TestBLETransport_ScanUntil(t *testing.T) {
+	const thirdAddr = "AA:BB:CC:DD:EE:03"
+	tablet := ScanResult{Address: bondedAddr, LocalName: "Tablet", RSSI: -60}
+	phone := ScanResult{Address: phoneAddr, LocalName: "Pixel", RSSI: -60}
+	for _, tt := range []struct {
+		name    string
+		address string
+		timeout time.Duration
+		want    []ScanResult
+	}{
+		{name: "ends at the address", address: strings.ToLower(phoneAddr), timeout: time.Minute, want: []ScanResult{tablet, phone}},
+		{name: "address not found", address: thirdAddr, timeout: 20 * time.Millisecond, want: []ScanResult{tablet, phone}},
+		{name: "no address", timeout: 20 * time.Millisecond, want: []ScanResult{tablet, phone}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			central := &fakeCentral{results: []bluetooth.ScanResult{
+				// The name of the tablet comes with its second advertisement.
+				scanResult(t, bondedAddr, "", XKeyServiceUUID),
+				scanResult(t, bondedAddr, "Tablet", XKeyServiceUUID),
+				scanResult(t, phoneAddr, "Pixel", XKeyServiceUUID),
+			}}
+			tr := newCentralTransport(t, central, newFakeBluetoothctl())
+			tr.cfg.ScanTimeout = tt.timeout
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			got, err := tr.scanUntil(ctx, tt.address)
+			if err != nil {
+				t.Fatalf("scanUntil() error = %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("scanUntil() = %+v, want %+v", got, tt.want)
+			}
+			if ctx.Err() != nil {
+				t.Fatal("scanUntil() went on after it found the address")
+			}
+		})
 	}
 }
 

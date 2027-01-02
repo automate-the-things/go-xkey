@@ -50,6 +50,12 @@ the phone), `Close`, `IsConnected`, `ConnectedAddress`,
 `SendPairingConfirm`, `ListFido2Credentials`, `SignFido2Assertion`,
 `Notifier` (`pkg/phone/phone.go:460-1715`).
 
+`ConnectedAddress` is empty until the phone has passed the identity check, so
+an address that a caller saves is the one of the paired phone. `DeviceName` is
+the name of the phone: audit events carry it, and a connect tries the phones
+that advertise it before the others
+([architecture.md](architecture.md#which-phone-is-the-paired-one)).
+
 ### Transports
 
 ```go
@@ -214,6 +220,7 @@ transport. Phone-only sentinels:
 | `ErrBLEPeripheralStopped` | Peripheral stopped; no further connections accepted |
 | `ErrAdapterDisabled` | Bluetooth adapter disabled |
 | `ErrServiceNotFound` / `ErrCharacteristicNotFound` | The xKey BLE GATT service/characteristic was not found — see [../ble/](../ble/architecture.md) |
+| `ErrUntrustedDevice` | A phone failed the identity check. A BLE connect returns it when phones were found and none is the paired one; the error also matches the failure of each phone, such as `ErrStaticKeyMismatch`. When no phone was found it is `ErrDeviceNotFound` |
 | `ErrDBusStaleObject` | BlueZ D-Bus stale object; caller should re-scan |
 | `ErrShutdownIncomplete` | `Close`/`Stop` could not confirm every reader finished; the component IS shut down, but a caller that supplied a *borrowed* static key must not destroy it on this error — see the doc comment at `errors.go:151-169` |
 | `ErrLiveAttestationUnavailable` | `RequireLiveAttestation` set with no `LiveAttest` verifier configured — a refusal, not a skip (`errors.go:35-44`) |

@@ -91,7 +91,8 @@ Nothing here is a fixed "phone is always the server" design:
 
 - **Desktop as BLE central, phone as GATT peripheral** — the ordinary case.
   `BLETransport` scans, connects, and drives the Noise XX handshake as
-  initiator (`pkg/phone/phone.go:501-721`).
+  initiator (`pkg/phone/phone.go:501-721`). With several phones nearby, see
+  [Which phone is the paired one](#which-phone-is-the-paired-one).
 - **Desktop as BLE peripheral, phone as GATT central** — `BLEPeripheral`
   advertises and accepts a connection, driving the handshake as responder.
   Wired into `xkey device listen` (`cmd/xkey/cmd/device_listen.go:249`);
@@ -116,6 +117,29 @@ Nothing here is a fixed "phone is always the server" design:
 Every one of these is a `pairingproto.Transport`; the Noise session and JSON-RPC
 framing above the transport are identical regardless of which one carries
 it (phone-hsm's [architecture.md](../phone-hsm/architecture.md)).
+
+## Which phone is the paired one
+
+Every xKey phone advertises the same service, and a phone changes its BLE
+address, so neither the address nor the name proves which phone it is. A BLE
+connect with a pairing record (an expected static key or device fingerprint)
+treats both as hints for the order only:
+
+1. The scan collects every phone within the scan time, and ends early when it
+   finds the one at the saved address. It uses at most half of the time that
+   is left to the connect.
+2. The phone at the saved address is tried first, then those with the saved
+   name, then the others.
+3. The identity check decides: the handshake with the expected static key, the
+   device fingerprint, and the live attestation where it is required. A phone
+   that fails it is disconnected and not tried again in that connect. Its BlueZ
+   entry stays.
+4. A connection that fails for another reason gets the usual recovery, and the
+   phones are scanned again, at most three times.
+
+One connect makes at most eight connections, and with several phones each one
+has the connect timeout to finish its key exchange. Without a pairing record the
+connect uses the first phone found.
 
 ## Device-fingerprint continuity vs. live attestation
 
