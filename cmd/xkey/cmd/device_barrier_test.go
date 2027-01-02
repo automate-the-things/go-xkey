@@ -138,8 +138,6 @@ func TestOpenDeviceBarrier_EnvVarPasswordSucceeds(t *testing.T) {
 	closeBarrier()
 }
 
-// failLinkKeyTPM makes every opening of this host's TPM fail with cause, so
-// that no test reaches a real one.
 // recordDeviceBarrierStorage returns the storages that are opened for the
 // device barrier, in order.
 func recordDeviceBarrierStorage(t *testing.T) *[]xkms.StorageBackend {
@@ -157,6 +155,8 @@ func recordDeviceBarrierStorage(t *testing.T) *[]xkms.StorageBackend {
 	return opened
 }
 
+// failLinkKeyTPM makes every opening of this host's TPM fail with cause, so
+// that no test reaches a real one.
 func failLinkKeyTPM(t *testing.T, cause error) {
 	t.Helper()
 	previous := openLocalTPMDevice
@@ -263,6 +263,7 @@ func TestOpenDeviceLinkKeyStore_CloseReleasesBoth(t *testing.T) {
 	assert.Equal(t, 1, *opened)
 	assert.Zero(t, closed.closed, "the store may still need the TPM")
 
+	closeStore()
 	closeStore()
 	assert.Equal(t, 1, closed.closed)
 	_, err = store.Barrier.Encrypt([]byte("data"))
