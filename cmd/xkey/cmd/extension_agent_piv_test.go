@@ -446,11 +446,12 @@ func TestRunPIVDelete_DeclinedConfirmationKeepsCertificate(t *testing.T) {
 
 	pipeStdin(t, "n\n")
 
-	cmd, buf := newPIVDeleteTestCmd(t, false)
+	cmd, out := newPIVDeleteTestCmd(t, false)
+	var errOut bytes.Buffer
+	cmd.SetErr(&errOut)
 	require.NoError(t, runPIVDelete(cmd, []string{string(xkms.PIVSlotAuthentication)}))
-	out := buf.String()
-	assert.Contains(t, out, "Subject: keeper")
-	assert.Contains(t, out, "Deletion cancelled.")
+	assert.Contains(t, errOut.String(), "Subject: keeper")
+	assert.Contains(t, out.String(), "Deletion cancelled.")
 
 	listOut, err := runDetached(t, runPIVList)
 	require.NoError(t, err)

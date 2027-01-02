@@ -17,8 +17,11 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"io"
 	"os"
@@ -79,15 +82,7 @@ func TestRunPivGenerate_RunsUnderTheCommandContext(t *testing.T) {
 	require.NoError(t, runPivGenerate(gen, []string{slot}))
 	require.NotEmpty(t, out.String())
 
-	resp, err := xkms.GetPIVCertificate(gen.Context(), &transport.GetPIVCertificateRequest{
-		Backend: string(PIVBackendSoftware),
-		Slot:    slot,
-		Format:  "pem",
-	})
-	require.NoError(t, err)
-	block, _ := pem.Decode(resp.Certificate)
-	require.NotNil(t, block, "the stored slot certificate is PEM")
-	cert, err := x509.ParseCertificate(block.Bytes)
+	cert, err := slotCertForTest(t)
 	require.NoError(t, err)
 	require.NotEmpty(t, cert.Subject.OrganizationalUnit)
 	require.Equal(t, tenant, cert.Subject.OrganizationalUnit[0],
@@ -235,6 +230,159 @@ func TestRunPivGenerate_FailedLookupLeavesTheSlot(t *testing.T) {
 	}
 }
 
+// addKeyForTest puts a key in xKey's key store, which does not keep the PIV slot
+// of a key.
+func addKeyForTest(t *testing.T, name string) *xkms.KeyAttributes {
+	t.Helper()
+	cmd, _ := newPIVGenerateTestCmd(t)
+	require.NoError(t, ensurePIVInitialized(cmd, mustBuildPIVConfig(t, nil), discardLogger()))
+	attrs := &xkms.KeyAttributes{
+		CN: name, KeyType: xkms.KeyTypeSigning, StoreType: xkms.StoreSoftware,
+		KeyAlgorithm: x509.ECDSA, ECCAttributes: &xkms.ECCAttributes{Curve: elliptic.P256()},
+	}
+	backend, err := xkms.GetBackend(string(PIVBackendSoftware))
+	require.NoError(t, err)
+	_, err = backend.GenerateECDSA(t.Context(), attrs)
+	require.NoError(t, err)
+	return attrs
+}
+
+// signWithKeyForTest signs with a key of xKey's key store and returns its
+// public key.
+func signWithKeyForTest(t *testing.T, attrs *xkms.KeyAttributes) *ecdsa.PublicKey {
+	t.Helper()
+	backend, err := xkms.GetBackend(string(PIVBackendSoftware))
+	require.NoError(t, err)
+	signer, err := backend.Signer(t.Context(), attrs)
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("message"))
+	signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	public, ok := signer.Public().(*ecdsa.PublicKey)
+	require.True(t, ok)
+	require.True(t, ecdsa.VerifyASN1(public, digest[:], signature))
+	return public
+}
+
+// The refusal needs no PKCS#11 support in the build.
+func TestCheckPIVSlotKeyName(t *testing.T) {
+	inSlot := newTokenKeyForTest(t, "login", "9a")
+	named := newTokenKeyForTest(t, "piv-9a", "9a")
+	noSlot := newTokenKeyForTest(t, "piv-9a", "")
+	misnamed := newTokenKeyForTest(t, "piv-9a", "9c")
+	tenantKey := newTokenKeyForTest(t, "piv-9a", "")
+	tenantKey.tenant = "other"
+
+	for name, tc := range map[string]struct {
+		listed  []tokenKey
+		held    crypto.PublicKey
+		listErr error
+		wantErr error
+	}{
+		"no key":                                {},
+		"no key has the name":                   {listed: []tokenKey{inSlot}, held: inSlot.signer.Public()},
+		"a tenant's key has the name":           {listed: []tokenKey{tenantKey, inSlot}, held: inSlot.signer.Public()},
+		"own key states the slot":               {listed: []tokenKey{named}, held: named.signer.Public()},
+		"own key states no slot":                {listed: []tokenKey{noSlot}, held: noSlot.signer.Public()},
+		"other key states no slot":              {listed: []tokenKey{noSlot, inSlot}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"other key states another slot":         {listed: []tokenKey{misnamed, inSlot}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"a key has the name of an empty slot":   {listed: []tokenKey{misnamed}, wantErr: errPIVSlotKeyAmbiguous},
+		"other key states the slot":             {listed: []tokenKey{named}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"two keys with the name state the slot": {listed: []tokenKey{named, named}, held: named.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"keys cannot be listed":                 {held: inSlot.signer.Public(), listErr: errTokenForTest, wantErr: errTokenForTest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withFilePIVStorage(t)
+			useTokenForTest(t, &fakePIVToken{listed: tc.listed, listErr: tc.listErr, hasSlots: true})
+			err := checkPIVSlotKeyName(t.Context(), PIVBackendPKCS11, xkms.PIVSlotAuthentication, tc.held)
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+// The slot's own key can have the name without stating the slot.
+func TestRunPivGenerate_ReplacesTheNamedKeyOfTheSlot(t *testing.T) {
+	withFilePIVStorage(t)
+	old := signWithKeyForTest(t, addKeyForTest(t, "piv-9a"))
+
+	_, stderr, err := regenerateForTest(t, strings.NewReader("y\n"))
+	require.NoError(t, err)
+	require.Contains(t, stderr, "[y/N]")
+	replaced, _ := slotStateForTest(t)
+	require.False(t, publicKeysEqual(old, replaced))
+}
+
+// A question that could not be shown has no answer.
+func TestRunPivGenerate_QuestionNotShown(t *testing.T) {
+	withFilePIVStorage(t)
+	generatePIVSlotForTest(t, "self-signed")
+	oldKey, oldCert := slotStateForTest(t)
+
+	cmd, out := newPIVGenerateTestCmd(t)
+	input := strings.NewReader("y\n")
+	cmd.SetIn(input)
+	cmd.SetErr(failingWriter{})
+	err := runPivGenerate(cmd, []string{string(xkms.PIVSlotAuthentication)})
+	require.ErrorIs(t, err, ErrPIVReplaceNotConfirmed)
+	require.ErrorContains(t, err, "disk full")
+	require.Equal(t, 2, input.Len(), "the answer is not read")
+	require.Empty(t, out.String())
+
+	newKey, newCert := slotStateForTest(t)
+	require.True(t, publicKeysEqual(oldKey, newKey), "the key is unchanged")
+	require.Equal(t, oldCert, newCert, "the certificate is unchanged")
+}
+
+// requireCertStoreClosedForTest checks that the certificate storage the last
+// command opened does not answer any more.
+func requireCertStoreClosedForTest(t *testing.T) {
+	t.Helper()
+	_, err := xkms.GetPIVCertificate(t.Context(), &transport.GetPIVCertificateRequest{
+		Backend: string(PIVBackendSoftware),
+		Slot:    string(xkms.PIVSlotAuthentication),
+		Format:  "pem",
+	})
+	require.ErrorContains(t, err, "closed")
+}
+
+func TestRunPivGenerate_ClosesTheCertificateStorage(t *testing.T) {
+	withFilePIVStorage(t)
+	home := os.Getenv("HOME")
+
+	_, _, err := regenerateForTest(t, strings.NewReader(""))
+	require.NoError(t, err)
+	requireCertStoreClosedForTest(t)
+
+	_, _, err = regenerateForTest(t, strings.NewReader("n\n"))
+	require.NoError(t, err)
+	requireCertStoreClosedForTest(t)
+
+	_, _, err = regenerateForTest(t, strings.NewReader(""))
+	require.ErrorIs(t, err, ErrPIVReplaceNotConfirmed)
+	requireCertStoreClosedForTest(t)
+
+	breakKeyStoreForTest(t, home)
+	_, _, err = regenerateForTest(t, strings.NewReader("y\n"))
+	require.Error(t, err)
+	requireCertStoreClosedForTest(t)
+}
+
+type closerForTest struct{ err error }
+
+func (c closerForTest) Close() error { return c.err }
+
+// An error of the close never hides the first error.
+func TestCloseWithError(t *testing.T) {
+	first, closing := errors.New("first"), errors.New("close")
+	require.NoError(t, closeWithError(closerForTest{}, nil))
+	require.Equal(t, first, closeWithError(closerForTest{}, first))
+	require.ErrorIs(t, closeWithError(closerForTest{err: closing}, nil), closing)
+
+	err := closeWithError(closerForTest{err: closing}, first)
+	require.ErrorIs(t, err, first)
+	require.ErrorIs(t, err, closing)
+}
+
 func TestRunPivGenerate_TPM2IsRefused(t *testing.T) {
 	dir := withFilePIVStorage(t)
 	loadedConfig.PIV.Backend = string(PIVBackendTPM2)
@@ -253,6 +401,8 @@ func TestRunPivGenerate_TPM2IsRefused(t *testing.T) {
 func TestLookUpPIVSlot_PKCS11(t *testing.T) {
 	inSlot := newTokenKeyForTest(t, "auth", "9a")
 	misnamed := newTokenKeyForTest(t, "piv-9a", "9c")
+	noSlot := newTokenKeyForTest(t, "piv-9a", "")
+	named := newTokenKeyForTest(t, "piv-9a", "9a")
 
 	for name, tc := range map[string]struct {
 		token   *fakePIVToken
@@ -263,10 +413,16 @@ func TestLookUpPIVSlot_PKCS11(t *testing.T) {
 		"unlisted key":                      {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true}, want: inSlot.signer.Public()},
 		"empty slot":                        {token: &fakePIVToken{hasSlots: true}},
 		"empty token without slots":         {token: &fakePIVToken{}},
-		"key not found in an occupied slot": {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true, slotErr: errTokenNoKeyForTest}, wantErr: errTokenForTest},
+		"key not found in an occupied slot": {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true, slotErr: errTokenNoKeyForTest}, wantErr: errPIVSlotStateUnknown},
 		"token failure":                     {token: &fakePIVToken{hasSlots: true, slotErr: errTokenForTest}, wantErr: errTokenForTest},
 		"keys cannot be listed":             {token: &fakePIVToken{hasSlots: true, listErr: errTokenForTest}, wantErr: errTokenForTest},
 		"another slot's key has the name":   {token: &fakePIVToken{listed: []tokenKey{misnamed}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+		"slot key has the name":             {token: &fakePIVToken{listed: []tokenKey{named}, hasSlots: true}, want: named.signer.Public()},
+		"slot key has only the name":        {token: &fakePIVToken{listed: []tokenKey{noSlot}, hasSlots: true}, want: noSlot.signer.Public()},
+		"name beside the slot key":          {token: &fakePIVToken{listed: []tokenKey{misnamed, inSlot}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+		"name beside an unlisted slot key":  {token: &fakePIVToken{listed: []tokenKey{noSlot}, unlisted: []tokenKey{inSlot}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+		"listed slot key cannot be reached, token without a slot model": {
+			token: &fakePIVToken{listed: []tokenKey{inSlot}, slotErr: errTokenNoKeyForTest}, wantErr: errTokenForTest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withFilePIVStorage(t)

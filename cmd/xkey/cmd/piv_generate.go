@@ -54,6 +54,10 @@ var (
 	// the question whether to replace what it holds.
 	ErrPIVReplaceNotConfirmed = errors.New("piv: the slot is not empty and no answer could be read; use --force to replace what it holds")
 
+	// errPIVSlotStateUnknown indicates a token that found no key for the slot
+	// but does not say that the slot is empty.
+	errPIVSlotStateUnknown = errors.New("piv: the token does not say whether the slot is empty, so nothing is changed")
+
 	// ErrPIVCASignedUnsupported indicates the ca-signed output format, for
 	// which xkey has no certificate authority.
 	ErrPIVCASignedUnsupported = errors.New("piv: output format ca-signed is not supported; use csr and import the signed certificate")
@@ -263,7 +267,7 @@ func init() {
 }
 
 // runPivGenerate executes the piv generate command.
-func runPivGenerate(cmd *cobra.Command, args []string) error {
+func runPivGenerate(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	logger := slog.Default()
 	pivCfg, err := buildPIVConfig(cmd)
@@ -345,6 +349,7 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { err = closeWithError(storage, err) }()
 
 	// A command run without Execute (a direct RunE call) has no context;
 	// the PIV manager reads the caller's tenant from it, so default it as
@@ -463,12 +468,15 @@ func lookUpPIVSlot(ctx context.Context, backend PIVBackendType, storage xkms.PIV
 	switch {
 	case err == nil:
 		held.key = signer.Public()
-	case errors.Is(err, ErrPIVSlotKeyNotFound),
-		errors.Is(err, xkms.ErrBackendKeyNotFound) && pivTokenSlotEmpty(backend, slot):
-		if err := checkNoPIVSlotKeyName(ctx, backend, slot); err != nil {
-			return pivSlotContents{}, err
+	case errors.Is(err, ErrPIVSlotKeyNotFound):
+	case errors.Is(err, xkms.ErrBackendKeyNotFound):
+		if emptyErr := checkPIVTokenSlotEmpty(ctx, backend, slot); emptyErr != nil {
+			return pivSlotContents{}, &SentinelCauseError{Sentinel: errPIVSlotStateUnknown, Cause: errors.Join(err, emptyErr)}
 		}
 	default:
+		return pivSlotContents{}, err
+	}
+	if err := checkPIVSlotKeyName(ctx, backend, slot, held.key); err != nil {
 		return pivSlotContents{}, err
 	}
 
@@ -479,32 +487,59 @@ func lookUpPIVSlot(ctx context.Context, backend PIVBackendType, storage xkms.PIV
 	return held, nil
 }
 
-// pivTokenSlotEmpty reports whether a token positively says that it has no PIV
-// slots or that the slot holds no key. Its "key not found" alone does not: the
-// SDK reports other failures to reach a key that way too.
-func pivTokenSlotEmpty(backendType PIVBackendType, slot xkms.PIVSlot) bool {
+// Reasons why a token does not say that a slot is empty.
+var (
+	errPIVTokenNoSlotInfo   = errors.New("piv: the key backend has no slot information")
+	errPIVTokenSlotOccupied = errors.New("piv: the token has a key for the slot")
+)
+
+// checkPIVTokenSlotEmpty fails unless a token says that the slot holds no key.
+// Its "key not found" alone does not say so: the SDK reports other failures to
+// reach a key that way too. A missing slot model does not either: the SDK has
+// one only after a login through the YubiKey library. The list of the token's
+// keys decides then.
+func checkPIVTokenSlotEmpty(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) error {
 	backend, err := xkms.GetBackend(string(backendType))
 	if err != nil {
-		return false
+		return err
 	}
 	provider, ok := backend.KeyProvider().(interface{ SlotModel() xkms.PIVSlotModel })
 	if !ok {
-		return false
+		return errPIVTokenNoSlotInfo
 	}
 	model := provider.SlotModel()
 	if model == nil {
-		return true
+		keys, err := backend.ListKeys(ctx)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if key != nil && strings.EqualFold(key.PIVSlot, string(slot)) {
+				return errPIVTokenSlotOccupied
+			}
+		}
+		return nil
 	}
 	if err := model.Refresh(); err != nil {
-		return false
+		return err
 	}
 	info, err := model.SlotOccupancy(slot)
-	return err == nil && info != nil && !info.Occupied
+	switch {
+	case err != nil:
+		return err
+	case info == nil:
+		return errPIVTokenNoSlotInfo
+	case info.Occupied:
+		return errPIVTokenSlotOccupied
+	}
+	return nil
 }
 
-// checkNoPIVSlotKeyName refuses a slot without a key when a key of another slot
-// has its key name: generation deletes every key with that name.
-func checkNoPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) error {
+// checkPIVSlotKeyName refuses a slot when a key other than held, the key in the
+// slot, has the slot's key name: generation deletes every key with that name.
+// Two keys with the name are refused too, also when both state the slot.
+// held is nil for a slot without a key.
+func checkPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot, held crypto.PublicKey) error {
 	backend, err := xkms.GetBackend(string(backendType))
 	if err != nil {
 		return err
@@ -513,27 +548,50 @@ func checkNoPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot
 	if err != nil {
 		return err
 	}
+	var named *xkms.KeyAttributes
 	for _, key := range keys {
-		if key != nil && xkms.ScopeIsSystem(key.TenantID) && key.CN == pkgxkms.PivSlotCN(slot) {
+		if key == nil || !xkms.ScopeIsSystem(key.TenantID) || key.CN != pkgxkms.PivSlotCN(slot) {
+			continue
+		}
+		if named != nil {
 			return errPIVSlotKeyAmbiguous
 		}
+		named = key
+	}
+	if named == nil {
+		return nil
+	}
+	if held == nil || named.PIVSlot != "" && !strings.EqualFold(named.PIVSlot, string(slot)) {
+		return errPIVSlotKeyAmbiguous
+	}
+	signer, err := backend.Signer(ctx, named)
+	if err != nil {
+		return errors.Join(errPIVSlotKeyAmbiguous, err)
+	}
+	if !publicKeysEqual(held, signer.Public()) {
+		return errPIVSlotKeyAmbiguous
 	}
 	return nil
 }
 
 // confirmPIVReplace says on standard error what the slot holds and asks whether
-// to replace it. Standard output can carry the CSR or the public key.
+// to replace it. Standard output can carry the CSR or the public key. The answer
+// is read only after the whole question is written.
 func confirmPIVReplace(cmd *cobra.Command, slot xkms.PIVSlot, held pivSlotContents) (bool, error) {
-	errOut := cmd.ErrOrStderr()
-	_, _ = fmt.Fprintf(errOut, "Slot %s (%s) already holds:\n", slot, xkms.PIVSlotName(slot))
+	var question strings.Builder
+	fmt.Fprintf(&question, "Slot %s (%s) already holds:\n", slot, xkms.PIVSlotName(slot))
 	if held.key != nil {
-		_, _ = fmt.Fprintf(errOut, "  Key: %s\n", formatPublicKeyInfo(&x509.Certificate{PublicKey: held.key}))
+		fmt.Fprintf(&question, "  Key: %s\n", formatPublicKeyInfo(&x509.Certificate{PublicKey: held.key}))
 	}
 	if held.cert != nil {
-		_, _ = fmt.Fprintf(errOut, "  Certificate: %s\n", held.cert.Subject)
-		_, _ = fmt.Fprintf(errOut, "  Expires: %s\n", held.cert.NotAfter.Format(time.RFC3339))
+		fmt.Fprintf(&question, "  Certificate: %s\n", held.cert.Subject)
+		fmt.Fprintf(&question, "  Expires: %s\n", held.cert.NotAfter.Format(time.RFC3339))
 	}
-	_, _ = fmt.Fprint(errOut, "A replaced key cannot be recovered.\nReplace what the slot holds [y/N]: ")
+	question.WriteString("A replaced key cannot be recovered.\nReplace what the slot holds [y/N]: ")
+	errOut := cmd.ErrOrStderr()
+	if _, err := io.WriteString(errOut, question.String()); err != nil {
+		return false, &SentinelCauseError{Sentinel: ErrPIVReplaceNotConfirmed, Cause: err}
+	}
 
 	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
@@ -552,13 +610,32 @@ func ensurePIVInitialized(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Lo
 }
 
 // initializePIV is ensurePIVInitialized for a caller that reads the certificate
-// store, which it returns.
+// store, which it returns open. The caller closes it. After a failure it is
+// closed already.
 func initializePIV(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) (xkms.PIVCertificateStorage, error) {
 	// Create storage backend.
 	storage, err := createPIVStorage(pivCfg, logger)
 	if err != nil {
 		return nil, errors.Join(ErrPIVStorageCreationFailed, err)
 	}
+	if err := registerPIVStorage(cmd, pivCfg, storage, logger); err != nil {
+		return nil, closeWithError(storage, err)
+	}
+	return storage, nil
+}
+
+// closeWithError closes c and returns err, joined with the error of the close
+// when that fails too.
+func closeWithError(c io.Closer, err error) error {
+	if closeErr := c.Close(); closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return err
+}
+
+// registerPIVStorage gives the certificate store to the PIV manager and opens
+// the key backend that belongs to it.
+func registerPIVStorage(cmd *cobra.Command, pivCfg *PIVConfig, storage xkms.PIVCertificateStorage, logger *slog.Logger) error {
 
 	// Initialize PIV manager (idempotent via sync.Once internally).
 	if initErr := xkms.InitializePIV(&xkms.PIVManagerConfig{
@@ -566,13 +643,13 @@ func initializePIV(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) (
 			string(pivCfg.Backend): storage,
 		},
 	}); initErr != nil {
-		return nil, initErr
+		return initErr
 	}
 
 	// Register the store for the backend (handles the case where PIV was
 	// already initialized but this backend was not yet registered).
 	if err := xkms.RegisterPIVStore(string(pivCfg.Backend), storage); err != nil {
-		return nil, err
+		return err
 	}
 
 	// PKCS#11 and software keys persist in a key backend the PIV manager
@@ -580,15 +657,15 @@ func initializePIV(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) (
 	switch pivCfg.Backend {
 	case PIVBackendPKCS11:
 		if err := ensurePKCS11Backend(pivCfg, logger); err != nil {
-			return nil, err
+			return err
 		}
 	case PIVBackendSoftware:
 		if err := ensureSoftwarePIVKeyStore(cmd, logger); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	return storage, nil
+	return nil
 }
 
 // parsePIVSlot parses a slot string into a PIVSlot.
