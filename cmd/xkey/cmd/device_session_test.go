@@ -17,7 +17,9 @@ package cmd
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -33,6 +35,24 @@ func TestOpenDeviceSession_BadLocalKey(t *testing.T) {
 	require.Nil(t, session)
 	require.Nil(t, cleanup)
 	require.ErrorIs(t, err, ErrSessionKeyDecode)
+}
+
+// TestPairedDeviceBackendConfigCarriesSavedName checks that the backend is told
+// the name that the phone has in its pairing record.
+func TestPairedDeviceBackendConfigCarriesSavedName(t *testing.T) {
+	device := PairedDevice{
+		Name:                 "Pixel 9",
+		Address:              "11:22:33:44:55:66",
+		LocalNoisePrivateKey: validLocalNoisePrivateKeyForTest(t),
+		NoisePublicKey:       randomNoiseKeyForTest(t),
+		DeviceFingerprint:    strings.Repeat("ab", 32),
+	}
+
+	cfg, err := newPairedDeviceBackendConfigOverBarrier(&device, nil, time.Minute, discardLogger())
+	require.NoError(t, err)
+	defer cfg.LocalStaticKey.Destroy()
+	require.Equal(t, device.Name, cfg.DeviceName)
+	require.Equal(t, device.Address, cfg.DeviceAddress)
 }
 
 // TestOpenDeviceSession_BadRemoteKey covers the second decode guard: a

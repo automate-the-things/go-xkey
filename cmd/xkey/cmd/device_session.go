@@ -330,6 +330,7 @@ func newPairedDeviceBackendConfigOverBarrier(
 
 	return &phone.PhoneKeyBackendConfig{
 		DeviceAddress: device.Address,
+		DeviceName:    device.Name,
 		// These helpers hand the backend to their caller and keep nothing, so
 		// the backend has to own the key or it would never be released.
 		LocalStaticKey:            localKey,
