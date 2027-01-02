@@ -465,10 +465,10 @@ func lookUpPIVSlot(ctx context.Context, backend PIVBackendType, storage xkms.PIV
 		held.key = signer.Public()
 	case errors.Is(err, ErrPIVSlotKeyNotFound),
 		errors.Is(err, xkms.ErrBackendKeyNotFound) && pivTokenSlotEmpty(backend, slot):
-		if err := checkNoPIVSlotKeyName(ctx, backend, slot); err != nil {
-			return pivSlotContents{}, err
-		}
 	default:
+		return pivSlotContents{}, err
+	}
+	if err := checkPIVSlotKeyName(ctx, backend, slot, held.key); err != nil {
 		return pivSlotContents{}, err
 	}
 
@@ -502,9 +502,10 @@ func pivTokenSlotEmpty(backendType PIVBackendType, slot xkms.PIVSlot) bool {
 	return err == nil && info != nil && !info.Occupied
 }
 
-// checkNoPIVSlotKeyName refuses a slot without a key when a key of another slot
-// has its key name: generation deletes every key with that name.
-func checkNoPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) error {
+// checkPIVSlotKeyName refuses a slot when a key other than held, the key in the
+// slot, has the slot's key name: generation deletes every key with that name.
+// held is nil for a slot without a key.
+func checkPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot, held crypto.PublicKey) error {
 	backend, err := xkms.GetBackend(string(backendType))
 	if err != nil {
 		return err
@@ -514,7 +515,21 @@ func checkNoPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot
 		return err
 	}
 	for _, key := range keys {
-		if key != nil && xkms.ScopeIsSystem(key.TenantID) && key.CN == pkgxkms.PivSlotCN(slot) {
+		if key == nil || !xkms.ScopeIsSystem(key.TenantID) || key.CN != pkgxkms.PivSlotCN(slot) {
+			continue
+		}
+		switch {
+		case held != nil && strings.EqualFold(key.PIVSlot, string(slot)):
+			// The one key that states the slot is the key in it.
+		case held != nil && key.PIVSlot == "":
+			named, err := backend.Signer(ctx, key)
+			if err != nil {
+				return errors.Join(errPIVSlotKeyAmbiguous, err)
+			}
+			if !publicKeysEqual(held, named.Public()) {
+				return errPIVSlotKeyAmbiguous
+			}
+		default:
 			return errPIVSlotKeyAmbiguous
 		}
 	}

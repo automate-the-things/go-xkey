@@ -17,14 +17,20 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -235,6 +241,105 @@ func TestRunPivGenerate_FailedLookupLeavesTheSlot(t *testing.T) {
 	}
 }
 
+// addKeyForTest puts a key in xKey's key store, which does not keep the PIV slot
+// of a key.
+func addKeyForTest(t *testing.T, name string) *xkms.KeyAttributes {
+	t.Helper()
+	cmd, _ := newPIVGenerateTestCmd(t)
+	require.NoError(t, ensurePIVInitialized(cmd, mustBuildPIVConfig(t, nil), discardLogger()))
+	attrs := &xkms.KeyAttributes{
+		CN: name, KeyType: xkms.KeyTypeSigning, StoreType: xkms.StoreSoftware,
+		KeyAlgorithm: x509.ECDSA, ECCAttributes: &xkms.ECCAttributes{Curve: elliptic.P256()},
+	}
+	backend, err := xkms.GetBackend(string(PIVBackendSoftware))
+	require.NoError(t, err)
+	_, err = backend.GenerateECDSA(t.Context(), attrs)
+	require.NoError(t, err)
+	return attrs
+}
+
+// signWithKeyForTest signs with a key of xKey's key store and returns its
+// public key.
+func signWithKeyForTest(t *testing.T, attrs *xkms.KeyAttributes) *ecdsa.PublicKey {
+	t.Helper()
+	backend, err := xkms.GetBackend(string(PIVBackendSoftware))
+	require.NoError(t, err)
+	signer, err := backend.Signer(t.Context(), attrs)
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte("message"))
+	signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	public, ok := signer.Public().(*ecdsa.PublicKey)
+	require.True(t, ok)
+	require.True(t, ecdsa.VerifyASN1(public, digest[:], signature))
+	return public
+}
+
+// deletingToken is a fake token that deletes keys and generates none.
+type deletingToken struct{ *fakePIVToken }
+
+func (d deletingToken) KeyProvider() xkms.KeyProvider {
+	return deletingTokenProvider{fakeTokenProvider{token: d.fakePIVToken}}
+}
+
+type deletingTokenProvider struct{ fakeTokenProvider }
+
+func (deletingTokenProvider) Capabilities() xkms.Capabilities { return xkms.Capabilities{} }
+
+func (d deletingToken) DeleteKey(_ context.Context, attrs *xkms.KeyAttributes) error {
+	d.listed = slices.DeleteFunc(d.listed, func(k tokenKey) bool { return k.name == attrs.CN && k.slot == attrs.PIVSlot })
+	return nil
+}
+
+func (d deletingToken) GenerateECDSA(context.Context, *xkms.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, errTokenForTest
+}
+
+// Generation deletes the keys that have the slot's key name. When one of them is
+// not the key the slot holds, it is refused, and --force does not change that.
+func TestRunPivGenerate_NameOfAnotherKey(t *testing.T) {
+	for name, stated := range map[string]string{"states slot 9c": "9c", "states no slot": ""} {
+		for _, force := range []string{"false", "true"} {
+			t.Run(name+"/force="+force, func(t *testing.T) {
+				withFilePIVStorage(t)
+				loadedConfig.PIV.Backend = string(PIVBackendPKCS11)
+				keys := []tokenKey{newTokenKeyForTest(t, "piv-9a", stated), newTokenKeyForTest(t, "login", "9a")}
+				token := &fakePIVToken{listed: slices.Clone(keys), hasSlots: true}
+				useTokenForTest(t, token)
+				require.NoError(t, xkms.RegisterServiceBackend(string(PIVBackendPKCS11), deletingToken{token}))
+
+				stdout, stderr, err := regenerateForTest(t, strings.NewReader("y\n"), "force", force)
+				assert.ErrorIs(t, err, errPIVSlotKeyAmbiguous)
+				assert.Empty(t, stdout)
+				assert.Empty(t, stderr)
+
+				digest := sha256.Sum256([]byte("message"))
+				for _, key := range keys {
+					signer, err := token.Signer(t.Context(), &xkms.KeyAttributes{CN: key.name, PIVSlot: key.slot})
+					require.NoError(t, err, "key %s is still there", key.name)
+					signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+					require.NoError(t, err)
+					public, ok := key.signer.Public().(*ecdsa.PublicKey)
+					require.True(t, ok)
+					require.True(t, ecdsa.VerifyASN1(public, digest[:], signature), "key %s is unchanged", key.name)
+				}
+			})
+		}
+	}
+}
+
+// The slot's own key can have the name without stating the slot.
+func TestRunPivGenerate_ReplacesTheNamedKeyOfTheSlot(t *testing.T) {
+	withFilePIVStorage(t)
+	old := signWithKeyForTest(t, addKeyForTest(t, "piv-9a"))
+
+	_, stderr, err := regenerateForTest(t, strings.NewReader("y\n"))
+	require.NoError(t, err)
+	require.Contains(t, stderr, "[y/N]")
+	replaced, _ := slotStateForTest(t)
+	require.False(t, publicKeysEqual(old, replaced))
+}
+
 func TestRunPivGenerate_TPM2IsRefused(t *testing.T) {
 	dir := withFilePIVStorage(t)
 	loadedConfig.PIV.Backend = string(PIVBackendTPM2)
@@ -253,6 +358,8 @@ func TestRunPivGenerate_TPM2IsRefused(t *testing.T) {
 func TestLookUpPIVSlot_PKCS11(t *testing.T) {
 	inSlot := newTokenKeyForTest(t, "auth", "9a")
 	misnamed := newTokenKeyForTest(t, "piv-9a", "9c")
+	noSlot := newTokenKeyForTest(t, "piv-9a", "")
+	named := newTokenKeyForTest(t, "piv-9a", "9a")
 
 	for name, tc := range map[string]struct {
 		token   *fakePIVToken
@@ -267,6 +374,10 @@ func TestLookUpPIVSlot_PKCS11(t *testing.T) {
 		"token failure":                     {token: &fakePIVToken{hasSlots: true, slotErr: errTokenForTest}, wantErr: errTokenForTest},
 		"keys cannot be listed":             {token: &fakePIVToken{hasSlots: true, listErr: errTokenForTest}, wantErr: errTokenForTest},
 		"another slot's key has the name":   {token: &fakePIVToken{listed: []tokenKey{misnamed}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+		"slot key has the name":             {token: &fakePIVToken{listed: []tokenKey{named}, hasSlots: true}, want: named.signer.Public()},
+		"slot key has only the name":        {token: &fakePIVToken{listed: []tokenKey{noSlot}, hasSlots: true}, want: noSlot.signer.Public()},
+		"name beside the slot key":          {token: &fakePIVToken{listed: []tokenKey{misnamed, inSlot}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
+		"name beside an unlisted slot key":  {token: &fakePIVToken{listed: []tokenKey{noSlot}, unlisted: []tokenKey{inSlot}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withFilePIVStorage(t)
