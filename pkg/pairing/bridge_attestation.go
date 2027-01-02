@@ -496,25 +496,35 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 // The TPM has no transaction over its two certificate slots, so the pair
 // already stored is read first and, when the IDevID write fails after the
 // IAK write succeeded, the IAK slot is put back: the previous IAK
-// certificate is re-stored, or the new one deleted when there was no
-// readable one before, and the IDevID slot is re-stored when it was
-// readable. A device is thus never left with a new IAK certificate beside
-// an old IDevID one. A rollback that itself fails is joined to the error.
+// certificate is re-stored, or the new one deleted when there was none
+// before, and the IDevID slot is re-stored when it held one. A device is
+// thus never left with a new IAK certificate beside an old IDevID one. A
+// rollback that itself fails is joined to the error.
+//
+// A slot that cannot be read is not an empty one: its error is returned
+// before the first write, because a rollback could not put back a
+// certificate nobody has read.
 func storeEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certificate) error {
-	prevIAK, prevIAKErr := tpm.IAKCertificate()
-	prevIDevID, prevIDevIDErr := tpm.IDevIDCertificate()
+	prevIAK, err := storedCert(tpm.IAKCertificate)
+	if err != nil {
+		return fmt.Errorf("read the stored IAK certificate: %w", err)
+	}
+	prevIDevID, err := storedCert(tpm.IDevIDCertificate)
+	if err != nil {
+		return fmt.Errorf("read the stored IDevID certificate: %w", err)
+	}
 
 	if err := tpm.ProvisionIAKCert(nil, iakCert); err != nil {
 		return fmt.Errorf("store the IAK certificate: %w", err)
 	}
-	err := tpm.ProvisionIDevIDCert(nil, idevidCert)
+	err = tpm.ProvisionIDevIDCert(nil, idevidCert)
 	if err == nil {
 		return nil
 	}
 	err = fmt.Errorf("store the IDevID certificate: %w", err)
 
 	var rollbackErr error
-	if prevIAKErr == nil && prevIAK != nil {
+	if prevIAK != nil {
 		rollbackErr = tpm.ProvisionIAKCert(nil, prevIAK)
 	} else {
 		rollbackErr = tpm.DeleteIAKCertificate(nil)
@@ -522,12 +532,29 @@ func storeEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certific
 	if rollbackErr != nil {
 		err = errors.Join(err, fmt.Errorf("restore the previous IAK certificate: %w", rollbackErr))
 	}
-	if prevIDevIDErr == nil && prevIDevID != nil {
+	if prevIDevID != nil {
 		if restoreErr := tpm.ProvisionIDevIDCert(nil, prevIDevID); restoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore the previous IDevID certificate: %w", restoreErr))
 		}
 	}
 	return err
+}
+
+// storedCert reads one certificate slot. It returns nil and no error only
+// when the library says the slot is empty: the certificate store has no
+// entry, or the NV index the certificate would be in is not defined.
+func storedCert(read func() (*x509.Certificate, error)) (*x509.Certificate, error) {
+	cert, err := read()
+	switch {
+	case err == nil:
+		return cert, nil
+	case errors.Is(err, xkms.ErrTPMIAKCertNotFound),
+		errors.Is(err, xkms.ErrTPMIDevIDCertNotFound),
+		errors.Is(err, gotpm2.TPMRCHandle):
+		return nil, nil
+	default:
+		return nil, err
+	}
 }
 
 // certFingerprint returns the hex-encoded SHA-256 digest of a certificate's DER

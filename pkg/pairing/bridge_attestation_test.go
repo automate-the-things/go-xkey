@@ -75,7 +75,8 @@ type mockTPMEnroller struct {
 	failIDevIDCN string
 }
 
-var errMockCertNotFound = errors.New("mock: certificate not found")
+// errMockCertNotFound is what the library answers for an empty slot.
+var errMockCertNotFound = fmt.Errorf("mock: %w", xkms.ErrTPMIAKCertNotFound)
 
 func (m *mockTPMEnroller) EKCertificate() (*x509.Certificate, error) { return m.ekCert, m.ekCertErr }
 func (m *mockTPMEnroller) IAKAttributes() (*xkms.KeyAttributes, error) {
