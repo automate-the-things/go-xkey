@@ -73,9 +73,14 @@ var (
 	// and none is open.
 	ErrLinkKeyTPMRequired = errors.New("pairing: the link key is held by the TPM, which is not available")
 
-	// ErrLinkKeyTPMLoadFailed is returned when the TPM does not load the key
-	// of a record: its blobs are damaged, or another TPM made them.
+	// ErrLinkKeyTPMLoadFailed is returned when the TPM refuses the key of a
+	// record: its blobs are damaged, or another TPM made them.
 	ErrLinkKeyTPMLoadFailed = errors.New("pairing: the TPM did not load the link key; it is damaged, or another TPM made it")
+
+	// ErrLinkKeyTPMLoadUnavailable is returned when the TPM does not load the
+	// key of a record for a reason that says nothing about the key: the TPM is
+	// busy, full or locked, or it did not answer.
+	ErrLinkKeyTPMLoadUnavailable = errors.New("pairing: the TPM could not load the link key now")
 
 	// ErrLinkKeyTypeUnsupported is returned for an unknown key type.
 	ErrLinkKeyTypeUnsupported = errors.New("pairing: unsupported link key type")
@@ -534,10 +539,26 @@ func openLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec, record *LinkKeyRecord) (
 	// that it can, so that a key it refuses does not fail in a handshake.
 	loaded, err := tpm.LoadKeyPair(spec.tpmAttributes(parent, spec.hash), nil, blobs)
 	if err != nil {
-		return nil, &pairingproto.SentinelCauseError{Sentinel: ErrLinkKeyTPMLoadFailed, Cause: err}
+		return nil, &pairingproto.SentinelCauseError{Sentinel: linkKeyLoadSentinel(err), Cause: err}
 	}
 	tpm.Flush(loaded.ObjectHandle)
 	return &tpmLinkKey{tpm: tpm, spec: spec, parent: parent, pub: pub, blobs: blobs}, nil
+}
+
+// linkKeyLoadSentinel says whether err, from loading a link key, is about the
+// key or about the state of the TPM. About the key are an integrity error, blobs
+// the TPM cannot read because a length in them is wrong, and a parent that is
+// not the parent of the key.
+func linkKeyLoadSentinel(err error) error {
+	for _, code := range []gotpm2.TPMRC{
+		gotpm2.TPMRCIntegrity, gotpm2.TPMRCSize, gotpm2.TPMRCInsufficient,
+		gotpm2.TPMRCParent, gotpm2.TPMRCType,
+	} {
+		if errors.Is(err, code) {
+			return ErrLinkKeyTPMLoadFailed
+		}
+	}
+	return ErrLinkKeyTPMLoadUnavailable
 }
 
 // tpmAttributes describes the key to the TPM.

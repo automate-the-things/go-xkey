@@ -218,10 +218,10 @@ func openDeviceLinkKeyStore(cmd *cobra.Command) (*pairing.LinkKeyStore, func(), 
 		return store, opened.close, nil
 	}
 	store.TPM = tpm
-	return store, func() {
+	return store, sync.OnceFunc(func() {
 		opened.close()
 		closeDeviceTPM(logger, tpmCloser)
-	}, nil
+	}), nil
 }
 
 // openLinkKeyTPM is openTPMModule, through which the device commands open the
