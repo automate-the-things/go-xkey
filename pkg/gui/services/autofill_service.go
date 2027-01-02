@@ -56,6 +56,8 @@ var (
 	ErrAutoFillCredentialExists   = errors.New("autofill_service: credential already exists for this domain and username")
 	ErrAutoFillDomainIgnored      = errors.New("autofill_service: domain is on the ignored list")
 	ErrAutoFillStoreNotConfigured = errors.New("autofill_service: password store not configured")
+	ErrAutoFillVersionRequired    = errors.New("autofill_service: an update needs the version of the offer")
+	ErrAutoFillChanged            = errors.New("autofill_service: credential was changed since the update was offered")
 )
 
 // autofillRPID is the WebAuthn Relying Party ID for autofill credentials.
@@ -557,22 +559,30 @@ func (s *AutoFillService) SaveCredential(domain, username, password, title strin
 }
 
 // UpdateCredential changes the password of the stored credential id, which has
-// to belong to domain and username. Every other field stays as it is. It is
+// to belong to domain and username. version is the ExistingVersion of the result
+// that offered the update: the update is refused when the credential has changed
+// since. Every other field stays as it is. It is
 // the only autofill request that changes a stored password: SaveCredential
 // reports an existing credential and leaves it alone.
-func (s *AutoFillService) UpdateCredential(id, domain, username, password string) (*ipc.AutofillResult, error) {
+func (s *AutoFillService) UpdateCredential(id, version, domain, username, password string) (*ipc.AutofillResult, error) {
 	if err := s.checkCredentialWrite(opAutoFillUpdate, domain, username, password); err != nil {
 		return nil, err
 	}
 	if id == "" {
 		return nil, ErrAutoFillInvalidID
 	}
+	if version == "" {
+		return nil, ErrAutoFillVersionRequired
+	}
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	// No other change of the store may come between the read and the write.
-	s.passwordSvc.changeMu.Lock()
-	defer s.passwordSvc.changeMu.Unlock()
+	end, err := s.passwordSvc.beginChange()
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 
 	entries, err := s.passwordSvc.ListPasswords()
 	if err != nil {
@@ -589,13 +599,12 @@ func (s *AutoFillService) UpdateCredential(id, domain, username, password string
 		return nil, ErrAutoFillNotFound
 	}
 
-	pw, err := s.passwordSvc.store.Get(id)
+	pw, err := s.passwordSvc.loadedEntry(id, version)
+	if errors.Is(err, errStaticPWEntryEdited) || errors.Is(err, errStaticPWEntryChanged) {
+		return nil, &SentinelCauseError{Sentinel: ErrAutoFillChanged, Cause: err}
+	}
 	if err != nil {
 		return nil, err
-	}
-	// Get also accepts a name, so make sure this is the entry checked above.
-	if pw.ID != id {
-		return nil, ErrAutoFillNotFound
 	}
 	if pw.ReadOnly {
 		return nil, ErrStaticPWReadOnly
@@ -737,7 +746,7 @@ func existingCredentialResult(entries []StaticPasswordEntry, domain, username, p
 	if existing == nil {
 		return nil
 	}
-	return &ipc.AutofillResult{Exists: true, PasswordDiffers: true, ExistingID: existing.ID}
+	return &ipc.AutofillResult{Exists: true, PasswordDiffers: true, ExistingID: existing.ID, ExistingVersion: existing.UpdatedAt}
 }
 
 // IgnoreDomain adds a domain to the ignored list so the extension will not
@@ -921,8 +930,8 @@ func (s *AutoFillService) HandleAutofillSave(domain, username, password, title s
 }
 
 // HandleAutofillUpdate implements ipc.AutofillHandler.
-func (s *AutoFillService) HandleAutofillUpdate(id, domain, username, password string) (*ipc.AutofillResult, error) {
-	result, err := s.UpdateCredential(id, domain, username, password)
+func (s *AutoFillService) HandleAutofillUpdate(id, version, domain, username, password string) (*ipc.AutofillResult, error) {
+	result, err := s.UpdateCredential(id, version, domain, username, password)
 	if err != nil {
 		return nil, autofillRefusal(err)
 	}
@@ -940,6 +949,7 @@ var autofillRefusals = []struct{ err, public error }{
 	{ErrAutoFillDomainIgnored, ipc.ErrAutofillDomainIgnored},
 	{ErrAutoFillNotFound, ipc.ErrAutofillNotFound},
 	{ErrStaticPWReadOnly, ipc.ErrAutofillReadOnly},
+	{ErrAutoFillChanged, ipc.ErrAutofillChanged},
 	{authenticator.ErrUserPresenceDenied, ipc.ErrAutofillDenied},
 	{authenticator.ErrUserPresenceTimeout, ipc.ErrAutofillTimedOut},
 	{context.DeadlineExceeded, ipc.ErrAutofillTimedOut},
