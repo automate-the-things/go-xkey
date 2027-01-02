@@ -15,8 +15,10 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -33,6 +36,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 )
 
 // These tests cover the refusals that happen before a background refresh
@@ -655,6 +660,67 @@ func TestBackgroundWorkers_StoresInOneDirectoryStayApart(t *testing.T) {
 	assert.Contains(t, statusOfStore(t, stores[2]), "No background refresh processes running.")
 }
 
+// namesOfTheDefaultStore returns the two names of a default store that is a
+// plain directory: none, and its path. With apart, that directory is not
+// beside the PID files of the default store.
+func namesOfTheDefaultStore(t *testing.T, apart bool) (names []string) {
+	t.Helper()
+	stores := storesInOneDirectory(t)
+	dir := filepath.Join(filepath.Dir(stores[1]), "data")
+	if apart {
+		dir = filepath.Join(t.TempDir(), "data")
+		t.Setenv("XKEY_DATA_DIR", dir)
+	}
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	return []string{stores[0], dir}
+}
+
+// TestBackgroundWorkers_TheDefaultStoreByItsPathIsTheSame proves that a login
+// without --token-store and one with the directory of the default store have
+// one worker: each finds, replaces and stops the one of the other.
+func TestBackgroundWorkers_TheDefaultStoreByItsPathIsTheSame(t *testing.T) {
+	for _, apart := range []bool{false, true} {
+		for first := range 2 {
+			t.Run("apart "+strconv.FormatBool(apart)+", first "+strconv.Itoa(first), func(t *testing.T) {
+				newPID := longStandInWorker(t)
+				names := namesOfTheDefaultStore(t, apart)
+				_, err := startOIDCRefresh(t, names[first], filepath.Join(t.TempDir(), "refresh.log"))
+				require.NoError(t, err)
+				oldPID := newPID()
+
+				out, err := startOIDCRefresh(t, names[1-first], filepath.Join(t.TempDir(), "refresh.log"))
+				require.NoError(t, err)
+				assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+				pid := newPID()
+				for _, name := range names {
+					status := statusOfStore(t, name)
+					assert.Contains(t, status, "Background Refresh Processes (1):", name)
+					assert.Contains(t, status, pidLine(pid), name)
+				}
+				cmd, stopped := storeCommand(t, names[first])
+				require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+				assert.Contains(t, stopped.String(), "(PID "+strconv.Itoa(pid)+")")
+			})
+		}
+	}
+}
+
+// TestBackgroundWorkers_TheBarrierIsNotItsDirectory proves that the default
+// store and its directory are two stores once a barrier protects the first.
+func TestBackgroundWorkers_TheBarrierIsNotItsDirectory(t *testing.T) {
+	names := namesOfTheDefaultStore(t, false)
+	standard, given := loginWorkerAt(names[0], "corp"), loginWorkerAt(names[1], "corp")
+	assert.True(t, standard.sameStore(given))
+	assert.True(t, given.sameStore(standard))
+
+	home := filepath.Dir(filepath.Dir(names[1]))
+	require.Equal(t, names[1], initTestOATHBarrier(t, home, "correct-horse-battery-staple"))
+	assert.False(t, standard.sameStore(given))
+	assert.False(t, given.sameStore(standard))
+	assert.True(t, standard.sameStore(standard))
+	assert.NotContains(t, standard.pidFiles(), given.pidFile())
+}
+
 // TestBackgroundWorkers_OfAnOlderVersionAreFound proves that a worker whose
 // PID is in the file that all stores of a directory shared is still listed,
 // stopped and replaced for its own store, and for no other one.
@@ -876,6 +942,336 @@ func TestBackgroundWorkers_OfAWSAreFound(t *testing.T) {
 			assert.NoFileExists(t, pidFile)
 		})
 	}
+}
+
+// TestOIDCStop_NamesTheWorkersThatStillRun runs a worker in the main and in
+// the spare PID file of one provider: the command that stops the first names
+// the second and the command that stops it.
+func TestOIDCStop_NamesTheWorkersThatStillRun(t *testing.T) {
+	for i, store := range []string{"default", "given"} {
+		t.Run(store, func(t *testing.T) {
+			tokenStore := storesInOneDirectory(t)[i]
+			files := loginWorkerAt(tokenStore, "corp").pidFiles()
+			spare := files[slices.IndexFunc(files, func(file string) bool {
+				return filepath.Base(filepath.Dir(file)) == sparePIDDir
+			})]
+			args := []string{"oidc", "login", "--background-worker", "--provider-name", "corp"}
+			if tokenStore != defaultOIDCTokenStorePath {
+				args = append(args, "--token-store", tokenStore)
+			}
+			_, firstExited := startWorkerProcess(t, withShellAsWorker(t), files[0], "", args...)
+			second, secondExited := startWorkerProcess(t, withShellAsWorker(t), spare, "", args...)
+
+			cmd, out := storeCommand(t, tokenStore)
+			require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+			assertEnds(t, firstExited)
+			command := "xkey oidc stop corp"
+			if tokenStore != defaultOIDCTokenStorePath {
+				command += " --token-store " + tokenStore
+			}
+			assert.Contains(t, out.String(), "'xkey oidc login' (PID "+strconv.Itoa(second)+") has the same name and still runs; stop it with: "+command+"\n")
+			assertStillRuns(t, secondExited)
+
+			cmd, out = storeCommand(t, tokenStore)
+			require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+			assertEnds(t, secondExited)
+			assert.NotContains(t, out.String(), "still runs")
+		})
+	}
+}
+
+// TestOIDCStop_AllNamesNoWorkerItStops runs the same two workers: both end,
+// so the command names none as still running.
+func TestOIDCStop_AllNamesNoWorkerItStops(t *testing.T) {
+	tokenStore := storesInOneDirectory(t)[1]
+	files := loginWorkerAt(tokenStore, "corp").pidFiles()
+	_, firstExited := startOldWorker(t, files[0], tokenStore, "corp", "")
+	_, secondExited := startOldWorker(t, filepath.Join(filepath.Dir(files[0]), sparePIDDir, "corp.pid"), tokenStore, "corp", "")
+
+	cmd, out := storeCommand(t, tokenStore)
+	require.NoError(t, cmd.Flags().Set("all", "true"))
+	require.NoError(t, runOIDCStop(cmd, nil))
+	assertEnds(t, firstExited)
+	assertEnds(t, secondExited)
+	assert.Contains(t, out.String(), "Stopped 2 background refresh process(es).")
+	assert.NotContains(t, out.String(), "still runs")
+}
+
+// refusingStore refuses the first saves of refreshed tokens.
+type refusingStore struct {
+	xkms.StorageBackend
+	refuse   int
+	refused  int
+	onRefuse func() // called for each refused save, when set
+}
+
+var errStoreFull = errors.New("no space left in the store")
+
+func (s *refusingStore) CompareAndSwap(ctx context.Context, key string, expected, data []byte) (bool, []byte, error) {
+	if s.refused < s.refuse {
+		s.refused++
+		if s.onRefuse != nil {
+			s.onRefuse()
+		}
+		return false, nil, errStoreFull
+	}
+	return s.StorageBackend.(storage.CompareAndSwapper).CompareAndSwap(ctx, key, expected, data)
+}
+
+// newRotatingIdP returns a provider that answers request n with access-n and
+// refresh-n, and with an error for the request failing.
+func newRotatingIdP(t *testing.T, failing int) *oidcTestIdP {
+	t.Helper()
+	idToken := signedTestIDToken(t, OIDCIDTokenClaims{Subject: "subject"})
+	var count atomic.Int64
+	return newOIDCTestIdP(t, func(w http.ResponseWriter) {
+		n := int(count.Add(1))
+		if n == failing {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		replyWithTokens(OIDCTokenResponse{
+			AccessToken:  xkms.SecretBytes("access-" + strconv.Itoa(n)),
+			RefreshToken: xkms.SecretBytes("refresh-" + strconv.Itoa(n)),
+			IDToken:      xkms.SecretBytes(idToken),
+			ExpiresIn:    600,
+		})(w)
+	})
+}
+
+// refreshRounds runs the refresh loop of session for a number of rounds and
+// returns its log, the status it left and its error.
+func refreshRounds(t *testing.T, idp *oidcTestIdP, session oidcSession, store *oidcCLITokenStore, execCmd string, rounds int) (log string, status *OIDCRefreshStatus, err error) {
+	t.Helper()
+	ticks, out := withRefreshTicks(t), &lockedBuffer{}
+	path := filepath.Join(t.TempDir(), "tokens")
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- runAutoRefresh(idp.URL+"/token", session.clientID, "", &session, store,
+			path, execCmd, "corp", time.Second, out, oidc.TokenEncodingForm, stop)
+	}()
+	for range rounds {
+		sendTick(t, ticks, done)
+	}
+	close(stop)
+	err = <-done
+	status, statusErr := loadStatusFile(loginWorkerAt(path, "corp").statusFile())
+	require.NoError(t, statusErr)
+	assert.NotContains(t, out.String(), "access-", "the log holds no token")
+	assert.NotContains(t, out.String(), "refresh-", "the log holds no token")
+	return out.String(), status, err
+}
+
+// sentRefreshTokens returns the refresh token of each request idp got.
+func sentRefreshTokens(idp *oidcTestIdP) (sent []string) {
+	for _, request := range idp.tokenRequests() {
+		sent = append(sent, request.Get("refresh_token"))
+	}
+	return sent
+}
+
+// assertStoredTokens checks the tokens store holds for session.
+func assertStoredTokens(t *testing.T, store *oidcCLITokenStore, session oidcSession, access, refresh string) {
+	t.Helper()
+	record, err := loadOIDCSession(store)
+	require.NoError(t, err)
+	defer record.destroy()
+	assert.Equal(t, session, record.session)
+	assert.Equal(t, access, string(record.token.AccessToken()))
+	assert.Equal(t, refresh, string(record.token.RefreshToken()))
+}
+
+// TestRunAutoRefresh_KeepsTokensTheStoreRefuses runs the loop on a store that
+// refuses saves. The provider has replaced the refresh token by then, so each
+// later round must send the new one and the store must get it in the end.
+func TestRunAutoRefresh_KeepsTokensTheStoreRefuses(t *testing.T) {
+	const failure = "Error storing token: no space left in the store"
+	for _, tt := range []struct {
+		name            string
+		refuse, failing int
+		rounds          int
+		sent            []string
+		stored          string
+		status          string
+	}{
+		{"the first save", 1, 0, 2, []string{"refresh", "refresh-1"}, "2", "success"},
+		// Each later round tries twice, and the end of the loop once more.
+		{"every save until the loop ends", 5, 0, 3, []string{"refresh", "refresh-1", "refresh-2"}, "3", "error"},
+		{"the first save, and the provider fails next", 1, 2, 2, []string{"refresh", "refresh-1"}, "1", "error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newRotatingIdP(t, tt.failing)
+			session := oidcSession{issuer: idp.URL, clientID: "client", id: "session"}
+			store := storeHolding(t, session)
+			backend := &refusingStore{StorageBackend: store.backend, refuse: tt.refuse}
+			store.backend = backend
+
+			log, status, err := refreshRounds(t, idp, session, store, "", tt.rounds)
+			require.NoError(t, err)
+			assert.Equal(t, tt.refuse, backend.refused)
+			assert.Equal(t, tt.sent, sentRefreshTokens(idp))
+			assertStoredTokens(t, store, session, "access-"+tt.stored, "refresh-"+tt.stored)
+			assert.Equal(t, 1, strings.Count(log, failure), log)
+			assert.Equal(t, 1, strings.Count(log, "The refreshed tokens are saved now."), log)
+			assert.Equal(t, tt.status, status.LastStatus, status.LastError)
+		})
+	}
+}
+
+// TestRunAutoRefresh_UnsavedTokensReachTheScript proves that the script gets
+// the new tokens in the round whose save failed.
+func TestRunAutoRefresh_UnsavedTokensReachTheScript(t *testing.T) {
+	idp := newRotatingIdP(t, 0)
+	session := oidcSession{issuer: idp.URL, clientID: "client", id: "session"}
+	store := storeHolding(t, session)
+	store.backend = &refusingStore{StorageBackend: store.backend, refuse: math.MaxInt}
+	payload := filepath.Join(t.TempDir(), "payload")
+
+	_, status, err := refreshRounds(t, idp, session, store, "cat > "+shellQuote(payload), 1)
+	require.NoError(t, err)
+	got, err := os.ReadFile(payload)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "access-1")
+	assert.Equal(t, "error", status.LastStatus)
+	assert.Contains(t, status.LastError, errStoreFull.Error())
+}
+
+// TestRunAutoRefresh_UnsavedTokensNeverReplaceOthers stores other tokens
+// while the loop holds unsaved ones: those of another login end the loop, and
+// those of the same session are the ones it goes on with.
+func TestRunAutoRefresh_UnsavedTokensNeverReplaceOthers(t *testing.T) {
+	for _, tt := range []struct {
+		name, id string
+		err      error
+		sent     []string
+		access   string
+		refresh  string
+	}{
+		{"another login", "other", ErrOIDCSessionChanged, []string{"refresh"}, "access-other", "refresh-other"},
+		{"the same session", "session", nil, []string{"refresh", "refresh-other"}, "access-2", "refresh-2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newRotatingIdP(t, 0)
+			session := oidcSession{issuer: idp.URL, clientID: "client", id: "session"}
+			store := storeHolding(t, session)
+			other := mustOIDCStoredToken(t, "", idp.URL, "client", "access-other", "refresh-other", "", time.Now().Add(time.Hour), nil)
+			defer other.Destroy()
+			other.SessionID = tt.id
+			plain := &oidcCLITokenStore{backend: store.backend, key: store.key}
+			store.backend = &refusingStore{StorageBackend: store.backend, refuse: 1, onRefuse: func() {
+				assert.NoError(t, plain.Save(other))
+			}}
+
+			_, _, err := refreshRounds(t, idp, session, store, "", 2)
+			require.ErrorIs(t, err, tt.err)
+			assert.Equal(t, tt.sent, sentRefreshTokens(idp))
+			assertStoredTokens(t, store, oidcSession{issuer: idp.URL, clientID: "client", id: tt.id}, tt.access, tt.refresh)
+		})
+	}
+}
+
+// withoutProcReader makes the arguments of every process unreadable in /proc,
+// as on a system that has none.
+func withoutProcReader(t *testing.T) {
+	t.Helper()
+	previous := readCommandLine
+	readCommandLine = func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	t.Cleanup(func() { readCommandLine = previous })
+}
+
+// TestBackgroundWorkers_WithoutProcALoginReplacesTheWorker proves that each
+// login finds the worker of the one before it on a system without /proc, so
+// that a third login still has a PID file to use, and that stop ends the last.
+func TestBackgroundWorkers_WithoutProcALoginReplacesTheWorker(t *testing.T) {
+	for index, name := range []string{"default store", "given store"} {
+		t.Run(name, func(t *testing.T) {
+			newPID := longStandInWorker(t)
+			store := storesInOneDirectory(t)[index]
+			withoutProcReader(t)
+			previous := 0
+			for range 3 {
+				out, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+				require.NoError(t, err)
+				if previous != 0 {
+					assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(previous)+")")
+				}
+				assert.NotContains(t, out, "cannot be identified")
+				previous = newPID()
+			}
+			status := statusOfStore(t, store)
+			assert.Contains(t, status, "Background Refresh Processes (1):")
+			assert.Contains(t, status, pidLine(previous))
+
+			cmd, out := storeCommand(t, store)
+			require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+			assert.Contains(t, out.String(), "(PID "+strconv.Itoa(previous)+")")
+			assert.Contains(t, statusOfStore(t, store), "No background refresh processes running.")
+		})
+	}
+}
+
+// TestBackgroundWorkers_WithoutProcStopAllFindsThem proves that stop ends the
+// worker of the named provider alone, and stop --all the others, on a system
+// without /proc.
+func TestBackgroundWorkers_WithoutProcStopAllFindsThem(t *testing.T) {
+	newPID := longStandInWorker(t)
+	store := storesInOneDirectory(t)[1]
+	withoutProcReader(t)
+	pids := map[string]int{}
+	for _, name := range []string{"home", "my work", "other"} {
+		_, err := startNamedOIDCRefresh(t, name, store, filepath.Join(t.TempDir(), "refresh.log"))
+		require.NoError(t, err)
+		pids[name] = newPID()
+	}
+
+	cmd, out := storeCommand(t, store)
+	require.NoError(t, runOIDCStop(cmd, []string{"my work"}))
+	assert.Contains(t, out.String(), "Stopped background refresh for 'my work' (PID "+strconv.Itoa(pids["my work"])+")")
+	status := statusOfStore(t, store)
+	assert.Contains(t, status, pidLine(pids["home"]))
+	assert.NotContains(t, status, pidLine(pids["my work"]))
+	assert.Contains(t, status, pidLine(pids["other"]))
+
+	cmd, out = storeCommand(t, store)
+	require.NoError(t, cmd.Flags().Set("all", "true"))
+	require.NoError(t, runOIDCStop(cmd, nil))
+	assert.Contains(t, out.String(), "Stopped 2 background refresh process(es).")
+	assert.Contains(t, statusOfStore(t, store), "No background refresh processes running.")
+}
+
+// TestBackgroundWorkers_WithoutProcALaterProcessIsLeftAlone proves that a
+// process that started long after the PID file was written gets no signal: the
+// PID belongs to another process by then.
+func TestBackgroundWorkers_WithoutProcALaterProcessIsLeftAlone(t *testing.T) {
+	store := storesInOneDirectory(t)[1]
+	pidFile := getPIDFile(store, "corp")
+	pid, exited := startOldWorker(t, pidFile, store, "corp", "")
+	written := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(pidFile, written, written))
+	withoutProcReader(t)
+
+	cmd, _ := storeCommand(t, store)
+	require.ErrorContains(t, runOIDCStop(cmd, []string{"corp"}), "process "+strconv.Itoa(pid)+", which")
+	stopped, err := stopPreviousWorker(&bytes.Buffer{}, pidFile, loginWorkerAt(store, "corp"))
+	require.NoError(t, err)
+	assert.False(t, stopped)
+	assertStillRuns(t, exited)
+}
+
+// TestStartBackgroundRefresh_GivesTheWorkerAnAbsoluteStore proves that the
+// command line of a worker tells its store on its own. A system without /proc
+// does not show the directory a relative path starts at.
+func TestStartBackgroundRefresh_GivesTheWorkerAnAbsoluteStore(t *testing.T) {
+	workers := runningWorkers(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	_, err := startOIDCRefresh(t, "tokens", filepath.Join(dir, "refresh.log"))
+	require.NoError(t, err)
+	args := workers()[0].Args
+	at := slices.Index(args, "--token-store")
+	require.Positive(t, at)
+	assert.Equal(t, filepath.Join(dir, "tokens"), args[at+1])
 }
 
 // linkedStore returns a token store and a symbolic link to it that is in
