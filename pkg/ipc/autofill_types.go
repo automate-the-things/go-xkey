@@ -29,6 +29,7 @@ var (
 	ErrAutofillDomainIgnored = errors.New("ipc: site is on the ignored list")
 	ErrAutofillNotFound      = errors.New("ipc: login not found")
 	ErrAutofillReadOnly      = errors.New("ipc: login is read-only")
+	ErrAutofillChanged       = errors.New("ipc: login was changed since the update was offered")
 )
 
 // Autofill action constants identify the specific operation within an autofill
@@ -66,6 +67,7 @@ type AutofillPayload struct {
 	Domain    string `json:"domain,omitempty"`    // domain for search/totp/save/update/ignore_domain actions
 	ID        string `json:"id,omitempty"`        // credential or OATH account ID for get/totp_by_id/update
 	Challenge string `json:"challenge,omitempty"` // base64-encoded 32-byte random challenge for CTAP2 auth
+	Version   string `json:"version,omitempty"`   // existing_version of the offer, for update
 	Username  string `json:"username,omitempty"`  // username for save/update actions
 	Password  string `json:"password,omitempty"`  // password for save/update actions
 	Title     string `json:"title,omitempty"`     // title for save action
@@ -130,9 +132,12 @@ type AutofillResult struct {
 
 	// PasswordDiffers is set with Exists when the stored password is not the
 	// submitted one. ExistingID then names the credential an update request
-	// can change. The stored password itself is never part of the result.
+	// can change, and ExistingVersion the state it was in: the update carries
+	// both, and is refused when the credential has changed since. The stored
+	// password itself is never part of the result.
 	PasswordDiffers bool   `json:"password_differs,omitempty"`
 	ExistingID      string `json:"existing_id,omitempty"`
+	ExistingVersion string `json:"existing_version,omitempty"`
 
 	Updated bool `json:"updated,omitempty"` // true when an update changed the password
 }
@@ -171,6 +176,9 @@ func (p *AutofillPayload) Validate() error {
 	case ActionAutofillSave, ActionAutofillUpdate:
 		if p.Action == ActionAutofillUpdate && p.ID == "" {
 			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": id is required for %s action", p.Action)}
+		}
+		if p.Action == ActionAutofillUpdate && p.Version == "" {
+			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": version is required for %s action", p.Action)}
 		}
 		if p.Domain == "" {
 			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": domain is required for %s action", p.Action)}

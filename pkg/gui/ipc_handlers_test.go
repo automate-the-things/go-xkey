@@ -126,7 +126,7 @@ func TestGUIIPCHandler_AutofillDelegators_DisabledByDefault(t *testing.T) {
 		assert.ErrorIs(t, err, services.ErrAutoFillDisabled)
 	})
 	t.Run("Update", func(t *testing.T) {
-		_, err := h.HandleAutofillUpdate("id", "example.com", "user", "pw")
+		_, err := h.HandleAutofillUpdate("id", "version", "example.com", "user", "pw")
 		assert.ErrorIs(t, err, services.ErrAutoFillDisabled)
 	})
 	t.Run("IgnoreDomain", func(t *testing.T) {
