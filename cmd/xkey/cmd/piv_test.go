@@ -952,6 +952,49 @@ func TestPIVDelete_ShortAnswers(t *testing.T) {
 	}
 }
 
+// The question goes to the command's standard error, and the answer comes from
+// its standard input and not from that of the process.
+func TestPIVDelete_AsksOnStderr(t *testing.T) {
+	for answer, want := range map[string]string{
+		"n\n": "Deletion cancelled.\n",
+		"y\n": "Certificate deleted from slot 9a (PIV Authentication)\n",
+	} {
+		t.Run(strings.TrimSpace(answer), func(t *testing.T) {
+			storeCertToDelete(t)
+			closeStdin(t)
+
+			cmd, out := newPIVDeleteTestCmd(t, false)
+			var errOut bytes.Buffer
+			cmd.SetErr(&errOut)
+			cmd.SetIn(strings.NewReader(answer))
+			require.NoError(t, runPIVDelete(cmd, []string{"9a"}))
+			require.Equal(t, want, out.String())
+			require.Contains(t, errOut.String(), "Subject: keeper")
+			require.Contains(t, errOut.String(), "Confirm deletion [y/N]: ")
+		})
+	}
+}
+
+// A question that could not be shown has no answer, and the certificate stays.
+func TestPIVDelete_QuestionNotShown(t *testing.T) {
+	storeCertToDelete(t)
+	pipeStdin(t, "y\n")
+
+	cmd, out := newPIVDeleteTestCmd(t, false)
+	input := strings.NewReader("y\n")
+	cmd.SetIn(input)
+	cmd.SetErr(failingWriter{})
+	err := runPIVDelete(cmd, []string{"9a"})
+	require.ErrorIs(t, err, ErrPIVDeleteNotConfirmed)
+	require.ErrorContains(t, err, "disk full")
+	require.Equal(t, 2, input.Len(), "the answer is not read")
+	require.Empty(t, out.String())
+
+	list, err := runDetached(t, runPIVList)
+	require.NoError(t, err)
+	require.Contains(t, list, "keeper")
+}
+
 // TestPIVExportCmd_Args tests that export requires arg.
 func TestPIVExportCmd_Args(t *testing.T) {
 	// The export command requires exactly 1 argument
