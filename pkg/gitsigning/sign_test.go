@@ -232,10 +232,15 @@ func TestSign_KeyWithTouchAsksEachTime(t *testing.T) {
 	require.NoError(t, f.sign(t.Context()))
 }
 
+// envMarker is a variable without a secret that every ssh-keygen gets, as it
+// gets each variable of the locale.
+const envMarker = "LC_XKEY_TEST_MARKER"
+
 // setCredentials gives each variable a random value of its own, which nothing
-// else in the environment of a build can hold.
+// else in the environment of a build can hold. It also sets envMarker.
 func setCredentials(t *testing.T, names ...string) map[string]string {
 	t.Helper()
+	t.Setenv(envMarker, "set")
 	credentials := make(map[string]string, len(names))
 	for _, name := range names {
 		credentials[name] = rand.Text()
@@ -245,10 +250,12 @@ func setCredentials(t *testing.T, names ...string) map[string]string {
 }
 
 // assertNotPassedOn looks for the names and the values of the credentials in
-// env, the output of env(1). A failure names the variable and prints nothing
-// else of the environment.
+// env, the output of env(1), which must hold envMarker: without it, env is not
+// the environment of ssh-keygen. A failure names the variable and prints
+// nothing else of the environment.
 func assertNotPassedOn(t *testing.T, credentials map[string]string, env string) {
 	t.Helper()
+	require.True(t, strings.Contains("\n"+env, "\n"+envMarker+"=set\n"), "the environment of ssh-keygen was not recorded")
 	for name, value := range credentials {
 		assert.False(t, strings.Contains("\n"+env, "\n"+name+"="), "the variable %s reached ssh-keygen", name)
 		assert.False(t, strings.Contains(env, value), "the value of %s reached ssh-keygen", name)
