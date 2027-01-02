@@ -899,9 +899,14 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) err
 	return err
 }
 
+// ErrBarrierRecordStale is returned when the barrier password and the record of
+// the user PIN may no longer agree, because the record could not be written.
+var ErrBarrierRecordStale = errors.New("barrier_service: the record of the user PIN may not match the barrier password")
+
 // undoPasswordChange re-wraps the root key from newPassword back to
 // currentPassword and puts the binding record back to binding, since a write
-// that failed may still have stored its value. The record is left alone when
+// that failed may still have stored its value. A record that cannot be put back
+// is ErrBarrierRecordStale. The record is left alone when
 // the barrier stays on newPassword. The caller holds the credential
 // transaction.
 func (s *BarrierService) undoPasswordChange(currentPassword, newPassword string, binding BarrierPINBinding) error {
@@ -913,10 +918,25 @@ func (s *BarrierService) undoPasswordChange(currentPassword, newPassword string,
 	if got, readErr := s.pinBinding(); readErr == nil && got == binding {
 		return err
 	}
+	var restoreErr error
 	if binding == BarrierPINBindingAbsent {
-		return errors.Join(err, s.GetBackend().Delete(s.context(), barrierPINBindingKey))
+		restoreErr = s.GetBackend().Delete(s.context(), barrierPINBindingKey)
+	} else {
+		restoreErr = s.writePINBinding(binding)
 	}
-	return errors.Join(err, s.writePINBinding(binding))
+	return errors.Join(err, s.staleRecord(restoreErr))
+}
+
+// staleRecord logs that writeErr may have left the binding record behind the
+// barrier password, and joins ErrBarrierRecordStale to it. A nil writeErr
+// gives nil.
+func (s *BarrierService) staleRecord(writeErr error) error {
+	if writeErr == nil {
+		return nil
+	}
+	s.log.Error("barrier: stale binding record, it may not match the barrier password",
+		"record", barrierPINBindingKey, "error", writeErr)
+	return errors.Join(ErrBarrierRecordStale, writeErr)
 }
 
 // changePassword is ChangePassword that also reports whether the new

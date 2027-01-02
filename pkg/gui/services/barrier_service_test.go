@@ -1037,10 +1037,19 @@ func TestBarrierService_ChangePassword_RoundTrip(t *testing.T) {
 // recordFaultBackend is a barrier storage on which the next faults writes of
 // the binding record fail. With stores set, a failing write still keeps its
 // value, as a file engine does when the directory sync after the rename fails.
+// With noDelete set, the record cannot be deleted.
 type recordFaultBackend struct {
 	failingBackend
-	faults int
-	stores bool
+	faults   int
+	stores   bool
+	noDelete bool
+}
+
+func (b *recordFaultBackend) Delete(ctx context.Context, key string) error {
+	if b.noDelete && strings.HasSuffix(key, barrierPINBindingKey) {
+		return errTestStorage
+	}
+	return b.failingBackend.Delete(ctx, key)
 }
 
 func (b *recordFaultBackend) Put(ctx context.Context, key string, value []byte) error {
@@ -1179,6 +1188,47 @@ func TestBarrierService_ChangePassword_RecordWriteFails_Undone(t *testing.T) {
 				requireOnlyOpensWith(t, svc, "oldpass", "newpass")
 			})
 		}
+	}
+}
+
+// logLinesWith returns the lines of logged that contain text.
+func logLinesWith(logged, text string) []string {
+	var lines []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, text) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// When the record cannot be put back after the undo, the change fails with
+// ErrBarrierRecordStale and one log line names the record.
+func TestBarrierService_ChangePassword_RecordRestoreFails_ReportsStaleRecord(t *testing.T) {
+	for name, tc := range map[string]struct {
+		binding BarrierPINBinding
+		fail    func(*recordFaultBackend)
+	}{
+		"bound": {BarrierPINBindingUserPIN, func(b *recordFaultBackend) { b.faults = 2 }},
+		"no record": {BarrierPINBindingAbsent, func(b *recordFaultBackend) {
+			b.faults, b.noDelete = 1, true
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, storage := newRecordFaultBarrier(t, "oldpass", tc.binding)
+			storage.stores = true
+			tc.fail(storage)
+			var logged strings.Builder
+			svc.log = slog.New(slog.NewTextHandler(&logged, nil))
+
+			err := svc.ChangePassword("oldpass", "newpass")
+			require.ErrorIs(t, err, ErrBarrierRecordStale)
+			require.ErrorIs(t, err, errTestStorage)
+			require.NotErrorIs(t, err, ErrBarrierResealFailed)
+			require.Zero(t, storage.faults, "every record write must have been tried")
+			require.Len(t, logLinesWith(logged.String(), "record="+barrierPINBindingKey), 1)
+			requireOnlyOpensWith(t, svc, "oldpass", "newpass")
+		})
 	}
 }
 
