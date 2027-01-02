@@ -22,6 +22,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/spf13/cobra"
@@ -157,7 +158,41 @@ func connectXKMSdBridge(backend *phone.PhoneKeyBackend, cmd *cobra.Command, devi
 
 // resolvePhoneBridgeEnroller resolves the TPM the "xkey fido2" bridge answers
 // remote.* enrollment and attestation from. Tests replace it.
-var resolvePhoneBridgeEnroller = resolveListenEnroller
+var resolvePhoneBridgeEnroller = resolvePhoneBridgeTPM
+
+// openPhoneBridgeTPM opens the TPM without its store. Tests replace it.
+var openPhoneBridgeTPM = pairing.OpenTPMEnroller
+
+// resolvePhoneBridgeTPM is resolveListenEnroller for a bridge that has no
+// other TPM to attest from. When the TPM does not open over the enrollment
+// store, or there is no data directory for one, it is tried once without.
+// The result is then a TPM together with the error: the bridge attests with
+// the TPM and answers enrollment with the error.
+func resolvePhoneBridgeTPM(
+	enabled bool,
+	attestTPM xkms.TrustedPlatformModule,
+	attestStoreErr error,
+	devicePath string,
+	pcrBank string,
+	logger *slog.Logger,
+) (pairing.TPMEnroller, io.Closer, error) {
+	enroller, closer, err := resolveListenEnroller(enabled, attestTPM, attestStoreErr, devicePath, pcrBank, logger)
+	if err == nil {
+		return enroller, closer, nil
+	}
+	tpm, openErr := openPhoneBridgeTPM(&pairing.TPMEnrollerConfig{
+		Device:          devicePath,
+		PlatformPCRBank: pcrBank,
+		Logger:          logger,
+	})
+	if openErr != nil {
+		// OpenTPMEnroller has logged why. The TPM does not open either way.
+		return nil, nil, err
+	}
+	logger.Warn("TPM store unavailable; TCG enrollment cannot store its certificates",
+		slog.String("error", err.Error()))
+	return tpm, tpm, err
+}
 
 // dialPhoneBridgeXKMSd connects the "xkey fido2" bridge to xkmsd. Tests
 // replace it.

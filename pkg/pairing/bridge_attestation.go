@@ -132,6 +132,17 @@ func (b *Bridge) enroller() (TPMEnroller, error) {
 	return b.tpm, nil
 }
 
+// enrollmentTPM returns the TPM the enrollment methods answer from. A bridge
+// that has both a TPM and an open error holds a TPM that opened without the
+// store enrollment keeps its certificates in: it attests, and enrollment
+// reports the error.
+func (b *Bridge) enrollmentTPM() (TPMEnroller, error) {
+	if b.tpm != nil && b.tpmOpenErr != nil {
+		return nil, &pairingproto.SentinelCauseError{Sentinel: pairingproto.ErrTPMUnavailable, Cause: b.tpmOpenErr}
+	}
+	return b.enroller()
+}
+
 // authorizeHostTPM authorizes a remote.* enrollment request against the
 // bridge's backend policy. Every enrollment operation is served by the one
 // host TPM, whatever backend name the phone supplies, so the policy is always
@@ -201,7 +212,7 @@ func (b *Bridge) handleGetTCGCSRIDevID(_ context.Context, params json.RawMessage
 		return nil, err
 	}
 
-	tpm, err := b.enroller()
+	tpm, err := b.enrollmentTPM()
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +333,7 @@ func (b *Bridge) handleActivateCredential(_ context.Context, params json.RawMess
 		return nil, err
 	}
 
-	tpm, err := b.enroller()
+	tpm, err := b.enrollmentTPM()
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +377,7 @@ func (b *Bridge) handleGetAttestationQuote(_ context.Context, params json.RawMes
 		return nil, err
 	}
 
-	tpm, err := b.enroller()
+	tpm, err := b.enrollmentTPM()
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +465,7 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 		return nil, err
 	}
 
-	tpm, err := b.enroller()
+	tpm, err := b.enrollmentTPM()
 	if err != nil {
 		return nil, err
 	}
