@@ -29,7 +29,7 @@ characteristics and the Android app are covered by
 
 `xkey fido2` needs a `keybackend.FIDO2KeyBackend` to generate and use
 credential keys. Three backends exist: software, TPM 2.0, and phone
-(`cmd/xkey/cmd/fido2.go:292` validates exactly those three names:
+(`cmd/xkey/cmd/fido2.go` validates exactly those three names:
 `software`, `tpm2` and `phone`).
 `pkg/phone.PhoneKeyBackend` is the phone one: it holds a
 `pairingproto.Transport` and a `bootstrap.NoiseSession` and turns
@@ -75,7 +75,7 @@ with a BLE transport it manages itself (`NewPhoneKeyBackend`,
 | Tag | Enables | Why gated |
 |---|---|---|
 | `ble` | `BLETransport` (central), `BLEPeripheral` (peripheral) | `tinygo.org/x/bluetooth` and BlueZ D-Bus are Linux/BlueZ-specific |
-| `usb` | `pairingproto.USBTransport`, AOA constants (`go-xkms/pkg/pairingproto/aoa.go`) | `google/gousb`'s libusb cgo dependency has no static/`CGO_ENABLED=0` build, so static release and FIPS-lane binaries exclude it (`go-xkms/pkg/pairingproto/usb_transport_stub.go`) |
+| `usb` | `pairingproto.USBTransport`, AOA constants (`go-xkms/pkg/pairingproto/aoa.go`) | `google/gousb` needs cgo and libusb. The release files with the desktop app (`xkey-<version>-linux-<arch>` and its `-fips` file) are built with the tag and link libusb statically; the `xkey-cli-…` files are built without it and hold the stub (`go-xkms/pkg/pairingproto/usb_transport_stub.go`) |
 
 Without a tag, the corresponding type still compiles (stub files mirror the
 real exported surface field-for-field) but every method returns
@@ -170,10 +170,10 @@ machine's key backends:
    `PhoneKeyBackendConfig` (with the stored fingerprint and
    `RequireLiveAttestation` wired in via `newPairedDeviceBackendConfig`),
    connects, then calls `connectXKMSdBridge`.
-2. `connectXKMSdBridge` (`cmd/xkey/cmd/fido2_phone_bridge.go:103-179`)
-   is a no-op unless `xkmsd.enabled` is true in the CLI's global viper,
-   which no flag sets and the config file does not reach, so from the CLI
-   it is always a no-op ([engineering.md](engineering.md#bidirectional-xkmsd-bridge)). When enabled it
+2. `connectXKMSdBridge` (`cmd/xkey/cmd/fido2_phone_bridge.go`)
+   is a no-op unless `xkmsd.enabled` is true in the config file or
+   `XKEY_XKMSD_ENABLED` is set to true
+   ([engineering.md](engineering.md#bidirectional-xkmsd-bridge)). When enabled it
    dials xkmsd with the SDK client, builds a `pairing.Bridge`
    (`pairing.NewBridge`), and calls
    `PhoneKeyBackend.EnableBidirectional` — starting a `pairing.MessageRouter`
@@ -210,7 +210,7 @@ the desktop GUI's **Pairing** view
   rule phone-hsm's engineering.md documents for the CLI path.
 - `pkg/gui/events` to push connection/pairing/attestation events to the
   Svelte frontend, and a `PhoneStatusChangeFunc` hook the systray uses to
-  reflect connection state (`pkg/gui/app.go:2532-2536`).
+  reflect connection state (`pkg/gui/app.go`).
 
 See [engineering.md](engineering.md) for the exported method groups and
 [api.md](api.md) for the Wails-facing surface.
@@ -230,6 +230,22 @@ one of these is given:
 
 The refusal names both. `xkey device relay` checks the opt-in before it reads
 the SO PIN, the barrier or the devices file, so a refused relay binds nothing.
+
+An opt-in is then checked against the enterprise policy, before anything is
+dialled or bound (`config.ResolveTCPTransport`, `pkg/config/tcp_transport.go`).
+A verified policy that sets `lock_phone_transport_policy` without
+`phone_allow_tcp_transport` refuses TCP with `*config.TCPTransportPolicyError`,
+which also matches `pairing.ErrTCPTransportDisabled`. A sealed policy that the
+run cannot verify (no SO PIN, or a PIN that does not match) refuses TCP with
+`*config.TCPTransportPolicyUnverifiedError`, which matches it too. No policy
+turns TCP on.
+See [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-sync).
+
+Each `xkey device relay` start with TCP enabled writes one `service_started`
+audit event to the command's log at level info, with `enabled_by` (`key` or
+`flag`; `flag` when both are set) and `listen_address`, the bound address. A
+refused start writes none. A start whose event cannot be written is stopped.
+`cmd/e2eprobe` has no audit log and writes no event.
 
 ## What is out of scope here
 

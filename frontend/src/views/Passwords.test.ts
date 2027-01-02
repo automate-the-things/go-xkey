@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup, within } from '@testing-library/svelte';
 import Passwords from './Passwords.svelte';
+import Modal from '$lib/components/Modal.svelte';
 import Toast from '$lib/components/Toast.svelte';
 import { clearAllNotifications, notificationsState } from '$lib/stores/notifications';
 import { get } from 'svelte/store';
@@ -39,6 +40,8 @@ function installMock() {
     DeletePassword: vi.fn().mockResolvedValue(undefined),
     RenameFolder: vi.fn().mockResolvedValue(undefined),
     DeleteFolder: vi.fn().mockResolvedValue(undefined),
+    OpenBackupFileDialog: vi.fn(),
+    RestorePasswords: vi.fn().mockResolvedValue(2),
   };
   (window as any).go = {
     services: {
@@ -69,10 +72,23 @@ async function confirmDelete(view: View) {
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
 }
 
-async function openFolderMenu(view: View, item: string) {
+async function clickFolderMenu(view: View, item: string) {
   await fireEvent.click(await view.findByRole('button', { name: 'Folder options for Work' }));
   await fireEvent.click(await view.findByRole('menuitem', { name: item }));
+}
+
+async function openFolderMenu(view: View, item: string) {
+  await clickFolderMenu(view, item);
   return view.findByRole('dialog');
+}
+
+async function openRestoreDialog(view: View, file: string) {
+  (window as any).go.services.StaticPasswordService.OpenBackupFileDialog.mockResolvedValue(file);
+  await fireEvent.click(await view.findByRole('button', { name: 'Restore' }));
+  const dialog = await view.findByRole('dialog');
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Browse' }));
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Import' })).toBeEnabled());
+  return dialog;
 }
 
 // Wails rejects a call with the text of the Go error. The notification has to
@@ -90,6 +106,159 @@ afterEach(() => {
   clearAllNotifications();
   delete (window as any).go;
   vi.restoreAllMocks();
+});
+
+// Each dialog that asks before something is deleted: how to open it, the
+// backend method its Delete button calls, and with what.
+const confirmations = [
+  {
+    title: 'Delete Password',
+    method: 'DeletePassword',
+    args: [mail.id, loadedAt],
+    open: async (view: View) => {
+      // A selected team hides the entries that are not shared with it.
+      if (view.queryByRole('button', { name: 'Delete Ops' })) await fireEvent.click(view.getByText('Ops'));
+      await fireEvent.click(await view.findByTitle('Delete'));
+    },
+  },
+  {
+    title: 'Delete Folder',
+    method: 'DeleteFolder',
+    args: ['Work'],
+    open: (view: View) => clickFolderMenu(view, 'Delete'),
+  },
+  {
+    title: 'Delete Team',
+    method: 'DeleteTeam',
+    args: ['Ops'],
+    open: async (view: View) => {
+      // A click on the selected team clears the selection.
+      if (!view.queryByRole('button', { name: 'Delete Ops' })) await fireEvent.click(await view.findByText('Ops'));
+      await fireEvent.click(await view.findByRole('button', { name: 'Delete Ops' }));
+    },
+  },
+];
+
+describe.each(confirmations)('The "$title" dialog', ({ title, method, args, open }) => {
+  // Every method that deletes stays pending until the test ends it.
+  async function openConfirmation() {
+    let finish: () => void = () => {};
+    const remove = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    installMock();
+    const { StaticPasswordService, TeamService } = (window as any).go.services;
+    TeamService.ListTeams.mockResolvedValue([{ id: 1, name: 'Ops', owner_id: 'owner', members: [] }]);
+    (method in StaticPasswordService ? StaticPasswordService : TeamService)[method] = remove;
+    const view = renderView();
+    await open(view);
+    await view.findByRole('heading', { name: title });
+    return { view, remove, finish: () => finish() };
+  }
+
+  const isOpen = (view: View) => view.queryByRole('heading', { name: title }) !== null;
+
+  it('gets Escape before a dialog that was opened earlier', async () => {
+    const earlierClose = vi.fn();
+    render(Modal, { props: { open: true, title: 'Earlier dialog' }, events: { close: earlierClose } });
+    const { view } = await openConfirmation();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(earlierClose).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(earlierClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: 'Escape', act: () => fireEvent.keyDown(window, { key: 'Escape' }) },
+    { name: 'the backdrop', act: () => fireEvent.click(document.querySelector('.modal-backdrop') as HTMLElement) },
+    { name: 'Cancel', act: (view: View) => fireEvent.click(view.getByRole('button', { name: 'Cancel' })) },
+  ])('is closed by $name, deletes nothing, and opens again', async ({ act }) => {
+    const { view, remove } = await openConfirmation();
+    await act(view);
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).not.toHaveBeenCalled();
+
+    await open(view);
+    await waitFor(() => expect(isOpen(view)).toBe(true));
+  });
+
+  it('deletes once and stays open until that is done', async () => {
+    const { view, remove, finish } = await openConfirmation();
+    const dialog = view.getByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+
+    await fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(isOpen(view)).toBe(true);
+
+    finish();
+    await waitFor(() => expect(isOpen(view)).toBe(false));
+    expect(remove).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith(...args);
+  });
+});
+
+describe('A deletion that runs', () => {
+  const heading = (view: View, title: string) => view.queryByRole('heading', { name: title });
+  const dialogOf = (view: View, title: string) => within(view.getByRole('dialog', { name: title }));
+  const pairs = confirmations.flatMap((held) =>
+    confirmations.filter((other) => other !== held).map((other) => ({ held, other, name: `${held.title}, ${other.title}` })),
+  );
+
+  it.each(pairs)('blocks only its own dialog: $name', async ({ held, other }) => {
+    let finish: () => void = () => {};
+    installMock();
+    const { StaticPasswordService, TeamService } = (window as any).go.services;
+    TeamService.ListTeams.mockResolvedValue([{ id: 1, name: 'Ops', owner_id: 'owner', members: [] }]);
+    const service = held.method in StaticPasswordService ? StaticPasswordService : TeamService;
+    service[held.method] = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const view = renderView();
+
+    await held.open(view);
+    await view.findByRole('heading', { name: held.title });
+    await fireEvent.click(dialogOf(view, held.title).getByRole('button', { name: 'Delete' }));
+
+    const closers = [
+      () => fireEvent.keyDown(window, { key: 'Escape' }),
+      () => fireEvent.click(dialogOf(view, other.title).getByRole('button', { name: 'Cancel' })),
+    ];
+    for (const close of closers) {
+      await other.open(view);
+      await view.findByRole('heading', { name: other.title });
+      await close();
+      await waitFor(() => expect(heading(view, other.title)).toBeNull());
+
+      expect(dialogOf(view, held.title).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      await fireEvent.keyDown(window, { key: 'Escape' });
+      expect(heading(view, held.title)).not.toBeNull();
+    }
+
+    await other.open(view);
+    await view.findByRole('heading', { name: other.title });
+    finish();
+    await waitFor(() => expect(heading(view, held.title)).toBeNull());
+    expect(heading(view, other.title)).not.toBeNull();
+    expect(dialogOf(view, other.title).getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  });
+
+  it('keeps its dialog when the deletion of another password is asked for', async () => {
+    const passwords = installMock();
+    passwords.ListPasswords.mockResolvedValue([mail, { ...mail, id: 'fedcba9876543210', name: 'bank', title: 'Bank' }]);
+    passwords.DeletePassword.mockReturnValue(new Promise(() => {}));
+    const view = renderView();
+    await view.findByText('Bank');
+    const [first, second] = view.getAllByTitle('Delete');
+    await fireEvent.click(first);
+    const dialog = await view.findByRole('dialog', { name: 'Delete Password' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    const shown = dialog.textContent;
+
+    await fireEvent.click(second);
+    expect(dialog.textContent).toBe(shown);
+  });
 });
 
 describe('Passwords view', () => {
@@ -147,6 +316,17 @@ describe('Passwords view', () => {
     expect(passwords.RenameFolder).toHaveBeenCalledWith('Work', 'Home');
   });
 
+  it('says that deleting a folder deletes its passwords', async () => {
+    const passwords = installMock();
+    const view = renderView();
+    const dialog = await openFolderMenu(view, 'Delete');
+
+    expect(dialog).toHaveTextContent('delete the folder "Work"?');
+    expect(dialog).toHaveTextContent('All passwords in this folder and its subfolders will be deleted too.');
+    expect(dialog).toHaveTextContent('This action cannot be undone.');
+    expect(passwords.DeleteFolder).not.toHaveBeenCalled();
+  });
+
   it('shows why a folder is not deleted', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const passwords = installMock();
@@ -158,6 +338,49 @@ describe('Passwords view', () => {
     await expectNotification(view, 'Failed to delete folder "Work"', 'entry is read-only');
     expect(passwords.DeleteFolder).toHaveBeenCalledWith('Work');
     // A part of the entries may be gone.
+    await waitFor(() => expect(passwords.ListPasswords).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows what a partial restore could not store and loads the restored entries', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    const partial = 'staticpw_service: restored 1, could not restore 1: "Work/empty": staticpw: password is empty';
+    passwords.RestorePasswords.mockRejectedValue(partial);
+    const view = renderView();
+    await view.findByText('Mail');
+    const dialog = await openRestoreDialog(view, '/tmp/backup.json');
+    passwords.ListPasswords.mockResolvedValue([mail, { ...mail, id: 'fedcba9876543210', title: 'Bank' }]);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+
+    await expectNotification(view, 'Failed to restore passwords', partial);
+    expect(await view.findByText('Bank')).toBeInTheDocument();
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+    expect(passwords.RestorePasswords).toHaveBeenCalledWith('/tmp/backup.json', false, '', '');
+  });
+
+  it('shows that the password of a backup is wrong and keeps the dialog', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const passwords = installMock();
+    const wrong = 'staticpw_service: decryption failed (wrong password or corrupt file)';
+    passwords.RestorePasswords.mockRejectedValue(wrong);
+    const view = renderView();
+    const dialog = await openRestoreDialog(view, '/tmp/backup.enc');
+    await fireEvent.input(within(dialog).getByLabelText('Password'), { target: { value: 'wrong' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+
+    await expectNotification(view, 'Failed to restore passwords', wrong);
+    expect(view.getByRole('dialog')).toBeInTheDocument();
+    expect(passwords.RestorePasswords).toHaveBeenCalledWith('/tmp/backup.enc', true, 'aes-256', 'wrong');
+  });
+
+  it('closes the dialog and loads the entries after a full restore', async () => {
+    const passwords = installMock();
+    const view = renderView();
+    const dialog = await openRestoreDialog(view, '/tmp/backup.json');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }));
+
+    expect(await view.findByText('Imported 2 passwords')).toBeInTheDocument();
+    await waitFor(() => expect(view.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(passwords.ListPasswords).toHaveBeenCalledTimes(2));
   });
 

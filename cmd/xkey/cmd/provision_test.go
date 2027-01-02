@@ -18,10 +18,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -213,6 +215,46 @@ func TestRunProvision_FreshHomeEndToEnd(t *testing.T) {
 	assert.Contains(t, string(cfgBytes), "device_name: test-agent")
 }
 
+// loggedInProvisionHome returns a home for provisioning, and its data
+// directory, which holds only the login store of `xkey auth login`.
+func loggedInProvisionHome(t *testing.T) (home, dataDir string) {
+	t.Helper()
+	home = isolateProvisionEnv(t)
+	dataDir = filepath.Join(home, "data")
+	require.NoError(t, os.Mkdir(dataDir, 0700))
+	t.Setenv("XKEY_DATA_DIR", dataDir)
+	storeKeptLogin(t)
+	return home, dataDir
+}
+
+func TestRunProvision_OverLoginStore(t *testing.T) {
+	home, dataDir := loggedInProvisionHome(t)
+
+	out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	require.NoError(t, err, "output: %s", out)
+	assert.True(t, barrierRootKeyExists(dataDir))
+	requireLoginKept(t, dataDir)
+}
+
+func TestRunProvision_RefusesOtherEntries(t *testing.T) {
+	home, dataDir := loggedInProvisionHome(t)
+	notes := filepath.Join(dataDir, "notes.txt")
+	require.NoError(t, os.WriteFile(notes, []byte("mine"), 0600))
+
+	_, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	var foreign *xhome.ForeignEntriesError
+	require.ErrorAs(t, err, &foreign)
+	assert.Equal(t, []string{"notes.txt"}, foreign.Entries)
+	assert.ErrorContains(t, err, "notes.txt")
+
+	data, err := os.ReadFile(notes)
+	require.NoError(t, err)
+	assert.Equal(t, "mine", string(data))
+	assert.NoDirExists(t, filepath.Join(dataDir, "ssh"), "refused before a step stores anything")
+	assert.False(t, barrierRootKeyExists(dataDir))
+	requireLoginKept(t, dataDir)
+}
+
 // TestRunProvision_RefusesWithoutHome proves the command never falls back to
 // xkey's own default home resolution: no --home and no XKEY_HOME must
 // refuse outright rather than silently provisioning into ~/.xkey.
@@ -245,6 +287,24 @@ func TestRunProvision_RefusesAlreadyInitializedWithoutForce(t *testing.T) {
 	assert.Contains(t, err.Error(), "pass --force to provision it again")
 }
 
+// A PIV backend that cannot generate keys is refused before anything is
+// stored, so the home can still be provisioned with another one.
+func TestRunProvision_RefusesTPM2PIVBeforeStoring(t *testing.T) {
+	home := isolateProvisionEnv(t)
+	config := filepath.Join(home, "config.yaml")
+	require.NoError(t, os.WriteFile(config, []byte("piv:\n  backend: tpm2\n"), 0600))
+
+	_, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	require.ErrorIs(t, err, ErrPIVTPM2KeyGeneration)
+	var stepErr *ProvisionError
+	require.ErrorAs(t, err, &stepErr)
+	require.Equal(t, "piv", stepErr.Step)
+
+	require.NoError(t, os.Remove(config))
+	_, err = runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent")
+	require.NoError(t, err)
+}
+
 // TestRunProvision_ForceSkipsSSHOnAlreadyInitializedHome proves --force
 // completes the steps that can still run (PIN, FIDO2, PIV) against an
 // already-initialized home instead of failing the whole command, while
@@ -265,6 +325,82 @@ func TestRunProvision_ForceSkipsSSHOnAlreadyInitializedHome(t *testing.T) {
 	assert.Contains(t, out, "Host PIN:         already set")
 	assert.Contains(t, out, "FIDO2 token:      already initialized")
 	assert.Contains(t, out, "SSH key:          skipped:")
+
+	out, err = runProvisionCmd(t, happyPathSecrets(),
+		"--home", home, "--agent", "test-agent", "--force", "--json")
+	require.NoError(t, err, "output: %s", out)
+	var result AgentProvisionResult
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	assert.Nil(t, result.SSH)
+	assert.True(t, strings.HasPrefix(result.SSHNote, "skipped:"), "got: %s", result.SSHNote)
+	assert.Contains(t, result.SSHNote, "xkey ssh keys generate")
+	assert.Contains(t, result.SSHNote, "barrier password")
+	assert.Contains(t, result.SSHNote, "--local --scope service --owner test-agent --name default")
+}
+
+// TestRunProvision_ForceReportsAWorkingSSHKeyCommand has a shell split the
+// command of the report into its arguments, for a home and an agent that need
+// quotes, and runs it: it makes the key provisioning would have made.
+func TestRunProvision_ForceReportsAWorkingSSHKeyCommand(t *testing.T) {
+	home := filepath.Join(isolateProvisionEnv(t), "agent's $HOME")
+	const agent = `Bob's "test" agent; echo $(id)`
+
+	_, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "first-agent")
+	require.NoError(t, err)
+	out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", agent, "--force", "--json")
+	require.NoError(t, err, "output: %s", out)
+	var result AgentProvisionResult
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+
+	start := strings.Index(result.SSHNote, xhome.EnvHome+"=")
+	require.GreaterOrEqual(t, start, 0, "got: %s", result.SSHNote)
+	script := `xkey() { printf '%s\n' "$XKEY_HOME" "$@"; }; ` + result.SSHNote[start:]
+	split, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
+	require.NoError(t, err)
+	words := strings.Split(strings.TrimSuffix(string(split), "\n"), "\n")
+	require.Equal(t, []string{
+		result.Home, "ssh", "keys", "generate",
+		"--local", "--scope", "service", "--owner", agent, "--name", "default",
+	}, words)
+
+	resetCommandFlagsForTest(t, RootCmd)
+	restoreFlagSetForTest(t, sshKeysGenerateCmd)
+	resetProvisionFlags()
+	t.Setenv(xhome.EnvHome, words[0])
+	t.Setenv("XKEY_BARRIER_PASSWORD", provisionTestBarrierPassword)
+	var buf bytes.Buffer
+	RootCmd.SetOut(&buf)
+	RootCmd.SetErr(&buf)
+	RootCmd.SetArgs(words[1:])
+	require.NoError(t, RootCmd.Execute(), "output: %s", buf.String())
+	assert.Contains(t, buf.String(), "service/"+agent+"/default")
+}
+
+// restoreFlagSetForTest puts back the flags cmd has now when the test ends:
+// an Execute adds the flags of the parent commands and --help to it, and a
+// later test that lists the command's own flags would see them.
+func restoreFlagSetForTest(t *testing.T, cmd *cobra.Command) {
+	t.Helper()
+	require.False(t, cmd.HasPersistentFlags(), "%s has persistent flags, which this does not restore", cmd.Name())
+	own := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
+	own.AddFlagSet(cmd.Flags())
+	t.Cleanup(func() {
+		cmd.ResetFlags()
+		cmd.Flags().AddFlagSet(own)
+	})
+}
+
+func TestShellQuote(t *testing.T) {
+	for value, want := range map[string]string{
+		"/home/agent-1/.xkey": "/home/agent-1/.xkey",
+		"":                    "''",
+		"two words":           "'two words'",
+		"it's":                `'it'\''s'`,
+		"~root":               "'~root'",
+		"$HOME":               "'$HOME'",
+	} {
+		assert.Equal(t, want, shellQuote(value))
+	}
 }
 
 // TestRunProvision_BadUserPINInput proves a user PIN source that carries

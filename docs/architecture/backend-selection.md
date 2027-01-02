@@ -1,6 +1,6 @@
 # Backend Selection Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How xkey picks a default backend and routes GUI views to backends; cross-cutting, no feature folder.
 
 ## Overview
@@ -16,21 +16,28 @@ xkey supports multiple concurrent cryptographic backends (software, TPM2, PKCS#1
 ### Flow
 
 ```
-Setup Wizard → GUIConfig.SealerBackend → AdminService.SetDefaultBackend()
+Setup Wizard, Settings → GUIConfig.SealerBackend (gui.json)
+                                              ↓ at startup and when the config changes
+                                    SealService.SetDefaultBackend()
+
+Admin, "Set as Default" → AdminService.SetDefaultBackend()
                                               ↓
                                     BackendRegistry.SetDefault()
                                     SealService.SetDefaultBackend()
                                     GUIConfig persistence (gui.json)
 ```
 
+The setup wizard also sets the `SealService` default itself. It saves its
+`"passphrase"` choice as the seal backend `"software"`.
+
 ### Components
 
 | Component | Role |
 |-----------|------|
-| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`pkg/gui/services/setup_wizard_service.go:657-665`) |
+| `SetupWizardService.ApplySetup()` | Auto-fills `SealerBackend` from `SealService.BestSealer()` if not explicitly chosen, else `"passphrase"` (`pkg/gui/services/setup_wizard_service.go`) |
 | `AdminService.SetDefaultBackend()` | Validates backend, updates registry defaults for all supported capabilities, syncs SealService, persists to config (`admin_service.go:892`) |
 | `AdminService.GetSystemDefaultBackend()` | Returns current default: SealService default, else the registry's `signing` default, else `"software"` (`admin_service.go:948`; the fallback is `GetDefaultBackend()` at `:879`) |
-| `SealService` | Manages sealers; `BestSealer()` picks the highest `SecurityLevel`, ties broken by ID (`seal_service.go:459`) |
+| `SealService` | Manages sealers; `BestSealer()` picks the highest `SecurityLevel`, ties broken by ID (`seal_service.go`) |
 | `GUIConfig.SealerBackend` | Persistent storage in `gui.json` (`pkg/gui/config.go:154`, JSON key `sealer_backend`) |
 
 ### Auto-Selection Priority
@@ -96,7 +103,7 @@ The `BackendSelector` component filters backends by capability:
 <BackendSelector capability="fido2" bind:selected={selectedBackend} />
 ```
 
-Capabilities are defined in `pkg/backendregistry/types.go:114-122`:
+Capabilities are defined in `pkg/backendregistry/types.go:118-126`:
 
 | Capability | Description |
 |------------|-------------|
@@ -120,6 +127,8 @@ Shared Svelte component at `frontend/src/lib/components/BackendSelector.svelte`:
   bind:selected={backend}   <!-- Two-way binding -->
   showAll={true}            <!-- "All Backends" chip -->
   connectedOnly={false}     <!-- Only show connected -->
+  autoSelect={true}         <!-- Pick a backend when none valid is selected -->
+  controlled={false}        <!-- Leave `selected` to the parent -->
   compact={false}           <!-- Smaller chips -->
 />
 ```

@@ -14,7 +14,7 @@
 package cmd
 
 import (
-	"bytes"
+	"io"
 	"log/slog"
 	"testing"
 )
@@ -23,12 +23,20 @@ import (
 // that writes to the returned buffer, and restores the previous default
 // when the test ends. It has no build tag because both ble-tagged tests
 // (device_pair_flow_test.go) and untagged tests (oath_barrier_test.go,
-// oidc_barrier_test.go) call it.
-func captureDefaultLog(t *testing.T) *bytes.Buffer {
+// oidc_barrier_test.go) call it. The returned log has a lock, because a
+// goroutine another test left behind can still write to the default logger.
+func captureDefaultLog(t *testing.T) *eventLog {
 	t.Helper()
-	var buf bytes.Buffer
+	return captureDefaultLogAs(t, func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) })
+}
+
+// captureDefaultLogAs is captureDefaultLog with the handler, and so the format
+// and the level, that newHandler returns.
+func captureDefaultLogAs(t *testing.T, newHandler func(w io.Writer) slog.Handler) *eventLog {
+	t.Helper()
+	logs := newEventLog(nil)
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	slog.SetDefault(slog.New(newHandler(logs)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	return &buf
+	return logs
 }

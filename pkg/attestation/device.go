@@ -25,7 +25,6 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
-	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 )
@@ -451,7 +450,7 @@ func VerifyDeviceAttestation(
 const attestRequestGeneration = math.MaxUint64
 
 // AttestOverSession runs one complete challenge-response attestation exchange
-// on an already-established Noise session and returns what was verified (#129).
+// on an already-established channel and returns what was verified (#129).
 //
 // It is the whole of the protocol in one place: derive the channel binding from
 // the session, draw a fresh challenge, ask the device, and judge the answer
@@ -465,8 +464,7 @@ const attestRequestGeneration = math.MaxUint64
 // machine's trust store happens to hold.
 func AttestOverSession(
 	ctx context.Context,
-	transport pairingproto.Transport,
-	session *bootstrap.NoiseSession,
+	channel pairing.Channel,
 	trust *xkms.AndroidDeviceTrust,
 	purpose string,
 	logger *slog.Logger,
@@ -478,7 +476,7 @@ func AttestOverSession(
 	// The challenge is bound to THIS session. Deriving it from the session
 	// rather than passing a constant is what makes the device's answer useless
 	// to anyone relaying it onto a different connection.
-	channelBinding, err := pairingproto.AttestChannelBinding(session)
+	channelBinding, err := channel.ChannelBinding()
 	if err != nil {
 		logger.Error("attestation refused: channel binding unavailable", "error", err)
 		return nil, fmt.Errorf("%w: %w", ErrDeviceAttestFailed, err)
@@ -507,21 +505,18 @@ func AttestOverSession(
 		return nil, fmt.Errorf("%w: %w", ErrDeviceAttestFailed, err)
 	}
 
-	ciphertext, err := session.Encrypt(plaintext)
-	if err != nil {
-		logger.Error("attestation refused: request encryption failed", "error", err)
-		return nil, fmt.Errorf("%w: %w", ErrDeviceAttestFailed, err)
-	}
-
-	responseCiphertext, err := transport.SendAndReceive(ctx, ciphertext)
-	if err != nil {
+	responsePlaintext, err := channel.SendAndReceive(ctx, plaintext)
+	var unsealed *pairing.SealError
+	var unopened *pairing.OpenError
+	switch {
+	case errors.As(err, &unsealed):
+		logger.Error("attestation refused: request encryption failed", "error", unsealed.Err)
+		return nil, fmt.Errorf("%w: %w", ErrDeviceAttestFailed, unsealed.Err)
+	case errors.As(err, &unopened):
+		logger.Error("attestation refused: response decryption failed", "error", unopened.Err)
+		return nil, fmt.Errorf("%w: %w", ErrDeviceAttestFailed, unopened.Err)
+	case err != nil:
 		logger.Error("attestation refused: transport error", "error", err)
-		return nil, fmt.Errorf("%w: %w", ErrDeviceAttestFailed, err)
-	}
-
-	responsePlaintext, err := session.Decrypt(responseCiphertext)
-	if err != nil {
-		logger.Error("attestation refused: response decryption failed", "error", err)
 		return nil, fmt.Errorf("%w: %w", ErrDeviceAttestFailed, err)
 	}
 
@@ -577,8 +572,7 @@ func AttestOverSession(
 // a chain that was just verified and whose key just signed a live challenge.
 func VerifyReattestation(
 	ctx context.Context,
-	transport pairingproto.Transport,
-	session *bootstrap.NoiseSession,
+	channel pairing.Channel,
 	binding DeviceBinding,
 	trust *xkms.AndroidDeviceTrust,
 	logger *slog.Logger,
@@ -590,7 +584,7 @@ func VerifyReattestation(
 		return err
 	}
 
-	verified, err := AttestOverSession(ctx, transport, session, trust, pairingproto.AttestPurposeReattest, logger)
+	verified, err := AttestOverSession(ctx, channel, trust, pairingproto.AttestPurposeReattest, logger)
 	if err != nil {
 		return err
 	}

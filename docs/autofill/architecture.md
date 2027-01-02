@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — Architecture
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -107,7 +107,8 @@ The orchestrator. Beyond the search/get/TOTP flow, it also owns:
 - **CTAP2 challenge-response authentication** for `GetCredential`, gated by
   `AutoFillPolicy.RequireAuthentication` (or an enterprise policy forcing
   it on): `ensureRegistered` registers (once, persisted to
-  `registration.json`) or loads a discoverable CTAP2 credential under RP ID
+  `registration.json` by the GUI; `serve` keeps no such file and registers
+  again after each start) or loads a discoverable CTAP2 credential under RP ID
   `xkey-autofill` on the same virtual authenticator that powers the USB
   FIDO2 device; `authenticateWithCTAP2` then asks it for an assertion (PIN
   hash supplied internally, so the extension never sees it; user presence,
@@ -116,19 +117,19 @@ The orchestrator. Beyond the search/get/TOTP flow, it also owns:
 - **`SaveCredential`/`IgnoreDomain`** — the extension can offer to save a
   newly-typed credential, but not a changed password: a stored entry with the
   same domain and user name is reported as `Exists` and nothing is offered; a
-  per-instance in-memory ignore list (`sync.Map`) suppresses repeated prompts
-  for a domain.
+  ignore list, which the app saves in `extension/autofill/ignored.json` under
+  its data directory, suppresses repeated prompts for a domain.
 - **Enterprise policy overrides** (`EnterpriseExtensionPolicy`): an SO can
-  force-enable/disable the extension, force `RequireAuthentication` or
+  disable the extension, force `RequireAuthentication` or
   audit logging on, and set domain allow/block lists that layer on top of
   (and always win over) the user's own policy. `UserCanConfigure` governs
   whether the user may change any setting at all
   (`*PolicyDeniedError` otherwise).
 - **Fuzzy OATH cross-referencing** (`matchOATHAccount`): a TOTP account is
-  offered for a domain when the account's issuer or account name shares a
-  substring with the domain's base label — not an exact match, because
-  issuers rarely spell a domain exactly (e.g., issuer "GitHub" for
-  `github.com`).
+  offered for a domain when its issuer contains, or is contained in, the domain
+  without its last dot segment, or when its account name contains that text.
+  The match ignores case and is not exact, because issuers rarely spell a
+  domain exactly (e.g., issuer "GitHub" for `github.com`).
 
 ### Native messaging (`pkg/nativemsg`)
 
@@ -199,7 +200,8 @@ offers manual search. Permissions: `nativeMessaging`, `activeTab`, `tabs`,
 ## Data flow: credential fill with CTAP2 authentication required
 
 1. User clicks the xKey icon on a password field; content script sends
-   `{action:"search", domain:"github.com"}`.
+   the runtime message `{type:"search", domain:"github.com"}`, and the background
+   worker sends it on as the action `search`.
 2. Background worker's session (X25519 + paired-identity signature) is
    already established, or established now via the handshake/pairing
    sequence above.

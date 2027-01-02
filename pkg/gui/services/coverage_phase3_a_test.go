@@ -491,7 +491,7 @@ func TestP3A_PhoneService_CloseActiveConnectionLocked_NilTransport(t *testing.T)
 	svc := NewPhoneService()
 	svc.closeActiveConnectionLocked()
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 }
 
 func TestP3A_PhoneService_BuildCertInfoList_ECDSACurveFormatting(t *testing.T) {

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
@@ -55,6 +56,22 @@ func TestInitLogging_ALogFileCutByAnEarlierProcess(t *testing.T) {
 	require.Equal(t, string(audit.OpUserPresenceRequested), record["operation"])
 }
 
+// pipeIsFull reports whether the pipe holds as many bytes as its capacity. It
+// does not use Fd, which can put the file in blocking mode.
+func pipeIsFull(pipe *os.File) bool {
+	conn, err := pipe.SyscallConn()
+	if err != nil {
+		return false
+	}
+	full := false
+	err = conn.Control(func(fd uintptr) {
+		size, sizeErr := unix.FcntlInt(fd, unix.F_GETPIPE_SZ, 0)
+		held, heldErr := unix.IoctlGetInt(int(fd), unix.TIOCINQ)
+		full = sizeErr == nil && heldErr == nil && held >= size
+	})
+	return err == nil && full
+}
+
 // TestInitLogging_ACutRecordStaysAlone logs through the logger of the command
 // line to a pipe that is full: the write of a confirmation stops in the middle
 // and its refusal fails. Once the pipe has room again, the log holds the cut
@@ -77,10 +94,23 @@ func TestInitLogging_ACutRecordStaysAlone(t *testing.T) {
 			map[string]any{audit.DetailRequestID: request, "rp_name": rpName})
 	}
 
-	// The record is larger than any pipe, so the write takes a part of it and
-	// then waits for the deadline.
-	require.NoError(t, w.SetWriteDeadline(time.Now().Add(200*time.Millisecond)))
-	require.ErrorIs(t, touch(audit.OpUserPresenceConfirmed, "a", strings.Repeat("x", 4<<20)), os.ErrDeadlineExceeded)
+	// The record is larger than the pipe, so the write takes a part of it and
+	// then waits. The deadline expires only once the pipe is full: the time it
+	// takes to build the record does not count.
+	const limit = time.Minute
+	written := make(chan error, 1)
+	go func() {
+		written <- touch(audit.OpUserPresenceConfirmed, "a", strings.Repeat("x", 4<<20))
+	}()
+	require.Eventually(t, func() bool { return len(written) > 0 || pipeIsFull(r) }, limit, time.Millisecond,
+		"the record does not fill the pipe")
+	require.NoError(t, w.SetWriteDeadline(time.Unix(1, 0)))
+	select {
+	case err := <-written:
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	case <-time.After(limit):
+		require.FailNow(t, "the write goes on after its deadline")
+	}
 	require.ErrorIs(t, touch(audit.OpUserPresenceCancelled, "a", ""), os.ErrDeadlineExceeded)
 
 	require.NoError(t, w.SetWriteDeadline(time.Time{}))

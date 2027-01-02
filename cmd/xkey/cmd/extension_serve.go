@@ -150,11 +150,25 @@ func init() {
 		"TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 barrier strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0)")
 }
 
+// newServeAppLock creates the app lock of one `extension serve` run. Tests
+// replace it to reach the service after the command returned.
+var newServeAppLock = func(pinSvc *services.PINService, barrierSvc *services.BarrierService) *services.AppLockService {
+	return services.NewAppLockService(pinSvc, barrierSvc)
+}
+
 // runExtensionServe is the entry point for the headless IPC server command.
 func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	// 0. Refuse before touching anything unless the user let other apps
 	// use their keys.
 	if err := requireLocalAppAccess(gui.LoadReachableGUIConfig); err != nil {
+		return err
+	}
+
+	// The config names the attestation format of the authenticator (8c).
+	// Load it here, so that a config that cannot be loaded stops the start
+	// before the barrier and the PIN state are set up.
+	unified, err := selectedConfig()
+	if err != nil {
 		return err
 	}
 
@@ -180,9 +194,12 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	logger.Info("starting headless autofill IPC server",
 		slog.String("home", home.Root))
 
-	// 3. Ensure data directory exists.
+	// 3. Ensure data directory exists, with the login store in it.
 	dataDir, err := home.EnsureDataDir()
 	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
+	}
+	if err := xhome.RestoreLoginStore(dataDir); err != nil {
 		return &SentinelCauseError{Sentinel: ErrServeHomeResolveFailed, Cause: err}
 	}
 
@@ -191,7 +208,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	barrierSvc := services.NewBarrierService(home.Root, logger)
 	barrierSvc.SetDataDir(dataDir)
 
-	appLockSvc := services.NewAppLockService(pinSvc, barrierSvc)
+	appLockSvc := newServeAppLock(pinSvc, barrierSvc)
+	defer services.StopAutoLock(appLockSvc)
 	appLockSvc.SetDataDir(dataDir)
 	pinSvc.SetAppLockService(appLockSvc)
 	passwordSvc := services.NewStaticPasswordService(nil)
@@ -502,7 +520,7 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 		}
 
 		if fido2Backend != nil {
-			auth, authErr := initHeadlessAuthenticator(fido2Backend, pinSvc, logger)
+			auth, authErr := initHeadlessAuthenticator(fido2Backend, pinSvc, unified.FIDO2.Attestation, logger)
 			if authErr != nil {
 				logger.Warn("failed to initialize authenticator, autofill will operate without CTAP2 auth",
 					"error", authErr)
@@ -518,7 +536,8 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 					auth.SetFIDO2PINHash(hash)
 				})
 				autofillSvc.SetAuthenticator(auth)
-				logger.Info("CTAP2 authentication enabled for autofill")
+				logger.Info("CTAP2 authentication enabled for autofill",
+					slog.String("attestation_format", auth.Config().AttestationFormat))
 			}
 		}
 	}
@@ -608,18 +627,17 @@ func requireLocalAppAccess(load func() (*gui.GUIConfig, error)) error {
 // IPC server. It uses the provided storage backend (barrier-encrypted in
 // production, plain file in development) matching the GUI's credential
 // storage, and an AutoGrantHandler for user presence since terminal
-// interaction is not available in headless mode.
-func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PINService, logger *slog.Logger) (*authenticator.Authenticator, error) {
+// interaction is not available in headless mode. attestationFormat is
+// `fido2.attestation` of the unified xkey config, the same place the GUI and
+// the CLI read it from; empty means no attestation.
+func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PINService, attestationFormat string, logger *slog.Logger) (*authenticator.Authenticator, error) {
 	store, err := authenticator.NewBackendStorage(backend, "fido2/xkey/")
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrServeAuthenticatorInitFailed, Cause: err}
 	}
 
-	// The attestation format lives in the unified xkey config
-	// (`fido2.attestation`), the same place the GUI and the CLI read it from.
-	attestationFormat := authenticator.AttestationFormatNone
-	if ucfg, cfgErr := config.Load(); cfgErr == nil && ucfg.FIDO2.Attestation != "" {
-		attestationFormat = ucfg.FIDO2.Attestation
+	if attestationFormat == "" {
+		attestationFormat = authenticator.AttestationFormatNone
 	}
 
 	auth, err := authenticator.NewAuthenticator(&authenticator.Config{
@@ -895,6 +913,11 @@ func (h *headlessHandler) HandleAutofillPolicy() (*ipc.AutofillResult, error) {
 // HandleAutofillSave implements ipc.AutofillHandler by delegating to AutoFillService.
 func (h *headlessHandler) HandleAutofillSave(domain, username, password, title string) (*ipc.AutofillResult, error) {
 	return h.autofillSvc.HandleAutofillSave(domain, username, password, title)
+}
+
+// HandleAutofillUpdate implements ipc.AutofillHandler by delegating to AutoFillService.
+func (h *headlessHandler) HandleAutofillUpdate(id, domain, username, password string) (*ipc.AutofillResult, error) {
+	return h.autofillSvc.HandleAutofillUpdate(id, domain, username, password)
 }
 
 // HandleAutofillIgnoreDomain implements ipc.AutofillHandler by delegating to AutoFillService.

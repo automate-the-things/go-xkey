@@ -473,6 +473,52 @@ func TestBackupFromDevice_RestoresIntoStores(t *testing.T) {
 	assert.Equal(t, "s3cret-value", passwords[0].Password)
 }
 
+func TestBackupDeviceCmds_KeepTheListOfKeysNotIncluded(t *testing.T) {
+	const password = "device-backup-password"
+	const heading = "Keys not in this backup:\n"
+	seedBackupStores(t, isolatedBackupHome(t))
+	pairTestDevice(t, "Test Phone")
+	useKeyLists(t,
+		givenKeyList(backup.KeyKindSSH, nil, backup.KeyNotIncluded{Kind: backup.KeyKindSSH, Name: "user/alice/laptop", Place: "tpm2"}),
+		givenKeyList(backup.KeyKindPIV, ErrBackupKeyListNoPIN))
+	want := heading + "  SSH: user/alice/laptop  place: tpm2\n" +
+		"  PIV: the list is incomplete: " + ErrBackupKeyListNoPIN.Error() + "\n"
+
+	transport := &fakeDeviceTransport{
+		createResult: &pairingproto.LocalCreateBackupResult{Success: true, BackupID: "backup-1"},
+	}
+	useFakeTransport(t, transport)
+	sent, err := runDeviceCmd(t, backupToDeviceCmd, runBackupToDevice, map[string]string{"password": password})
+	require.NoError(t, err, sent)
+	assert.Contains(t, sent, want)
+
+	// The device that restores has no such keys: the list is that of the backup.
+	payload := transport.createParams(t).BackupData
+	useKeyLists(t)
+	isolatedBackupHome(t)
+	pairTestDevice(t, "Test Phone")
+	transport.restoreResult = &pairingproto.LocalRestoreBackupResult{BackupData: payload, BackupID: "backup-1"}
+	restored, err := runDeviceCmd(t, backupFromDeviceCmd, runBackupFromDevice, map[string]string{"password": password})
+	require.NoError(t, err, restored)
+	assert.Contains(t, restored, want)
+}
+
+func TestBackupFromDevice_ListNotRecordedIsNotAnEmptyList(t *testing.T) {
+	const password = "device-backup-password"
+	seedBackupStores(t, isolatedBackupHome(t))
+	payload := sealedDevicePayload(t, devicePasswordKey(t, password))
+	isolatedBackupHome(t)
+	pairTestDevice(t, "Test Phone")
+	useFakeTransport(t, &fakeDeviceTransport{
+		restoreResult: &pairingproto.LocalRestoreBackupResult{BackupData: payload, BackupID: "backup-1"},
+	})
+
+	restored, err := runDeviceCmd(t, backupFromDeviceCmd, runBackupFromDevice, map[string]string{"password": password})
+	require.NoError(t, err, restored)
+	assert.Contains(t, restored, "Keys not in this backup: not recorded")
+	assert.NotContains(t, restored, "Keys not in this backup: none found")
+}
+
 func TestBackupFromDevice_EmptyPayloadRefused(t *testing.T) {
 	// Regression guard: the command used to report success for whatever the
 	// phone returned, including nothing at all.

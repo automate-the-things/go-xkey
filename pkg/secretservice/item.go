@@ -31,14 +31,11 @@ type itemObject struct {
 // and returns its object path. Idempotent, like exportCollection.
 func (d *Daemon) exportItem(collectionPath dbus.ObjectPath, passwordID string) (dbus.ObjectPath, error) {
 	path := d.mapper.ItemPathFromPassword(collectionPath, passwordID)
-	if d.conn == nil {
-		return path, nil
-	}
 	obj := &itemObject{daemon: d, path: path, passwordID: passwordID}
-	if err := d.conn.Export(obj, path, ItemInterface); err != nil {
+	if err := d.export(obj, path, ItemInterface); err != nil {
 		return "", &WrappedError{Msg: "failed to export Item", Err: err}
 	}
-	if err := d.conn.Export(obj, path, DBusPropertiesInterface); err != nil {
+	if err := d.export(obj, path, DBusPropertiesInterface); err != nil {
 		return "", &WrappedError{Msg: "failed to export Item properties", Err: err}
 	}
 	return path, nil
@@ -46,13 +43,10 @@ func (d *Daemon) exportItem(collectionPath dbus.ObjectPath, passwordID string) (
 
 // unexportItem removes the item object from the bus.
 func (d *Daemon) unexportItem(path dbus.ObjectPath) {
-	if d.conn == nil {
-		return
-	}
-	if err := d.conn.Export(nil, path, ItemInterface); err != nil {
+	if err := d.export(nil, path, ItemInterface); err != nil {
 		d.logger.Warn("failed to unexport Item interface", "path", string(path), "error", err.Error())
 	}
-	if err := d.conn.Export(nil, path, DBusPropertiesInterface); err != nil {
+	if err := d.export(nil, path, DBusPropertiesInterface); err != nil {
 		d.logger.Warn("failed to unexport Item properties interface", "path", string(path), "error", err.Error())
 	}
 }
@@ -62,6 +56,12 @@ func (d *Daemon) unexportItem(path dbus.ObjectPath) {
 // (xkms.ErrStaticPasswordReadOnly) and surfaced as-is.
 func (i *itemObject) Delete() (dbus.ObjectPath, *dbus.Error) {
 	d := i.daemon
+	done, err := d.beginChange()
+	if err != nil {
+		return "/", dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceItemDeleted, false, ErrCollectionLocked, nil); auditErr != nil {
 			return "/", dbus.MakeFailedError(auditErr)
@@ -103,6 +103,12 @@ func (i *itemObject) GetSecret(session dbus.ObjectPath) (SecretStruct, *dbus.Err
 // (or plain) secret.
 func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 	d := i.daemon
+	done, err := d.beginChange()
+	if err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	if d.barrier.IsSealed() {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, ErrCollectionLocked, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
@@ -132,8 +138,10 @@ func (i *itemObject) SetSecret(secret SecretStruct) *dbus.Error {
 		return dbusNoSuchObjectError(err)
 	}
 
-	pw.Password = string(value)
-	if err := d.store.Update(pw); err != nil {
+	// A copy, so a failed write leaves the store's own entry alone.
+	entry := *pw
+	entry.Password = string(value)
+	if err := d.store.Update(&entry); err != nil {
 		if auditErr := d.logSecretServiceEvent(audit.OpSecretServiceSecretAccessed, false, err, map[string]any{"op": "set_secret"}); auditErr != nil {
 			return dbus.MakeFailedError(auditErr)
 		}
@@ -204,14 +212,23 @@ func (i *itemObject) Set(iface, property string, value dbus.Variant) *dbus.Error
 		return dbus.MakeFailedError(ErrInterfaceNotFound)
 	}
 	d := i.daemon
+	done, err := d.beginChange()
+	if err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	defer done()
+
 	if d.barrier.IsSealed() {
 		return dbusIsLockedError(ErrCollectionLocked)
 	}
 
-	pw, err := d.store.Get(i.passwordID)
+	stored, err := d.store.Get(i.passwordID)
 	if err != nil {
 		return dbusNoSuchObjectError(err)
 	}
+	// A copy: the store may have returned its own entry, and Update still
+	// has to find the former title there (see serviceNameStore).
+	pw := *stored
 
 	switch property {
 	case "Label":
@@ -232,7 +249,7 @@ func (i *itemObject) Set(iface, property string, value dbus.Variant) *dbus.Error
 		return dbus.MakeFailedError(ErrPropertyNotFound)
 	}
 
-	if err := d.store.Update(pw); err != nil {
+	if err := d.store.Update(&pw); err != nil {
 		return dbus.MakeFailedError(err)
 	}
 	return nil

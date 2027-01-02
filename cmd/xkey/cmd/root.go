@@ -28,6 +28,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
 	xkeyconfig "github.com/automate-the-things/go-xkey/pkg/config"
+	guiapp "github.com/automate-the-things/go-xkey/pkg/gui"
 	"github.com/automate-the-things/go-xkey/pkg/luks"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
@@ -186,7 +187,10 @@ Examples:
 		// Skip LUKS check for exempt commands (they manage LUKS, barrier,
 		// or PIN state themselves and must run before the barrier is unsealed).
 		if isLUKSExempt(cmd) {
-			return initConfig()
+			if err := initConfig(); err != nil {
+				return err
+			}
+			return refuseSharedUSBURL(cmd)
 		}
 
 		// Check for LUKS volume and prompt for unlock if needed
@@ -194,7 +198,10 @@ Examples:
 			return err
 		}
 
-		return initConfig()
+		if err := initConfig(); err != nil {
+			return err
+		}
+		return refuseSharedUSBURL(cmd)
 	},
 }
 
@@ -229,7 +236,7 @@ func init() {
 
 	// Global xkmsd flags - apply to ALL subcommands
 	RootCmd.PersistentFlags().StringVar(&xkmsdURL, "xkmsd-url", "",
-		"xkmsd server URL (unix:// or grpc://) - enables server mode for all commands")
+		"xkmsd server URL (unix:// or grpc://) - enables server mode for all commands; the platform-store and password commands do not reach a phone over USB (usb://) yet, and all other commands refuse that URL")
 	RootCmd.PersistentFlags().StringVar(&xkmsBackend, "backend", "",
 		"xkmsd backend to use (software, tpm2, pkcs11)")
 
@@ -281,7 +288,7 @@ func initConfig() error {
 		cfg, err = xkeyconfig.Load()
 	}
 	if err != nil {
-		return &ConfigError{Operation: "load_config", Err: err}
+		return &ConfigError{Operation: opLoadConfig, Err: err}
 	}
 
 	loadedConfig = cfg
@@ -359,6 +366,9 @@ func parseLogLevel(level string) slog.Level {
 	}
 }
 
+// opLoadConfig is the ConfigError operation of loading the config file.
+const opLoadConfig = "load_config"
+
 // ConfigError represents a configuration-related error.
 type ConfigError struct {
 	Operation string
@@ -377,6 +387,12 @@ func (e *ConfigError) Error() string {
 // Unwrap returns the underlying error.
 func (e *ConfigError) Unwrap() error {
 	return e.Err
+}
+
+// Is reports a config file that cannot be loaded as guiapp.ErrConfigLoad, the
+// error a command returns where it reads its TPM settings from the same file.
+func (e *ConfigError) Is(target error) bool {
+	return e.Operation == opLoadConfig && target == guiapp.ErrConfigLoad
 }
 
 // geteuid reports the effective user ID the root-only commands check

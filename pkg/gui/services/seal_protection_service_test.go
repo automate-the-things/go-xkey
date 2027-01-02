@@ -59,6 +59,12 @@ func TestSealProtectionService_GetStatus_WithSealService(t *testing.T) {
 	assert.Equal(t, 0, status.BlobCount)
 }
 
+func TestSealProtectionService_GetStatus_StorageNotReady(t *testing.T) {
+	status, err := NewSealProtectionService(NewSealService(t.TempDir(), WithDataDirPending())).GetStatus()
+	assert.ErrorIs(t, err, ErrSealStorageNotReady)
+	assert.Nil(t, status)
+}
+
 // --- Audit logging ---
 
 func TestSealProtectionService_SetAuditLogger(t *testing.T) {

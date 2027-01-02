@@ -1,4 +1,14 @@
-# toolchain-image: v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
+# toolchain-image: v2.2 -- a push to main that changes documentation only
+# starts no run (owner order 2026-12-26): it changes no image input.
+# v2.1: the image's final stage carries no npm unless a
+# job step runs npm. npm bundles its own node-tar, whose fixed HIGH findings
+# fail the trivy scan with no npm release to move to. A scanner finding is
+# fixed or the scan fails: never a .trivyignore entry, never a tar swapped
+# inside npm's vendored tree. The one exception (owner ruling) is npm's
+# bundled tar in the web toolchain image: scripts/npm-tar-exception.json,
+# checked by ci-image-cache.sh v9 with trivy-npm-tar-exception.py, which
+# fails once an npm release declares a fixed tar.
+# v2 (ci-template v1.81, 2026-12-04, Tenant Agent order
 # 12:40Z): every publish run on main calls failure-issue.yml v1 from the new
 # `failure-issue` job: a failed publish opens or updates the workflow's ONE
 # issue, labelled `main-fix` and `task:ready`, on the milestone "Dev
@@ -34,6 +44,10 @@ name: Toolchain image
 on:
   push:
     branches: [main]
+    # A push that changes documentation only starts no run (owner order
+    # 2026-12-26). The same rule as ci.yml's DOCS_ONLY_PATTERN;
+    # testdata/ci-docs-push-tests.py compares the two.
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 concurrency:

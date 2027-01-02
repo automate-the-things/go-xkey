@@ -1,10 +1,10 @@
 # Headless WebAuthn — CLI
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs a running
-`xkey fido2` daemon to hold the credential — see
+Binary: `xkey`, group `auth` (`cmd/xkey/cmd/auth.go`). Needs an attached
+security key or a running `xkey fido2` daemon to hold the credential — see
 [`../virtual-authenticator/cli.md`](../virtual-authenticator/cli.md).
 Server entries and tokens are stored under `auth/` in the xKey data directory,
 encrypted at rest when a barrier is active (`cmd/xkey/cmd/auth.go:324`).
@@ -53,14 +53,16 @@ xkey auth register \
 | you have both a CA file and a pin | `--tls-ca` and `--spki-pin` | the chain **and** the pin, on top of each other |
 
 The trust store anchors only the certificates whose purpose is `user-ca`,
-`bootstrap-ca` or `general` (`cmd/xkey/cmd/trust.go:939`). The attestation
-purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`) anchor
-device attestation chains, not a session to a server, and `synced`
+`bootstrap-ca` or `general` (`authTrustStoreCertificates`, `cmd/xkey/cmd/auth.go:307`). The attestation
+purposes (`tpm-manufacturer`, `android-hardware`, `idevid-issuer`,
+`vm-vendor`) anchor device and VM attestation chains, not a session to a server, and `synced`
 certificates, received from a paired device, anchor nothing. Each CA source
 adds to verification; none bypasses it. The pin is recorded on the server
-entry, so it is passed once: later `register` and `login` runs reuse it.
+entry when the server is first registered, so it is passed once: later
+`register` and `login` runs reuse it.
 
-The trust store is read on every `auth` connection, so a CA added with
+The trust store is read on every `auth` connection that has no pin or that
+passes `--tls-ca`, so a CA added with
 `xkey trust add ca-chain.crt --purpose user-ca` is enough on its own — pinning
 is not the only route to a server whose CA you already trust.
 
@@ -72,9 +74,9 @@ store cannot break a working pinned invocation.
 yet.** It verifies the server before a credential is created for it.
 
 **Pass `--email`.** It is the canonical login key the server resolves the
-account by, and it has no default. There is no `--username` flag: a guessed
-default, such as the current OS user, would be looked up as an email and
-miss.
+account by, and it has no default. There is no `--username` flag: a value
+that is not an email address, such as an OS user name, is refused before any
+connection.
 
 ### Supplying the authenticator's CTAP2 PIN
 
@@ -111,8 +113,9 @@ printf '%s' "$PIN" | xkey auth login --pin-stdin \
 continuing silently would fail later inside the authenticator with a CTAP error
 that names neither the PIN nor the flag.
 
-`login --piv` takes no PIN — possession of the slot key is the credential, and
-no authenticator ceremony runs.
+`login --piv` takes no CTAP2 PIN — possession of the slot key is the credential,
+and no authenticator ceremony runs. With `--backend pkcs11`, the token's own PIN
+comes from the `XKEY_PIV_PKCS11_PIN` environment variable.
 
 ### When the PIN is missing or wrong
 
@@ -120,7 +123,8 @@ no authenticator ceremony runs.
 |---|---|
 | the key has a PIN and none was supplied | `this authenticator requires a PIN; supply it with --pin-stdin …` |
 | the PIN was wrong | `invalid PIN (N attempts remaining before lockout)` |
-| the attempts ran out | `PIN blocked` — the key needs a power cycle or a reset |
+| too many wrong PINs in a row | `pinUvAuthParam blocked; power-cycle the authenticator` — the key needs a power cycle |
+| the attempts ran out | `PIN blocked` — the key needs a reset, which destroys its credentials |
 | the key has no PIN but one was supplied | `no PIN is set on this authenticator` |
 
 The remaining-attempts count comes from the authenticator's own counter, so it
@@ -151,17 +155,21 @@ xkey auth login --server https://kms.example.com:8443 --piv --slot 9a --backend 
 ```
 
 `login` reuses the SPKI pin recorded at registration as the server's trust
-anchor, and reads the same CA sources `register` does — so a server registered
-by pin can later be reached by CA trust, and the reverse. The same applies to
+anchor, and reads the same CA sources `register` does. A recorded pin stays in
+force: with `--tls-ca`, the chain is verified as well as the pin. The same applies to
 `login --piv`, `auth refresh` and `auth logout`: a server registered without a
 pin is verified against the trust store rather than the system store alone.
-`login --piv` also accepts a server that was never registered; `auth refresh`
-and `auth logout` do not, and fail with `ErrAuthServerLookupFailed`. Those two
-have no `--tls-ca` flag.
+`login --piv` also accepts a server that was never registered. `auth refresh`
+and `auth logout` do not: for a session with a refresh token they need the
+exact URL of the registration, and fail with `ErrAuthServerLookupFailed`
+otherwise. When the registered URL differs only in a trailing slash, or is
+the lower-case form of the one given, the message names it. Both take `--tls-ca` too.
 
 `--piv` is a different route, not a fallback: mTLS with a slot certificate
 rather than a WebAuthn assertion. Useful where the relying party already trusts
-a certificate. A PIV login stores a refresh token with the access token; a
+a certificate. The server is verified before the slot certificate is sent, and
+the login goes only to the key the server showed then; a server that cannot be
+verified ends with `ErrAuthConnectFailed`. A PIV login stores a refresh token with the access token; a
 WebAuthn login does not.
 
 ## Session management
@@ -170,8 +178,8 @@ WebAuthn login does not.
 |---|---|
 | `auth status` | `--server` (filter to one server); prints text, there is no JSON output |
 | `auth token` | `--server` (**required**) |
-| `auth refresh` | `--server` (**required**) — rotates the stored access/refresh token pair |
-| `auth logout` | `--server` (**required**) — revokes the stored session and removes it locally |
+| `auth refresh` | `--server` (**required**), `--tls-ca` — rotates the stored access/refresh token pair |
+| `auth logout` | `--server` (**required**), `--tls-ca` — revokes the stored session and removes it locally |
 
 ```
 xkey auth status
@@ -181,7 +189,8 @@ xkmsctl --server https://kms.example.com:8443 --token "$TOKEN" key list
 
 `auth token` is the bridge to everything else: it prints a session token that
 `xkmsctl` and any SDK consumer can use, or that xKey itself reads as
-`XKMSD_TOKEN`. It exits non-zero when there is no token or it has expired.
+`XKMSD_TOKEN`. It exits non-zero when there is no token. An expired token is
+still printed, with exit status 0 and a warning on standard error.
 
 `auth logout` on a PIV session revokes the refresh token on the server first
 and deletes the local entry only once that succeeds; a WebAuthn session has
@@ -189,6 +198,24 @@ nothing to revoke, so only its local entry goes. `auth refresh` on a WebAuthn
 session fails with `ErrAuthRefreshTokenMissing`. The server detects reuse of a
 rotated refresh token and revokes the whole token family; log in again after
 that.
+
+Both verbs send the tokens of a PIV session only to the server that issued it.
+A server with another key gives `AuthServerChangedError`. A stored session that
+does not record its server gives `AuthServerUnknownError`, before any
+connection. In both cases no token is sent and the stored session stays.
+
+- **Refresh refused:** find out why the key changed. Then run `xkey auth login
+  --piv --server <url>` with the `--slot`, `--backend` and `--tls-ca` of the
+  first login. A new login does not end the old session.
+- **Logout refused:** nothing was revoked. Have the session ended at the server
+  that issued it before a new login replaces the local entry.
+- **The server's registry entry is missing or damaged:** check the server's key
+  with its operator, not over this connection. Then put back a known good copy
+  of the entry: the file in the `auth` directory of the xkey data directory
+  that holds `servers/` and the server's host name. Only without such a copy,
+  move a damaged file away and run `xkey auth register` with the options of the
+  first registration. That sends the account's email and can replace the stored
+  token without ending its session.
 
 `auth status` prints one block per server:
 
@@ -199,14 +226,19 @@ Registered Servers (2):
   Protocol:       rest
   Registered:     2025-06-15T10:30:00Z
   Last Connected: 2025-06-15T14:22:00Z
-  Token:          valid (webauthn, expires in 23h45m)
+  Token:          valid (fido2, expires in 23h45m)
+  Refreshable:    no (re-run xkey auth login when it expires)
 
-  Server:         grpc://kms-dev.example.com:9090
-  Protocol:       grpc
+  Server:         https://kms-dev.example.com:8443
+  Protocol:       rest
   Registered:     2025-06-10T08:00:00Z
   Last Connected: never
   Token:          none
 ```
+
+`Refreshable` appears when a token is stored. For a PIV session it says `yes
+(xkey auth refresh --server URL)`, or `no, the session does not record its
+server`, with what to do. `CA Fingerprint` appears when a pin is recorded.
 
 ## A CI enrolment, end to end
 
@@ -237,12 +269,12 @@ verifying it, and reports UV because it did. Nothing here claims a
 verification that did not happen.
 
 The job registers and logs in while one daemon runs. `--storage file` keeps
-the PIN and the credential record, but the `software` backend holds the
-signing key in memory, so a later run that reuses the store cannot sign with
-the old credential; reuse needs `--storage barrier` (after `xkey barrier
-init --strategy software`, with the password from `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD`). `--backend tpm2` also loses its keys at a restart,
-and needs `xkey tpm install` first, `xkey tpm srk enroll` if you want an SRK
+the PIN and the credential record, but the `software` and `tpm2` backends hold
+the signing key in memory, so a later run that reuses the store cannot sign
+with the old credential. With both backends, reuse needs `--storage barrier`
+(after `xkey barrier init --strategy software`, with the password from
+`--barrier-password-file` or `XKEY_BARRIER_PASSWORD`). `--backend tpm2` also
+needs the same TPM in the later run, `xkey tpm install` first, `xkey tpm srk enroll` if you want an SRK
 PIN, access to `/dev/tpmrm0` for the CI user, and the SRK PIN from
 `--pin-file` (standard input carries the CTAP2 PIN; do not export the CTAP2
 PIN as `XKEY_PIN`, which the `tpm2` backend reads as the SRK PIN).
@@ -250,7 +282,7 @@ PIN as `XKEY_PIN`, which the `tpm2` backend reads as the SRK PIN).
 ## Exit codes
 
 `0` on success. Non-zero for an SPKI mismatch, an unreachable server, a missing
-authenticator daemon, a server that does not accept new accounts, a missing or
+authenticator, a server that does not accept new accounts, a missing or
 wrong CTAP2 PIN, or a failed ceremony.
 
 An SPKI mismatch is the one to stop on rather than retry.
@@ -258,5 +290,5 @@ An SPKI mismatch is the one to stop on rather than retry.
 ## Parity coverage
 
 The `go-xkms` parity runner covers `xkmsctl`, not `xkey`. This feature's real
-coverage is `go-xkms/test/integration/logins`, which builds `xkey` and drives
+coverage is this repository's `test/xkmsd/logins`, which builds `xkey` and drives
 registration and login against a live server.

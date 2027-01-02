@@ -16,6 +16,7 @@ package services
 import (
 	"errors"
 	"log/slog"
+	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -392,4 +393,39 @@ func TestSudoElevator_ImplementsElevator(t *testing.T) {
 	defer pwBuf.Destroy()
 	var e Elevator = NewSudoElevator(pwBuf)
 	assert.NotNil(t, e)
+}
+
+func TestSudoElevator_ChildFailureIsNotDenied(t *testing.T) {
+	origLook, origCmd := sudoLookPath, sudoCommand
+	t.Cleanup(func() { sudoLookPath, sudoCommand = origLook, origCmd })
+	sudoLookPath = func(string) (string, error) { return "/usr/bin/sudo", nil }
+
+	tests := []struct {
+		name   string
+		stderr string
+		detail string // empty when sudo refused
+	}{
+		{"command fails", "Error: tpm busy\n", "exit code 1: Error: tpm busy"},
+		{"command fails after the prompt", "[sudo] password for user: Error: tpm busy\n", "exit code 1: Error: tpm busy"},
+		{"command cannot start", "xkey: process hardening: no memory\n", "exit code 1: xkey: process hardening: no memory"},
+		{"wrong password", "[sudo] password for user: Sorry, try again.\n[sudo] password for user: \n" +
+			"sudo: no password was provided\nsudo: 1 incorrect password attempt\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sudoCommand = func(string, ...string) *exec.Cmd {
+				return exec.Command("sh", "-c", `printf %s "$1" >&2; exit 1`, "sh", tt.stderr)
+			}
+			out, err := NewSudoElevator(nil).Run([]string{"tpm", "clear"}, nil)
+			assert.Nil(t, out)
+			if tt.detail == "" {
+				assert.ErrorIs(t, err, ErrElevationDenied)
+				return
+			}
+			assert.NotErrorIs(t, err, ErrElevationDenied)
+			assert.ErrorIs(t, err, ErrElevationFailed)
+			assert.ErrorContains(t, err, tt.detail)
+			assert.NotContains(t, err.Error(), "password for")
+		})
+	}
 }

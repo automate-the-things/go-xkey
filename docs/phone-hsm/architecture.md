@@ -1,6 +1,6 @@
 # Phone as HSM — Architecture
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -41,7 +41,7 @@ are in `go-xkms/pkg/pairingproto/`; xkey's bridges that serve them are in
 | sharing | `protocol_sharing.go` | `bridge_sharing.go` |
 | sync | `protocol_sync.go` | `bridge_sync.go` |
 | device enrollment | `protocol_device_enrollment.go` | — |
-| IDevID | `protocol_idevid.go` | — |
+| IDevID | `protocol_idevid.go` | `bridge_attestation.go` |
 | local / remote modes | `protocol_local.go`, `protocol_remote.go` | — |
 
 The PIV, OATH, sync and backup bridges delegate to real xkey services
@@ -102,9 +102,11 @@ contract lives in the company documentation, not here.
 
 ```
 pair:    xkey device pair
-           → discover (BLE / USB / relay)
+           → discover (BLE)
+           → identity exchange; a new phone reports no fingerprint, so the prologue is empty
            → Noise XX handshake: both static keys exchanged and verified
-           → identity exchange; the phone's attestation fingerprint enters the prologue
+           → the phone's hardware attestation is verified and its fingerprint recorded;
+             later connections bind it into the prologue
            → the pairing is persisted on both sides
 
 use:     xkey fido2 --backend phone
@@ -181,7 +183,9 @@ pairing command has no SO at the keyboard. The choice made is that
 the SO PIN is **supplied at the point of use, never demanded**: through
 one of two sources (`--so-pin-stdin` or the `XKEY_SO_PIN` environment
 variable), and a command run without one fails closed. It is the only source
-that exists in the product today, and it adds no secret at rest.
+that exists in the product today, and it adds no secret at rest. The check of
+the phone's attestation reads `XKEY_SO_PIN` only, because it also runs on
+unattended reconnects.
 
 Rejected, or rather deferred, because each creates a new secret whose custody
 is not decided (where a generated SO PIN may live):

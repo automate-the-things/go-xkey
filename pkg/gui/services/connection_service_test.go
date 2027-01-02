@@ -17,9 +17,12 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -219,6 +222,143 @@ func TestConnectionServiceDisconnectCloseError(t *testing.T) {
 	// State should still transition to disconnected even on close error.
 	info := svc.GetConnectionInfo()
 	assert.Equal(t, "disconnected", info.State)
+}
+
+// slowClient is a client of one server. Health announces itself on entered
+// and then waits for release, the way a slow server does.
+type slowClient struct {
+	mockClient
+	address    string
+	entered    chan struct{}
+	release    chan struct{}
+	connectErr error
+	healthErr  error
+	closeErr   error
+	closed     atomic.Int32
+}
+
+func (c *slowClient) Connect(context.Context) error { return c.connectErr }
+
+func (c *slowClient) Health(context.Context) (*transport.HealthResponse, error) {
+	if c.release != nil {
+		c.entered <- struct{}{}
+		<-c.release
+	}
+	if c.healthErr != nil {
+		return nil, c.healthErr
+	}
+	return &transport.HealthResponse{Version: c.address}, nil
+}
+
+func (c *slowClient) Close() error {
+	c.closed.Add(1)
+	return c.closeErr
+}
+
+func TestConnectionService_ConcurrentConnect(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+
+	var mu sync.Mutex
+	var clients []*slowClient
+
+	svc := NewConnectionService()
+	svc.SetContext(context.Background())
+	svc.newClient = func(p clientParams) (xkms.Client, error) {
+		c := &slowClient{address: p.address, entered: entered, release: release}
+		mu.Lock()
+		defer mu.Unlock()
+		clients = append(clients, c)
+		return c, nil
+	}
+
+	results := make(chan error, 2)
+	connect := func(address string) {
+		_, err := svc.Connect("rest", address, false, "", "")
+		results <- err
+	}
+
+	go connect("one:1")
+	<-entered
+	go connect("two:2")
+
+	// The second call either is refused now or reaches its own server.
+	var errs []error
+	select {
+	case err := <-results:
+		errs = append(errs, err)
+	case <-entered:
+	}
+
+	// The service answers while the server is slow.
+	assert.Equal(t, "connecting", svc.GetConnectionInfo().State)
+	assert.Nil(t, svc.GetClient())
+	assert.ErrorIs(t, svc.Disconnect(), ErrServerNotConnected)
+
+	close(release)
+	for len(errs) < 2 {
+		errs = append(errs, <-results)
+	}
+
+	var refused int
+	for _, err := range errs {
+		if err != nil {
+			require.ErrorIs(t, err, ErrServerAlreadyConnected)
+			refused++
+		}
+	}
+	assert.Equal(t, 1, refused, "exactly one call must be refused")
+
+	info := svc.GetConnectionInfo()
+	assert.Equal(t, "connected", info.State)
+	current, ok := svc.GetClient().(*slowClient)
+	require.True(t, ok)
+	assert.Equal(t, info.Address, current.address)
+	assert.Zero(t, current.closed.Load())
+
+	mu.Lock()
+	for _, c := range clients {
+		if c != current {
+			assert.EqualValues(t, 1, c.closed.Load(), "client of %s is left open", c.address)
+		}
+	}
+	mu.Unlock()
+
+	// The service connects again after a disconnect.
+	require.NoError(t, svc.Disconnect())
+	_, err := svc.Connect("rest", "three:3", false, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, "three:3", svc.GetConnectionInfo().Address)
+}
+
+func TestConnect_HealthFailureClosesClient(t *testing.T) {
+	fault := errors.New("server fault")
+	tests := []struct {
+		name   string
+		client *slowClient
+	}{
+		{"connect fails", &slowClient{connectErr: fault}},
+		{"health check fails", &slowClient{healthErr: fault}},
+		{"close fails too", &slowClient{healthErr: fault, closeErr: errors.New("close fault")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := NewConnectionService()
+			svc.SetContext(context.Background())
+			svc.newClient = func(clientParams) (xkms.Client, error) { return tt.client, nil }
+
+			info, err := svc.Connect("rest", "one:1", false, "", "")
+			require.ErrorIs(t, err, fault)
+			assert.Equal(t, "error", info.State)
+			assert.EqualValues(t, 1, tt.client.closed.Load())
+			assert.Nil(t, svc.GetClient())
+
+			// A failed connect does not block the next one.
+			svc.newClient = func(clientParams) (xkms.Client, error) { return &slowClient{}, nil }
+			_, err = svc.Connect("rest", "one:1", false, "", "")
+			require.NoError(t, err)
+		})
+	}
 }
 
 // mockCloseClient is a minimal mock that only implements Close.

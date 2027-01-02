@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — User Guide
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this does
@@ -82,7 +82,8 @@ The desktop app logs a similar warning when its passkeys end with the session:
 while the barrier is not unsealed, and always when `state.storage_engine` is
 set to `memory`. In that second case the records of all passkeys made in the
 app are lost, also when the key is in a cloud KMS or on a PKCS#11 token; that
-key stays where it is, but the passkey no longer works.
+key stays where it is, but the passkey no longer works. When its configuration
+cannot be loaded, the app logs that it cannot tell whether passkeys outlast it.
 
 `--barrier-password-stdin` reads standard input to its end, so typed at a
 terminal the password is shown and needs Ctrl-D to finish; use it for a pipe
@@ -225,6 +226,9 @@ xkey fido2 policy list
 xkey fido2 policy set …
 xkey fido2 profile show
 ```
+
+Set `XKEY_FIDO2_STORAGE=file` first, or the policy is gone when the command
+ends — see [`cli.md`](cli.md#xkey-fido2-policy--xkey-fido2-profile--per-relying-party-policy).
 
 ## Testing in a browser without the device
 

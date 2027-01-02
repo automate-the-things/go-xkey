@@ -47,29 +47,73 @@ var (
 	pcrsIndices string
 )
 
+// pcrProfileSource names the document pcrProfileUses is taken from.
+const pcrProfileSource = "TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52,\n" +
+	"section 3.3.4, table 1"
+
+// pcrUse says what the registers first to last hold.
+type pcrUse struct {
+	first, last int
+	holds       string
+}
+
+// pcrProfileUses is the use of each register as pcrProfileSource defines it.
+// docs/seal/tpm.md gives the same list.
+var pcrProfileUses = []pcrUse{
+	{0, 0, "the firmware's root of trust, BIOS, host platform extensions, embedded option ROMs and PI drivers"},
+	{1, 1, "the host platform's configuration"},
+	{2, 2, "UEFI drivers and applications: their code"},
+	{3, 3, "UEFI drivers and applications: their configuration and data"},
+	{4, 4, "the UEFI boot manager's code and the boot attempts"},
+	{5, 5, "the boot manager's configuration and data, and the partition table"},
+	{6, 6, "specific to the maker of the host platform"},
+	{7, 7, "the Secure Boot policy"},
+	{8, 15, "defined by the operating system"},
+	{16, 16, "debug"},
+	{17, 22, "the dynamic root of trust and what it starts"},
+	{23, 23, "application support"},
+}
+
+// pcrLinuxUses is what Linux commonly does with the registers the profile
+// leaves to the operating system. Most of them depend on the boot loader.
+// docs/seal/tpm.md gives the same list.
+var pcrLinuxUses = []pcrUse{
+	{8, 8, "GRUB: its commands and the kernel's command line"},
+	{9, 9, "the files that were loaded, and the load options of the kernel's own stub"},
+	{10, 10, "the kernel's integrity measurements"},
+	{11, 11, "systemd-stub: the unified kernel image"},
+	{12, 12, "systemd-stub: the command line and configuration given to a unified kernel image"},
+	{13, 13, "systemd-stub: the system extensions"},
+	{14, 14, "shim: the state of the machine owner keys"},
+	{15, 15, "systemd: the identity of the machine and its volumes"},
+}
+
+// pcrUseLines renders uses as the lines of a help list.
+func pcrUseLines(uses []pcrUse) string {
+	var b strings.Builder
+	for _, use := range uses {
+		registers := strconv.Itoa(use.first)
+		if use.last != use.first {
+			registers += "-" + strconv.Itoa(use.last)
+		}
+		_, _ = fmt.Fprintf(&b, "  - PCR %-6s %s\n", registers+":", use.holds)
+	}
+	return b.String()
+}
+
 // tpmPCRsCmd represents the tpm pcrs command
 var tpmPCRsCmd = &cobra.Command{
 	Use:   "pcrs",
 	Short: "Display PCR values",
 	Long: `Display Platform Configuration Register (PCR) values.
 
-PCRs contain measurements of the platform's boot and runtime state:
-  - PCR 0:  BIOS/UEFI firmware code
-  - PCR 1:  BIOS/UEFI firmware configuration
-  - PCR 2:  Option ROMs
-  - PCR 3:  Option ROM configuration
-  - PCR 4:  MBR/IPL code
-  - PCR 5:  MBR/IPL configuration
-  - PCR 6:  State transitions and wake events
-  - PCR 7:  Secure Boot policy
-  - PCR 8:  OS-specific measurements
-  - PCR 9:  Kernel command line
-  - PCR 10: Linux IMA (file integrity)
-  - PCR 11-15: Application-specific
-  - PCR 16: Debug PCR
-  - PCR 17-22: Trusted platform measurements
-  - PCR 23: Application support
-
+PCRs contain measurements of the platform's boot and runtime state. What each
+register is for, by the
+` + pcrProfileSource + `:
+` + pcrUseLines(pcrProfileUses) + `
+PCR 8-15 are the operating system's choice, not the profile's.
+Common uses on Linux, depending on the boot loader:
+` + pcrUseLines(pcrLinuxUses) + `
 Examples:
   # Show all PCRs for all banks
   xkey tpm pcrs
@@ -163,6 +207,12 @@ func runTPMPCRs(cmd *cobra.Command, args []string) (err error) {
 		output.Banks = append(output.Banks, bankOutput)
 	}
 
+	// ReadPCRs skips a bank the TPM lacks or has not allocated, so a bank asked
+	// for by name that is not in the result is an error, not empty output.
+	if pcrsBank != "" && len(output.Banks) == 0 {
+		return &DetailError{Err: ErrInvalidPCRBank, Detail: fmt.Sprintf(": the TPM has no %s bank", strings.ToLower(pcrsBank))}
+	}
+
 	// Output based on format
 	switch tpmCfg.outputFormat {
 	case "json":
@@ -229,6 +279,29 @@ func parsePCRIndicesForPCRs(pcrString string) ([]uint, error) {
 	return pcrs, nil
 }
 
+// pcrHolds returns what uses says of register index, or "" if it is not listed.
+func pcrHolds(uses []pcrUse, index int) string {
+	for _, use := range uses {
+		if index >= use.first && index <= use.last {
+			return use.holds
+		}
+	}
+	return ""
+}
+
+// pcrLabel is the note the text output puts after the value of register index,
+// in the words of the help. A use Linux chose stays marked as such.
+func pcrLabel(index int) string {
+	label := pcrHolds(pcrProfileUses, index)
+	if label == "" {
+		return ""
+	}
+	if linux := pcrHolds(pcrLinuxUses, index); linux != "" {
+		label += "; on Linux: " + linux
+	}
+	return " (" + label + ")"
+}
+
 func outputPCRsText(out io.Writer, output *PCRsOutput) error {
 	_, _ = fmt.Fprintln(out, "Platform Configuration Registers (PCRs)")
 	_, _ = fmt.Fprintln(out, "=======================================")
@@ -239,44 +312,13 @@ func outputPCRsText(out io.Writer, output *PCRsOutput) error {
 		_, _ = fmt.Fprintln(out, strings.Repeat("-", 40+len(bank.Algorithm)))
 
 		for _, pcr := range bank.PCRs {
-			// Indicate special PCRs
-			var description string
-			switch pcr.Index {
-			case 0:
-				description = " (BIOS/UEFI firmware)"
-			case 1:
-				description = " (BIOS/UEFI configuration)"
-			case 2:
-				description = " (Option ROMs)"
-			case 3:
-				description = " (Option ROM config)"
-			case 4:
-				description = " (MBR/IPL code)"
-			case 5:
-				description = " (MBR/IPL config)"
-			case 6:
-				description = " (State transitions)"
-			case 7:
-				description = " (Secure Boot policy)"
-			case 8:
-				description = " (OS measurements)"
-			case 9:
-				description = " (Kernel cmdline)"
-			case 10:
-				description = " (Linux IMA)"
-			case 16:
-				description = " (Debug)"
-			case 23:
-				description = " (Application)"
-			}
-
 			// Truncate long values for display
 			valueHex := pcr.ValueHex
 			if len(valueHex) > 64 {
 				valueHex = valueHex[:64] + "..."
 			}
 
-			_, _ = fmt.Fprintf(out, "  PCR[%2d]: %s%s\n", pcr.Index, valueHex, description)
+			_, _ = fmt.Fprintf(out, "  PCR[%2d]: %s%s\n", pcr.Index, valueHex, pcrLabel(pcr.Index))
 		}
 	}
 

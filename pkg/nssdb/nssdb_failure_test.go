@@ -14,14 +14,21 @@
 package nssdb
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/asn1"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/pbkdf2"
 )
 
 // TestInitDir_MkdirFailure verifies InitDir reports a typed error when the
@@ -108,6 +115,60 @@ func TestAddTrustedCA_TrustInsertFailure(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrInsertTrust)
 	assert.False(t, errors.Is(err, ErrInsertCertificate), "the certificate insert must have succeeded before the trust insert collided")
+	assert.Zero(t, countRows(t, w.certDB, "nssPublic", "hex(a0) = '00000001'"), "a certificate without its trust object was left behind")
+}
+
+// TestAddTrustedCA_SignatureFailureLeavesNothing verifies that when a
+// signature in key4.db cannot be written, neither the certificate, nor its
+// trust object, nor an earlier signature stays.
+func TestAddTrustedCA_SignatureFailureLeavesNothing(t *testing.T) {
+	t.Parallel()
+
+	w, err := NewWriter(t.TempDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, w.Close()) }()
+
+	_, err = w.keyDB.Exec(`CREATE TRIGGER refuse_fourth BEFORE INSERT ON metaData
+		WHEN (SELECT count(*) FROM metaData WHERE id LIKE 'sig%') >= 3
+		BEGIN SELECT RAISE(ABORT, 'insert refused'); END`)
+	require.NoError(t, err)
+
+	err = w.AddTrustedCA(testCA(t), "xkey Test CA")
+	assert.ErrorIs(t, err, ErrSignatureInsert)
+	assert.Zero(t, countRows(t, w.certDB, "nssPublic", "1"))
+	assert.Zero(t, countRows(t, w.keyDB, "metaData", "id LIKE 'sig%'"))
+}
+
+// TestAddTrustedCA_CommitFailureLeavesNothing verifies that when cert9.db
+// refuses the commit, the signatures already in key4.db are removed again. A
+// deferred foreign key makes the commit fail, and not an insert.
+func TestAddTrustedCA_CommitFailureLeavesNothing(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	w, err := NewWriter(dir)
+	require.NoError(t, err)
+
+	w.certDB.SetMaxOpenConns(1) // the pragma holds for one connection
+	for _, stmt := range []string{
+		"PRAGMA foreign_keys=ON",
+		"CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE child (id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+		"CREATE TRIGGER orphan AFTER INSERT ON nssPublic BEGIN INSERT INTO child VALUES (1); END",
+	} {
+		_, err = w.certDB.Exec(stmt)
+		require.NoError(t, err, stmt)
+	}
+
+	err = w.AddTrustedCA(testCA(t), "xkey Test CA")
+	assert.ErrorIs(t, err, ErrCommitTx)
+	assert.Zero(t, countRows(t, w.keyDB, "metaData", "id LIKE 'sig%'"))
+	require.NoError(t, w.Close())
+
+	db, err := sql.Open("sqlite", filepath.Join(dir, cert9DBFile))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	assert.Zero(t, countRows(t, db, "nssPublic", "1"))
 }
 
 // TestRemoveByPrefix_DatabaseFailure verifies removal failures are surfaced,
@@ -308,6 +369,236 @@ func TestNewWriter_ForeignMetaDataTable(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, w)
 	assert.ErrorIs(t, err, ErrPasswordInit)
+}
+
+// TestNewWriter_KeepsPasswordRow verifies that a password row the writer
+// cannot use is reported and left as it is. The keys in the database are
+// encrypted under that row: replacing it makes them unreadable for good.
+func TestNewWriter_KeepsPasswordRow(t *testing.T) {
+	t.Parallel()
+
+	for name, insert := range map[string]string{
+		"null salt":  "INSERT INTO metaData (id, item1, item2) VALUES ('password', NULL, x'0102')",
+		"empty salt": "INSERT INTO metaData (id, item1, item2) VALUES ('password', x'', x'0102')",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			keyPath := filepath.Join(dir, key4DBFile)
+			seedDB(t, keyPath, key4Schema, insert)
+
+			w, err := NewWriter(dir)
+			require.Error(t, err)
+			assert.Nil(t, w)
+			assert.ErrorIs(t, err, ErrPasswordInit)
+
+			db, err := sql.Open("sqlite", keyPath)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, db.Close()) }()
+			assert.Equal(t, 1, countRows(t, db, "metaData", "id = 'password' AND ifnull(length(item1), 0) = 0 AND item2 = x'0102'"))
+		})
+	}
+}
+
+// seedPassword creates a key4.db in dir, in the default journal mode, whose
+// password entry holds the given salt and check value.
+func seedPassword(t *testing.T, dir string, salt, entry []byte) {
+	t.Helper()
+	seedDB(t, filepath.Join(dir, key4DBFile), key4Schema,
+		fmt.Sprintf("INSERT INTO metaData (id, item1, item2) VALUES ('password', x'%x', x'%x')", salt, entry))
+}
+
+// readFiles returns the content of every file in dir.
+func readFiles(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	content := make(map[string][]byte)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, file := range files {
+		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		require.NoError(t, err)
+		content[file.Name()] = data
+	}
+	return content
+}
+
+// TestNewWriter_NonEmptyPassword verifies that a database protected by a
+// password is refused with an error that says so, and that neither database
+// file is changed.
+func TestNewWriter_NonEmptyPassword(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	salt := []byte("0123456789abcdefghij")
+	entry, err := buildPBES2PasswordEntry(deriveIntermediateKey(append(salt[:len(salt):len(salt)], "secret"...)))
+	require.NoError(t, err)
+	seedPassword(t, dir, salt, entry)
+	seedDB(t, filepath.Join(dir, cert9DBFile), "CREATE TABLE other (id)")
+
+	before := readFiles(t, dir)
+
+	w, err := NewWriter(dir)
+	if w != nil {
+		require.NoError(t, w.Close())
+	}
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrPasswordNotEmpty)
+
+	assert.Equal(t, before, readFiles(t, dir), "NewWriter changed a file")
+
+	assert.ErrorIs(t, InitDir(dir), ErrPasswordNotEmpty)
+	assert.Equal(t, before, readFiles(t, dir), "InitDir changed a file")
+}
+
+// TestNewWriter_PasswordEntryCannotBeCreated verifies that a key4.db that
+// refuses a new password entry fails NewWriter with ErrPasswordInit.
+func TestNewWriter_PasswordEntryCannotBeCreated(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	seedDB(t, filepath.Join(dir, key4DBFile), key4Schema,
+		"CREATE TRIGGER refuse_insert BEFORE INSERT ON metaData BEGIN SELECT RAISE(ABORT, 'insert refused'); END")
+
+	w, err := NewWriter(dir)
+	assert.Nil(t, w)
+	assert.ErrorIs(t, err, ErrPasswordInit)
+}
+
+// tripleDESEntry builds a password entry with the object identifier of the form
+// NSS wrote before it used AES. The check value is not a real one: the writer
+// must refuse the entry without decrypting it.
+func tripleDESEntry(t *testing.T, params asn1.RawValue) []byte {
+	t.Helper()
+	var p passwordEntry
+	p.AlgorithmID.OID = oidPBESHA1TripleDES
+	p.AlgorithmID.Params = params
+	p.Encrypted = make([]byte, 16)
+	entry, err := asn1.Marshal(p)
+	require.NoError(t, err)
+	return entry
+}
+
+// tripleDESParams returns the parameters NSS wrote with a 3DES entry: a salt
+// and an iteration count.
+func tripleDESParams(t *testing.T) asn1.RawValue {
+	t.Helper()
+	params, err := asn1.Marshal(struct {
+		Salt       []byte
+		Iterations int
+	}{[]byte("entry-salt"), 1})
+	require.NoError(t, err)
+	return asn1.RawValue{FullBytes: params}
+}
+
+// TestNewWriter_TripleDESPasswordEntry verifies that a database whose password
+// entry has the old 3DES form is refused with an error that says so, and that
+// no file in its directory is changed or added.
+func TestNewWriter_TripleDESPasswordEntry(t *testing.T) {
+	t.Parallel()
+
+	for name, entry := range map[string][]byte{
+		"with parameters":    tripleDESEntry(t, tripleDESParams(t)),
+		"without parameters": tripleDESEntry(t, asn1.NullRawValue),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			seedPassword(t, dir, []byte("0123456789abcdefghij"), entry)
+			seedDB(t, filepath.Join(dir, cert9DBFile), "CREATE TABLE other (id)")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, pkcs11TxtFile), []byte("name=module of the user\n"), 0600))
+			before := readFiles(t, dir)
+
+			w, err := NewWriter(dir)
+			if w != nil {
+				require.NoError(t, w.Close())
+			}
+			require.ErrorIs(t, err, ErrPasswordInit)
+			assert.NotErrorIs(t, err, ErrPasswordNotEmpty)
+			assert.ErrorContains(t, err, "old 3DES form")
+			assert.ErrorContains(t, err, "not supported")
+			assert.Equal(t, before, readFiles(t, dir), "NewWriter changed a file")
+
+			require.ErrorIs(t, InitDir(dir), ErrPasswordInit)
+			assert.Equal(t, before, readFiles(t, dir), "InitDir changed a file")
+		})
+	}
+}
+
+// TestCheckPasswordEntry verifies which password entries the writer accepts:
+// the AES form, for the empty password only.
+func TestCheckPasswordEntry(t *testing.T) {
+	t.Parallel()
+
+	key := deriveIntermediateKey([]byte("global-salt"))
+	otherKey := deriveIntermediateKey([]byte("global-salt" + "secret"))
+
+	// NSS stores a 14-byte IV and uses its DER encoding, 16 bytes, as the IV.
+	shortIV := []byte("fourteen bytes")
+	salt := []byte("entry-salt")
+	block, err := aes.NewCipher(pbkdf2.Key(key, salt, 1, 32, sha256.New))
+	require.NoError(t, err)
+	encrypted := make([]byte, aes.BlockSize)
+	cipher.NewCBCEncrypter(block, append([]byte{0x04, 0x0e}, shortIV...)).
+		CryptBlocks(encrypted, pkcs7Pad([]byte("password-check"), aes.BlockSize))
+	nssEntry, err := marshalPBES2(salt, shortIV, encrypted)
+	require.NoError(t, err)
+
+	otherEntry, err := buildPBES2PasswordEntry(otherKey)
+	require.NoError(t, err)
+	wrongIV, err := marshalPBES2(salt, []byte("short"), encrypted)
+	require.NoError(t, err)
+	wrongLength, err := marshalPBES2(salt, shortIV, encrypted[:5])
+	require.NoError(t, err)
+
+	withParams := func(oid asn1.ObjectIdentifier) []byte {
+		var p passwordEntry
+		p.AlgorithmID.OID = oid
+		p.AlgorithmID.Params = asn1.NullRawValue
+		entry, err := asn1.Marshal(p)
+		require.NoError(t, err)
+		return entry
+	}
+
+	for name, tc := range map[string]struct {
+		entry []byte
+		want  error
+	}{
+		"AES, empty password":           {nssEntry, nil},
+		"AES, other password":           {otherEntry, ErrPasswordNotEmpty},
+		"3DES with parameters":          {tripleDESEntry(t, tripleDESParams(t)), ErrPasswordInit},
+		"no entry":                      {nil, ErrPasswordInit},
+		"unknown algorithm":             {withParams(oidPBMAC1), ErrPasswordInit},
+		"PBES2 without parameters":      {withParams(oidPBES2), ErrPasswordInit},
+		"3DES without parameters":       {tripleDESEntry(t, asn1.NullRawValue), ErrPasswordInit},
+		"PBES2 with a wrong IV":         {wrongIV, ErrPasswordInit},
+		"check value of a wrong length": {wrongLength, ErrPasswordInit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkPasswordEntry(key, tc.entry), tc.want)
+		})
+	}
+}
+
+// TestNewWriter_KeyDatabaseNotSQLite verifies that a key4.db that is no
+// database is reported and left as it is.
+func TestNewWriter_KeyDatabaseNotSQLite(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, key4DBFile)
+	content := bytes.Repeat([]byte("not a database\n"), 100)
+	require.NoError(t, os.WriteFile(keyPath, content, 0600))
+
+	w, err := NewWriter(dir)
+	assert.Nil(t, w)
+	assert.ErrorIs(t, err, ErrOpenDatabase)
+
+	data, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	assert.Equal(t, content, data)
 }
 
 // TestInitDir_UnusableDatabase verifies that InitDir reports the Writer's

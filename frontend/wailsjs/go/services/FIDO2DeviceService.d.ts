@@ -8,9 +8,13 @@ import {context} from '../models';
 
 export function ApproveTouchRequest():Promise<boolean>;
 
+export function ApproveTouchRequestByName(arg1:string):Promise<boolean>;
+
 export function AttachPresenceHandler(arg1:notify.Notifier):Promise<void>;
 
 export function DenyTouchRequest():Promise<boolean>;
+
+export function DenyTouchRequestByName(arg1:string):Promise<boolean>;
 
 export function FixUHIDPermissions():Promise<void>;
 

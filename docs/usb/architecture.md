@@ -1,6 +1,6 @@
 # USB — Architecture
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -38,9 +38,10 @@ Two implementations exist (`pkg/gadget`):
   is the default (`xkey usb device start`'s `--transport` defaults to
   `uhid`).
 - **`FunctionFSTransport`** / the ConfigFS gadget stack (`configfs.go`,
-  `functionfs.go`, `gadget.go`, `descriptor.go`) — a real USB CCID (class
-  `0x0B`) and HID composite device built through Linux's ConfigFS/
-  FunctionFS gadget framework. This requires OTG-capable hardware with a
+  `functionfs.go`, `gadget.go`, `descriptor.go`) — a real USB device built
+  through Linux's ConfigFS/FunctionFS gadget framework. The package can
+  build a CCID (class `0x0B`) and HID composite device; `xkey usb device
+  start` enables only the CCID function. This requires OTG-capable hardware with a
   UDC (USB Device Controller) — the CLI help text names a Raspberry Pi
   Zero 2W as an example. Selected with `--transport gadget`, optionally
   `--udc <controller>` to pick a specific UDC when more than one is
@@ -74,22 +75,27 @@ byte (`bridge.go:164-169`): `SELECT` (`0xA4`), `VERIFY` (`0x20`), `PSO`
 (`0x2A`), `READ BINARY` (`0xB0`), `GENERATE ASYMMETRIC KEY PAIR` (`0x47`),
 `GET DATA` (`0xCA`). `SELECT` recognizes two applet AIDs — PIV
 (`A0 00 00 03 08 00 00 10 00 01 00`) and OpenPGP
-(`D2 76 00 01 24 01`) — and maps to the corresponding backend PKCS#11
-operations underneath.
+(`D2 76 00 01 24 01`) — and records the selected applet.
 
 ### Device identity
 
-The virtual reader identifies itself with vendor/product IDs in the
+In `uhid` mode the virtual reader identifies itself with vendor/product IDs in the
 test/prototype range (`pkg/ccid/descriptor.go:20-37`): vendor
 `0xF1D0`, product `0x0004`, name "xKey CCID Smartcard Reader", serial
 `XKEYCCID001`, CCID spec version 1.1 (`bcdCCID` `0x0110`), max IFSD 254 bytes. The ATR
 identifies the emulated card as `xKey CCID v1.0`, using direct convention
 with the T=1 protocol; the reader advertises T=0 and T=1 (`CCIDProtocols`).
 
+In gadget mode the USB identity comes from `gadget.DefaultGadgetConfig()`:
+vendor `0xF1D0`, product `0x0001`, product name "xKey OTP+FIDO+CCID",
+serial `XKEY001`.
+
 ### Purpose
 
-The operating system sees a standard smartcard reader with an inserted
-card, and ISO 7816 APDU commands are translated into PKCS#11 operations
+In gadget mode the operating system sees a standard smartcard reader with an
+inserted card. In `uhid` mode it sees a HID device that carries the CCID
+messages in HID reports, so an application must know this format. In both
+modes ISO 7816 APDU commands are translated into PKCS#11 operations
 through the xkey backend. This enables VM passthrough, integration with
 smartcard-aware applications (OpenSC, GnuPG, ssh-agent), and PIV/OpenPGP
 applet emulation.
@@ -116,8 +122,11 @@ works only with local app access on.
 | `0x80` | `0x86` | Decipher | C_Decrypt |
 
 `VERIFY` maps to C_Login (PIN authentication, creates the session),
-`GENERATE ASYMMETRIC KEY PAIR` to C_GenerateKeyPair, `READ BINARY` to
-certificate/object retrieval and `GET DATA` to data object retrieval by tag.
+and `GENERATE ASYMMETRIC KEY PAIR` to C_GenerateKeyPair. `READ BINARY` and
+`GET DATA` do not reach the backend. Before an applet is selected, both
+answer "conditions not satisfied". After that, `READ BINARY` always answers
+"file not found", and `GET DATA` answers only tag `0x004F`, with the AID of
+the selected applet.
 
 ### CCID message protocol
 
@@ -134,7 +143,8 @@ Offset  Field           Size    Description
 ```
 
 Supported PC_to_RDR (host to reader) messages: IccPowerOn, IccPowerOff,
-GetSlotStatus, XfrBlock, GetParameters, Escape, Abort.
+GetSlotStatus, XfrBlock, GetParameters, Abort. Escape is recognized, but
+always answered with a failed command status.
 
 ### Requirements
 
@@ -143,8 +153,9 @@ GetSlotStatus, XfrBlock, GetParameters, Escape, Abort.
 - Local app access on (`xkey app-access enable`); with it off, the start
   fails with `xkey/pkcs11: xkms service not initialized`
 - An open and unlocked xKey; otherwise the start fails with
-  `ErrUSBDeviceGUINotListening`. Under `sudo`, the caller's own `HOME`,
-  `XDG_CONFIG_HOME` and `XKEY_IPC_SOCKET` must reach the process
+  `ErrUSBDeviceGUINotListening`. Under `sudo`, the caller's own `HOME` and
+  `XDG_CONFIG_HOME` must reach the process, and `XKEY_IPC_SOCKET` or
+  `XKEY_HOME` if the caller's xKey uses one
 
 ### CLI wiring and the LUKS-exempt group
 
@@ -153,8 +164,9 @@ GetSlotStatus, XfrBlock, GetParameters, Escape, Abort.
 The whole `usb` command group is one of the groups exempt from the LUKS
 unlock gate ([`docs/luks/cli.md`, "The unlock gate"](../luks/cli.md#the-unlock-gate-every-other-command); the
 group is listed in `luksExemptGroups`, `cmd/xkey/cmd/root.go`) — `xkey usb device
-start` must be runnable before an encrypted home directory is unlocked,
-since it can itself be the way an operator reaches the machine.
+start` and the image commands do not themselves need an unlocked home
+directory. The running xKey that the device uses must still be unlocked
+(see [Requirements](#requirements)).
 
 ## 2. Portable USB disk images
 
@@ -188,7 +200,7 @@ xkey binaries with a launcher script that auto-detects the host CPU; it is
 configuration encrypted at rest. The GPT partition table is created with
 `sgdisk`, the FAT32 partition with `mkfs.vfat`. The LUKS2 header is written
 by go-luks2 with its default format parameters (`luks2.FormatParams{}` in
-`formatAndInitLUKS`, `pkg/usb/image.go:351`); the ext4 filesystem inside it
+`formatAndInitLUKS`, `pkg/usb/image.go:355`); the ext4 filesystem inside it
 is labelled `xkey-data`. `ValidateBlockDevice` prevents accidental writes
 to system disks by checking `/proc/mounts`.
 
@@ -212,16 +224,16 @@ the same `pkg/luks` lifecycle documented in [`docs/luks/`](../luks/), just
 created directly by `pkg/usb/image.go`'s `formatLUKS` rather than
 through `xkey luks2 seal`. Once written to a drive, xKey's ordinary home
 resolution (`$XKEY_HOME`, `pkg/xhome`) treats it identically to any
-other LUKS-backed home: the FAT32 partition's `.xkey-home` marker and
-`xkey.sh` launcher point `XKEY_HOME` at the script's own directory so the
-marker is found, and everything downstream (the Barrier, LUKS unlock gate)
+other LUKS-backed home: the `xkey.sh` launcher sets `XKEY_HOME` to the
+script's own directory, a binary run directly from the drive without
+`XKEY_HOME` finds the `.xkey-home` marker instead, and everything downstream (the Barrier, LUKS unlock gate)
 behaves exactly as it does for a fixed installation.
 
 ### Portable launcher
 
 `GenerateLauncher()` (`pkg/usb/launcher.go`) produces a POSIX shell
 script written onto the FAT32 partition that detects host architecture
-(`x86_64`, `aarch64`, `armv7l`) and execs the matching bundled binary, with
+(`x86_64`/`amd64`, `aarch64`/`arm64`, `armv7l`/`armv6l`) and execs the matching bundled binary, with
 `XKEY_HOME` set to its own directory.
 
 ## Rejected/out-of-scope for this folder
@@ -230,8 +242,8 @@ script written onto the FAT32 partition that detects host architecture
   `pkg/gui/services` file imports `pkg/usb`, `pkg/ccid` or `pkg/gadget`, so
   this folder has no `api.md`. What a running virtual CCID device presents
   to other software is the standard PC/SC and ISO 7816 surface.
-- The physical/ConfigFS gadget path additionally needs `go-xkms/pkg/fido2/uhid`
-  (`uhid_linux.go` / `uhid_stub.go`, split on the `linux` build constraint,
-  not a custom tag) only for the UHID transport; the ConfigFS/FunctionFS
+- Only the UHID transport needs `go-xkms/sdk/go/fido2/uhid` (backed by
+  `go-xkms/pkg/fido2/uhid`: `uhid_linux.go` / `uhid_stub.go`, split on the
+  `linux` build constraint, not a custom tag); the ConfigFS/FunctionFS
   path talks to the kernel gadget subsystem directly and does not use
   `/dev/uhid` at all.

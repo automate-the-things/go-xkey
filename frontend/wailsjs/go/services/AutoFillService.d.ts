@@ -40,6 +40,8 @@ export function HandleAutofillTOTP(arg1:string):Promise<ipc.AutofillResult>;
 
 export function HandleAutofillTOTPByID(arg1:string):Promise<ipc.AutofillResult>;
 
+export function HandleAutofillUpdate(arg1:string,arg2:string,arg3:string,arg4:string):Promise<ipc.AutofillResult>;
+
 export function IgnoreDomain(arg1:string):Promise<ipc.AutofillResult>;
 
 export function IsEnabled():Promise<boolean>;
@@ -65,3 +67,5 @@ export function SetPolicyPersistFunc(arg1:services.PolicyPersistFunc):Promise<vo
 export function SetRegistrationDir(arg1:string):Promise<void>;
 
 export function SetRequireAuthentication(arg1:boolean):Promise<void>;
+
+export function UpdateCredential(arg1:string,arg2:string,arg3:string,arg4:string):Promise<ipc.AutofillResult>;

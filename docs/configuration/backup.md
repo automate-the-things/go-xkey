@@ -1,6 +1,6 @@
 # xkey backup
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: `xkey backup` (`cmd/xkey/cmd/backup.go`, `backup_device.go`) and the envelope format (`pkg/backup/`). It spans the trust store, OATH and password stores, so it sits here rather than in one feature folder.
 
 Encrypted backup and restore of xkey data: trust store certificates, OATH
@@ -18,11 +18,11 @@ credentials, and static passwords.
 | `xkey backup from-device` | Restore a backup from a paired phone (`ble` builds) |
 
 `create` writes to `--output`/`-o`, by default
-`<xkey home>/backups/backup-{timestamp}.xkb` (`cmd/xkey/cmd/backup.go:334`).
+`<xkey home>/backups/backup-{timestamp}.xkb` (`cmd/xkey/cmd/backup.go:335`).
 `to-device` and `from-device` take `--device` and `--timeout` (default `1m0s`)
 as well as the store and credential flags below. Only the flags set these
-values: the commands read `backup.to_device.*` and `backup.from_device.*`
-from the CLI's global viper, which is bound to the flags alone
+values: the commands read the flags directly. The `backup.to_device.*` and
+`backup.from_device.*` keys are only bound to the flags
 (`cmd/xkey/cmd/backup_device_flags.go:34-35`, `:49-50`), so a config file
 or `XKEY_*` variable with these keys has no effect.
 
@@ -32,7 +32,7 @@ The backup password is read from standard input (`--password-stdin`) or the
 `XKEY_BACKUP_PASSWORD` environment variable, in that order. There is no
 `--password` value flag: a value on the command line is visible to every
 process on the host through `ps` (the same rule as `--pin`,
-`cmd/xkey/cmd/backup.go:1438`). The password bytes are wiped once the
+`cmd/xkey/cmd/backup.go:1447`). The password bytes are wiped once the
 key is derived.
 
 When `create` gets no password a random 256-bit key is generated and printed
@@ -43,8 +43,8 @@ Generated encryption key (save this):
   9f2c...<64 hex chars>
 ```
 
-`contents` and `restore` accept the backup password or a raw key (the 32 hex
-bytes) supplied through `--key-stdin` or the `XKEY_BACKUP_KEY` environment
+`contents` and `restore` accept the backup password or a raw key (32 bytes
+as 64 hex characters) supplied through `--key-stdin` or the `XKEY_BACKUP_KEY` environment
 variable, the same convention as the password; a password takes precedence.
 There is no `--key` value flag either.
 
@@ -61,16 +61,19 @@ A wrong password or key fails with
 ## Data sources
 
 By default the commands read and write the stores under the xkey data
-directory (`$XKEY_HOME/data`, normally `~/.xkey/data`) — the same locations
-the xkey GUI uses when the barrier is not active. The OATH store is
+directory: `XKEY_DATA_DIR`, else `data` in the xkey home, normally
+`~/.xkey/data`. The home is `XKEY_HOME`, else the directory of the binary when
+it holds a `.xkey-home` file, else `~/.xkey`
+([architecture/xhome.md](../architecture/xhome.md)). No config key moves it.
+The xkey GUI resolves the same directory. The OATH store is
 barrier-aware: when a barrier is initialized, `create`, `restore` and the
 device verbs open the barrier-encrypted OATH store, unsealed with
-`--barrier-password-stdin`, `--barrier-password-file` or
-`XKEY_BARRIER_PASSWORD` (`cmd/xkey/cmd/backup.go:629`):
+`--barrier-password-stdin`, `--barrier-password-file`,
+`XKEY_BARRIER_PASSWORD` or a terminal prompt (`cmd/xkey/cmd/backup.go:630`):
 
 | Category | Default location | Override |
 |----------|------------------|----------|
-| `trust-store` | `{data}/trust` | `--trust-store` |
+| `trust-store` | `trust.store_path` of the configuration, otherwise `{data}/trust` | `--trust-store` |
 | `oath-credentials` | barrier store, else `{data}/oath.json` | `--oath-store` (bypasses the barrier) |
 | `static-passwords` | `{data}/staticpw` | `--password-store` |
 
@@ -94,7 +97,7 @@ destination store that does not exist yet is created normally.
 | Situation | Behavior |
 |-----------|----------|
 | Every store empty | Fails with `backup: no data available to back up`; no file is written |
-| Barrier initialized and `--trust-store` or `--password-store` not given (`create`, `restore`, `to-device`, `from-device`) | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path. Pass explicit paths for both (`cmd/xkey/cmd/backup.go:639`) |
+| Barrier initialized and `--trust-store` or `--password-store` not given (`create`, `restore`, `to-device`, `from-device`) | Fails with `backup: xkey data directory is barrier-encrypted`: those two stores have no barrier-backed CLI path. Pass explicit paths for both (`cmd/xkey/cmd/backup.go:640`) |
 | Default source never written to (`create`/`to-device`) | Not an error: the category is listed under `Not included:` and left out, instead of being auto-created empty |
 | `--trust-store`/`--oath-store`/`--password-store` names a path that does not exist (`create`/`to-device`) | Fails with `backup: source does not exist`, naming the category and path |
 | Store cannot be opened | Fails with `backup: data store unavailable`, naming the category and path |
@@ -106,9 +109,16 @@ destination store that does not exist yet is created normally.
 | Trust-store entry with no recorded purpose, or one that is not a trust-store purpose | Fails with `backup: restore failed`, naming the certificate and purpose (`backup.RecordedPurposeError`); no certificate is written. Restored certificates keep their recorded purpose, source and tags; none is re-classified |
 | Trust-store certificate whose metadata cannot be read (`create`/`to-device`) | Fails with `backup: data collection failed`; an archive never records a certificate without its purpose |
 
-Entries that already exist in a target store are reported per category as
-`skipped`, and the command ends with
-`Restore completed with N skipped item(s).`
+A restore writes the trust store first, then the OATH credentials, then the
+static passwords. An entry that cannot be written does not stop it: the entry
+is counted as `skipped` in its category, a `skipped:` line gives the reason, and
+the restore goes on with the next entry. Entries already written stay. OATH
+credentials and static passwords that already exist are skipped the same way.
+
+When entries were skipped, `restore` ends with
+`Restore completed with N skipped item(s).` and `from-device` with
+`Restore from device completed with N skipped item(s).` The exit status is 0
+in both cases, so read the `skipped:` lines to find entries that are missing.
 
 ## File format
 
@@ -156,7 +166,7 @@ If you ran `xkey barrier init`, `create`, `restore`, `to-device` and
 `from-device` fail with `backup: xkey data directory is barrier-encrypted`
 unless you pass both `--trust-store` and `--password-store`: the trust and
 password stores have no barrier-backed CLI path, so the commands refuse to
-read or write their default locations (`cmd/xkey/cmd/backup.go:639`). With
+read or write their default locations (`cmd/xkey/cmd/backup.go:640`). With
 both paths given, the commands use those two stores and the barrier-encrypted
 OATH store. `contents` and `list` open no store and do not run this check.
 A `tpm2` barrier made by `xkey barrier init` opens for these commands only

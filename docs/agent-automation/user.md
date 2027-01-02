@@ -1,6 +1,6 @@
 # Agent Automation — User Guide
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem this solves
@@ -40,13 +40,13 @@ xkey fido2 \
   (with `memory`, the default, nothing does). The signing keys do not: the
   `software` and `tpm2` backends hold them in memory, so after a restart a
   credential registered earlier no longer signs. To keep credentials between
-  runs, use `--storage barrier --backend software` after `xkey barrier init
-  --strategy software`. The file is not encrypted; `--storage barrier` encrypts
+  runs, use `--storage barrier`, with the `software` or the `tpm2`
+  backend, after `xkey barrier init --strategy software`. The file is not encrypted; `--storage barrier` encrypts
   it. It lives in `~/.xkey/data/fido2` unless `--storage-path` names another
   directory.
 - **`--backend tpm2`** — the credential is bound to this machine and cannot be
-  copied off it. It lasts only as long as the daemon that created it, with
-  every `--storage`. This is the part that makes automating its use reasonable.
+  copied off it. Unless `--storage barrier` is used, it lasts only as long as
+  the daemon that created it. This is the part that makes automating its use reasonable.
 
 There is no flag that satisfies user verification without a human. The PIN
 you send with each ceremony is the verification; the authenticator reports it
@@ -111,7 +111,7 @@ vault entry — useful where the thing asking for a password is not a browser.
 ## A complete CI job
 
 ```
-# Once per host: sudo xkey uhid setup (see "The flags").
+# Once per host: sudo xkey uhid setup (see "The flags"), and xkey tpm install.
 # The first start on a new store sets the authenticator's PIN from stdin.
 printf '%s' "$XKEY_PIN" | xkey fido2 --storage file --backend tpm2 \
     --set-pin-stdin --require-touch=false --notify none &
@@ -142,6 +142,9 @@ start, so a job that keeps its store between runs drops `--set-pin-stdin` after
 the first. With `--storage file` and `--backend tpm2`, as here, a kept store
 holds the PIN but no usable signing key, so each run registers again.
 
+If `XKEY_PIN` is exported, the daemon also takes it as the Platform SRK PIN of
+`--backend tpm2`, so it must be the PIN you enrolled with `xkey tpm srk enroll`.
+
 `XKEY_IPC_SOCKET` is how the SDK finds the running xkey rather than wanting a
 key file.
 
@@ -163,8 +166,8 @@ Three consequences worth being clear-eyed about:
   verification; one that did not, does not, and a policy that requires it will
   refuse that credential. Nothing here fakes the flag.
 
-`--cdp` deserves its own line: it opens a Chrome debugging port (default `9222`)
-that anything reachable can use to drive a Chrome virtual authenticator whose
+`--cdp` deserves its own line: it connects to Chrome's debugging port (default `9222`),
+which anything that reaches it can use to drive a Chrome virtual authenticator whose
 presence and verification are simulated by Chrome. Loopback only, and off
 outside tests.
 
@@ -251,10 +254,11 @@ await client.close();
 
 This is a *different* mechanism from xkey's own `--cdp` bridge
 ([`../virtual-authenticator/user.md`](../virtual-authenticator/user.md#testing-in-a-browser-without-the-device)).
-`--cdp` connects xkey's real authenticator — real backend, real PIN, real
-`getInfo` — into Chrome's virtual-authenticator slot so a browser test can
-exercise xkey's own credential logic without a physical device on the bus;
-it inherits xkey's real UV rules and needs a real PIN, same as the USB path.
+`--cdp` adds the same kind of Chrome virtual authenticator, copies xkey's
+stored credentials into it, and saves the credentials Chrome creates to xkey's
+`--storage`. Chrome answers the ceremony and simulates presence and
+verification, so xkey asks for no PIN and no touch; xkey creates no virtual USB
+device in this mode.
 `WebAuthn.addVirtualAuthenticator` on its own needs no xkey instance at all —
 Chrome supplies the authenticator entirely — which is the right tool when a
 test only needs *a* working WebAuthn credential (exercising a relying
@@ -348,12 +352,15 @@ service exists to enforce — the SO can reset or unblock the user, but the
 user cannot reset the SO — so this command requires all three and refuses by
 name if one is missing, rather than reusing another. Standard input is one
 stream, so only one of the three flags above can read from it in a single
-call; give the other two as a file or an environment variable.
+call. Give the other two another way: a PIN as an environment variable, the
+barrier password as a file or an environment variable. This command cannot read
+a PIN from a file.
 
 Running it again against an already-provisioned home refuses unless you add
 `--force`, in which case it does whatever is still needed (PIN, FIDO2, PIV)
 and reports the SSH step as skipped. To add an SSH key to such a home, run
-`xkey ssh keys generate` with the barrier password.
+`xkey ssh keys generate`. It takes the barrier password if the barrier needs
+one.
 
 Add `--chrome-profile-dir <dir>` to also pair a Chrome profile in the same
 call, and `--json` for scripting:
@@ -379,7 +386,7 @@ up, and the SSH public key and fingerprint. It never prints a secret.
 | a dialog nobody sees | `--notify dialog` in an unattended context | `--notify none`, or `--notify log` to keep a record |
 | `daemon is not running` | the daemon is not running, or `--socket` disagrees | start `xkey fido2`; check the path |
 | the SDK will not authenticate | `XKEY_IPC_SOCKET` unset or wrong | export it |
-| credentials gone after the job restarts | `--storage memory`, `--storage file` with the `software` backend, or `--backend tpm2` with any storage | use `--storage barrier --backend software` |
+| credentials gone after the job restarts | `--storage memory`, or `--storage file` with the `software` or `tpm2` backend | use `--storage barrier` |
 | the PIN turned up in a CI log | a leftover `--pin <value>` in a script | switch to `--pin-stdin` — `auth`, `unlock` and `provision` have no `--pin` flag at all (on `xkey fido2`, `--pin` is only the on/off switch for PIN support) |
 | `unlock` refuses every PIN, even one you know is right | the unlock-attempt budget hit zero | `xkey pin reset-lockout` against the daemon's data directory |
 | it works locally, not in the container | `$XDG_RUNTIME_DIR` differs, or no TPM | set `--socket` explicitly; check the backend |

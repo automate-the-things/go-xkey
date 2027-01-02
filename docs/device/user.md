@@ -1,6 +1,6 @@
 # Device Pairing and Enrollment — User Guide
 
-> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `device` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 This page covers the two things you bring a second machine into xkey's trust

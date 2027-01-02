@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -50,6 +51,7 @@ func startShareXKMSd(t *testing.T) {
 	svc, err := pkgxkms.NewService(&pkgxkms.ServiceConfig{
 		Backends:       map[string]pkgxkms.Backend{"software": be},
 		DefaultBackend: "software",
+		KeyUseAudit:    xkms.NewQRDBAuditRingBuffer(16),
 	})
 	require.NoError(t, err)
 

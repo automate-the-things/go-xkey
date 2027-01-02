@@ -1,6 +1,6 @@
 # Browser Trust Injection — User Guide
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Launch a browser that trusts your xkey CA
@@ -14,10 +14,15 @@ xkey browser launch https://internal.example.com
 
 `xkey` auto-detects the first available Chrome- or Firefox-family browser,
 syncs the certificates in your xkey trust store into that browser's certificate
-database, and opens the URL. A certificate that cannot be added is logged as a
-warning and the launch continues. Firefox with a shared profile gets no
-certificates. The URL must be an `http` or `https` URL with a host, and the
-trust store must hold at least one certificate.
+database, and opens the URL. Without a URL it opens a blank page. A certificate
+that cannot be added is logged as a warning and the launch continues; the next
+launch tries again. The certificate count that the launch prints leaves it out.
+Firefox with a shared profile gets no
+certificates. A URL must be an `http` or `https` URL with a host, and the
+trust store must hold at least one certificate. `xkey browser launch` reads
+only the local trust store. When an xkmsd server is configured, `xkey trust
+add` writes to the server's store instead, and the launch does not see that
+certificate.
 
 Auto-detection checks fixed paths in this order: on Linux
 `/usr/bin/firefox`, `/usr/bin/chromium`, `/usr/bin/chromium-browser`,
@@ -42,11 +47,12 @@ recommended mode for anything security-sensitive.
 
 Switch a family to **shared mode** (your existing default browser profile,
 with xkey's CA certificates injected into it) from the GUI's Browser panel,
-per-family. The GUI keeps this in `~/.config/xkey/browser.json` (the OS
-config directory), while `xkey browser launch` reads
-`~/.xkey/config/browser.json` (`$XKEY_HOME/config/browser.json` when set):
-a mode chosen in the GUI does not apply to the CLI. For the CLI, set
-`chrome_profile_mode` / `firefox_profile_mode` to `shared` in its file.
+per-family. The GUI and `xkey browser launch` both keep this in
+`~/.xkey/config/browser.json` (`$XKEY_HOME/config/browser.json` when set), so
+a mode chosen in the GUI also applies to the CLI. Until that file exists, both
+read the file of earlier versions, `~/.config/xkey/browser.json` (the OS config
+directory). Without the GUI, set
+`chrome_profile_mode` / `firefox_profile_mode` to `shared` in the file.
 There is no CLI flag for this — see [`cli.md`](cli.md).
 
 Shared-mode Chrome injects certificates into your real
@@ -81,11 +87,11 @@ combination fails with
 
 ## Certificates go stale — when do they resync?
 
-If you're using the desktop GUI, adding, removing, or updating a certificate
-in the trust store automatically resyncs every managed browser's certificate
+If you're using the desktop GUI, adding, importing, or removing a certificate
+in the trust store view automatically resyncs every managed browser's certificate
 store, with no extra step. If you're driving everything from the CLI, a
 resync happens automatically the next time you run `xkey browser launch`
-against a family whose stored certificates have changed — there is no
+after the trust store has changed — there is no
 separate "resync now" verb.
 
 ## Troubleshooting
@@ -95,8 +101,9 @@ separate "resync now" verb.
   rather than the browser's normal shortcut — untouched browser launches get
   no certificate injection at all. If you recently flipped a family between
   isolated and shared mode, close the browser and launch it again through
-  xKey after changing the mode; every launch syncs the current mode's
-  store first.
+  xKey after changing the mode; every launch checks the current mode's
+  store first and syncs it when it is out of date or missing. Firefox in
+  shared mode has no such store and gets no certificates.
 - **Firefox specifically.** If a system-wide Firefox policy
   deployment reads `~/.xkey/browsers/firefox/policies.json`, note that the *launched* isolated-profile
   Firefox does not depend on that file at all — it reads its own profile's

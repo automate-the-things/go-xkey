@@ -18,14 +18,14 @@
   let pcrLoading = false;
 
   const pcrDescriptions: Record<number, string> = {
-    0: 'SRTM/BIOS/Host Platform Extensions',
-    1: 'Host Platform Configuration',
-    2: 'Option ROM Code',
-    3: 'Option ROM Configuration and Data',
-    4: 'IPL Code (Boot Loader)',
-    5: 'IPL Configuration and Data',
-    6: 'State Transition',
-    7: 'Secure Boot State',
+    0: "the firmware's root of trust, BIOS, host platform extensions, embedded option ROMs and PI drivers",
+    1: "the host platform's configuration",
+    2: 'UEFI drivers and applications: their code',
+    3: 'UEFI drivers and applications: their configuration and data',
+    4: "the UEFI boot manager's code and the boot attempts",
+    5: "the boot manager's configuration and data, and the partition table",
+    6: 'specific to the maker of the host platform',
+    7: 'the Secure Boot policy',
     8: 'OS/Kernel (Linux IMA)',
     9: 'OS/Kernel (Linux IMA)',
     10: 'OS/Kernel (Linux IMA)',
@@ -87,7 +87,7 @@
     loadPCRs(bank);
   }
 
-  function handleExportPCR(): void {
+  async function handleExportPCR(): Promise<void> {
     const exportData = pcrValues.map((pcr) => ({
       index: pcr.index,
       bank: selectedPCRBank,
@@ -96,12 +96,12 @@
     }));
     const json = JSON.stringify(exportData, null, 2);
     const displayBank = selectedPCRBank.toUpperCase();
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(json).then(() => {
-        addNotification('success', `PCR values (${displayBank}) copied to clipboard`);
-      });
-    } else {
-      addNotification('success', `PCR values (${displayBank}) exported`);
+    try {
+      await navigator.clipboard.writeText(json);
+      addNotification('success', `PCR values (${displayBank}) copied to clipboard`);
+    } catch {
+      // No clipboard, or the write was refused.
+      addNotification('error', `Failed to copy PCR values (${displayBank})`);
     }
   }
 

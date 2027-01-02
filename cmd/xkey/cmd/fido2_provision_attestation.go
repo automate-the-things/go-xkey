@@ -28,6 +28,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/keybackend"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -95,6 +96,10 @@ var (
 	// the device.
 	ErrAttestProvisionInstallFailed = errors.New("provision-attestation: the device refused the issued certificate chain")
 
+	// ErrAttestProvisionRestoreFailed indicates a rotation failed and the
+	// identity it was replacing could not be written back to the device.
+	ErrAttestProvisionRestoreFailed = errors.New("provision-attestation: the previous attestation identity could not be restored, so this device may have no attestation certificate; correct the cause and run \"xkey fido2 provision-attestation --rotate\" to issue a new one")
+
 	// ErrAttestProvisionVerifyFailed indicates the chain read back from the
 	// device did not verify.
 	ErrAttestProvisionVerifyFailed = errors.New("provision-attestation: the installed chain failed verification")
@@ -150,7 +155,10 @@ provisioning it emits a WebAuthn Level 2 packed attestation statement with an
 x5c chain, which is what a relying party enforcing a hardware policy requires.
 
 This is a Security Officer operation: the SO PIN gates provisioning the
-attestation identity, not using it. The command prompts for the SO PIN.
+attestation identity, not using it. The SO PIN is read, in precedence order,
+from standard input with --so-pin-stdin, from the XKEY_SO_PIN environment
+variable, and from a prompt when neither supplies one. There is no "--so-pin"
+value flag: it would be visible to every other process on the host via 'ps'.
 
 The FIDO2 daemon owns the device state while it runs, so stop it first
 ("xkey fido2 status" reports whether it is running) and start it again
@@ -167,7 +175,10 @@ Examples:
   xkey fido2 provision-attestation --profile attestation --validity-days 730
 
   # Replace an existing attestation identity (invalidates prior statements)
-  xkey fido2 provision-attestation --rotate`,
+  xkey fido2 provision-attestation --rotate
+
+  # Provision unattended, with the SO PIN from a file on standard input
+  xkey fido2 provision-attestation --so-pin-stdin < so-pin.txt`,
 	Args: cobra.NoArgs,
 	RunE: runFIDO2ProvisionAttestation,
 }
@@ -183,6 +194,7 @@ func init() {
 		"Certificate validity in days (default: the CA's own default)")
 	fido2ProvisionAttestationCmd.Flags().String(tlsCAFlagName, "",
 		"CA bundle used to verify TLS transports to xkmsd")
+	addSOPINFlags(fido2ProvisionAttestationCmd) // SO PIN: --so-pin-stdin, XKEY_SO_PIN
 }
 
 // runFIDO2ProvisionAttestation provisions the device attestation identity.
@@ -192,7 +204,8 @@ func init() {
 // Security Officer authentication, reaching the CA — is settled before the
 // device generates a key, because generating one discards whatever certificate
 // was installed before. A CA that cannot be reached therefore leaves the device
-// exactly as it was found.
+// exactly as it was found. When a rotation fails after that point, because the CA
+// does not sign or the device refuses the chain, the old identity is put back.
 func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 	out := cmd.OutOrStdout()
 
@@ -210,7 +223,10 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 	}
 	socketPath := resolvedSocketPath(cmd)
 
-	cfg := buildFIDO2Config()
+	cfg, err := buildFIDO2Config()
+	if err != nil {
+		return err
+	}
 
 	// A memory-backed authenticator discards its state with the process, so a
 	// key generated here would be gone before the daemon ever read it — the
@@ -244,7 +260,7 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 
 	// This flow issues only SO-gated authenticatorConfig vendor commands, none
 	// of which consult the presence handler, so nothing here prompts for a
-	// touch today — authorization is the interactively entered SO PIN, not a
+	// touch today — authorization is the SO PIN, not a
 	// presence ceremony. newOfflineAuthenticator still installs an interactive
 	// handler rather than an auto-grant, for the reason stated there.
 	auth, err := newOfflineAuthenticator(cmd.InOrStdin(), out, storage)
@@ -268,7 +284,7 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 				"pinned the old certificate will no longer recognise this device.")
 	}
 
-	if err := unlockSecurityOfficer(auth, out); err != nil {
+	if err := unlockSecurityOfficer(cmd, auth, out); err != nil {
 		return err
 	}
 
@@ -282,19 +298,11 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 		}
 	}()
 
-	csrDER, err := requestAttestationCSR(auth)
-	if err != nil {
-		return err
-	}
-
-	_, _ = fmt.Fprintln(out, "Submitting the device's certificate request to the xkms enterprise CA...")
-
-	leafDER, intermediatesDER, err := signAttestationCSR(cmd.Context(), ca, csrDER, profile, validityDays)
-	if err != nil {
-		return err
-	}
-
-	if err := installAttestationChain(auth, leafDER, intermediatesDER); err != nil {
+	previous := captureAttestationIdentity(auth)
+	if err := issueAttestationIdentity(cmd, auth, ca, profile, validityDays); err != nil {
+		if replacing {
+			return previous.restore(auth, storage, out, err)
+		}
 		return err
 	}
 
@@ -310,11 +318,10 @@ func runFIDO2ProvisionAttestation(cmd *cobra.Command, _ []string) (err error) {
 // attestation statement the device has ever issued was signed by the old one:
 // a relying party that pinned the old certificate — which is the entire reason
 // to run Basic attestation rather than self attestation — stops recognising the
-// device. Rotation is also not atomic here, because generating the new key
-// discards the installed certificate before the CA has issued a replacement, so
-// a CA failure mid-rotation costs the operator a working identity. Both are
-// consequences an operator must accept deliberately, so they are behind
-// --rotate and never the default.
+// device. That is a consequence an operator must accept deliberately, so it is
+// behind --rotate and never the default. Generating the new key also discards
+// the installed certificate before the CA has issued a replacement, so a
+// rotation that fails puts the old identity back (attestationIdentity.restore).
 //
 // The installed certificate, not the key, is what says a device is provisioned.
 // Initializing the Security Officer PIN already generates an attestation key
@@ -345,12 +352,21 @@ func checkReprovisioningAllowed(storage authenticator.StatefulCredentialStorage,
 
 // unlockSecurityOfficer authenticates the Security Officer to the device.
 //
-// The PIN is read through the shared prompt, handed straight to the device and
-// never logged, echoed or carried in an error.
-func unlockSecurityOfficer(auth *authenticator.Authenticator, out io.Writer) error {
-	pin, err := readPIN(out, "Enter SO PIN: ")
+// The PIN comes from --so-pin-stdin or XKEY_SO_PIN, and from the shared prompt
+// only when neither carries one, so the command can run unattended. It is handed
+// straight to the device and never logged, echoed or carried in an error. The
+// buffers that carry it are wiped: the resolver's own by resolveSOPINInput, and
+// the encoded device command by sendVendorCommand.
+func unlockSecurityOfficer(cmd *cobra.Command, auth *authenticator.Authenticator, out io.Writer) error {
+	pin, err := resolveSOPINInput(cmd)
 	if err != nil {
 		return err
+	}
+	if pin == "" {
+		pin, err = readPIN(out, "Enter SO PIN: ")
+		if err != nil {
+			return err
+		}
 	}
 
 	_, err = sendVendorCommand(auth, authenticator.VendorCmdUnlockWithSOPIN, map[string]interface{}{
@@ -368,6 +384,74 @@ func unlockSecurityOfficer(auth *authenticator.Authenticator, out io.Writer) err
 		return &SentinelCauseError{Sentinel: ErrAttestProvisionSOAuthFailed, Cause: err}
 	}
 	return nil
+}
+
+// attestationIdentity is the attestation key and chain a device held before a
+// rotation. The key is only ever present here as the wrapped copies the device
+// itself persists; nothing unwraps it.
+type attestationIdentity struct {
+	wrappedKeySO   []byte
+	wrappedKeyUser []byte
+	leaf           []byte
+	chain          [][]byte
+}
+
+// captureAttestationIdentity records the identity auth holds now. It is taken
+// after the Security Officer unlock, so the wrapped copies belong to the key
+// hierarchy the rest of the run uses.
+func captureAttestationIdentity(auth *authenticator.Authenticator) attestationIdentity {
+	state := auth.State()
+	return attestationIdentity{
+		wrappedKeySO:   state.WrappedAttestSO,
+		wrappedKeyUser: state.WrappedAttestUser,
+		leaf:           state.AttestationCert,
+		chain:          state.AttestationCertChain,
+	}
+}
+
+// restore puts the identity back after a rotation failed with cause, and returns
+// the error to report. The device's live state is changed as well as the stored
+// one, because closing the authenticator writes the live state again.
+func (i attestationIdentity) restore(
+	auth *authenticator.Authenticator,
+	storage authenticator.StatefulCredentialStorage,
+	out io.Writer,
+	cause error,
+) error {
+	state := auth.State()
+	state.WrappedAttestSO = i.wrappedKeySO
+	state.WrappedAttestUser = i.wrappedKeyUser
+	state.AttestationCert = i.leaf
+	state.AttestationCertChain = i.chain
+
+	if err := storage.SaveState(state); err != nil {
+		return errors.Join(cause, &SentinelCauseError{Sentinel: ErrAttestProvisionRestoreFailed, Cause: err})
+	}
+	_, _ = fmt.Fprintln(out, "The rotation failed; this device keeps its previous attestation identity.")
+	return cause
+}
+
+// issueAttestationIdentity has the device generate a key, the CA certify it and
+// the device install the issued chain.
+func issueAttestationIdentity(
+	cmd *cobra.Command,
+	auth *authenticator.Authenticator,
+	ca attestationCA,
+	profile string,
+	validityDays int,
+) error {
+	csrDER, err := requestAttestationCSR(auth)
+	if err != nil {
+		return err
+	}
+
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Submitting the device's certificate request to the xkms enterprise CA...")
+
+	leafDER, intermediatesDER, err := signAttestationCSR(cmd.Context(), ca, csrDER, profile, validityDays)
+	if err != nil {
+		return err
+	}
+	return installAttestationChain(auth, leafDER, intermediatesDER)
 }
 
 // requestAttestationCSR asks the device to generate an attestation key and
@@ -580,6 +664,9 @@ func sendVendorCommand(
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrAttestProvisionResponseInvalid, Cause: err}
 	}
+
+	// An unlock request carries the SO PIN. The device decodes its own copy.
+	defer enclave.Wipe(request)
 
 	response, err := auth.ProcessCBOR(authenticator.CmdConfig, request)
 	if err != nil {

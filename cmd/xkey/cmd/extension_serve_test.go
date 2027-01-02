@@ -556,6 +556,7 @@ func TestHeadlessHandler_HandleUnlock_WrongPIN(t *testing.T) {
 	// Unlock with any PIN should fail because there's no user PIN configured.
 	pinSvc := services.NewPINService()
 	appLockSvc := services.NewAppLockService(pinSvc, nil)
+	t.Cleanup(func() { services.StopAutoLock(appLockSvc) })
 	appLockSvc.LockForStartup()
 
 	h := &headlessHandler{appLockSvc: appLockSvc}
@@ -595,6 +596,9 @@ func TestHeadlessHandler_AutofillDelegation(t *testing.T) {
 	}
 	if _, err := h.HandleAutofillSave("example.com", "user", "pw", "title"); !errors.Is(err, services.ErrAutoFillDisabled) {
 		t.Errorf("HandleAutofillSave error = %v, want %v", err, services.ErrAutoFillDisabled)
+	}
+	if _, err := h.HandleAutofillUpdate("id", "example.com", "user", "pw"); !errors.Is(err, services.ErrAutoFillDisabled) {
+		t.Errorf("HandleAutofillUpdate error = %v, want %v", err, services.ErrAutoFillDisabled)
 	}
 	if _, err := h.HandleAutofillIgnoreDomain("example.com"); !errors.Is(err, services.ErrAutoFillDisabled) {
 		t.Errorf("HandleAutofillIgnoreDomain error = %v, want %v", err, services.ErrAutoFillDisabled)
@@ -878,7 +882,7 @@ func TestInitHeadlessAuthenticator_Success(t *testing.T) {
 	}
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(backend, pinSvc, logger)
+	auth, err := initHeadlessAuthenticator(backend, pinSvc, "", logger)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -907,7 +911,7 @@ func TestInitHeadlessAuthenticator_StorageError(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(nil, pinSvc, logger)
+	auth, err := initHeadlessAuthenticator(nil, pinSvc, "", logger)
 	if err == nil {
 		t.Fatal("expected error when the storage backend is unusable")
 	}

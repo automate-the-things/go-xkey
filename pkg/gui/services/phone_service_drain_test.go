@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 )
@@ -46,11 +47,11 @@ func newLeasedConnection(t *testing.T) (*PhoneService, *bootstrap.NoiseStaticKey
 	svc := NewPhoneService()
 	svc.connMu.Lock()
 	svc.activeTransport = &phone.BLETransport{}
-	svc.activeSession = session
+	svc.activeChannel = pairing.NewNoiseChannel(svc.activeTransport, session)
 	svc.activeStaticKey = key
 	svc.connMu.Unlock()
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -181,6 +182,9 @@ func TestCloseActiveConnection_DoesNotDestroyANewGeneration(t *testing.T) {
 		t.Fatalf("NewNoiseSession: %v", err)
 	}
 
+	newTransport := &phone.BLETransport{}
+	newChannel := pairing.NewNoiseChannel(newTransport, newSession)
+
 	// Publish the new generation while teardown is parked in the drain, then
 	// let the old lease go so the drain completes. awaitDrain proves teardown
 	// has cleared the slot and is parked in Drain.Wait -- the exact window a
@@ -189,8 +193,8 @@ func TestCloseActiveConnection_DoesNotDestroyANewGeneration(t *testing.T) {
 	go func() {
 		awaitDrain(t, svc)
 		svc.connMu.Lock()
-		svc.activeTransport = &phone.BLETransport{}
-		svc.activeSession = newSession
+		svc.activeTransport = newTransport
+		svc.activeChannel = newChannel
 		svc.activeStaticKey = newKey
 		svc.connMu.Unlock()
 
@@ -209,7 +213,7 @@ func TestCloseActiveConnection_DoesNotDestroyANewGeneration(t *testing.T) {
 	}
 
 	svc.connMu.Lock()
-	stillPublished := svc.activeStaticKey == newKey && svc.activeSession == newSession
+	stillPublished := svc.activeStaticKey == newKey && svc.activeChannel == newChannel
 	svc.connMu.Unlock()
 	if !stillPublished {
 		t.Fatal("teardown cleared the connection that replaced it")

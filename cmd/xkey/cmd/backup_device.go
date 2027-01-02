@@ -143,7 +143,8 @@ func runBackupToDevice(cmd *cobra.Command, args []string) (err error) {
 	}
 	defer sources.Close()
 
-	svc, err := backup.NewService(&backup.Config{DeviceName: getHostname()}, sources.readerOptions()...)
+	svc, err := backup.NewService(&backup.Config{DeviceName: getHostname()}, append(sources.readerOptions(),
+		backup.WithKeysNotIncluded(keysNotIncluded(cmd, sources, backupKeyLists)))...)
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrBackupToDeviceFailed, Cause: err}
 	}
@@ -219,6 +220,7 @@ func runBackupToDevice(cmd *cobra.Command, args []string) (err error) {
 	_, _ = fmt.Fprintf(out, "  Format:       %s v%d (AES-256-GCM)\n", encrypted.Magic, encrypted.Version)
 	_, _ = fmt.Fprintf(out, "  Size:         %s\n", formatSize(int64(len(payload))))
 	writeSkippedSources(out, sources.skipped)
+	writeKeysNotIncluded(out, manifest.KeysNotIncluded)
 
 	_, _ = fmt.Fprintln(out)
 	_, _ = fmt.Fprintln(out, "Backup sent to device successfully.")
@@ -322,6 +324,7 @@ func runBackupFromDevice(cmd *cobra.Command, args []string) (err error) {
 	_, _ = fmt.Fprintf(out, "  Received:     %s\n", result.CreatedAt)
 	_, _ = fmt.Fprintf(out, "  Size:         %s\n", formatSize(int64(len(result.BackupData))))
 	writeManifestSummary(out, newBackupManifest(&archive.Manifest))
+	writeKeysNotIncluded(out, archive.Manifest.KeysNotIncluded)
 	_, _ = fmt.Fprintln(out)
 
 	results, err := restoreArchive(svc, archive, sources)

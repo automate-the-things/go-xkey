@@ -690,6 +690,65 @@ function showReconnectingHint() {
     document.body.appendChild(host);
     setTimeout(() => host.remove(), 5000);
 }
+/**
+ * Show a short message about a refused save, update or fill.
+ * Auto-dismisses after 5 seconds.
+ */
+function showMessageHint(title, message) {
+    // The newest message replaces an older one.
+    document.getElementById('xkey-message-hint')?.remove();
+    const host = document.createElement('div');
+    host.id = 'xkey-message-hint';
+    host.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;pointer-events:auto;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const card = document.createElement('div');
+    card.style.cssText = 'background:#FEF3C7;border:1px solid #FCD34D;border-radius:8px;padding:12px 16px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:300px;box-shadow:0 4px 12px rgba(0,0,0,0.15);';
+    const titleEl = document.createElement('div');
+    titleEl.style.cssText = 'font-size:14px;font-weight:600;color:#92400E;margin-bottom:4px;';
+    titleEl.textContent = title;
+    const body = document.createElement('div');
+    body.style.cssText = 'font-size:12px;color:#78350F;';
+    body.textContent = message;
+    card.append(titleEl, body);
+    shadow.appendChild(card);
+    document.body.appendChild(host);
+    setTimeout(() => host.remove(), 5000);
+}
+/** Reasons xKey gives for a refusal, and what the page shows for each. */
+const REFUSAL_MESSAGES = [
+    [/denied/, 'The request was denied in xKey.'],
+    [/timed out|timeout/, 'xKey got no approval in time. Try again.'],
+    [/too many/, 'Too many requests. Wait a minute, then try again.'],
+    [/ignored list/, 'This site is on the ignored list in xKey.'],
+    [/not found/, 'xKey has no such login for this site.'],
+    [/offer has ended/, 'The offer has ended. Log in again to get a new one.'],
+    [/read-only/, 'This login is read-only and cannot be changed.'],
+];
+/**
+ * Tell the user why xKey refused a request. `refused` is the background's
+ * response, or the error of a rejected sendMessage.
+ */
+function showRefusal(title, refused) {
+    const response = (refused ?? {});
+    if (response.type === 'pairing_status') {
+        showPairingHint();
+        return;
+    }
+    const reason = (response.message ?? '').toLowerCase();
+    if (reason.includes('disabled')) {
+        showDisabledHint();
+    }
+    else if (reason.includes('app is locked') || reason.includes('sealed')) {
+        showLockedHint();
+    }
+    else if (/not connected|disconnected|handshake/.test(reason)) {
+        showReconnectingHint();
+    }
+    else {
+        const known = REFUSAL_MESSAGES.find(([pattern]) => pattern.test(reason));
+        showMessageHint(title, known?.[1] ?? 'xKey could not complete the request.');
+    }
+}
 function showWaitingIndicator() {
     const host = document.createElement('div');
     host.id = 'xkey-waiting-host';
@@ -823,6 +882,7 @@ async function requestCredentials(usernameOnly = false, targetField) {
         }
     }
 }
+const FILL_REFUSED_TITLE = 'xKey: Not filled';
 /**
  * Fill a specific credential into the first detected form on the page.
  *
@@ -844,14 +904,14 @@ async function fillCredential(id) {
     catch (err) {
         dismissWaiting();
         console.error('[xKey] Failed to fill credential:', err);
-        const errMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-        if (errMsg.includes('not connected') || errMsg.includes('disconnected') || errMsg.includes('handshake')) {
-            showReconnectingHint();
-        }
+        showRefusal(FILL_REFUSED_TITLE, err);
         return;
     }
     dismissWaiting();
-    if (response.type === 'fill_result' && response.data) {
+    if (response?.type !== 'fill_result' || !response.data) {
+        showRefusal(FILL_REFUSED_TITLE, response);
+    }
+    else {
         const forms = detectForms();
         if (forms.length > 0) {
             const form = forms[0];
@@ -1048,20 +1108,43 @@ function escKeyHandler(e) {
 // ---------------------------------------------------------------------------
 /** Auto-dismiss timeout for the save prompt in milliseconds. */
 const SAVE_PROMPT_DISMISS_MS = 30000;
+/** Tell the background that its offer for this tab has its answer. */
+function dropOffer(offerID) {
+    if (!offerID)
+        return;
+    chrome.runtime.sendMessage({ type: 'drop_offer', offer_id: offerID }).catch((err) => {
+        console.error('[xKey] Failed to drop the offer:', err);
+    });
+}
+/** Send an accepted save or update, and tell the user when it is refused. */
+async function sendSave(request, refusedTitle) {
+    let response;
+    try {
+        response = await chrome.runtime.sendMessage(request);
+    }
+    catch (err) {
+        console.error('[xKey] Failed to save credential:', err);
+        showRefusal(refusedTitle, err);
+        return null;
+    }
+    if (response?.type === 'save_result' && (response.success || response.exists)) {
+        return response;
+    }
+    showRefusal(refusedTitle, response);
+    return null;
+}
 /**
  * Show a fixed banner at the top of the page asking the user whether
- * they want to save the submitted credentials in xKey.
+ * they want to save the submitted credentials in xKey, or to update the
+ * password of the login xKey already has.
  *
  * Uses Shadow DOM for style isolation (same pattern as the other hint
  * banners in this file).
  *
- * @param domain - The hostname the credentials were submitted to.
- * @param username - The username captured from the form.
- * @param password - The password captured from the form.
- * @param pageTitle - The document title at submission time (used as the
- *   credential title suggestion).
+ * @param offer - What to ask the user about.
  */
-function showSavePrompt(domain, username, password, pageTitle) {
+function showSavePrompt(offer) {
+    const { domain, username, password, existingID, offerID } = offer;
     // Only one save prompt at a time.
     if (document.getElementById('xkey-save-prompt'))
         return;
@@ -1082,15 +1165,21 @@ function showSavePrompt(domain, username, password, pageTitle) {
     ].join(';');
     const title = document.createElement('div');
     title.style.cssText = 'font-size:14px;font-weight:600;color:#166534;margin-bottom:6px;';
-    title.textContent = 'xKey: Save password?';
+    title.textContent = existingID ? 'xKey: Update password?' : 'xKey: Save password?';
     const body = document.createElement('div');
     body.style.cssText = 'font-size:12px;color:#14532D;margin-bottom:10px;word-break:break-all;';
-    body.textContent = `Save credentials for ${username} on ${domain}?`;
+    body.textContent = existingID
+        ? `xKey has another password for ${username} on ${domain}. Update it?`
+        : `Save credentials for ${username} on ${domain}?`;
     const btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
-    function dismiss() {
+    function close() {
         clearTimeout(autoTimer);
         host.remove();
+    }
+    function dismiss() {
+        close();
+        dropOffer(offerID);
     }
     const saveBtn = document.createElement('button');
     saveBtn.style.cssText = [
@@ -1103,20 +1192,26 @@ function showSavePrompt(domain, username, password, pageTitle) {
         'font-weight:600',
         'cursor:pointer',
     ].join(';');
-    saveBtn.textContent = 'Save';
-    saveBtn.addEventListener('click', () => {
-        dismiss();
-        chrome.runtime
-            .sendMessage({
-            type: 'save_credential',
-            domain,
-            username,
-            password,
-            title: pageTitle || domain,
-        })
-            .catch((err) => {
-            console.error('[xKey] Failed to save credential:', err);
-        });
+    saveBtn.textContent = existingID ? 'Update password' : 'Save';
+    saveBtn.addEventListener('click', async () => {
+        close();
+        const refusedTitle = existingID ? 'xKey: Password not updated' : 'xKey: Password not saved';
+        let request;
+        if (password === undefined) {
+            request = { type: 'accept_offer', offer_id: offerID ?? '' };
+        }
+        else {
+            dropOffer(offerID);
+            request = existingID
+                ? { type: 'update_credential', id: existingID, domain, username, password }
+                : { type: 'save_credential', domain, username, password, title: offer.pageTitle || domain };
+        }
+        const saved = await sendSave(request, refusedTitle);
+        // The login was stored since the check, or under another spelling of the
+        // username. A save never changes it, so ask.
+        if (!existingID && saved?.password_differs && saved.existing_id) {
+            showSavePrompt({ ...offer, existingID: saved.existing_id });
+        }
     });
     const neverBtn = document.createElement('button');
     neverBtn.style.cssText = [
@@ -1152,7 +1247,29 @@ function showSavePrompt(domain, username, password, pageTitle) {
     card.append(title, body, btnRow);
     shadow.appendChild(card);
     document.body.appendChild(host);
-    const autoTimer = setTimeout(dismiss, SAVE_PROMPT_DISMISS_MS);
+    const autoTimer = setTimeout(dismiss, Math.min(SAVE_PROMPT_DISMISS_MS, offer.expiresInMs ?? SAVE_PROMPT_DISMISS_MS));
+}
+/**
+ * Show the offer for a login that an earlier page of this site submitted in
+ * this tab. A form post loads a new page, often before the check is done.
+ */
+async function showPendingOffer() {
+    let response;
+    try {
+        response = await chrome.runtime.sendMessage({ type: 'pending_offer' });
+    }
+    catch {
+        return; // Background not reachable; the user did not ask for anything.
+    }
+    if (response?.type !== 'pending_offer' || !response.offer)
+        return;
+    showSavePrompt({
+        domain: response.offer.domain,
+        username: response.offer.username,
+        existingID: response.offer.existing_id,
+        offerID: response.offer.id,
+        expiresInMs: response.offer.expires_in_ms,
+    });
 }
 /**
  * Try to find the username and password field values in a submitted form.
@@ -1193,32 +1310,46 @@ function captureFormCredentials(form) {
         password: passwordField.value,
     };
 }
+/** True while a check runs: one submission raises up to three signals. */
+let saveCheckRunning = false;
 /**
  * Check whether xKey already has a credential for this domain + username,
- * then show a save prompt if it does not.
+ * then show a save prompt if it does not, or an update prompt if it has one
+ * with another password.
  *
  * Sends a `check_credential` message to the background and waits for a
- * `check_result` response.  Falls back to showing the prompt on any error
- * so that a communication failure doesn't silently swallow the save offer.
+ * `check_result` response. Shows nothing when the check fails: the user did
+ * not ask for anything yet.
  */
 async function maybeOfferSave(domain, username, password, pageTitle) {
+    if (saveCheckRunning)
+        return;
+    saveCheckRunning = true;
     let response;
     try {
         response = await chrome.runtime.sendMessage({
             type: 'check_credential',
             domain,
             username,
+            password,
         });
     }
     catch {
         // Background not reachable — don't block the user, silently skip.
         return;
     }
+    finally {
+        saveCheckRunning = false;
+    }
     if (!response || response.type !== 'check_result')
         return;
-    if (response.exists)
-        return; // Already saved — nothing to do.
-    showSavePrompt(domain, username, password, pageTitle);
+    const offer = { domain, username, password, pageTitle, offerID: response.offer_id };
+    if (!response.exists) {
+        showSavePrompt(offer);
+    }
+    else if (response.password_differs && response.existing_id) {
+        showSavePrompt({ ...offer, existingID: response.existing_id });
+    }
 }
 /**
  * Register capture-phase listeners on the document to detect form
@@ -1321,6 +1452,8 @@ function initialize() {
     }
     // Monitor form submissions to offer saving new credentials.
     monitorFormSubmissions();
+    // Offer to save what the page before this one submitted.
+    void showPendingOffer();
 }
 // Run on DOM ready.
 if (document.readyState === 'loading') {

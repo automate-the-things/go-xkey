@@ -1,17 +1,18 @@
 # Virtual FIDO2 Authenticator — CLI
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Groups: `fido2` (the daemon, token lifecycle, and per-RP
 policy) and `uhid` (device setup). Sources: `cmd/xkey/cmd/fido2.go`,
 `fido2_init_token.go`, `fido2_provision_attestation.go`, `fido2_policy.go`,
-`uhid.go`.
+`fido2_status.go`, `uhid.go`, `uhid_setup.go`.
 
 ## `xkey fido2` — run the authenticator
 
 Starting it creates a UHID device that the OS presents as a USB security key.
 Browsers and every other WebAuthn consumer then see it as hardware.
+`xkey fido2 start` does the same and takes the same flags.
 
 ```
 xkey fido2 --storage barrier --pin --require-touch
@@ -110,11 +111,11 @@ line, because only these four are declared on `xkeyconfig.FIDO2Config`
 `--pin`, `--interactive`, `--notify*`, `--cdp*`, the phone and password
 settings, …) is CLI-only. `buildFIDO2Config`
 (`cmd/xkey/cmd/fido2.go`) resolves the four in flag-beats-
-environment-beats-config-file order. The config file here is the desktop
-app's, `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, which
-`buildFIDO2Config` reads through `xkeyconfig.Load()`; it is not the file the
-rest of the CLI reads, so `--config`, `$XKEY_HOME/config.yaml` and
-`~/.xkey/config.yaml` do not set these four:
+environment-beats-config-file order. The config file here is the `--config`
+file or, without that flag, the desktop app's, `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml` (`selectedConfig`). `$XKEY_HOME/config.yaml` and
+`~/.xkey/config.yaml` do not set these four. A config file that cannot be
+loaded stops the command:
 
 | Flag | Config key | Environment variable |
 |---|---|---|
@@ -140,9 +141,9 @@ empty precisely so an unconfigured `xkey fido2` keeps behaving as this page's
 
 | Flag | Default | Notes |
 |---|---|---|
-| `--pin` | `true` | require a PIN |
+| `--pin` | `true` | enable PIN support |
 | `--set-pin-stdin` | `false` | read the initial PIN to establish from standard input (needs `--pin`; refused if a PIN is already set) |
-| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN` |
+| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input; else `--pin-file`, then `XKEY_PIN`, then a prompt when standard input is a terminal (an empty answer means no PIN) |
 | `--pin-file` | `""` | read that PIN from a file's first line |
 | `--require-touch` | `true` | **require a touch even after a verified PIN** |
 | `--unified-pin` | `true` | accepted and stored, but not passed to the authenticator: it has no effect in this daemon, whose CTAP2 PIN is its own. For the GUI's shared PIN see [the setup-wizard doc on the one governing PIN backend](../setup-wizard/engineering.md#shared-governing-pin-strategy) |
@@ -175,7 +176,7 @@ waits for a touch, which `xkey touch` can supply.
 | `--name` | `xKey (go-xkms)` — the device name the OS shows |
 | `--serial` | generated when empty |
 | `--notify` | `dialog` — `dialog`, `passive`, `log`, `none` |
-| `--notify-command` | `""` — custom command, overrides built-in notifications |
+| `--notify-command` | `""` — custom command, replaces the `dialog` and `passive` notifications; `log` and `none` ignore it |
 | `--socket` | derived from `XKEY_HOME`, else `$XDG_RUNTIME_DIR/xkey/xkey.sock` (a root flag shared by every command) |
 | `--interactive` | `false` |
 
@@ -185,7 +186,7 @@ it only via the `XKEY_OPERATION`/`XKEY_RP_ID`/`XKEY_RP_NAME`/`XKEY_USER_NAME`
 environment variables, since RP name and user name come from the calling web
 page: `--notify-command 'sh -c "notify-send xkey \"$XKEY_RP_ID\""'`.
 
-**`--notify none` with `--require-touch true` is the configuration that looks
+**`--notify none` with `--require-touch=true` is the configuration that looks
 broken**: the authenticator waits for a touch nobody was prompted for, and the
 browser hangs until the timeout.
 
@@ -279,7 +280,8 @@ change the other.
 Provisions or rotates the device's FIDO2 attestation identity through the
 xkms enterprise CA: the device generates an attestation key on-device, the
 command submits the resulting CSR, and the issued chain is installed back
-onto the device. This is SO-gated — it prompts for the SO PIN — and, like
+onto the device. This is SO-gated — it reads the SO PIN from standard input
+with `--so-pin-stdin`, else from `XKEY_SO_PIN`, else from a prompt — and, like
 `init-token`/`change-so-pin`, refuses while the daemon is running.
 
 | Flag | Default | Notes |
@@ -289,6 +291,7 @@ onto the device. This is SO-gated — it prompts for the SO PIN — and, like
 | `--validity-days` | `0` | certificate validity in days (default: the CA's own default) |
 | `--socket` | `""` | FIDO2 daemon IPC socket path used for the liveness check (default: auto-detect) |
 | `--tls-ca` | `""` | CA bundle used to verify TLS transports to xkmsd |
+| `--so-pin-stdin` | `false` | read the SO PIN from standard input |
 
 ```
 xkey fido2 provision-attestation
@@ -297,9 +300,10 @@ xkey fido2 provision-attestation --rotate
 ```
 
 Leave `fido2.attestation` at `packed`, its default (start the daemon with
-`--attestation packed`, set `XKEY_FIDO2_ATTESTATION=packed`, or set it in
-`~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`; `--config` and the
-home's `config.yaml` do not set it) so the daemon presents the installed
+`--attestation packed`, set `XKEY_FIDO2_ATTESTATION=packed`, or set it in the
+`--config` file or, without that flag, in `~/.config/xkey/xkey.yaml`, else
+`/etc/xkey/xkey.yaml`; the home's `config.yaml` does not set it) so the daemon
+presents the installed
 identity once provisioning finishes; the command reports when that setting
 would leave it unused.
 
@@ -347,6 +351,11 @@ unset keeps the stored value; an explicit zero (`--blocked=false`, `--uv ""`)
 takes effect. Blocking a relying party therefore survives later writes that
 do not mention `--blocked`.
 
+The `policy` commands have no `--storage` flag: they open the store that
+`fido2.storage` and `fido2.storage_path` name. With the default, `memory`, a
+policy is gone when the command ends. Set `XKEY_FIDO2_STORAGE=file` first (and
+`XKEY_FIDO2_STORAGE_PATH` if you use one) to keep it.
+
 ```
 xkey fido2 policy list
 xkey fido2 policy set --rpid example.com --uv required --enterprise
@@ -388,15 +397,16 @@ there, which is the point.
 
 `0` on clean shutdown. Non-zero if the UHID device cannot be created (usually
 permissions on `/dev/uhid`), the backend is unavailable, or storage cannot be
-opened.
+opened: `78` when the TPM rejects the Platform SRK PIN, `1` for every other
+error.
 
 ## Parity coverage
 
 The multiprotocol parity runner in `go-xkms` covers `xkmsctl`, not `xkey`.
 Coverage here is the `go-xkms/pkg/fido2/authenticator` unit suites, the Playwright
 browser specs via the CDP bridge,
-`go-xkms/test/integration/{webauthn-browser,logins}`, and this repository's
-`test/integration/fido2` (`make integration-test-fido2`). That suite starts
+`go-xkms/test/integration/webauthn-browser`, and this repository's
+`test/xkmsd/logins` and `test/integration/fido2` (`make integration-test-fido2`). That suite starts
 `xkey fido2`, registers a credential through its virtual device, signs with it
 and checks the signature with the registered public key, with the `software`
 backend and no PIN. These tests need `/dev/uhid` and `fido2-token`.

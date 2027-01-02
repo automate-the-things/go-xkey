@@ -14,6 +14,7 @@
 package qrscan
 
 import (
+	"fmt"
 	"image"
 	"image/draw"
 	"strings"
@@ -89,7 +90,8 @@ func NumDisplays() int {
 }
 
 // ScanScreen captures the specified display and scans for QR codes.
-// displayIndex is 0-based. Use -1 to scan all displays.
+// displayIndex is 0-based. Use -1 to scan all displays: a display that cannot
+// be captured is skipped, and ErrScreenCaptureFailed is returned when none can.
 func (s *Scanner) ScanScreen(displayIndex int) ([]*ScanResult, error) {
 	n := numActiveDisplays()
 	if n == 0 {
@@ -110,13 +112,21 @@ func (s *Scanner) ScanScreen(displayIndex int) ([]*ScanResult, error) {
 		results = append(results, found...)
 	} else {
 		// Scan all displays
+		var lastErr error
+		failed := 0
 		for i := 0; i < n; i++ {
 			found, err := s.scanDisplay(i)
 			if err != nil {
 				// Continue scanning other displays on error
+				lastErr = err
+				failed++
 				continue
 			}
 			results = append(results, found...)
+		}
+		// With no display captured, nothing was searched for a QR code.
+		if failed == n {
+			return nil, lastErr
 		}
 	}
 
@@ -147,7 +157,7 @@ func (s *Scanner) scanDisplay(displayIndex int) ([]*ScanResult, error) {
 	bounds := getDisplayBounds(displayIndex)
 	img, err := captureRect(bounds)
 	if err != nil {
-		return nil, ErrScreenCaptureFailed
+		return nil, fmt.Errorf("%w: %w", ErrScreenCaptureFailed, err)
 	}
 
 	return s.scanImage(img, displayIndex)

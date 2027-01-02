@@ -1,9 +1,9 @@
 import '@testing-library/jest-dom/vitest';
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
-import { clearAllNotifications, notifications } from '$lib/stores/notifications';
+import { clearAllNotifications, notifications, notificationsState } from '$lib/stores/notifications';
 import TPM from './TPM.svelte';
 
 /**
@@ -169,5 +169,27 @@ describe('TPM view, NV storage and lockout', () => {
     await severalTicks();
     expect(tpm.GetLockoutInfo).toHaveBeenCalledTimes(1);
     expect(view.getByText('Retry')).toBeInTheDocument();
+  });
+});
+
+describe('TPM PCR descriptions', () => {
+  beforeEach(() => {
+    notificationsState.set({ items: [] });
+    installMock({
+      GetInfo: vi.fn().mockResolvedValue({ manufacturer: 'Test', pcr_banks: ['sha256'] }),
+      GetPCRs: vi.fn().mockResolvedValue([
+        { index: 2, digest: 'aa' }, { index: 3, digest: 'bb' }, { index: 4, digest: 'cc' },
+      ]),
+    });
+  });
+
+  it('registers 2, 3 and 4 read as in the help of xkey tpm pcrs', async () => {
+    const view = render(TPM);
+    await fireEvent.click(await waitFor(() => view.getByRole('button', { name: 'Measurements' })));
+    await waitFor(() => view.getByTitle('aa'));
+    const words = (digest: string) => view.getByTitle(digest).nextElementSibling?.textContent;
+    expect(words('aa')).toBe('UEFI drivers and applications: their code');
+    expect(words('bb')).toBe('UEFI drivers and applications: their configuration and data');
+    expect(words('cc')).toBe("the UEFI boot manager's code and the boot attempts");
   });
 });

@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — User Guide
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Add a credential
@@ -31,7 +31,8 @@ issuer and account, here `GitHub (user@example.com)`. `generate` and
 list` to see the exact name. They also accept the credential's ID, which
 `list` does not print: the name in lower case for a credential added with
 `--name` and a secret, and `issuer:account` in lower case for one added from
-a QR code or URI, even with `--name`.
+a QR code or URI, even with `--name` (or just the issuer or account when the
+other is empty).
 
 `add` and `scan` take `--backend`. Without it, a credential goes to
 `backends.defaults.oath` in the config, else `software`. `list`, `generate`
@@ -45,6 +46,13 @@ xkey oath generate "GitHub"
 
 xkey oath generate --all
 ```
+
+In the app, the OATH view shows the code of each TOTP account and renews it
+when its period ends. A HOTP account has a **Next code** button instead: each
+click makes one code and uses one counter value, so click only when you need a
+code. The backend selector filters the list and also chooses where a new
+account is stored. With **All Backends**, a new account goes to the default
+backend.
 
 ## List credentials
 

@@ -316,7 +316,7 @@ func TestPhoneService_Coverage_CloseActiveConnectionLocked_WithTransport(t *test
 	svc.connMu.Unlock()
 
 	assert.Nil(t, svc.activeTransport, "transport should be cleared after close")
-	assert.Nil(t, svc.activeSession, "session should be cleared after close")
+	assert.Nil(t, svc.activeChannel, "session should be cleared after close")
 }
 
 func TestPhoneService_Coverage_CloseActiveConnectionLocked_WithTransportAndSession(t *testing.T) {
@@ -324,17 +324,17 @@ func TestPhoneService_Coverage_CloseActiveConnectionLocked_WithTransportAndSessi
 
 	stubTransport := &phone.BLETransport{}
 	svc.activeTransport = stubTransport
-	// activeSession is also set (we can't create a real NoiseSession without crypto,
+	// activeChannel is also set (we can't create a real NoiseSession without crypto,
 	// but we can set it to nil - the function should handle it gracefully).
-	// The cleanup path for activeSession is just = nil assignment.
-	svc.activeSession = nil
+	// The cleanup path for activeChannel is just = nil assignment.
+	svc.activeChannel = nil
 
 	svc.connMu.Lock()
 	svc.closeActiveConnectionLocked()
 	svc.connMu.Unlock()
 
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 }
 
 func TestPhoneService_Coverage_CloseActiveConnectionLocked_CalledTwice(t *testing.T) {
@@ -352,7 +352,7 @@ func TestPhoneService_Coverage_CloseActiveConnectionLocked_CalledTwice(t *testin
 	svc.connMu.Unlock()
 
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 }
 
 // ---------------------------------------------------------------------------
@@ -805,7 +805,7 @@ func TestPhoneService_Coverage_PerformAttestation_NilTransportReturnsNotConnecte
 func TestPhoneService_Coverage_PerformAttestation_TransportSetSessionNil(t *testing.T) {
 	svc := NewPhoneService()
 	svc.activeTransport = &phone.BLETransport{}
-	svc.activeSession = nil
+	svc.activeChannel = nil
 
 	device := &phoneConfigDevice{
 		Name:    "Pixel 9",

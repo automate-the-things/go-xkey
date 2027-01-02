@@ -19,6 +19,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -74,9 +75,55 @@ func TestInitBarrierPKCS11_SealsThePINAndSavesTheToken(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("1234"), pin)
 
-	loaded, err := config.Load()
+	loaded, err := config.LoadFromHome(GetHome())
 	require.NoError(t, err)
 	require.Equal(t, config.BarrierPKCS11Config{Library: "/usr/lib/softhsm/libsofthsm2.so", Token: "xkey-barrier"}, *loaded.Barrier.PKCS11)
+}
+
+// TestInitBarrierPKCS11_SecondProcessReadsTheToken proves init saves the token
+// where the next process with the same home and flags reads it, and saves no
+// value of the environment.
+func TestInitBarrierPKCS11_SecondProcessReadsTheToken(t *testing.T) {
+	barrierConfigTargets(t, func(t *testing.T, target string) {
+		useBarrierTPMSimulator(t)
+		setBarrierFlagForTest(t, &barrierPKCS11Library, "/nonexistent/libpkcs11.so")
+		setBarrierFlagForTest(t, &barrierPKCS11Token, "xkey-barrier")
+		t.Setenv("XKEY_LOG_LEVEL", "debug")
+		startBarrierProcess(t)
+		pipeBarrier(t, "1234")
+		dataDir := t.TempDir()
+		require.NoError(t, initBarrierPKCS11(t.Context(), io.Discard, "pkcs11", dataDir))
+
+		barrierPKCS11Library, barrierPKCS11Token = "", ""
+		t.Setenv("XKEY_LOG_LEVEL", "")
+		startBarrierProcess(t)
+		require.Equal(t, "warn", loadedConfig.Log.Level)
+		require.Equal(t, config.BarrierPKCS11Config{Library: "/nonexistent/libpkcs11.so", Token: "xkey-barrier"}, *loadedConfig.Barrier.PKCS11)
+
+		// The build gets as far as the module the saved settings name.
+		_, _, err := buildPKCS11BarrierStrategy(t.Context(), dataDir, "")
+		var buildErr *BarrierError
+		require.ErrorAs(t, err, &buildErr)
+		require.Equal(t, "assemble_strategy", buildErr.Operation)
+	})
+}
+
+// TestInitBarrierPKCS11_DamagedConfigIsAnError proves a config file that does
+// not load stops init, stays as it was, and leaves the loaded token unchanged.
+func TestInitBarrierPKCS11_DamagedConfigIsAnError(t *testing.T) {
+	useBarrierTPMSimulator(t)
+	usePKCS11Barrier(t, "/usr/lib/softhsm/libsofthsm2.so", "xkey-barrier")
+	const damaged = "log: [\n"
+	require.NoError(t, os.WriteFile(GetHome().ConfigPath(), []byte(damaged), 0o600))
+	pipeBarrier(t, "1234")
+
+	err := initBarrierPKCS11(t.Context(), io.Discard, "pkcs11", t.TempDir())
+	require.ErrorIs(t, err, config.ErrConfigLoadFailed)
+
+	after, err := os.ReadFile(GetHome().ConfigPath())
+	require.NoError(t, err)
+	require.Equal(t, damaged, string(after))
+	require.Equal(t, config.DefaultConfig().Barrier.PKCS11, loadedConfig.Barrier.PKCS11)
 }
 
 // TestBuildPKCS11BarrierStrategy_WithoutASealedPINFailsClosed proves a

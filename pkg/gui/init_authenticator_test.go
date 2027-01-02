@@ -32,6 +32,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // isolateUnifiedConfig points the unified xkey config at an empty temporary
@@ -135,6 +136,27 @@ func startKeyStoreApp(t *testing.T, store xkms.StorageBackend) *App {
 	return app
 }
 
+// The key store's service lets its keys be used: go-xkms refuses each key use
+// of a service that has no key-use audit sink.
+func TestApp_InitLocalKeyStore_LetsKeysBeUsed(t *testing.T) {
+	isolateUnifiedConfig(t)
+	resetPIVManager(t)
+	t.Cleanup(xkms.Reset)
+	newLifecycleApp(t).initLocalKeyStore(xkms.NewStorageMemory())
+	service, err := xkms.Get()
+	require.NoError(t, err)
+	_, err = service.GenerateKey(t.Context(), &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: "audited", Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
+
+	_, err = service.Sign(t.Context(), &transport.SignRequest{
+		Backend: "software", KeyID: "audited", Data: []byte("data"),
+	})
+
+	require.NoError(t, err)
+}
+
 // A software passkey registered while the barrier backs the key store still
 // signs after the app starts again.
 func TestApp_SoftwarePasskeySurvivesRestartWithBarrier(t *testing.T) {
@@ -203,6 +225,37 @@ func TestApp_InitLocalKeyStore_PasskeyNoticeWithMemoryEngine(t *testing.T) {
 			} {
 				assert.True(t, logs.Contains(statement), "missing: %s", statement)
 			}
+		})
+	}
+}
+
+// While the config cannot be loaded the storage engine is unknown: the app log
+// says so, with the cause, and makes no statement about the engine. The keys
+// of a store without a barrier are in memory with any engine, so that notice
+// stays. Once the config is repaired the notice follows its engine.
+func TestApp_ReportPasskeyLifetime_ConfigError(t *testing.T) {
+	const unknown = "storage engine unknown: cannot tell whether passkeys outlast xKey"
+	for name, behindBarrier := range map[string]bool{"barrier": true, "no barrier": false} {
+		t.Run(name, func(t *testing.T) {
+			isolateUnifiedConfig(t)
+			repair := danglingUnifiedConfig(t)
+			app := newMinimalApp(t)
+			logs := captureLog(app)
+
+			app.reportPasskeyLifetime(behindBarrier)
+
+			assert.True(t, logs.Contains(unknown))
+			assert.True(t, logs.Contains(ErrConfigLoad.Error()), "the log names the cause")
+			assert.False(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.Equal(t, !behindBarrier, logs.Contains(sessionOnlyPasskeyNotice))
+
+			repair(engineConfig(t, string(memoryStorageEngine)))
+			logs = captureLog(app)
+			app.reportPasskeyLifetime(behindBarrier)
+
+			assert.False(t, logs.Contains(unknown))
+			assert.True(t, logs.Contains(memoryEnginePasskeyNotice))
+			assert.False(t, logs.Contains(sessionOnlyPasskeyNotice))
 		})
 	}
 }

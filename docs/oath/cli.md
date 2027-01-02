@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — CLI
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every flag below is read from `cmd/xkey/cmd/oath.go`'s `init()` and matches
@@ -56,7 +56,9 @@ echo JBSWY3DPEHPK3PXP | xkey oath add --name "VPN" --secret-stdin --backend toke
 
 A credential name or ID must be unique across every backend. Without
 `--name`, a URI credential is named `<issuer> (<account>)`, e.g.
-`GitHub (user@example.com)`; `generate` and `remove` match the full name
+`GitHub (user@example.com)`. With no issuer, or an account that starts with
+the issuer, the name is the account alone; with no account it is the issuer.
+`generate` and `remove` match the full name
 (case-insensitive) or the ID only. Run `xkey oath list` to see the exact
 name. `list` does not print the ID: it is the name in lower case for a
 credential added with `--name` and a secret, and `issuer:account` in lower
@@ -90,9 +92,11 @@ xkey oath list --uri
 | `--barrier-password-stdin`, `--barrier-password-file` | | Same as `add` |
 
 With neither a name nor `--all` the verb fails (`ErrOATHMissingCredential`).
-A name that is not found is reported on standard error and skipped; the verb
-still exits 0. A TOTP code is printed with its remaining seconds; generating
-an HOTP code advances and saves its counter.
+A name that is not found, or an account that gives no code, is reported on
+standard error and skipped; the verb still exits 0. A TOTP code is printed with
+its remaining seconds. Generating an HOTP code advances the counter and saves it
+before the code is printed. If the counter cannot be saved, or another program
+used it or replaced the account, no code is shown for that account.
 
 ```bash
 xkey oath generate "GitHub"
@@ -145,8 +149,8 @@ xkey oath scan --index 1
 xkey oath scan --backend token1
 ```
 
-Without `--name`, the credential takes the QR code's `<issuer> (<account>)`
-name; run `xkey oath list` to see it before `generate` or `remove`.
+Without `--name`, the credential is named from the QR code by the same rule as
+`add --uri`; run `xkey oath list` to see it before `generate` or `remove`.
 
 ## `otpauth://` URI format
 

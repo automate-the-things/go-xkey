@@ -43,10 +43,11 @@ export const AAGUID_ENTRIES: ReadonlyArray<readonly [string, string]> = [
   ['6028b017-b1d4-4c02-b4b3-afcdafc96bb2', 'Windows Hello'],
 ];
 
-const KNOWN_AAGUIDS: Record<string, string> = Object.fromEntries<string>(AAGUID_ENTRIES);
+// A Map has no inherited keys, so 'constructor' is as unknown as any other text.
+const KNOWN_AAGUIDS: ReadonlyMap<string, string> = new Map(AAGUID_ENTRIES);
 
 export function vendorFromAAGUID(aaguid: string): VendorBadge | null {
-  const name = KNOWN_AAGUIDS[aaguid.toLowerCase()];
+  const name = KNOWN_AAGUIDS.get(aaguid.toLowerCase());
   if (!name) return null;
   return { name, aaguid };
 }

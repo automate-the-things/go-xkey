@@ -23,6 +23,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/automate-the-things/go-xkey/internal/oathcause"
 	"github.com/automate-the-things/go-xkey/pkg/oath"
 )
 
@@ -30,9 +31,20 @@ import (
 // entry is left as it is.
 var ErrReadOnlyEntry = errors.New("pwimport: existing entry is read-only")
 
+// ErrAccountNotRecorded reports that the OATH account of an entry was created
+// and its audit record was not written.
+var ErrAccountNotRecorded = errors.New("pwimport: OATH account created, but its audit record was not written")
+
+// ErrImportStopped reports that an import was stopped before the entry, which
+// was not imported (see Importer.Import). A store may return it to stop the
+// import at the entry it refuses.
+var ErrImportStopped = errors.New("pwimport: import stopped before this entry")
+
 // AccountStore receives the OATH accounts an import creates. Add must refuse an
-// account that exists already with oath.ErrCredentialExists. Every oath.Store
-// is an AccountStore.
+// account that exists already with oath.ErrCredentialExists or
+// oath.ErrDuplicateCredential, and may return
+// ErrAccountNotRecorded only for an account it keeps. Every oath.Store is an
+// AccountStore.
 type AccountStore interface {
 	Add(cred *oath.Credential) error
 }
@@ -87,7 +99,10 @@ func (i *Importer) DetectFormat(filePath string) string {
 }
 
 // Import performs the import operation with the given options, holding the
-// parsed passwords in protected memory under ctx.
+// parsed passwords in protected memory under ctx. When ctx ends, the import
+// stops: the entry it is at and each later one fails with ErrImportStopped. An
+// entry whose password was saved by then counts as imported, and its account is
+// reported as not created.
 func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResult, error) {
 	startTime := time.Now()
 
@@ -108,19 +123,32 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		return nil, &DetailError{Err: ErrUnsupportedFormat, Detail: fmt.Sprintf(": %s", format)}
 	}
 
-	// Parse the file.
+	if ctx.Err() != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrImportStopped, Cause: ctx.Err()}
+	}
+
+	// Parse the file. When ctx ends meanwhile, the entries that were read are
+	// reported below as not imported.
 	entries, err := parser.Parse(ctx, opts.FilePath, opts)
-	if err != nil {
+	if err != nil && (ctx.Err() == nil || len(entries) == 0) {
 		return nil, err
 	}
 
 	// Import each entry.
-	for _, entry := range entries {
-		sp, err := entry.ToStaticPassword(ctx)
+	for n, entry := range entries {
+		var sp *xkms.StaticPassword
+		err := ctx.Err()
+		if err == nil {
+			sp, err = entry.ToStaticPassword(ctx)
+		}
+		if ctx.Err() != nil {
+			result.addStopped(entries[n:])
+			break
+		}
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
-				EntryName: entry.Title,
+				EntryName: entry.name(),
 				Error:     err.Error(),
 			})
 			continue
@@ -131,6 +159,10 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		// backend error) must not be silently treated the same way, since
 		// that could import a duplicate the store simply failed to report.
 		existing, err := i.store.Get(sp.ID)
+		if ctx.Err() != nil {
+			result.addStopped(entries[n:])
+			break
+		}
 		if err != nil && !errors.Is(err, xkms.ErrStaticPasswordNotFound) {
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
@@ -159,6 +191,10 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		}
 
 		if err := i.save(sp, existing); err != nil {
+			if errors.Is(err, ErrImportStopped) {
+				result.addStopped(entries[n:])
+				break
+			}
 			result.Failed++
 			result.Errors = append(result.Errors, ImportError{
 				EntryName: sp.Name,
@@ -170,20 +206,33 @@ func (i *Importer) Import(ctx context.Context, opts *ImportOptions) (*ImportResu
 		result.Imported++
 
 		if entry.HasTOTP && opts.ImportTOTP {
-			if err := i.createAccount(entry.TOTPURL); err != nil {
+			err := i.createAccount(ctx, entry.TOTPURL)
+			if err != nil {
 				result.Errors = append(result.Errors, ImportError{
 					EntryName: sp.Name,
 					Error:     err.Error(),
 				})
-				continue
 			}
-			result.TOTPImported++
+			if err == nil || errors.Is(err, ErrAccountNotRecorded) {
+				result.TOTPImported++
+			}
 		}
 	}
 
 	result.Duration = time.Since(startTime)
 
 	return result, nil
+}
+
+// addStopped reports each of entries as not imported because the import stopped.
+func (r *ImportResult) addStopped(entries []*ParsedEntry) {
+	for _, entry := range entries {
+		r.Failed++
+		r.Errors = append(r.Errors, ImportError{
+			EntryName: entry.name(),
+			Error:     ErrImportStopped.Error(),
+		})
+	}
 }
 
 // save stores sp, replacing existing when it is not nil. The store replaces an
@@ -204,20 +253,28 @@ func (i *Importer) save(sp, existing *xkms.StaticPassword) error {
 	return err
 }
 
-// createAccount creates the OATH account that uri describes. The returned error
-// never holds uri or its secret.
-func (i *Importer) createAccount(uri string) error {
+// createAccount creates the OATH account that uri describes. The account exists
+// when the error is nil or ErrAccountNotRecorded. Once ctx has ended, none is
+// made and the store counts as closed. The returned error never holds uri or its
+// secret.
+func (i *Importer) createAccount(ctx context.Context, uri string) error {
 	if i.accounts == nil {
 		return ErrNoAccountStore
+	}
+	if ctx.Err() != nil {
+		return accountError(oath.ErrStoreClosed)
 	}
 	cred, err := oath.ParseURI(uri)
 	if err != nil {
 		return accountError(err)
 	}
 	if err := i.accounts.Add(cred); err != nil {
+		if errors.Is(err, ErrAccountNotRecorded) {
+			return ErrAccountNotRecorded
+		}
 		// Only this error proves that the store did not keep cred, so only
 		// here may its protected secret be released.
-		if errors.Is(err, oath.ErrCredentialExists) {
+		if errors.Is(oathcause.Of(err), oath.ErrCredentialExists) {
 			if clearErr := cred.SetSecret(nil); clearErr != nil {
 				return accountError(clearErr)
 			}
@@ -227,30 +284,11 @@ func (i *Importer) createAccount(uri string) error {
 	return nil
 }
 
-// accountErrors are the causes accountError names.
-var accountErrors = []error{
-	oath.ErrCredentialExists,
-	oath.ErrInvalidURI,
-	oath.ErrInvalidSecret,
-	oath.ErrInvalidType,
-	oath.ErrInvalidAlgorithm,
-	oath.ErrInvalidDigits,
-	oath.ErrInvalidPeriod,
-	oath.ErrInvalidCredential,
-	oath.ErrAlgorithmNotFIPSApproved,
-	oath.ErrSecretTooShortForFIPS,
-	oath.ErrProtectedMemory,
-	oath.ErrStoreNotInitialized,
-	oath.ErrStoreClosed,
-}
-
 // accountError returns ErrAccountNotCreated with the known cause of err. It
 // keeps nothing else of err, whose text could quote the URL or the secret.
 func accountError(err error) error {
-	for _, known := range accountErrors {
-		if errors.Is(err, known) {
-			return &SentinelCauseError{Sentinel: ErrAccountNotCreated, Cause: known}
-		}
+	if cause := oathcause.Of(err); cause != nil {
+		return &SentinelCauseError{Sentinel: ErrAccountNotCreated, Cause: cause}
 	}
 	return ErrAccountNotCreated
 }
@@ -273,7 +311,11 @@ func (i *Importer) Preview(ctx context.Context, opts *ImportOptions) ([]*ParsedE
 		return nil, &DetailError{Err: ErrUnsupportedFormat, Detail: fmt.Sprintf(": %s", format)}
 	}
 
-	return parser.Parse(ctx, opts.FilePath, opts)
+	entries, err := parser.Parse(ctx, opts.FilePath, opts)
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 // SupportedFormats returns a list of supported import formats.

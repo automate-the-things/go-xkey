@@ -251,7 +251,7 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Unlocking containers for data transfer...")
 
 	// Create temp mount points
-	oldMount, err := os.MkdirTemp("", "xkey-migrate-old-")
+	oldMount, err := makeTempMount("xkey-migrate-old-")
 	if err != nil {
 		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
 		if restoreErr != nil {
@@ -259,29 +259,20 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 		}
 		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
 	}
-	defer func() {
-		if rmErr := os.RemoveAll(oldMount); rmErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not remove temp mount point %s: %v\n", oldMount, rmErr)
-		}
-	}()
-
-	newMount, err := os.MkdirTemp("", "xkey-migrate-new-")
-	if err != nil {
-		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
-		if restoreErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not restore original container: %v\n", restoreErr)
-		}
-		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
-	}
-	defer func() {
-		if rmErr := os.RemoveAll(newMount); rmErr != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not remove temp mount point %s: %v\n", newMount, rmErr)
-		}
-	}()
-
-	// Update mount points
+	// The check asks the volume, which reads its mount point.
 	oldVol.MountPoint = oldMount
+	defer removeTempMount(cmd.OutOrStdout(), oldVolOps, oldMount)
+
+	newMount, err := makeTempMount("xkey-migrate-new-")
+	if err != nil {
+		restoreErr := os.Rename(oldPath, sourceVol.LUKSPath)
+		if restoreErr != nil {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not restore original container: %v\n", restoreErr)
+		}
+		return &MigrateError{Operation: "create_temp_mount", Err: &WrappedError{Msg: "failed to create temp mount", Err: err}}
+	}
 	newVol.MountPoint = newMount
+	defer removeTempMount(cmd.OutOrStdout(), newVolOps, newMount)
 
 	// Unlock old container
 	if err := oldVolOps.Unlock(string(oldPassphrase)); err != nil {
@@ -333,9 +324,15 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	if lockErr != nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not lock old container: %v\n", lockErr)
 	}
-	lockErr = newVolOps.Lock()
-	if lockErr != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Warning: could not lock new container: %v\n", lockErr)
+	// The lock writes the new file system out. Until it succeeds the old
+	// container is the only copy known to be good, so it is not touched.
+	if err := newVolOps.Lock(); err != nil {
+		out := cmd.OutOrStdout()
+		_, _ = fmt.Fprintf(out, "Migration not finished: could not lock new container: %v\n", err)
+		_, _ = fmt.Fprintf(out, "  Old container: %s, kept as %s\n", sourceVol.LUKSPath, oldPath)
+		_, _ = fmt.Fprintf(out, "  New container: %s, temporary mount point %s\n", newPath, newMount)
+		_, _ = fmt.Fprintf(out, "Lock the new container with 'xkey luks2 lock --path %s --mount-point %s', check its contents, then remove the old container %s.\n", newPath, newMount, oldPath)
+		return &MigrateError{Operation: "lock_new", Err: &WrappedError{Msg: "failed to lock new container", Err: err}}
 	}
 
 	// Handle old container based on flags

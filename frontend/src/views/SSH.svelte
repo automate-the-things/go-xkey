@@ -27,6 +27,7 @@
     isWailsAvailable,
     callBackend,
     callBackendVoid,
+    callBackendWithError,
     SSHProfileService,
     SSHConnectService,
     SSHConsoleService,
@@ -53,6 +54,7 @@
   // ── Keys tab state ───────────────────────────────────────────────────────────
 
   let keys: SSHKeyInfo[] = [];
+  let keysError = '';
   let loading = false;
 
   /** Backend filter chip selection ('all' or a backend id). */
@@ -76,14 +78,21 @@
   let deleteTargetName = '';
   let deleting = false;
 
+  /** Message for a failed load, or '' when the load succeeded. */
+  function loadErrorMessage(what: string, error?: string): string {
+    return error === undefined ? '' : `Failed to load ${what}: ${error}`;
+  }
+
+  // A failed load keeps the rows of the last successful one and sets its error.
   async function loadKeys(): Promise<void> {
     if (!isWailsAvailable()) {
       keys = [];
       return;
     }
     loading = true;
-    const result = await callBackend<SSHKeyInfo[]>('SSHService', 'ListKeys');
-    keys = result ?? [];
+    const { result, error } = await callBackendWithError<SSHKeyInfo[]>('SSHService', 'ListKeys');
+    keysError = loadErrorMessage('SSH keys', error);
+    if (!keysError) keys = result ?? [];
     loading = false;
   }
 
@@ -92,6 +101,7 @@
   let keySource: SSHKeySource = 'xkey';
 
   let localKeys: SSHLocalKeyInfo[] = [];
+  let localKeysError = '';
   let localKeysLoading = false;
   let localKeysLoaded = false;
 
@@ -102,8 +112,9 @@
       return;
     }
     localKeysLoading = true;
-    const result = await SSHLocalService.listLocalKeys();
-    localKeys = result ?? [];
+    const { result, error } = await callBackendWithError<SSHLocalKeyInfo[]>('SSHLocalService', 'ListLocalKeys');
+    localKeysError = loadErrorMessage('local SSH keys', error);
+    if (!localKeysError) localKeys = result ?? [];
     localKeysLoading = false;
     localKeysLoaded = true;
   }
@@ -165,6 +176,8 @@
 
   let profiles: SSHProfileEntry[] = [];
   let folders: string[] = [];
+  let profilesError = '';
+  let foldersError = '';
   let selectedFolder: string | null = null;
   let profilesLoading = false;
   /**
@@ -202,15 +215,34 @@
     if (!isWailsAvailable()) return;
     profilesLoading = true;
     const [profileList, folderList, configHostList] = await Promise.all([
-      SSHProfileService.listProfiles(),
-      SSHProfileService.listFolders(),
+      callBackendWithError<SSHProfileEntry[]>('SSHProfileService', 'ListProfiles'),
+      callBackendWithError<string[]>('SSHProfileService', 'ListFolders'),
       SSHLocalService.listConfigHosts(),
     ]);
-    profiles = profileList ?? [];
-    const merged = new Set([...(folderList ?? []), ...folders]);
-    folders = Array.from(merged).sort();
+    profilesError = loadErrorMessage('SSH profiles', profileList.error);
+    if (!profilesError) profiles = profileList.result ?? [];
+    foldersError = loadErrorMessage('SSH folders', folderList.error);
+    // The store also lists empty folders, so its list replaces the old one.
+    if (!foldersError) folders = [...(folderList.result ?? [])].sort();
     configHosts = configHostList ?? [];
     profilesLoading = false;
+  }
+
+  /** Errors of the loads behind the list on the screen. */
+  $: loadErrors = (
+    activeTab === 'profiles'
+      ? [profilesError, foldersError]
+      : [keySource === 'local' ? localKeysError : keysError]
+  ).filter((message) => message !== '');
+
+  async function retryLoad(): Promise<void> {
+    if (activeTab === 'profiles') {
+      await loadProfiles();
+    } else if (keySource === 'local') {
+      await loadLocalKeys();
+    } else {
+      await loadKeys();
+    }
   }
 
   // Profile dialog state
@@ -366,6 +398,14 @@
     return mode === 'embedded' ? 'embedded' : 'system';
   }
 
+  /** Deletes the record of a session whose tab was closed while it was being
+   *  saved. Returns whether the tab is gone. */
+  function discardIfTabClosed(tabId: number, recordId: string): boolean {
+    if (consoleTabs.some((entry) => entry.id === tabId)) return false;
+    void SSHConsoleService.deleteSession(recordId);
+    return true;
+  }
+
   function openConsolePanel(url: string, title: string, origin: ConsoleTabOrigin = {}, persist = false): void {
     consoleTabSeq += 1;
     const tab: ConsoleTab = { id: consoleTabSeq, title, url, status: 'live', origin, persist, recordId: '' };
@@ -383,6 +423,7 @@
           );
           return;
         }
+        if (discardIfTabClosed(tab.id, saved.id)) return;
         consoleTabs = consoleTabs.map((entry) =>
           entry.id === tab.id ? { ...entry, recordId: saved.id ?? '' } : entry
         );
@@ -441,8 +482,11 @@
       addNotification('error', 'This session cannot be reconnected');
       return;
     }
+    // The tab can close, or get its record id, while the console opens.
+    const current = consoleTabs.find((entry) => entry.id === id);
+    if (!current) return;
     if (!result?.url) {
-      addNotification('error', error ? `Failed to reconnect: ${error}` : `Failed to reconnect "${tab.title}"`);
+      addNotification('error', error ? `Failed to reconnect: ${error}` : `Failed to reconnect "${current.title}"`);
       return;
     }
     // A new url remounts the SSHConsole via the keyed each-block.
@@ -452,8 +496,10 @@
     activeConsoleTabId = id;
 
     // Touch the persisted record's last-connected timestamp.
-    if (tab.recordId && isWailsAvailable()) {
-      void SSHConsoleService.saveSession(sessionRecordForTab(tab));
+    if (current.recordId && isWailsAvailable()) {
+      void SSHConsoleService.saveSession(sessionRecordForTab(current)).then((saved) => {
+        if (saved?.id) discardIfTabClosed(id, saved.id);
+      });
     }
   }
 
@@ -527,6 +573,7 @@
   let folderToRename = '';
   let folderInitialValue = '';
   let deleteFolderPath: string | null = null;
+  let deletingFolder = false;
 
   function handleFolderSelect(e: CustomEvent<string | null>): void {
     selectedFolder = e.detail;
@@ -559,7 +606,9 @@
   async function confirmDeleteFolder(): Promise<void> {
     if (!deleteFolderPath) return;
     const path = deleteFolderPath;
+    deletingFolder = true;
     const ok = await SSHProfileService.deleteFolder(path);
+    deletingFolder = false;
     deleteFolderPath = null;
     if (ok) {
       addNotification('info', `Folder "${path}" deleted`);
@@ -644,6 +693,17 @@
       {/if}
     </button>
   </div>
+
+  {#if loadErrors.length > 0}
+    <div class="load-error" role="alert" data-testid="ssh-load-error">
+      <div class="text-body-medium">
+        {#each loadErrors as message (message)}
+          <p>{message}</p>
+        {/each}
+      </div>
+      <Button variant="outline" size="sm" data-testid="ssh-load-retry" on:click={retryLoad}>Retry</Button>
+    </div>
+  {/if}
 
   <!-- ── KEYS TAB ── -->
   {#if activeTab === 'keys'}
@@ -740,7 +800,7 @@
               </tbody>
             </table>
           </div>
-        {:else if !loading}
+        {:else if !loading && loadErrors.length === 0}
           <EmptyState
             data-testid="ssh-empty-state"
             icon={mdiSsh}
@@ -780,7 +840,7 @@
             </tbody>
           </table>
         </div>
-      {:else if !localKeysLoading}
+      {:else if !localKeysLoading && loadErrors.length === 0}
         <EmptyState
           data-testid="ssh-empty-state"
           icon={mdiSsh}
@@ -884,7 +944,7 @@
               </div>
             {/each}
           </div>
-        {:else if !profilesLoading}
+        {:else if !profilesLoading && loadErrors.length === 0}
           <EmptyState
             icon={mdiSsh}
             title="No Profiles"
@@ -1079,29 +1139,22 @@
   </Modal>
 
   <!-- Delete Folder Confirmation -->
-  {#if deleteFolderPath}
-    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-    <div
-      class="confirm-overlay"
-      on:click|self={() => { deleteFolderPath = null; }}
-      on:keydown={(e) => { if (e.key === 'Escape') deleteFolderPath = null; }}
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-    >
-      <div class="confirm-dialog">
-        <h3 class="text-title-medium confirm-title">Delete Folder</h3>
-        <p class="text-body-medium confirm-message-inner">
-          Delete folder <strong>{deleteFolderPath}</strong> and all its profiles?
-          This action cannot be undone.
-        </p>
-        <div class="confirm-actions">
-          <Button variant="outline" on:click={() => { deleteFolderPath = null; }}>Cancel</Button>
-          <Button variant="danger" on:click={confirmDeleteFolder}>Delete</Button>
-        </div>
-      </div>
-    </div>
-  {/if}
+  <Modal
+    open={deleteFolderPath !== null}
+    title="Delete Folder"
+    maxWidth="400px"
+    busy={deletingFolder}
+    on:close={() => { deleteFolderPath = null; }}
+  >
+    <p class="confirm-message text-body-medium">
+      Delete folder <strong>{deleteFolderPath}</strong> and all its profiles?
+      This action cannot be undone.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="outline" disabled={deletingFolder} on:click={() => { deleteFolderPath = null; }}>Cancel</Button>
+      <Button variant="danger" loading={deletingFolder} on:click={confirmDeleteFolder}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
 
   <FolderManageDialog
     bind:open={showFolderDialog}
@@ -1173,6 +1226,15 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
+  }
+
+  .load-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 24px;
+    color: var(--color-error);
   }
 
   .ssh-key-table {
@@ -1624,41 +1686,5 @@
   .confirm-message {
     color: var(--color-on-surface);
     margin: 0;
-  }
-
-  .confirm-overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 1000;
-  }
-
-  .confirm-dialog {
-    background: var(--color-surface-container-high);
-    border-radius: var(--radius-xl);
-    padding: 24px;
-    width: 400px;
-    max-width: 90vw;
-    box-shadow: var(--shadow-xl);
-  }
-
-  .confirm-title {
-    color: var(--color-on-surface);
-    margin: 0 0 12px;
-  }
-
-  .confirm-message-inner {
-    color: var(--color-on-surface-variant);
-    margin: 0 0 20px;
-    line-height: 1.5;
-  }
-
-  .confirm-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 </style>

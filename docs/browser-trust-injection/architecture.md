@@ -1,6 +1,6 @@
 # Browser Trust Injection — Architecture
 
-> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `browser-trust-injection` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -10,7 +10,7 @@ certificates to open TLS connections without warnings. `SSL_CERT_FILE` does
 not solve this: it reaches OpenSSL-based child processes, but Chrome reads
 its trust roots from an NSS `cert9.db`/`key4.db` pair and Firefox reads its
 own profile's `cert9.db` — neither consults the OpenSSL environment at all
-(`TrustSyncer` doc comment, `pkg/gui/services/browser_service.go:35-48`). Setting only the variable
+(`TrustSyncer` doc comment, `pkg/gui/services/browser_service.go:37-50`). Setting only the variable
 leaves the browser showing a TLS interstitial for a CA the user was just told
 to trust.
 
@@ -18,8 +18,9 @@ to trust.
 
 The whole feature lives in this repository, under `pkg/gui/services/` and
 `pkg/nssdb/`, with a CLI entry point at `cmd/xkey/cmd/browser.go`. From
-go-xkms it uses only the trust store (`go-xkms/sdk/go/truststore`) and the
-launch-URL check (`go-xkms/sdk/go/urlsafety`) — this is an xKey product
+go-xkms it uses only the trust store (`go-xkms/sdk/go/truststore`), the
+launch-URL check (`go-xkms/sdk/go/urlsafety`) and atomic file writes
+(`go-xkms/sdk/go/fsutil`) — this is an xKey product
 surface, not shared library code, so its documentation is this folder (see
 [`../README.md`](../README.md)).
 
@@ -30,7 +31,7 @@ gate:
 
 - **Chrome family** (Chrome, Chromium, Brave, Edge, Opera, Vivaldi — matched
   by binary-name substring in `classifyBrowser`,
-  `secure_browser_service.go:811-831`) reads NSS `cert9.db`/`key4.db`.
+  `secure_browser_service.go:868-888`) reads NSS `cert9.db`/`key4.db`.
   `pkg/nssdb.Writer` (`nssdb.go:154-423`) is a from-scratch, pure-Go
   writer for that format — no `certutil` dependency — built directly on
   `database/sql` against `modernc.org/sqlite` (a pure-Go SQLite driver), with
@@ -44,31 +45,35 @@ gate:
   enterprise policies (policies.json) are NOT used because Mozilla only loads
   policies.json from system-protected paths (`/etc/firefox/policies/`,
   `<install>/distribution/`) — there is no env var or per-user override that
-  Firefox honors" (`secure_browser_service.go:426-429`). Firefox trust is
+  Firefox honors" (`secure_browser_service.go:507-510`). Firefox trust is
   established the same way Chrome's is: `pkg/nssdb.Writer` populates the
   isolated Firefox profile's own `cert9.db` directly
-  (`injectFirefoxNSSDB`, `secure_browser_service.go:493-527`). `policies.json`
+  (`injectFirefoxNSSDB`, `secure_browser_service.go:574-584`). `policies.json`
   and per-certificate PEM exports are written alongside it, but only as
   an operator-inspection aid and a manual fallback for a system administrator
   who wants to deploy the supported system-wide policies path — not as the
   mechanism the launched browser itself reads.
-- **Change detection**: `computeTrustHash` (`secure_browser_service.go:844-852`)
+- **Change detection**: `computeTrustHash` (`secure_browser_service.go:902-910`)
   is a SHA-256 over an implementation-version tag and the sorted SHA-256
   fingerprints of every trust-store certificate. It is tracked **per
   resolved target store** — keyed by browser family *and* the currently
   configured profile mode — not globally, because the on-disk store a sync
-  writes to depends on both (`secure_browser_service.go:38-51`,
-  `:774-785`). A single global hash would let a launch in one profile mode
+  writes to depends on both (`secure_browser_service.go:39-52`,
+  `:831-842`). A single global hash would let a launch in one profile mode
   mark a *different* mode's store falsely up to date, leaving that store with
   stale CAs. `browserStorePresent`
-  (`secure_browser_service.go:733-742`) additionally probes for the
+  (`secure_browser_service.go:790-799`) additionally probes for the
   resolved store's `cert9.db` on disk, so a store wiped externally after its
-  hash was recorded still gets resynced rather than silently skipped.
+  hash was recorded still gets resynced rather than silently skipped. The
+  hash is stored only after every certificate was written. When a certificate
+  cannot be added, it is logged and skipped, and any stored hash is removed,
+  so the next launch writes the store again (`recordSync`,
+  `secure_browser_service.go:385-399`).
 - **Automatic rebuild on trust-store mutation**: the GUI wires
   `trustSvc.SetOnMutate(func() { secureBrowserSvc.Rebuild() })`
-  (`pkg/gui/app.go:1984-1988`), so adding, removing, or updating a CA
-  certificate in the xkey trust store triggers `Rebuild()`
-  (`secure_browser_service.go:300-328`), which resyncs both families
+  (`pkg/gui/app.go`), so adding, importing, or removing a CA
+  certificate through `TrustService` triggers `Rebuild()`
+  (`secure_browser_service.go:332-364`), which resyncs both families
   unconditionally rather than waiting for the hash check on next launch.
 
 ## Profile modes
@@ -79,8 +84,8 @@ user's normal browser state) and **shared** (the browser's own default
 profile; for shared-mode Chrome this targets the user's real
 `~/.pki/nssdb`, and for shared-mode Firefox no NSS injection happens at all
 — "the user's own profile must not be mutated by us",
-`secure_browser_service.go:480-486`). `targetNSSDBDir`
-(`secure_browser_service.go:753-772`) is the single function resolving which
+`secure_browser_service.go:561-567`). `targetNSSDBDir`
+(`secure_browser_service.go:810-829`) is the single function resolving which
 of the four (family × mode) combinations a sync writes to.
 
 ## Chrome extension import (isolated mode only)
@@ -112,7 +117,7 @@ Linux reads its NSS trust database from `$HOME/.pki/nssdb` **regardless** of
 `--user-data-dir`. Isolated-mode Chrome launches with `HOME` set to the
 profile directory so that `$HOME/.pki/nssdb` resolves to a directory inside
 the managed profile rather than the user's real home
-(`buildLaunchArgs`, `secure_browser_service.go:570-577`).
+(`buildLaunchArgs`, `secure_browser_service.go:627-634`).
 
 ## Rejected alternatives
 
@@ -121,7 +126,7 @@ the managed profile rather than the user's real home
   still sets `SSL_CERT_FILE` for whatever *non-browser* child processes it
   launches (OpenSSL/curl/native-messaging helpers), but its own doc comment
   says explicitly that browser trust comes from `syncBrowserTrust`, not this
-  (`browser_service.go:403-406`).
+  (`browser_service.go:463-466`).
 - **Shelling out to `certutil`.** Rejected in favor of the pure-Go
   `nssdb.Writer`, removing a runtime dependency on the NSS command-line
   tools being installed.

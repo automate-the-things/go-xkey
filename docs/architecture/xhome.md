@@ -1,13 +1,13 @@
 # xhome - Unified Path Resolution
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `xhome` package's home and data-directory resolution, cited from `pkg/xhome/xhome.go`; cross-cutting, no feature folder.
 
 The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Every component -- CLI, GUI, LUKS, barrier, config loader -- resolves paths through a single `Home` value so that the data directory is never hard-coded in multiple places.
 
 ## Resolution Order
 
-`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:160`):
+`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:161`):
 
 | Priority | Strategy | Path | Notes |
 |----------|----------|------|-------|
@@ -17,6 +17,15 @@ The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Eve
 | 4 | System fallback | `/etc/xkey/` | Read-only, last resort. |
 
 If none of the strategies succeed, `Resolve()` returns `ErrHomeNotResolved`.
+
+An `XKEY_HOME` with a `..` in it is resolved name by name, as the system does it
+(`SystemPath`, `pkg/xhome/xhome.go`). A symbolic link is followed before the `..`
+after it is applied. For example, when `/srv/link` leads to `/data/a`,
+`/srv/link/../xkey` is `/data/xkey` and not `/srv/xkey`. Each name before the last
+`..` must exist. Names after it can be missing, and `Resolve()` then creates them.
+If the path cannot be resolved, `Resolve()` returns a `ResolveError` and tries no
+other strategy. An `XKEY_HOME` without a `..` is only made absolute, and links in
+it stay as they are.
 
 ## Directory Layout
 
@@ -78,8 +87,23 @@ func ResolvePlanned() (*Home, error)
 Returns the home `Resolve` would return, but creates nothing: a missing
 `XKEY_HOME`, or a missing `~/.xkey/` that `Resolve` could create, is returned
 as it would be once created. Unlike `ResolveExisting`, a missing `~/.xkey/`
-does not yield to `/etc/xkey/`. A command that only inspects the active
-home's configuration uses it.
+does not yield to `/etc/xkey/`. An `XKEY_HOME` that `Resolve` could not create
+is an error. The desktop app uses it to find the home without creating it.
+
+### Login store helpers
+
+```go
+func MakeStorage(dataDir string, open func() error) error
+func CheckStorage(dataDir string, open func() error) error
+func RestoreLoginStore(dataDir string) error
+func IsForeignDirError(err error) bool
+```
+
+`MakeStorage` makes the storage in a data directory that already holds the login
+store. `CheckStorage` reports the `ForeignEntriesError` that `MakeStorage` would
+return, and moves nothing. `RestoreLoginStore` puts back a login store that an
+interrupted `MakeStorage` left beside the data directory. `IsForeignDirError`
+reports whether the storage engine refused a directory it did not make.
 
 ### Constants
 
@@ -87,7 +111,7 @@ home's configuration uses it.
 |----------|-------|
 | `EnvHome` | `"XKEY_HOME"` |
 | `MarkerFile` | `".xkey-home"` |
-| `AuthDirName` | `"auth"` (the segment `AuthDir()` appends to the data directory) |
+| `AuthDirName` | `"auth"` (the segment `AuthDir()` appends to the data directory). While `xkey barrier init` or the setup wizard makes the storage, the directory can have the name `<data directory>.login-store` for a moment; a later start puts it back when the run was interrupted (`MakeStorage`, `RestoreLoginStore`) |
 
 ### Home
 
@@ -133,16 +157,21 @@ func ResetRoot()           // Clear the override
 | Variable | Description |
 |----------|-------------|
 | `XKEY_HOME` | Overrides all other resolution strategies. The directory is created if it does not exist. Relative paths are resolved to absolute. |
+| `XKEY_DATA_DIR` | Names the data directory, for the CLI and the desktop app. See the next section. |
 
 ## CLI Data Directory Chain
 
-The `xkey` CLI never hard-codes `~/.xkey/data`. Every command group that
-persists state resolves the data directory through one chain in
-`cmd/xkey/cmd/datadir.go`, then appends its own feature segment:
+The `xkey` CLI never hard-codes `~/.xkey/data`. The command groups in the second
+table below resolve the data directory through one chain in
+`cmd/xkey/cmd/datadir.go`, then append their own feature segment. Some commands do not
+use the chain and open their storage in `Home.DataDir()`, so `XKEY_DATA_DIR` does
+not move it: `xkey fido2 --storage barrier` (its barrier), `xkey extension
+serve`, `xkey ssh` on its local store, and the `xkey device` commands that open the
+barrier for a pairing key.
 
 | Priority | Source | Notes |
 |----------|--------|-------|
-| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go:140`, `barrier.go:110`, `secret_service.go:98`, `acme_enroll.go:296`, `acme_endorse.go:67`). |
+| 1 | The group's `--data-dir` flag | Only `pin`, `barrier`, `secret-service`, `acme enroll` and `acme endorse` expose one (`pin.go`, `barrier.go`, `secret_service.go`, `acme_enroll.go`, `acme_endorse.go` in `cmd/xkey/cmd`). |
 | 2 | `XKEY_DATA_DIR` env var | Used as given (cleaned), whether or not it exists. |
 | 3 | `Home.DataDir()` | `<root>/data` under the home resolved by the order above. |
 
@@ -152,19 +181,25 @@ used by read-only commands so that inspecting state never manufactures an
 empty data directory). Feature groups obtain `<dataDir>/<feature>` from
 `featureDataDir` / `featureDataDirExisting`.
 
+The desktop app uses `XKEY_DATA_DIR`, else the home's data directory
+(`dataDir`, `pkg/gui/app.go`). When the home is an encrypted volume, it refuses
+a data directory outside that volume. `XKEY_DATA_DIR` moves no data: the app
+logs a warning when the directory in use is empty and the one in the home holds
+data.
+
 | Group | Location | Variant |
 |-------|----------|---------|
 | `pin` | `<dataDir>/pin` | creating for `set-*`, existing for reads |
-| `barrier` | `<dataDir>` | creating |
+| `barrier`, `secret-service` | `<dataDir>` | creating |
 | `extension` | `<dataDir>/extension/pairing.json` | creating for `host`, existing for `unpair` / `pair-status` |
-| `trust` (and `browser launch`) | `<dataDir>/trust` (`trustStoreDir` also checks the global viper's `trust.store_path`, which no flag sets and a config file does not reach) | creating (the store creates itself on open) |
-| `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open) |
+| `trust` (and `browser launch`) | `<dataDir>/trust` (`trustStoreDir`), unless the config key `trust.store_path` names another directory | creating (the store creates itself on open) |
+| `auth` | `<dataDir>/auth` | creating (the storage backend creates itself on open); existing when another command looks up a stored login |
 | `agent` / `device enroll` | `<dataDir>/agent` | creating |
 | `backup` / `device sync` | `<dataDir>` | creating |
 | `password` (and the FIDO2 password store) | `<dataDir>/staticpw` | creating |
 | `fido2` | `<dataDir>/fido2` | creating |
 | `piv` | `<dataDir>/piv` | creating |
-| `tpm` | `<dataDir>/tpm` | creating |
+| `tpm`, `acme enroll`, `acme endorse` | `<dataDir>/tpm` | creating |
 | `oath`, the OIDC token and AWS session stores | the secret-store backend opened over `<dataDir>` (`resolveSecretStoreBackend`) | creating |
 
 Because they share the chain, all of these groups honour `XKEY_HOME`, the
@@ -209,9 +244,11 @@ When the binary detects this marker in its own directory, it uses that directory
 | Error | Description |
 |-------|-------------|
 | `ErrHomeNotResolved` | No strategy found a valid directory |
-| `ErrRootNotDirectory` | Resolved path exists but is not a directory |
-| `ErrRootNotAccessible` | Resolved directory cannot be read |
+| `ErrRootNotDirectory` | Resolved path exists but is not a directory. Declared, but no code returns it |
+| `ErrRootNotAccessible` | Resolved directory cannot be read. Declared, but no code returns it |
 | `ResolveError` | Wraps a failed resolution attempt with strategy name, path, and underlying error |
+| `ErrLoginStoreConflict` | The login store was not moved, because its new name is taken |
+| `ForeignEntriesError` | The data directory cannot become xKey storage, because it holds more than the login store |
 
 ## Usage Examples
 

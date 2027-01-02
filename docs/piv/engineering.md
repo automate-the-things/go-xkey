@@ -1,6 +1,6 @@
 # PIV Certificate Management — Engineering
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `cmd/xkey/cmd` (piv group)
@@ -15,8 +15,7 @@ Types (`cmd/xkey/cmd/piv.go`): `PIVStorageType` (`PIVStorageTypeFile`,
 `PKCS11Token`, `PKCS11PIN`, `PKCS11SOPIN`) with `Validate() error`;
 `PIVSlotInfo` (`Slot`, `Subject`, `Issuer`, `NotBefore`, `NotAfter`,
 `Algorithm`, `Fingerprint`). Exported command: `PIVCmd` (the `piv` parent
-cobra command — capitalized so `auth_piv.go`'s sibling `auth login --piv`
-tree can reference its default constants).
+cobra command).
 
 Sentinel errors (`cmd/xkey/cmd/piv.go`): `ErrPIVInvalidBackend`,
 `ErrPIVInvalidStorageType`, `ErrPIVStoragePathRequired`,
@@ -50,7 +49,8 @@ existing key from `--cn` (required), `--organization`,
 `--organizational-unit`, `--country`, `--province`, `--locality`,
 `--san`/`--san-dns`/`--san-ip`/`--san-uri` (put in the CSR; `pivCSRSANs`
 refuses an invalid value before a key store is opened), `--output`/`-o`;
-errors `ErrPIVCSRCommonNameRequired`, `ErrPIVCSROutputFailed`.
+errors `ErrPIVCSRCommonNameRequired`, `ErrPIVCSROutputFailed`,
+`ErrPIVCSRInvalidSAN`.
 
 `piv_generate.go`: `pivGenerateCmd` (`generate <slot>`) — generates a new
 key pair with `--algorithm`/`-a` (`ECCP256`, `ECCP384`, `Ed25519`,
@@ -92,7 +92,8 @@ builds a `PIVConfig` for `xkey auth login --piv` from that command's own
 `--backend` flag plus the same unified-config-resolved storage settings the
 `piv` group uses (see Configuration below); errors
 `ErrAuthPIVSignerCreationFailed`, `ErrAuthPIVLoginFailed`,
-`ErrAuthPIVClientCreationFailed`.
+`ErrAuthPIVClientCreationFailed`. The server is identified before the slot
+certificate is used; when that fails the error is `ErrAuthConnectFailed`.
 
 ## Exported surface — SDK types this feature consumes
 
@@ -103,12 +104,31 @@ alias `xkms`): `PIVSlot`, `ValidatePIVSlot`, `PIVSlotName`,
 `PIVFileStorageConfig`, `NewFileStorageBackend`, `NewBackendDAOFactory`,
 `NewPIVFileBackend`,
 `PIVManagerConfig` (`go-xkms/sdk/go/xkms_service.go`, aliasing `go-xkms/pkg/xkms`),
-`InitializePIV`, `RegisterPIVStore`. See
+`InitializePIV`, `RegisterPIVStore`, the
+`InitPIVBackendResolver` method of the SDK service (`xkms.Get`),
+`GeneratePIVKey`, `SelfSignExistingPIVKey`, `GetPIVCertificate`,
+`StorePIVCertificate`, `ExportPIVCertificate`, `DeletePIVCertificate`,
+`ListPIVSlots`, `PIVSlotInfo`, `PIVSlotModel`, `PIVSlotOccupancyInfo`,
+`PIVPKCS11StorageConfig`, `NewPIVPKCS11Backend`, `PIVTPM2Config`,
+`NewPIVTPM2Backend`, `OpenDeviceTransport`, `PIVCryptoSigner`,
+`NewPIVCryptoSigner`, `LoginClientConfig`, `NewLoginClient`,
+`TrustedCASubject`, `TrustedCASubjectAlternativeNames`,
+`TrustedCACertificateRequest`, `CreateCSRWithKey`, `ErrPIVInvalidSlot`,
+`ErrPIVInvalidFormat`, `ErrPIVCertificateNotFound`. The key lookup and the
+key stores also use the SDK's general key backend types (`ServiceBackend`,
+`KeyAttributes`, `GetBackend`, `ListKeys`, `DeleteKey`). See
 [go-xkms/docs/piv-smartcard](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md) for these
 types' own contract; this page only records that xkey depends on them,
 not their internals.
 
 ## Exported surface — `pkg/gui/services/piv_service.go`
+
+`NewPIVService(client transport.Client, backend string, opts
+...PIVServiceOption) *PIVService` creates the service. The option
+`WithPKCS11Tokens(tokens *PKCS11Service, certificates
+func(xkms.ServiceBackend) xkms.PIVCertificateStorage)` gives it the
+connections to the tokens; without it a slot of a token cannot be used over
+IPC.
 
 `PIVService` with `SetContext`, `SetClient` (SDK `transport.Client`),
 `SetLocalEnabled`, `SetLocalBackend`, `SetCCIDNotifier`, `SetRegistry`
@@ -124,6 +144,24 @@ string) (string, error)`, `GenerateCSR(slot string, subject *CSRSubject)
 (string, error)`, `DeleteCertificate(slot string) error`,
 `SelfSignExistingKey(slot, commonName string, validityDays int) (string,
 error)`.
+
+Types: `PIVSlot`, `PIVCertificate`, `PIVGenerateKeyResult`, `CSRSubject`,
+`PIVGenerateOptions`, `PIVGenerateAdvancedResult`, `CCIDBackendNotifier`,
+`PIVServiceOption`, `PKCS11Token`. Errors: `ErrPIVInvalidSlot`,
+`ErrPIVInvalidAlgorithm`, `ErrPIVNoCertificate`, `ErrPIVInvalidPEM`,
+`ErrPIVInvalidSubject`, `ErrPIVClientNotSet`, `ErrPIVLocalUnavailable`,
+`ErrPIVTokenNotConnected`, `ErrPIVOtherToken`.
+
+These are functions and not methods, because the window binds the methods:
+`SetPIVTokenLookup(svc, libraryOf)`, `SetPIVRegisteredToken(svc, token
+*PKCS11Token)` and `PIVRegisteredToken(svc) (PKCS11Token, bool)`. `PKCS11Token`
+names a slot of a PKCS#11 module (`LibraryPath`, `SlotID`). `App` records in it
+the token that is connected. A local operation is refused when the token chosen
+for PIV is not that one: with `ErrPIVTokenNotConnected` when no token is
+connected, with `ErrPIVOtherToken` when another one is. `GetSlots` is
+refused in the same way and never shows such slots as empty. The ID of a module accepts each of its slots,
+and the bare name `pkcs11`, when it is not configured as a backend, accepts any
+token.
 
 ## Invariants
 
@@ -146,26 +184,48 @@ error)`.
   `ErrPIVVerificationFailed` and its cause.
 - `pivslot.Signer` (`pkg/pivslot`) is the one slot lookup of `piv import`,
   `piv csr`, `cert request` and the desktop app's local request
-  (`PIVService.GenerateCSR`). The CLI calls it through `pivSlotSigner`, and
+  (`PIVService.GenerateCSR`), of `PIVService.ExportPublicKey`, and of
+  `EmbeddedTransport.GeneratePIVCSR` (`pkg/pkcs11/service.go`). It finds the
+  backend by its name and calls `pivslot.BackendSigner`, which has the rules
+  below. The desktop app calls
+  `BackendSigner` itself for a sign request over the socket that names no
+  backend, and to check the certificate of a token for such a request, so that
+  the key comes from the backend it checked. To sign, the backend must also list
+  the key (`listedSlotKeyID`); see
+  [../xkeysigner/architecture.md](../xkeysigner/architecture.md#which-backend-and-key-answer).
+  The CLI calls `Signer` through `pivSlotSigner`, and
   `pivslot.CreateCSR` builds the request. The SDK's `xkms.GeneratePIVCSR` is
-  not used there, because it looks the key up by its name first. The lookup
-  - picks the listed key whose `PIVSlot` is the slot, then asks a PKCS#11
-    token for the slot, then takes a key named `piv-<slot>` that states no
-    slot; it never uses a key that states another slot;
+  not used there, because it looks the key up by its name first. An empty or
+  unknown slot is refused before any key is read. The lookup
+  - picks the listed key whose `PIVSlot` is the slot. If there is none, it asks
+    a PKCS#11 token for the slot, and the token must also confirm the key it
+    answers with, as described below. A listed key named `piv-<slot>` that
+    states no slot comes last. The lookup never picks a listed key that states
+    another slot;
   - takes that named key on a token only after a "key not found" for the slot
     and a positive statement of the token's slot model (`SlotModel`): it has
     no slots, or, after a refresh, the slot holds no private key. "Key not
     found" alone stays an error, because the SDK reports other failures that
     way too;
-  - uses a key that the listing does not show when the token returns a signer
-    for `piv-<slot>`;
+  - uses the key that the token returns for `piv-<slot>` only when the token,
+    after a refresh, states that the slot holds a private key and states no
+    other algorithm for it. When the token states that the slot is empty or
+    that it has no slots, the answer must be the listed key named
+    `piv-<slot>` that states no slot. Any other answer is refused with
+    `pivslot.ErrKeyAmbiguous`;
   - refuses with `pivslot.ErrKeyAmbiguous` when the label of the key is not
-    unique, when two keys state the slot, or when a key of another tenant on
+    unique, when two keys state the slot, when the token states another
+    algorithm for the slot than the listed key has, or when a key of another tenant on
     the token states it. In the last case the token is not asked for the slot,
     because it could answer with that key. It also refuses when a listed key
     is named `piv-<slot>` but states another slot or belongs to another
     tenant, and the token's answer is not known to be a different key from it
     (that key cannot be read, or the public keys do not differ).
+- `pivslot.KeyToDelete` chooses the key that `PIVService.DeleteCertificate`
+  deletes on this computer, by the same rules. With `pivslot.ErrKeyAmbiguous`
+  nothing is deleted, not even the certificate. With `pivslot.ErrKeyNotFound`,
+  also when the token answers with a key that it does not list, only the
+  certificate is deleted.
 - The software PIV key store and the vault's key factors
   (`openLocalKeyBackends`) take their data directory from `resolveDataDir`, so
   `XKEY_DATA_DIR` moves both.
@@ -173,7 +233,7 @@ error)`.
 ## Configuration
 
 `buildPIVConfig` (`cmd/xkey/cmd/piv.go:596-631`) resolves six of the
-eight settings through `xkeyconfig.PIVConfig` (`pkg/config/config.go:95-109`):
+eight settings through `xkeyconfig.PIVConfig` (`pkg/config/config.go:99-113`):
 an explicit flag wins, then the loaded config's `piv.<field>` value -- which
 itself already merges the matching `XKEY_PIV_*` environment variable and the
 config file's `piv:` section via `pkg/config/load.go`'s
@@ -194,7 +254,7 @@ and `pivStorageOverride` (`piv.go:531-588`) implement the precedence, mirroring
 
 The PKCS#11 PIN and Security Officer PIN deliberately have no config-file or
 generic-environment surface: they resolve exclusively through
-`resolvePIVPKCS11Secret` (`piv.go:557-573`), given `pivPKCS11PINSource` or
+`resolvePIVPKCS11Secret` (`piv.go:557-574`), given `pivPKCS11PINSource` or
 `pivPKCS11SOPINSource` (`piv.go:58-71`). It does not call
 `pinSource.resolve` (`pin_input.go`); it reads the source's stdin flag and
 environment variable itself, the same way: standard input, its trailing
@@ -220,8 +280,14 @@ always uses, so `XKEY_PIV_BACKEND` has no effect there.
 
 ## Tests
 
-`cmd/xkey/cmd/piv_test.go` and the other `piv_*_test.go` files, `piv_tpm2_test.go`,
+`cmd/xkey/cmd/piv_test.go` and the other `piv_*_test.go` files (among them
+`piv_pkcs11_commands_test.go`, build tag `pkcs11`: a key generated on a token
+is used by a new process), `piv_tpm2_test.go`,
 `piv_tpm2_simulator_test.go` (build tags `tpm2 && tpm_simulator`); GUI-side
 `pkg/gui/services/piv_service_test.go`, `piv_service_backend_test.go`,
-`piv_cert_absent_test.go`; integration coverage under
-`test/integration/piv/`.
+`piv_cert_absent_test.go`, `piv_slot_key_test.go` (export, delete and generate
+work on the key of the slot), `piv_slot_choice_test.go` (which key export and
+delete choose for a slot); integration coverage under
+`test/integration/piv/`. `make integration-test-piv-pkcs11` runs the
+`TestPKCS11CertStorage_*` tests there and
+`TestPKCS11PIV_KeyOutlivesTheProcess` in `cmd/xkey/cmd`; it needs SoftHSM.

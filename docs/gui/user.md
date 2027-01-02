@@ -1,6 +1,6 @@
 # xKey Desktop GUI — User Guide
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-25
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Launching it
@@ -21,7 +21,7 @@ sudo dnf install gtk3 webkit2gtk4.1               # Fedora
 ```
 
 The `xkey-cli` binaries have no desktop app and need no library; take one of
-them for a server without a desktop. Releases up to at least `v0.67.18-alpha`
+them for a server without a desktop. Releases up to `v0.67.29-alpha`
 have no desktop app in any binary.
 
 To build the app from a checkout of this repository and start it from there:
@@ -75,10 +75,9 @@ using the phone as your FIDO2 key backend. In the GUI this is the
 
 Theme (light/dark/system), window behavior, and the settings covered in each
 feature's own user guide (barrier/seal, PIN, SSH, autofill, and so on) live
-under **Settings**. Application-lock behavior — for installations that have
-not set up a barrier at all — is covered by `AppLockService`
-([engineering.md](engineering.md)); if you do have a barrier, app-lock
-composes with it rather than replacing it.
+under **Settings**. Application-lock behavior is covered by `AppLockService`
+([engineering.md](engineering.md)); if you have a barrier, locking the app
+seals it and unlocking the app unseals it.
 
 ### Let other apps use your keys
 
@@ -98,7 +97,7 @@ socket at once.
 | "error while loading shared libraries", with `libwebkit2gtk-4.1.so.0` or `libgtk-3.so.0` | GTK 3 or WebKitGTK 4.1 is not installed: see [Launching it](#launching-it) for the packages. On a server without a desktop use `xkey-cli` |
 | The Admin view is missing | xKey is in enterprise mode, where the Admin view is always hidden; it is shown only in personal mode |
 | The browser extension or PKCS#11 module cannot reach xKey | Local app access is off, or xKey is locked or closed. Turn the setting on and unlock xKey |
-| A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed. Lock xKey and unlock it again with the password or PIN you unlock xKey with; unlocking also unseals the barrier. `xkey barrier unseal` runs in its own process and does not unseal the window's barrier |
+| A view's action fails with a barrier-related error | A barrier is initialized on this host but not currently unsealed. Open the Dashboard: it opens the **Unseal Barrier** dialog when the barrier is sealed. If you cancelled the dialog, choose **Unseal barrier** there. You can also lock xKey and unlock it again with the password or PIN you unlock xKey with; unlocking also unseals the barrier. `xkey barrier unseal` runs in its own process and does not unseal the window's barrier |
 
 ## See also
 

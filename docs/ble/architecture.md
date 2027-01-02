@@ -1,6 +1,6 @@
 # BLE Transport — Architecture
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -16,11 +16,12 @@ layer underneath it.
 
 There is no `pkg/ble` package. BLE support lives in two places:
 
-- `pkg/phone` — the BLE-specific code, gated behind the `ble` build
-  tag: `ble_transport.go` (central/client role), `ble_peripheral.go`
-  (peripheral/server role), `ble_notify.go` (GATT-notify fragment writer).
-  Each has a `!ble` stub (`ble_transport_stub.go`, `ble_peripheral_stub.go`)
-  that returns `ErrBLEUnavailable` for every method, so a binary built
+- `pkg/phone` — the BLE-specific code. Two files are gated behind the `ble`
+  build tag: `ble_transport.go` (central/client role) and `ble_peripheral.go`
+  (peripheral/server role). `ble_notify.go` (GATT-notify fragment writer)
+  has no build tag.
+  Each gated file has a `!ble` stub (`ble_transport_stub.go`, `ble_peripheral_stub.go`)
+  whose constructor returns `ErrBLEUnavailable`, so a binary built
   without the tag still links and the CLI verbs that need it still exist
   ([cli.md](cli.md#the-ble-build-tag-gate)).
 - `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` and `pkg/pairing` — the
@@ -104,7 +105,7 @@ read back the ATT MTU the central actually negotiated —
 `tinygo.org/x/bluetooth`'s `DeviceCharacteristic.GetMTU` exists only on the
 central side — so it reserves 7 bytes of headroom per notification rather than
 the strict 3-byte `ATT_HANDLE_VALUE_NTF` header cost, documented in
-`pkg/phone/ble_notify.go:30-41`.
+`pkg/phone/ble_notify.go:27-40`.
 
 ## Security model — what the code actually establishes
 
@@ -114,11 +115,12 @@ in `go-xkms/pkg/trust/bootstrap`) documented in [phone-hsm](../phone-hsm/).
 Two consequences:
 
 - **The central deliberately does not perform OS-level BLE
-  pairing/bonding.** `Connect` calls `trustBlueZDevice` before connecting
-  "to avoid pairing prompts", with the comment *"For BLE, the pairing
-  happens at the application level (Noise handshake)"*
-  (`ble_transport.go:507-508`), and classic-Bluetooth bonding state is
-  explicitly called "irrelevant for BLE" (`ble_transport.go:538`) — the
+  pairing/bonding.** `ConnectWithBondedAddress` marks the device trusted in
+  BlueZ (`grantTrustLocked`) before connecting "to avoid pairing prompts",
+  with the comment *"For BLE, the pairing happens at the application level
+  (Noise handshake)"*. That trust is taken back on `Close` unless
+  `KeepTrust` was called. Classic-Bluetooth bonding is explicitly called
+  "irrelevant for BLE" in the same function (`ble_transport.go`) — the
   code trusts the device and connects without ever calling BlueZ's pairing
   API.
 - **No characteristic carries an encrypted-permission flag.** The
@@ -136,7 +138,7 @@ one.
 | Threat | Mitigation |
 |--------|------------|
 | BLE eavesdropping | Noise XX session encryption |
-| BLE MITM | Noise XX against the phone's pinned static key (`ExpectedRemoteStatic`, required unless `TrustNewDevices`, `pkg/phone/phone.go:400`) |
+| BLE MITM | Noise XX against the phone's pinned static key (`ExpectedRemoteStatic`, required unless `TrustNewDevices`, `pkg/phone/phone.go`) |
 | Compromised BLE stack | Noise layer still protects |
 | Stolen laptop | No keys stored, just pairing info |
 | Replay attacks | Noise transport nonces |
@@ -149,20 +151,20 @@ object lifecycle, worth keeping in mind when reading or changing it:
 - **Android RPA rotation**: Android rotates its BLE resolvable private
   address periodically. `ConnectWithBondedAddress` accepts both the
   current scanned address and the last-bonded address so it can clean up
-  the stale D-Bus object for the old address (`ble_transport.go:500-505`).
+  the stale D-Bus object for the old address (`refreshBlueZDevice`).
 - **Stale D-Bus objects**: `isBlueZCacheError` recognizes BlueZ's
   `org.freedesktop.DBus.Properties` "doesn't exist" error and triggers a
   full `bluetoothctl remove` + rescan rather than a retry
-  (`isBlueZCacheError`, `ble_transport.go:1151`; used at `:527-561`), returning the sentinel `ErrDBusStaleObject`
+  (in `ConnectWithBondedAddress`), returning the sentinel `ErrDBusStaleObject`
   to the caller so it knows to rescan.
 - **`connEpoch`**: every new connection increments an atomic counter;
   notification callbacks captured at registration time compare against the
   live epoch and silently drop fragments from a stale, un-deregistered
-  D-Bus signal handler (`ble_transport.go:249-253, 720, 738`) — TinyGo/BlueZ
+  D-Bus signal handler (`connEpoch` in `ble_transport.go`) — TinyGo/BlueZ
   is documented as failing to unregister these on disconnect.
 - All of this shells out to `bluetoothctl` directly
   (`trustBlueZDevice`, `removeBlueZDevice`, `disconnectBlueZDevice`,
-  `refreshBlueZDevice`, `isDevicePaired`, `ble_transport.go:1162-1222`), which is BlueZ-specific.
+  `refreshBlueZDevice`, `isDevicePaired` in `ble_transport.go`), which is BlueZ-specific.
   **Cross-platform (macOS/Windows) BLE central support is not verifiable
   from this code**: every recovery path assumes `bluetoothctl` is on
   `PATH`, which is Linux/BlueZ-only.
@@ -182,7 +184,7 @@ implementation must match; a change to any of it is a coordinated,
 wire-compatible change on both sides.
 
 The app is a BLE peripheral (GATT server) that the desktop central finds by
-the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:34`).
+the xkey service UUID (`XKeyServiceUUID`, `pkg/phone/ble_transport.go:35`).
 The wire contract it must match — GATT UUIDs, fragment header, Noise XX
 session, JSON-RPC methods — is specified in
 [api.md](api.md#phone-wire-protocol) and [engineering.md](engineering.md).
@@ -201,7 +203,7 @@ blocks for roughly 25 seconds on a machine with no BLE hardware, so `make
 test` builds against the `!ble` stub instead and gets fast, hardware-free
 runs (`Makefile:100-115`). Virtual-HCI coverage runs separately under
 `make integration-test-ble`, which starts a privileged Docker Compose stack
-(`Makefile:757-762`, `test/integration/ble/docker-compose.yml`).
+(`test/integration/ble/docker-compose.yml`).
 
 ## Naming collision to avoid
 

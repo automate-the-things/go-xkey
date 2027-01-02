@@ -40,6 +40,10 @@ interface XKeyStatusResult {
 // ---------------------------------------------------------------------------
 
 let currentTOTP: XKeyTOTPResult | null = null;
+// Each choice of an account takes the next number; shownTOTPRequest is the
+// number of the choice whose code the popup shows.
+let lastTOTPRequest = 0;
+let shownTOTPRequest = 0;
 let totpInterval: ReturnType<typeof setInterval> | null = null;
 let pairingActive = false;
 
@@ -64,10 +68,6 @@ function escapeHtml(str: string): string {
 // ---------------------------------------------------------------------------
 
 async function init(): Promise<void> {
-  // Wire up pairing submit handler.
-  initPairing();
-  initUnlock();
-
   // Determine current tab domain.
   let domain = '';
   try {
@@ -127,10 +127,11 @@ async function init(): Promise<void> {
   }
 
   // Check for TOTP codes for this domain.
+  const request = ++lastTOTPRequest;
   try {
     const totpResp = await chrome.runtime.sendMessage({ type: 'totp', domain });
     if (totpResp.type === 'totp_result' && totpResp.data) {
-      showTOTP(totpResp.data as XKeyTOTPResult);
+      showTOTP(totpResp.data as XKeyTOTPResult, request);
     }
   } catch {
     // TOTP lookup is best-effort.
@@ -264,10 +265,11 @@ async function handleFill(cred: XKeyCredential): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function handleTOTP(totpId: string): Promise<void> {
+  const request = ++lastTOTPRequest;
   try {
     const resp = await chrome.runtime.sendMessage({ type: 'totp_by_id', id: totpId });
     if (resp.type === 'totp_result' && resp.data) {
-      showTOTP(resp.data as XKeyTOTPResult);
+      showTOTP(resp.data as XKeyTOTPResult, request);
     } else if (resp.type === 'error') {
       showError(resp.message);
     }
@@ -276,7 +278,47 @@ async function handleTOTP(totpId: string): Promise<void> {
   }
 }
 
-function showTOTP(totp: XKeyTOTPResult): void {
+function stopTOTPTimer(): void {
+  if (totpInterval) {
+    clearInterval(totpInterval);
+    totpInterval = null;
+  }
+}
+
+/**
+ * Remove an expired code at once and ask for the next one. The request keeps
+ * the number of the choice it continues, so its answer, good or bad, changes
+ * nothing when the popup shows a later choice by then.
+ */
+async function refreshTOTP(expired: XKeyTOTPResult, request: number): Promise<void> {
+  currentTOTP = null;
+  getEl('totp-code').textContent = '';
+  getEl('totp-timer').textContent = 'Refreshing the code';
+  (getEl('totp-copy') as HTMLButtonElement).disabled = true;
+
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'totp_by_id',
+      id: expired.account_id,
+    });
+    if (resp.type === 'totp_result' && resp.data) {
+      showTOTP(resp.data as XKeyTOTPResult, request);
+      return;
+    }
+  } catch {
+    // Handled below, like an error response.
+  }
+  if (request < shownTOTPRequest) return;
+  getEl('totp-timer').textContent = 'Could not refresh the code';
+}
+
+/**
+ * Show the code that answers the given request, unless the popup already
+ * shows the answer to a later one.
+ */
+function showTOTP(totp: XKeyTOTPResult, request: number): void {
+  if (request < shownTOTPRequest) return;
+  shownTOTPRequest = request;
   currentTOTP = totp;
 
   const section = getEl('totp-section');
@@ -290,35 +332,24 @@ function showTOTP(totp: XKeyTOTPResult): void {
   issuerEl.textContent = totp.issuer || '';
 
   // Update countdown timer.
-  if (totpInterval) {
-    clearInterval(totpInterval);
-    totpInterval = null;
-  }
+  stopTOTPTimer();
 
   let timeLeft = totp.time_left;
 
-  totpInterval = setInterval(async () => {
+  totpInterval = setInterval(() => {
     timeLeft--;
     if (timeLeft <= 0) {
-      // Refresh the TOTP code.
-      try {
-        const resp = await chrome.runtime.sendMessage({
-          type: 'totp_by_id',
-          id: totp.account_id,
-        });
-        if (resp.type === 'totp_result' && resp.data) {
-          showTOTP(resp.data as XKeyTOTPResult);
-        }
-      } catch {
-        // Refresh failed; leave stale display.
-      }
+      // One refresh per code: the timer starts again with the next code.
+      stopTOTPTimer();
+      void refreshTOTP(totp, request);
     } else {
       timerEl.textContent = `${timeLeft}s remaining`;
     }
   }, 1000);
 
   // Wire up copy button.
-  const copyBtn = getEl('totp-copy');
+  const copyBtn = getEl('totp-copy') as HTMLButtonElement;
+  copyBtn.disabled = false;
   copyBtn.onclick = () => {
     if (currentTOTP) {
       navigator.clipboard.writeText(currentTOTP.code).then(() => {
@@ -406,15 +437,22 @@ function showPairingSection(): void {
   if (credentialsList) credentialsList.style.display = 'none';
   if (totpSection) totpSection.style.display = 'none';
 
+  // The message of an earlier pairing does not belong to this one.
+  const successEl = document.getElementById('pairing-success');
+  if (successEl) successEl.style.display = 'none';
+
   // Update status to show pairing state.
   const dot = getEl('status-dot');
   const text = getEl('status-text');
   dot.className = 'status-dot locked';
   text.textContent = 'Pairing required';
 
-  // Focus the code input.
+  // Empty, enable and focus the code input: an earlier pairing in this popup
+  // leaves it disabled, with its code in it.
   const codeInput = document.getElementById('pairing-code') as HTMLInputElement | null;
   if (codeInput) {
+    codeInput.value = '';
+    codeInput.disabled = false;
     setTimeout(() => codeInput.focus(), 100);
   }
 }
@@ -717,4 +755,7 @@ async function handleConnect(): Promise<void> {
 // Entry point
 // ---------------------------------------------------------------------------
 
+// The listeners are added once; init runs again after a pairing or an unlock.
+initPairing();
+initUnlock();
 init();

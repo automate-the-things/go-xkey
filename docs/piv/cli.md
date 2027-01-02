@@ -1,6 +1,6 @@
 # PIV Certificate Management — CLI
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey piv` (`PIVCmd`, `cmd/xkey/cmd/piv.go:281`).
@@ -48,7 +48,7 @@ xkey piv --backend tpm2 --piv-storage file list
 file's `piv:` section or the matching `XKEY_PIV_*` environment variable
 (`XKEY_PIV_BACKEND`, `XKEY_PIV_STORAGE`, `XKEY_PIV_STORAGE_PATH`,
 `XKEY_PIV_TPM_DEVICE`, `XKEY_PIV_PKCS11_LIBRARY`, `XKEY_PIV_PKCS11_TOKEN`) —
-`xkeyconfig.PIVConfig`, `pkg/config/config.go:95-109`. A flag wins over the
+`xkeyconfig.PIVConfig`, `pkg/config/config.go:99-113`. A flag wins over the
 config/environment source, which wins over the backend-matched default;
 `buildPIVConfig`, `cmd/xkey/cmd/piv.go:596-631`, resolves all six the same
 way `resolveXKMSdURL` resolves the xkmsd endpoint
@@ -239,13 +239,13 @@ its PIV settings from the config file or `XKEY_PIV_*`, plus the root's
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--slot string` | `9a` | PIV slot to read the certificate from: `9a`, `9c`, `9d` or `9e` (case-insensitive) |
+| `--slot string` | `9a` | PIV slot to read the certificate from: `9a`, `9c`, `9d`, `9e`, `f9` or a retired slot `82`–`95` (case-insensitive) |
 
 ```bash
 xkey cert show --slot 9c
 ```
 
-Errors: `ErrPIVInvalidSlot` for another slot; `ErrPIVStorageCreationFailed`
+Errors: `ErrPIVInvalidSlot` for any other value; `ErrPIVStorageCreationFailed`
 (`piv: storage creation failed`); `ErrCertNotFound`
 (`cert: no certificate found in slot`).
 
@@ -263,7 +263,8 @@ device name) and `--timeout` (default `1m0s`); `phone-generate` also takes
 
 `xkey auth login --server <url> --piv --slot <slot> --backend software|pkcs11`
 authenticates over mTLS using a slot's certificate instead of WebAuthn; the
-server need not be registered. The pkcs11 backend also needs the token
+server need not be registered. The server is verified before the certificate
+is used. The pkcs11 backend also needs the token
 label from `XKEY_PIV_PKCS11_TOKEN` or `piv.pkcs11_token` in the config
 file (`auth login` has no `--pkcs11-token`), and its PIN comes only from
 `XKEY_PIV_PKCS11_PIN`; the software backend takes

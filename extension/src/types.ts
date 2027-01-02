@@ -16,18 +16,35 @@ export type ExtensionMessage =
   | { type: 'pairing_submit'; code: string }
   | { type: 'reconnect' }
   // Save-on-submit messages (content script -> background)
-  | { type: 'check_credential'; domain: string; username: string }
+  | { type: 'check_credential'; domain: string; username: string; password: string }
   | { type: 'save_credential'; domain: string; username: string; password: string; title: string }
+  | { type: 'update_credential'; id: string; domain: string; username: string; password: string }
   | { type: 'ignore_domain'; domain: string }
+  // The offer that the background keeps for the tab across a page load
+  | { type: 'pending_offer' }
+  | { type: 'accept_offer'; offer_id: string }
+  | { type: 'drop_offer'; offer_id: string }
   // Responses
   | { type: 'credentials'; data: Credential[] }
-  | { type: 'fill_result'; data: FillResult }
+  | { type: 'fill_result'; data?: FillResult; message?: string }
   | { type: 'totp_result'; data: TOTPResult }
   | { type: 'status_result'; data: StatusResult }
   | { type: 'pairing_status'; required: boolean }
   | { type: 'reconnect_result'; connected: boolean; locked: boolean }
-  | { type: 'check_result'; exists: boolean }
-  | { type: 'save_result'; success: boolean }
+  | { type: 'check_result'; exists: boolean; password_differs?: boolean; existing_id?: string; offer_id?: string }
+  | {
+      type: 'pending_offer';
+      offer?: { id: string; domain: string; username: string; existing_id?: string; expires_in_ms: number };
+    }
+  | { type: 'offer_dropped' }
+  | {
+      type: 'save_result';
+      success: boolean;
+      exists?: boolean;
+      password_differs?: boolean;
+      existing_id?: string;
+      message?: string;
+    }
   | { type: 'error'; message: string };
 
 // ---------------------------------------------------------------------------
@@ -100,10 +117,13 @@ export type TOTPPolicy = 'auto' | 'prompt' | 'disabled';
 export interface NativeRequest {
   type: string;       // IPC message type: "autofill"
   autofill: {
-    action: string;   // "search", "get", "totp", "totp_by_id", "status", "policy"
+    action: string;   // "search", "get", "totp", "totp_by_id", "status", "policy", "save", "update"
     domain?: string;
     id?: string;
     challenge?: string;  // base64-encoded 32-byte random challenge for CTAP2 auth
+    username?: string;
+    password?: string;
+    title?: string;
   };
 }
 
@@ -117,6 +137,11 @@ export interface NativeResponse {
     totp?: TOTPResult;
     status?: StatusResult;
     policy?: AutoFillPolicy;
+    saved?: boolean;
+    updated?: boolean;
+    exists?: boolean;
+    password_differs?: boolean;  // the stored password is not the submitted one
+    existing_id?: string;
   };
 }
 

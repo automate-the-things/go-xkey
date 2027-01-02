@@ -86,8 +86,16 @@ export function GetTokenInfo(arg1) {
   return window['go']['services']['OIDCService']['GetTokenInfo'](arg1);
 }
 
+export function ListProviders() {
+  return window['go']['services']['OIDCService']['ListProviders']();
+}
+
 export function ListScripts() {
   return window['go']['services']['OIDCService']['ListScripts']();
+}
+
+export function ListTokens() {
+  return window['go']['services']['OIDCService']['ListTokens']();
 }
 
 export function Login(arg1) {

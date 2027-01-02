@@ -61,29 +61,108 @@ type slotModelProvider interface {
 }
 
 // Signer returns the signer of the key in a PIV slot of the open key backend
-// registered as backendName. The slot a listed key states decides, then a
-// PKCS#11 token's own answer for the slot; a key that states no slot and only
-// has the slot's key name comes last, and on a token only when the token says
-// that the slot is empty or that it has no slots. A key is used only when its
-// label is the only one of its kind, because a token may find it by that label.
-// The token's own answer is used only when the token says that the slot holds a
-// private key, or when it is known to be that named key and the token says that
-// the slot is empty or that it has no slots. Neither is used when the token
-// cannot say what the slot holds. No key is used when the token states another
-// algorithm for the slot. A slot that is empty or unknown is refused.
+// registered as backendName. See BackendSigner.
 func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.Signer, error) {
+	backend, err := xkms.GetBackend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	return BackendSigner(ctx, backend, slot)
+}
+
+// BackendSigner returns the signer of the key in a PIV slot of backend, for a
+// caller that must not get the key of another backend with the same name.
+//
+// The slot a listed key states decides, then a PKCS#11 token's own answer for
+// the slot; a key that states no slot and only has the slot's key name comes
+// last, and on a token only when the token says that the slot is empty or that
+// it has no slots. A key is used only when its label is the only one of its
+// kind, because a token may find it by that label. The token's own answer is
+// used only when the token says that the slot holds a private key, or when it
+// is known to be that named key and the token says that the slot is empty or
+// that it has no slots. Neither is used when the token cannot say what the slot
+// holds. No key is used when the token states another algorithm for the slot. A
+// slot that is empty or unknown is refused.
+func BackendSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIVSlot) (crypto.Signer, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// Without a valid slot, every key that states no slot would match.
-	if err := xkms.ValidatePIVSlot(slot); err != nil {
-		return nil, fmt.Errorf("%w: %q", err, string(slot))
+	found, err := lookUp(ctx, backend, slot, backend.ListKeys)
+	if err != nil {
+		return nil, err
+	}
+	return found.signer(ctx)
+}
+
+// KeyToDelete returns the listed key that is to be deleted when a PIV slot of
+// the open key backend registered as backendName is emptied. It is chosen by
+// the rules of BackendSigner, so it is the key that signs for the slot. It
+// fails with ErrKeyNotFound when no listed key is the slot's, also when the
+// token answers for the slot with a key that it does not list, and with
+// ErrKeyAmbiguous when the slot does not single out one key.
+func KeyToDelete(ctx context.Context, backendName string, slot xkms.PIVSlot) (*xkms.KeyAttributes, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	backend, err := xkms.GetBackend(backendName)
 	if err != nil {
 		return nil, err
 	}
-	listed, err := backend.ListKeys(ctx)
+	// Unlike the backend's own list, this one names the backend in each key,
+	// so that xkms.DeleteKey deletes the key there.
+	found, err := lookUp(ctx, backend, slot, func(ctx context.Context) ([]*xkms.KeyAttributes, error) {
+		return xkms.ListKeys(ctx, backendName)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if found.key == nil {
+		return nil, ErrKeyNotFound
+	}
+	if !found.token {
+		return found.key, nil
+	}
+
+	signer, err := found.signer(ctx)
+	if len(found.keys.inSlot) == 1 {
+		// A key that states the slot can be deleted even if it cannot sign.
+		if errors.Is(err, ErrKeyAmbiguous) {
+			return nil, err
+		}
+		return found.key, nil
+	}
+	if err != nil {
+		return nil, errors.Join(ErrKeyAmbiguous, err)
+	}
+	named, err := isKey(ctx, backend, found.key, signer.Public())
+	if err != nil {
+		return nil, errors.Join(ErrKeyAmbiguous, err)
+	}
+	if !named {
+		return nil, ErrKeyNotFound
+	}
+	return found.key, nil
+}
+
+// slotLookup is the choice among the listed keys of a backend for one slot.
+type slotLookup struct {
+	backend xkms.ServiceBackend
+	slot    xkms.PIVSlot
+	name    string // name of the slot's key
+	token   bool
+	keys    slotKeys
+	key     *xkms.KeyAttributes // the listed key that fits, or nil
+}
+
+// lookUp chooses among the keys that list returns for backend. A slot that is
+// empty or unknown is refused.
+func lookUp(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIVSlot,
+	list func(context.Context) ([]*xkms.KeyAttributes, error)) (*slotLookup, error) {
+	// Without a valid slot, every key that states no slot would match.
+	if err := xkms.ValidatePIVSlot(slot); err != nil {
+		return nil, fmt.Errorf("%w: %q", err, string(slot))
+	}
+	listed, err := list(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -92,29 +171,29 @@ func Signer(ctx context.Context, backendName string, slot xkms.PIVSlot) (crypto.
 	token := backend.Type() == xkms.StorePKCS11
 	name := "piv-" + string(slot)
 	keys := sortKeys(listed, token, slot, name)
+	key, err := keys.single(name)
+	if err != nil {
+		return nil, err
+	}
+	return &slotLookup{backend: backend, slot: slot, name: name, token: token, keys: keys, key: key}, nil
+}
+
+// signer returns the signer of the slot's key. A token has a say in it.
+func (l *slotLookup) signer(ctx context.Context) (crypto.Signer, error) {
 	switch {
-	case keys.foreign, len(keys.inSlot) > 1:
-		return nil, ErrKeyAmbiguous
-	case len(keys.inSlot) == 1:
-		if keys.labels[keys.inSlot[0].CN] > 1 {
-			return nil, ErrKeyAmbiguous
-		}
-		signer, err := backend.Signer(ctx, keys.inSlot[0])
-		if err != nil {
-			return nil, err
-		}
-		if token && statesOther(backend, slot, signer.Public()) {
-			return nil, ErrKeyAmbiguous
-		}
-		return signer, nil
-	case keys.labels[name] > 1:
-		return nil, ErrKeyAmbiguous
-	case token:
-		return tokenSigner(ctx, backend, slot, name, keys)
-	case keys.named == nil:
+	case l.token && len(l.keys.inSlot) == 0:
+		return tokenSigner(ctx, l.backend, l.slot, l.name, l.keys)
+	case l.key == nil:
 		return nil, ErrKeyNotFound
 	}
-	return backend.Signer(ctx, keys.named)
+	signer, err := l.backend.Signer(ctx, l.key)
+	if err != nil {
+		return nil, err
+	}
+	if l.token && statesOther(l.backend, l.slot, signer.Public()) {
+		return nil, ErrKeyAmbiguous
+	}
+	return signer, nil
 }
 
 // tokenSigner asks a token for the key of a slot that no listed key states: a
@@ -130,7 +209,7 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 	if err != nil {
 		// "Key not found" is not ErrKeyNotFound and does not suffice for the
 		// named key: the SDK reports other failures to reach a key that way too.
-		if keys.named != nil && errors.Is(err, xkms.ErrBackendKeyNotFound) && statesNoKey(backend, slot) {
+		if keys.named != nil && errors.Is(err, xkms.ErrBackendKeyNotFound) && StatesNoKey(backend, slot) {
 			return backend.Signer(ctx, keys.named)
 		}
 		return nil, err
@@ -165,9 +244,10 @@ func tokenSigner(ctx context.Context, backend xkms.ServiceBackend, slot xkms.PIV
 	return signer, nil
 }
 
-// statesNoKey reports whether the token positively says that it has no slots
-// or that the slot holds no private key. Any doubt is false.
-func statesNoKey(backend xkms.ServiceBackend, slot xkms.PIVSlot) bool {
+// StatesNoKey reports whether the token of backend positively says that it has
+// no slots or that the slot holds no private key. Any doubt is false. A caller
+// that got "key not found" for a slot needs it to call the slot empty.
+func StatesNoKey(backend xkms.ServiceBackend, slot xkms.PIVSlot) bool {
 	info, noSlots, _ := occupancy(backend, slot)
 	return noSlots || info != nil && !info.Occupied
 }
@@ -286,6 +366,25 @@ func sortKeys(listed []*xkms.KeyAttributes, token bool, slot xkms.PIVSlot, name 
 		}
 	}
 	return keys
+}
+
+// single returns the one listed key that fits the slot whose key is named
+// name, or nil when none does. The slot a key states decides; the name counts
+// only when no key states the slot. Several keys that fit, or that share the
+// label of the one that does, are ErrKeyAmbiguous.
+func (k slotKeys) single(name string) (*xkms.KeyAttributes, error) {
+	switch {
+	case k.foreign, len(k.inSlot) > 1:
+		return nil, ErrKeyAmbiguous
+	case len(k.inSlot) == 1:
+		if k.labels[k.inSlot[0].CN] > 1 {
+			return nil, ErrKeyAmbiguous
+		}
+		return k.inSlot[0], nil
+	case k.labels[name] > 1:
+		return nil, ErrKeyAmbiguous
+	}
+	return k.named, nil
 }
 
 // CreateCSR returns a PEM certificate request signed by signer. Without

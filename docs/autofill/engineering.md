@@ -1,6 +1,6 @@
 # Browser Extension AutoFill — Engineering
 
-> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `autofill` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 See [architecture.md](architecture.md) for the component map and data flow
@@ -99,6 +99,8 @@ IPC dispatch.
 
 ```go
 // crypto.go
+const SessionKeySize, NonceSize, X25519KeySize = 32, 12, 32
+const HKDFInfo = "xkey-nativemsg-v1"
 func NewSessionCrypto() (*SessionCrypto, []byte, error)
 func (sc *SessionCrypto) CompleteHandshake(peerPubKey []byte) error
 func (sc *SessionCrypto) Encrypt(plaintext []byte) (nonce uint64, ciphertext []byte, err error)
@@ -139,7 +141,7 @@ func WriteMessage(w io.Writer, msg *NativeMessage) error
 func WriteError(w io.Writer, errMsg string) error
 
 // manifest.go
-type Browser string
+type Browser string // BrowserChrome = "chrome", BrowserFirefox = "firefox"
 type Manifest struct{ /* ... */ }
 func BrowserFamily(name string) Browser
 func GenerateManifest(browser Browser, xkeyBinaryPath string) (*Manifest, error)
@@ -218,6 +220,9 @@ func (s *PairingService) InstallManifest(browser string) error
 func (s *PairingService) UninstallManifest(browser string) error
 ```
 
+Exported types: `PairingStatus`, `ManifestInfo`, `ExtensionFullStatus`,
+`IPCStatusProvider`.
+
 Emits Wails events `extension:pairing_request` and `extension:paired`/
 `extension:unpaired` (`pkg/gui/events`) so the Svelte frontend reacts live.
 
@@ -282,7 +287,8 @@ Emits Wails events `extension:pairing_request` and `extension:paired`/
 `ErrLauncherNilHome`, `ErrIPCConnection`, `ErrPairingRequired`, `ErrPairingRejected`,
 `ErrPairingInvalidCode`, `ErrPairingLocked`, `ErrPairingExpired`,
 `ErrIdentityMismatch`, `ErrIdentitySignature`, `ErrIdentityOriginMismatch`,
-`ErrIdentityLocked`, `ErrParentProcessInvalid`, `ErrPairingRevoked`.
+`ErrIdentityLocked`, `ErrParentProcessInvalid`, `ErrPairingRevoked`. The
+wrapper types are `DetailError`, `SentinelCauseError` and `WrappedError`.
 
 `pkg/gui/services/pairing_service.go`: `ErrPairingNotConfigured`,
 `ErrPairingFailed`, `ErrPairingInvalidIdentityKey`, `ErrPairingInvalidOrigin`,
@@ -308,7 +314,7 @@ strategies whose backend cannot be built — see the doc comments at each sentin
 | Local app access | `local_app_access_enabled` in `$XDG_CONFIG_HOME/xkey/gui.json`; Settings → Browser or `xkey app-access` | Off by default. Gates the GUI socket, `xkey extension serve`, and `AutoFillService.SetEnabled` |
 | IPC socket | `--socket` (GUI: fixed path; headless: flag) → `ipc.DefaultSocketPath()` | Shared by the GUI and `xkey extension serve`; the GUI's exists only while local app access is on and xKey is unlocked |
 | Native messaging manifest | Installed by `xkey extension install`; browser launches the host via `os.Executable()`'s resolved path | See [cli.md](cli.md) |
-| Pairing state | `<data dir>/extension/pairing.json`, created only by `extension host` (never by `serve` or a read-only command) | `xkey extension host --no-pairing` skips identity verification (development only); `serve` only logs the flag |
+| Pairing state | `<data dir>/extension/pairing.json`, written when a pairing completes; the GUI and `extension host` create its directory (`serve` and the read-only commands do not) | `xkey extension host --no-pairing` skips identity verification (development only); `serve` only logs the flag |
 | Pairing rate limits | `<data dir>/extension/pairing-limits.json` (0600), derived from the pairing state path (`limitsPathFor`); shared by the GUI and every native host instance | Deleting it by hand clears a lockout; a corrupt file refuses pairing until removed |
 | Autofill policy | In-memory (`atomic.Pointer`); `SetRequireAuthentication` persists via `PolicyPersistFunc` to config, `SetPolicy` does not; `EnterpriseExtensionPolicy` layered on top | See architecture.md |
 
@@ -326,7 +332,7 @@ strategies whose backend cannot be built — see the doc comments at each sentin
 | `cmd/xkey/cmd/extension_test.go`, `extension_profile_dir_test.go`, `extension_serve_test.go`, `extension_serve_policy_test.go`, `extension_agent_piv_test.go` | (none) | CLI verbs, headless barrier-strategy handling, enterprise policy wiring |
 | `cmd/xkey/cmd/app_access_test.go` | (none) | `app-access` verbs persist the setting; `serve` refuses with no socket while it is off |
 | `pkg/gui/ipc_server_test.go` | (none) | GUI socket follows the setting, the app lock and the barrier seal |
-| `test/integration/extension/tests/autofill.spec.ts`, `ipc-autofill.spec.ts` | (Playwright in Docker, `make integration-test-extension`) | Extension-side end-to-end fill flow |
+| `test/integration/extension/tests/autofill.spec.ts`, `ipc-autofill.spec.ts`, `ipc-pairing.spec.ts` | (Playwright in Docker, `make integration-test-extension`) | Extension-side end-to-end fill flow, IPC autofill messages and the pairing ceremony |
 
 None of these files carries a build constraint of its own; the Makefile
 runs them with its `TEST_TAGS`. The `go-xkms/pkg/autofill` tests run in

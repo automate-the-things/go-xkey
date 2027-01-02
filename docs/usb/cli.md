@@ -1,6 +1,6 @@
 # USB — CLI
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 All USB commands live under `xkey usb` and are exempt from the LUKS unlock
@@ -30,10 +30,15 @@ one. Requires root.
 The host needs `sgdisk`, `partprobe` (or `partx`), `mkfs.vfat`, `mount` and
 `umount` on `PATH` (`pkg/usb/image.go`), loop devices for an image file, and
 kernel device-mapper (dm-crypt) support to format and open the LUKS2
-partition.
+partition. `create` also needs a usable kernel keyring and checks it before
+it creates anything.
 
 The target must not exist yet: for an image file that already exists,
 `create` fails with `ErrImageExists`.
+
+When the FAT32 partition cannot be unmounted, `create` and `update` fail with
+`ErrUnmountFailed`, name the mount directory and delete nothing: the image and
+its files are kept. See [Troubleshooting](#troubleshooting).
 
 Each binary is copied under its own file name, and the `xkey.sh` launcher
 runs only `xkey-linux-amd64`, `xkey-linux-arm64` or `xkey-linux-arm`
@@ -49,6 +54,13 @@ sudo xkey usb create /tmp/xkey.img --size 4G \
   --binary ./xkey-linux-amd64 --binary ./xkey-linux-arm64
 sudo xkey usb create /dev/sdb --binary ./xkey-linux-amd64   # writes the whole device; --size ignored
 ```
+
+`xkey-<version>-linux-<arch>` and its `-fips` file contain the desktop app,
+and need GTK 3 and WebKitGTK 4.1 on each computer the drive is used on, also
+for the command line. `xkey-cli-<version>-linux-<arch>` and its `-fips` file
+are command line only and need no installed libraries. `xkey.sh` passes its
+arguments on, so with a command-line file give it a command:
+`./xkey.sh <command>`.
 
 ### `xkey usb status` — show image or device status
 
@@ -121,10 +133,13 @@ Local app access must be on (`usbDevicePKCS11Transport`,
 unlocked xKey over its socket, and fails with `ErrUSBDeviceGUINotListening`
 if none answers. With it off, which is the default, `start` fails with
 `xkey/pkcs11: xkms service not initialized`: the command does not open the
-keys itself. Under `sudo`, both the settings file
-(`$XDG_CONFIG_HOME/xkey/gui.json`) and the socket path come from the
-environment `sudo` passes on, which is usually root's, so pass your own
-`HOME`, `XDG_CONFIG_HOME` and `XKEY_IPC_SOCKET`. See
+keys itself. Under `sudo`, the settings file
+(`$XDG_CONFIG_HOME/xkey/gui.json`) comes from the environment `sudo` passes
+on, which is usually root's, so pass your own `HOME` and `XDG_CONFIG_HOME`.
+The socket is normally looked up in your own runtime directory
+(`/run/user/<your uid>`). Pass `XKEY_IPC_SOCKET` too if you set one (an
+empty value counts as unset), or `XKEY_HOME` if your xKey runs with one:
+its socket is then found from that home. See
 [../pkcs11/cli.md](../pkcs11/cli.md).
 
 ```bash
@@ -151,7 +166,8 @@ Prints UHID availability (`/dev/uhid`), USB gadget availability
 (`/sys/kernel/config/usb_gadget`), the first UDC controller in
 `/sys/class/udc` if there is one, whether any process has `/dev/uhid`
 open (a heuristic: it does not see a device in gadget mode, and it counts
-any other program that uses UHID), and the device name, serial, vendor ID and product ID.
+any other program that uses UHID), and the device name, serial, vendor ID and product ID of
+`uhid` mode (gadget mode uses other values).
 
 ### `xkey usb device stop` — stop the running device
 
@@ -169,12 +185,12 @@ sudo kill -TERM $(pgrep -f "xkey usb device start")
 
 ## Troubleshooting
 
-- **"device not available" / UHID errors** — confirm `/dev/uhid` exists
+- **`uhid: /dev/uhid not available`** — confirm `/dev/uhid` exists
   and is accessible (root, or membership in whatever group your
   distribution grants `/dev/uhid` access to).
 - **"no unlocked xKey is listening"** — the device needs the open xKey's
   keys. Open and unlock xKey; under `sudo`, check that `XKEY_IPC_SOCKET`
-  names your GUI's socket.
+  or `XKEY_HOME`, if you use one, reaches the command.
 - **`xkey/pkcs11: xkms service not initialized`** — local app access is
   off. Run `xkey app-access enable`, open and unlock xKey, then start the
   device again.
@@ -182,6 +198,10 @@ sudo kill -TERM $(pgrep -f "xkey usb device start")
   `gadget: UDC not found`) — needs ConfigFS and real OTG hardware with a
   UDC; `--udc` lets you pick one explicitly when auto-detection picks the
   wrong controller or more than one is present.
-- **`usb create`/`usb update` fail on a real device** — `ValidateBlockDevice`
+- **`usb create` fails on a real device** — `ValidateBlockDevice`
   refuses a target that looks like a mounted system disk
   (`ErrSystemDisk`); double-check the device path.
+- **`usb: unmount failed`** — the FAT32 partition is still mounted on the
+  directory in the message (`xkey-fat32-*` for `create`, `xkey-update-*` for
+  `update`). Unmount it with `umount`, then remove the empty directory. Do not
+  delete it while it is mounted.

@@ -171,10 +171,39 @@ func TestCertificateService_ListAllCertificates_CertListError(t *testing.T) {
 	svc.SetContext(context.Background())
 	svc.SetClient(mock)
 
-	// Should not fail entirely, just skip the errored backend.
+	// Should not fail entirely: only the errored backend is reported.
 	result, err := svc.ListAllCertificates()
 	require.NoError(t, err)
-	assert.Empty(t, result)
+	require.Len(t, result, 1)
+	assert.Equal(t, "software", result[0].Backend)
+	assert.Equal(t, errCerts.Error(), result[0].Error)
+}
+
+// TestCertificateService_ListBackendError proves a backend that cannot be read
+// is told apart from an empty one, and does not hide the other certificates.
+func TestCertificateService_ListBackendError(t *testing.T) {
+	svc := NewCertificateService()
+	svc.SetContext(context.Background())
+	svc.SetClient(&mockCertTransportClient{
+		backends: &transport.ListBackendsResponse{Backends: []transport.BackendInfo{
+			{ID: "failed"}, {ID: "empty"}, {ID: "good"},
+		}},
+		certs: map[string]*transport.ListCertificatesResponse{
+			"empty": {},
+			"good":  {Certificates: []transport.CertificateInfo{{KeyID: "k1", Subject: "CN=good"}}},
+		},
+		certErr: map[string]error{"failed": errors.New("test: store unavailable")},
+	})
+
+	result, err := svc.ListAllCertificates()
+	require.NoError(t, err)
+	require.Len(t, result, 2)
+	assert.Equal(t, "failed", result[0].Backend)
+	assert.Equal(t, "test: store unavailable", result[0].Error)
+	assert.NotEmpty(t, result[0].Subject)
+	assert.Equal(t, "good", result[1].Backend)
+	assert.Equal(t, "k1", result[1].KeyID)
+	assert.Empty(t, result[1].Error)
 }
 
 func TestCertificateService_ListAllCertificates_InvalidPEM(t *testing.T) {

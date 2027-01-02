@@ -22,9 +22,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/oath"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
@@ -501,6 +503,47 @@ type Manifest struct {
 	DeviceName string         `json:"device_name"`
 	Contents   []ManifestItem `json:"contents"`
 	Checksum   string         `json:"checksum"`
+
+	// KeysNotIncluded names the keys that exist on the device and are not in
+	// this backup. It is nil when the backup does not record them, as in every
+	// backup made before the field existed; that is not the same as a list
+	// without keys. Checksum does not cover it, see archiveChecksum.
+	KeysNotIncluded *KeysNotIncluded `json:"keys_not_included,omitempty"`
+}
+
+// The kinds of key that KeysNotIncluded names.
+const (
+	KeyKindPIV   = "PIV"
+	KeyKindSSH   = "SSH"
+	KeyKindFIDO2 = "FIDO2"
+)
+
+// KeysNotIncluded lists the keys that a backup does not hold. It has names and
+// places only, never key material.
+type KeysNotIncluded struct {
+	Keys []KeyNotIncluded `json:"keys"`
+
+	// Incomplete names the lists that could not be read in full. Keys can
+	// lack keys of these kinds.
+	Incomplete []IncompleteKeyList `json:"incomplete,omitempty"`
+}
+
+// KeyNotIncluded is one key that a backup does not hold.
+type KeyNotIncluded struct {
+	Kind string `json:"kind"`
+
+	// Name is the name of the key, or its slot.
+	Name string `json:"name"`
+
+	// Place is where the key's own record says that the key is, for example
+	// "tpm2". It is empty when the record names no place.
+	Place string `json:"place,omitempty"`
+}
+
+// IncompleteKeyList says why the keys of one kind could not all be listed.
+type IncompleteKeyList struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
 }
 
 // ManifestItem describes a single data category in the backup.
@@ -614,8 +657,30 @@ func (eb *EncryptedBackup) headerAAD() ([]byte, error) {
 type RestoreResult struct {
 	ItemType string
 	Restored int
-	Skipped  int
-	Errors   []string
+
+	// Skipped counts every item that was not restored: the ones the store
+	// already holds, and the ones in Failed.
+	Skipped int
+
+	// Errors has one message for each skipped item.
+	Errors []string
+
+	// Failed has the messages of Errors for the items that could not be
+	// written. The other skipped items exist in the store already.
+	Failed []string
+}
+
+// skip records that item was not restored because of err. The item has failed
+// unless err says that the store already holds it.
+func (r *RestoreResult) skip(item string, err error) {
+	msg := fmt.Sprintf("%s: %v", item, err)
+	r.Skipped++
+	r.Errors = append(r.Errors, msg)
+	if !errors.Is(err, oath.ErrCredentialExists) &&
+		!errors.Is(err, oath.ErrDuplicateCredential) &&
+		!errors.Is(err, xkms.ErrStaticPasswordExists) {
+		r.Failed = append(r.Failed, msg)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -634,6 +699,8 @@ type Service struct {
 	oathReader     OATHReader
 	passwordReader PasswordReader
 	caReader       CAReader
+
+	keysNotIncluded *KeysNotIncluded
 }
 
 // Option is a functional option for configuring the backup service.
@@ -657,6 +724,12 @@ func WithPasswords(r PasswordReader) Option {
 // WithCA attaches a CAReader data source.
 func WithCA(r CAReader) Option {
 	return func(s *Service) { s.caReader = r }
+}
+
+// WithKeysNotIncluded records in the manifest which keys the backup does not
+// hold. Without this option, or with nil, a backup records no list.
+func WithKeysNotIncluded(list *KeysNotIncluded) Option {
+	return func(s *Service) { s.keysNotIncluded = list }
 }
 
 // NewService creates a new backup service. Config must be non-nil.
@@ -690,16 +763,10 @@ func (s *Service) CreateBackup(key *Key) (*EncryptedBackup, error) {
 	}
 	defer archive.Destroy()
 
-	// Serialize without checksum to compute the hash.
-	archive.Manifest.Checksum = ""
-	payload, err := json.Marshal(archive)
+	archive.Manifest.Checksum, err = archiveChecksum(archive)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrCollectFailed, Cause: err}
 	}
-	defer secure.Wipe(payload)
-
-	hash := sha256.Sum256(payload)
-	archive.Manifest.Checksum = hex.EncodeToString(hash[:])
 
 	// Re-serialize with checksum set.
 	plaintext, err := json.Marshal(archive)
@@ -752,25 +819,38 @@ func (s *Service) DecryptBackup(eb *EncryptedBackup, key *Key) (*Archive, error)
 		return nil, &SentinelCauseError{Sentinel: ErrInvalidBackup, Cause: err}
 	}
 
-	// Verify checksum: re-compute hash with checksum field cleared.
-	savedChecksum := archive.Manifest.Checksum
-	archive.Manifest.Checksum = ""
-	raw, err := json.Marshal(&archive)
+	computed, err := archiveChecksum(&archive)
 	if err != nil {
 		archive.Destroy()
 		return nil, &SentinelCauseError{Sentinel: ErrCorruptedBackup, Cause: err}
 	}
-	defer secure.Wipe(raw)
-
-	hash := sha256.Sum256(raw)
-	computed := hex.EncodeToString(hash[:])
-	if computed != savedChecksum {
+	if computed != archive.Manifest.Checksum {
 		archive.Destroy()
 		return nil, ErrCorruptedBackup
 	}
-
-	archive.Manifest.Checksum = savedChecksum
 	return &archive, nil
+}
+
+// archiveChecksum returns the hash of the archive without its checksum and
+// without its list of the keys that are not included.
+//
+// The list is left out because a reader hashes what it parsed and serialized
+// again. An xkey that does not know the list drops it there, so with the list
+// in the hash it would refuse a good backup as corrupted. The list is
+// authenticated all the same: AES-GCM covers the whole plaintext.
+func archiveChecksum(archive *Archive) (string, error) {
+	hashed := *archive
+	hashed.Manifest.Checksum = ""
+	hashed.Manifest.KeysNotIncluded = nil
+
+	payload, err := json.Marshal(&hashed)
+	if err != nil {
+		return "", err
+	}
+	defer secure.Wipe(payload)
+
+	hash := sha256.Sum256(payload)
+	return hex.EncodeToString(hash[:]), nil
 }
 
 // GetManifest decrypts the backup and returns only its manifest.
@@ -813,9 +893,7 @@ func (s *Service) RestoreTrustStore(archive *Archive, writer TrustStoreWriter) (
 	for i, cert := range archive.TrustStore.Certificates {
 		imported, err := writer.ImportPEM([]byte(cert.PEM), opts[i])
 		if err != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("cert %s: %v", cert.Fingerprint, err))
-			result.Skipped++
+			result.skip("cert "+cert.Fingerprint, err)
 			continue
 		}
 		result.Restored += imported.Added
@@ -865,17 +943,13 @@ func (s *Service) RestoreOATH(archive *Archive, writer OATHWriter) (*RestoreResu
 		}
 		if err := info.SetSecretText(c.Secret); err != nil {
 			info.Destroy()
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("oath %s: %v", c.ID, err))
-			result.Skipped++
+			result.skip("oath "+c.ID, err)
 			continue
 		}
 		addErr := writer.Add(info)
 		info.Destroy()
 		if addErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("oath %s: %v", c.ID, addErr))
-			result.Skipped++
+			result.skip("oath "+c.ID, addErr)
 			continue
 		}
 		result.Restored++
@@ -902,17 +976,13 @@ func (s *Service) RestorePasswords(archive *Archive, writer PasswordWriter) (*Re
 		}
 		if err := info.SetPasswordText(p.Password); err != nil {
 			info.Destroy()
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("password %s: %v", p.ID, err))
-			result.Skipped++
+			result.skip("password "+p.ID, err)
 			continue
 		}
 		addErr := writer.Add(info)
 		info.Destroy()
 		if addErr != nil {
-			result.Errors = append(result.Errors,
-				fmt.Sprintf("password %s: %v", p.ID, addErr))
-			result.Skipped++
+			result.skip("password "+p.ID, addErr)
 			continue
 		}
 		result.Restored++
@@ -931,6 +1001,8 @@ func (s *Service) collectArchive() (*Archive, error) {
 			Version:    BackupVersion,
 			Created:    time.Now().UTC(),
 			DeviceName: s.config.DeviceName,
+
+			KeysNotIncluded: s.keysNotIncluded,
 		},
 	}
 

@@ -1,6 +1,6 @@
 # Static Passwords — Architecture
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -110,9 +110,17 @@ Argon2id `XKPW` envelope with an authenticated header, see
 KDBX / CSV / XML import (`pkg/pwimport`) — **GUI-only**, no CLI
 verb calls `pwimport`. Renaming or deleting a folder with a read-only entry in
 it is refused before anything changes, and so is a rename that would put an
-entry in the place of another; an import that overwrites an entry keeps the old
+entry in the place of another. A rename that fails halfway is taken back. An
+edit, a move or a delete of an entry that has changed since it was loaded is
+refused. An import that overwrites an entry keeps the old
 one when the write fails (read-only entries: see
 [engineering.md](engineering.md#exported-surface-gui-pkgguiservicesstaticpw_servicego)).
+With the TOTP option on, an import also saves the OATH accounts of entries with
+an otpauth URL. They go to the OATH store that the app has open, and each one is
+recorded in the audit log. Without an OATH store the passwords are still
+imported, and each such entry is reported. Locking, creating, migrating or
+wiping the encrypted volume, and closing the app, stop a running import: it
+saves nothing more and reports each entry it did not import as failed.
 It also binds the session verbs
 (`Unlock`/`Lock`/`GetStoreStatus`/`SetAccessMode`) over the same
 `transport.Client` the CLI's session verbs use, although no view calls
