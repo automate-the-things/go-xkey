@@ -1629,6 +1629,16 @@ func TestAutoFillService_CredentialWrite_StoreFails(t *testing.T) {
 	_, err = svc.UpdateCredential(octocat.ID, octocat.UpdatedAt, "github.com", "octocat", "changed")
 	assert.ErrorIs(t, err, storeErr)
 	assert.Equal(t, before+4, mustCount(t, auditStore))
+
+	failed := 0
+	entries, err := auditStore.Query(audit.QueryFilter{})
+	require.NoError(t, err)
+	for _, e := range entries {
+		if !e.Success && e.Error == storeErr.Error() {
+			failed++
+		}
+	}
+	assert.Equal(t, 2, failed)
 }
 
 func TestAutoFillService_UpdateCredential_ReadOnly(t *testing.T) {
