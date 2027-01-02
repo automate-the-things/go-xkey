@@ -17,6 +17,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -262,6 +263,30 @@ func TestFIDO2DeviceService_GetStatus_NotRunning_NoError(t *testing.T) {
 	assert.False(t, status.HasPending)
 	assert.Empty(t, status.Reason)
 	assert.False(t, status.AuthenticatorAvailable)
+}
+
+// The status carries the passkey notice while the device runs and while it does
+// not, and its JSON has the field only when there is a notice.
+func TestFIDO2DeviceStatus_PasskeyNotice(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		svc := NewFIDO2DeviceService(slog.Default())
+		svc.running.Store(running)
+		fields := func() map[string]any {
+			raw, err := json.Marshal(svc.GetStatus())
+			require.NoError(t, err)
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(raw, &got))
+			return got
+		}
+		assert.NotContains(t, fields(), "passkey_notice", "running=%v", running)
+
+		SetFIDO2PasskeyNotice(svc, "session only")
+		assert.Equal(t, "session only", fields()["passkey_notice"], "running=%v", running)
+
+		SetFIDO2PasskeyNotice(svc, "")
+		assert.NotContains(t, fields(), "passkey_notice", "running=%v", running)
+	}
+	assert.NotPanics(t, func() { SetFIDO2PasskeyNotice(nil, "session only") })
 }
 
 func TestFIDO2DeviceService_GetStatus_NotRunning_WithError(t *testing.T) {
