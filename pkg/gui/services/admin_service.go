@@ -693,7 +693,8 @@ func (s *AdminService) defaultDisplayName(cat backendregistry.BackendCategory, i
 }
 
 // RenameBackend updates the display name of an existing backend. The new name
-// is updated in the in-memory registry and persisted to the config file.
+// is saved to the config file first and then set in the in-memory registry, so
+// a rename that cannot be saved changes nothing.
 func (s *AdminService) RenameBackend(backendID string, newName string) error {
 	if backendID == "" {
 		return ErrAdminBackendNotFound
@@ -705,31 +706,34 @@ func (s *AdminService) RenameBackend(backendID string, newName string) error {
 		return ErrAdminRegistryNotSet
 	}
 
-	// Update in-memory registry.
-	if err := s.registry.UpdateDisplayName(backendID, newName); err != nil {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+	if _, err := s.registry.Get(backendID); err != nil {
 		return ErrAdminBackendNotFound
 	}
 
 	// Persist to config file.
-	backendConfigMu.Lock()
-	defer backendConfigMu.Unlock()
 	ucfg, loadErr := config.LoadForEdit()
 	if loadErr != nil {
 		return &SentinelCauseError{Sentinel: ErrAdminConfigLoadFailed, Cause: loadErr}
 	}
 
+	// A backend can be in the registry but not in the config file (e.g.,
+	// auto-detected). Then there is nothing to save.
 	for i, existing := range ucfg.Backends.Local {
 		if existing.ID == backendID {
 			ucfg.Backends.Local[i].Name = newName
 			if saveErr := config.Save(ucfg); saveErr != nil {
 				return &SentinelCauseError{Sentinel: ErrAdminConfigSaveFailed, Cause: saveErr}
 			}
-			return nil
+			break
 		}
 	}
 
-	// Backend was in registry but not in config file (e.g., auto-detected).
-	// The in-memory update succeeded, which is sufficient.
+	// Update in-memory registry.
+	if err := s.registry.UpdateDisplayName(backendID, newName); err != nil {
+		return ErrAdminBackendNotFound
+	}
 	return nil
 }
 
