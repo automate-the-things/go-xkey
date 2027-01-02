@@ -3290,11 +3290,13 @@ func NewApp(cfg *GUIConfig) *App {
 	// The IPC socket follows the effective local-app-access setting (the
 	// user's choice as enterprise policy allows it), the app lock and the
 	// barrier's seal state; every change to one of them re-evaluates it. The
-	// audit authorizer follows the lock too.
+	// audit authorizer follows the lock and the seal state too. The seal hook
+	// runs without the mutex that the barrier's state is read under.
 	appLockSvc.SetLockStateHook(a.onLockStateChanged)
 	barrierSvc.SetSealStateHook(func() {
 		a.syncOIDCTokenStore()
 		a.syncIPCServer()
+		a.syncAuditAuthorizer()
 	})
 
 	// Wire callbacks to break the gui -> services -> gui import cycle.

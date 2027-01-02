@@ -126,6 +126,25 @@ func TestApp_LockDropsAndRestoresAuditAuthorizer(t *testing.T) {
 	requireAuditReadsAllowed(t, app)
 }
 
+// TestApp_AuditAuthorizerFollowsSealState verifies that the four audit reads
+// follow the barrier when it is sealed and unsealed on its own, with the app
+// lock open throughout.
+func TestApp_AuditAuthorizerFollowsSealState(t *testing.T) {
+	app := newUnlockedAuditApp(t)
+	requireAuditReadsAllowed(t, app)
+
+	if err := app.barrierService.Seal(); err != nil {
+		t.Logf("seal: %v", err)
+	}
+	require.True(t, app.barrierService.IsSealed(), "the barrier must be sealed")
+	require.False(t, app.appLockService.IsLocked(), "the app lock must stay open")
+	requireStartupRefusesAuditReads(t, app)
+
+	require.NoError(t, app.barrierService.Unseal(auditReadPassword, "passphrase"))
+	require.False(t, app.appLockService.IsLocked(), "the app lock must stay open")
+	requireAuditReadsAllowed(t, app)
+}
+
 // TestApp_LockWhileAuditReadsRun locks and unlocks the app while the four
 // audit reads run. Each read answers or refuses for want of an authorizer, and
 // every transition has taken effect when it returns.
