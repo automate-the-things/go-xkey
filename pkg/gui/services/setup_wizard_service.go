@@ -1467,16 +1467,13 @@ func (s *SetupWizardService) initBarrier(
 // record that cannot be written fails the setup; the next run opens the
 // barrier again and writes it.
 func (s *SetupWizardService) recordBarrierBinding(userPIN bool, result *SetupResult) {
-	var err error
-	switch s.barrierSvc.persistedStrategy() {
-	case string(xkms.StrategyPassphrase):
+	strategy, err := s.barrierSvc.storedStrategy()
+	if err == nil && strategy == string(xkms.StrategyPassphrase) {
 		binding := BarrierPINBindingOwnPassword
 		if userPIN {
 			binding = BarrierPINBindingUserPIN
 		}
 		err = s.barrierSvc.writePINBinding(binding)
-	case "":
-		err = &ErrBarrierStrategyUnavailable{Strategy: ""}
 	}
 	if err != nil {
 		slog.Error("wizard: barrier password record not written", "error", err)

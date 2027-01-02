@@ -290,6 +290,33 @@ func (h *provisioningHarness) breakRecord(fault recordFault) *recordFault {
 	return &fault
 }
 
+// A stored strategy that cannot be read gives the cause, with and without an
+// open barrier.
+func TestBarrierService_StoredStrategy_UnreadableGivesCause(t *testing.T) {
+	for name, open := range map[string]bool{"open barrier": true, "no barrier yet": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			makeEarlierBarrier(t, h, testOwnBarrierPassword, BarrierPINBindingAbsent)
+			fault := h.breakRecord(recordFault{})
+			svc := h.svc.barrierSvc
+			if open {
+				require.NoError(t, svc.Unseal(testOwnBarrierPassword, "passphrase"))
+			}
+			strategy, err := svc.storedStrategy()
+			require.NoError(t, err)
+			require.Equal(t, string(xkms.StrategyPassphrase), strategy)
+
+			fault.getKey = barrierRootKeyPath
+			_, err = svc.storedStrategy()
+			var unavailable *ErrBarrierStrategyUnavailable
+			require.ErrorAs(t, err, &unavailable)
+			require.NotEmpty(t, unavailable.Strategy)
+			require.ErrorIs(t, err, errFakeDiskFull)
+			require.Empty(t, svc.persistedStrategy())
+		})
+	}
+}
+
 func TestApplySetup_RecordWriteFails(t *testing.T) {
 	for name, broken := range map[string]recordFault{
 		"record not written":     {putKey: barrierPINBindingKey},
@@ -307,6 +334,7 @@ func TestApplySetup_RecordWriteFails(t *testing.T) {
 			assert.False(t, h.cfg.SetupComplete)
 			assert.True(t, h.cfg.BarrierInitialized, "the barrier is there for the next run")
 			assert.True(t, containsSubstring(res.Errors, "barrier password record could not be written"), "errors: %v", res.Errors)
+			assert.True(t, containsSubstring(res.Errors, errFakeDiskFull.Error()), "the cause must be named: %v", res.Errors)
 
 			*fault = recordFault{}
 			requireBinding(t, h, BarrierPINBindingAbsent)

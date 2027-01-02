@@ -16,6 +16,7 @@ package services
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -705,19 +706,49 @@ func (s *BarrierService) holdsBarrier() bool {
 // persistedStrategy returns the strategy that the stored root key was sealed
 // with, or "" when it cannot be read.
 func (s *BarrierService) persistedStrategy() string {
+	strategy, err := s.storedStrategy()
+	if err != nil {
+		return ""
+	}
+	return strategy
+}
+
+// storedStrategy returns the strategy that the stored root key was sealed
+// with. One that cannot be read is ErrBarrierStrategyUnavailable with the
+// cause.
+func (s *BarrierService) storedStrategy() (string, error) {
+	blob, err := s.sealedRootKey()
+	var sealed struct {
+		Strategy string `json:"strategy"`
+	}
+	if err == nil {
+		err = json.Unmarshal(blob, &sealed)
+	}
+	if err == nil && sealed.Strategy == "" {
+		err = errors.New("the stored root key names no strategy")
+	}
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: &ErrBarrierStrategyUnavailable{Strategy: "unknown"}, Cause: err}
+	}
+	return sealed.Strategy, nil
+}
+
+// sealedRootKey reads the stored root key, which is still sealed, from the
+// barrier of this service or, when it has none yet, from its directory.
+func (s *BarrierService) sealedRootKey() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := s.context()
 	if s.barrier != nil {
-		return string(s.barrier.PersistedStrategy(ctx))
+		return s.barrier.ExportSealedBlob(ctx)
 	}
 	dir, err := s.barrierDir()
 	if err != nil {
-		return ""
+		return nil, err
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {
-		return ""
+		return nil, err
 	}
 	defer func() {
 		if closeErr := base.Close(); closeErr != nil {
@@ -732,9 +763,9 @@ func (s *BarrierService) persistedStrategy() string {
 		PreferenceOrder: []xkms.StrategyID{strategy.ID()},
 	}, strategy)
 	if err != nil {
-		return ""
+		return nil, err
 	}
-	return string(barrier.PersistedStrategy(ctx))
+	return barrier.ExportSealedBlob(ctx)
 }
 
 // fallbackMarkPath names the file that records a barrier made with another
