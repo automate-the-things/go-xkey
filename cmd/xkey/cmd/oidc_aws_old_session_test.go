@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,17 +89,11 @@ func TestRunAWSBackgroundWorker_SessionSavedBeforeHardwareKeysStillRefreshes(t *
 	go func() { done <- runAWSBackgroundWorker(cmd, nil) }()
 
 	// The first request is the nonce challenge, the second its answer.
-	answered := assert.Eventually(t, func() bool { return len(provider.Requests()) >= 2 },
-		20*time.Second, 10*time.Millisecond, "the worker never refreshed")
+	answered := waitUntil(t, done, func() bool { return len(provider.Requests()) >= 2 })
 	// The loop sees stop only between ticks, so the refresh is finished first.
 	close(stop)
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(20 * time.Second):
-		t.Fatal("the worker did not stop")
-	}
-	require.True(t, answered)
+	require.NoError(t, answered, "the worker never refreshed")
+	require.NoError(t, requireReceive(t, done, "the worker to stop"))
 
 	requests := provider.Requests()
 	assert.Equal(t, awstest.RefusedNonce, requests[0].Refusal)

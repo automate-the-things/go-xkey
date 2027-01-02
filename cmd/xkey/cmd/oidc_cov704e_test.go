@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -44,10 +43,15 @@ func TestRunOIDCLogin_OpensTheBrowser(t *testing.T) {
 
 			flow := startOIDCLogin(cmd)
 			var opened string
-			select {
-			case opened = <-launched:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("the browser was never launched; output:\n%s", flow.out.String())
+			if err := waitUntil(t, flow.done, func() bool {
+				select {
+				case opened = <-launched:
+					return true
+				default:
+					return false
+				}
+			}); err != nil {
+				t.Fatalf("the browser was never launched: %v; output:\n%s", err, flow.out.String())
 			}
 			authURL, err := url.Parse(opened)
 			require.NoError(t, err)

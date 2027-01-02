@@ -147,17 +147,10 @@ func waitForRefreshTick(t *testing.T, done <-chan error, stop func(), statePath,
 	defer stop()
 
 	var status *OIDCRefreshStatus
-	deadline := time.After(20 * time.Second)
-	for status == nil {
-		select {
-		case err := <-done:
-			t.Fatalf("the refresh loop ended before its first tick: %v", err)
-		case <-deadline:
-			t.Fatal("the refresh loop recorded no tick")
-		case <-time.After(10 * time.Millisecond):
-			status, _ = loadRefreshStatus(statePath, name)
-		}
-	}
+	requireUntil(t, done, "the first tick of the refresh loop", func() bool {
+		status, _ = loadRefreshStatus(statePath, name)
+		return status != nil
+	})
 	stop()
 	require.NoError(t, <-done)
 	return status

@@ -136,21 +136,14 @@ func occupyLoopbackPort(t *testing.T) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// loginError runs login and returns its error, failing the test if login is
-// still running after a few seconds: the flows under test must fail at the
-// bind, and a listener that came up somewhere else would otherwise sit in
-// the five-minute callback wait.
+// loginError runs login and returns its error: the flows under test must fail
+// at the bind. A listener that came up somewhere else ends with the error of
+// the callback wait instead, or fails the test at the limit of this wait.
 func loginError(t *testing.T, login func() error) error {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- login() }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(10 * time.Second):
-		t.Fatal("login did not fail at the bind: the listener came up on an address other than the configured one")
-		return nil
-	}
+	return requireReceive(t, done, "the login to fail at the bind of the configured address")
 }
 
 // fakeIssuer serves an OIDC discovery document for the login flow.
@@ -268,21 +261,17 @@ func TestRunOIDCLogin_GeneratedRedirectReachesTheListener(t *testing.T) {
 	go func() { done <- runOIDCLogin(cmd, nil) }()
 
 	wantRedirect := "redirect_uri=http%3A%2F%2F127.0.0.1%3A" + port + "%2Fcallback"
-	require.Eventually(t, func() bool {
-		return strings.Contains(out.String(), wantRedirect)
-	}, 10*time.Second, 20*time.Millisecond, "the authorization URL never carried %s; output:\n%s", wantRedirect, out.String())
+	if err := waitUntil(t, done, func() bool { return strings.Contains(out.String(), wantRedirect) }); err != nil {
+		t.Fatalf("the authorization URL never carried %s: %v; output:\n%s", wantRedirect, err, out.String())
+	}
 
 	resp, err := http.Get("http://127.0.0.1:" + port + "/callback?error=access_denied&error_description=declined")
 	require.NoError(t, err, "the redirect host must be served by the listener")
 	require.NoError(t, resp.Body.Close())
 
-	select {
-	case err := <-done:
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "access_denied")
-	case <-time.After(10 * time.Second):
-		t.Fatal("the callback did not end the login")
-	}
+	err = requireReceive(t, done, "the callback to end the login")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "access_denied")
 }
 
 // TestRunOIDCLogin_RejectsAnInvalidCallbackPortFlag proves that an explicit
@@ -404,9 +393,9 @@ func TestRunOIDCLogin_AnswersOnTheRedirectURLPath(t *testing.T) {
 	go func() { done <- runOIDCLogin(cmd, nil) }()
 
 	wantRedirect := "redirect_uri=http%3A%2F%2F127.0.0.1%3A" + port + "%2Foauth%2Fcb"
-	require.Eventually(t, func() bool {
-		return strings.Contains(out.String(), wantRedirect)
-	}, 10*time.Second, 20*time.Millisecond, "the authorization URL never carried %s; output:\n%s", wantRedirect, out.String())
+	if err := waitUntil(t, done, func() bool { return strings.Contains(out.String(), wantRedirect) }); err != nil {
+		t.Fatalf("the authorization URL never carried %s: %v; output:\n%s", wantRedirect, err, out.String())
+	}
 
 	for _, other := range []string{"/oauth/cb/", "/oauth/cb/x", "/oauth/other", "/"} {
 		stray, err := http.Get("http://127.0.0.1:" + port + other + "?error=access_denied")
@@ -425,11 +414,7 @@ func TestRunOIDCLogin_AnswersOnTheRedirectURLPath(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, http.StatusOK, resp.StatusCode, "the handler must answer on the redirect path, not 404")
 
-	select {
-	case err := <-done:
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "access_denied")
-	case <-time.After(10 * time.Second):
-		t.Fatal("the callback did not end the login")
-	}
+	err = requireReceive(t, done, "the callback to end the login")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "access_denied")
 }
