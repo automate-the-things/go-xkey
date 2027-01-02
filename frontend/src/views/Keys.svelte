@@ -26,7 +26,8 @@
   import { clickOutside } from '$lib/actions/clickOutside';
   import type {
     RemoteKeyInfo, RemoteBackendInfo, GenerateKeyParams,
-    GenerateKeyResult, AttestKeyResult, BackendCapabilities, SSHKeyInfo
+    GenerateKeyResult, AttestKeyResult, BackendCapabilities, SSHKeyInfo,
+    SupportedKeyTypes
   } from '$lib/api/backend';
 
   /**
@@ -174,7 +175,7 @@
     sizes?: number[];
   }
 
-  function getAlgorithmsForPurpose(purpose: string, caps?: BackendCapabilities): AlgorithmOption[] {
+  function getAlgorithmsForPurpose(purpose: string, serverAlgorithms: string[]): AlgorithmOption[] {
     if (purpose === 'SECRET') {
       return [
         { value: 'aes128-gcm', label: 'AES-128-GCM', sizes: [128] },
@@ -199,19 +200,10 @@
     if (purpose === 'ENCRYPTION') {
       algos.push({ value: 'x25519', label: 'X25519 (Key Agreement)' });
     }
-    if (caps?.QuantumSigning && purpose === 'SIGNING') {
-      algos.push(
-        { value: 'ml-dsa-44', label: 'ML-DSA-44' },
-        { value: 'ml-dsa-65', label: 'ML-DSA-65' },
-        { value: 'ml-dsa-87', label: 'ML-DSA-87' },
-      );
-    }
-    if (caps?.KeyEncapsulation && purpose === 'ENCRYPTION') {
-      algos.push(
-        { value: 'ml-kem-512', label: 'ML-KEM-512' },
-        { value: 'ml-kem-768', label: 'ML-KEM-768' },
-        { value: 'ml-kem-1024', label: 'ML-KEM-1024' },
-      );
+    // Post-quantum algorithms are offered by the exact names the server gives.
+    const family = purpose === 'SIGNING' ? 'ML-DSA-' : purpose === 'ENCRYPTION' ? 'ML-KEM-' : null;
+    if (family) {
+      algos.push(...serverAlgorithms.filter(a => a.startsWith(family)).map(a => ({ value: a, label: a })));
     }
     return algos;
   }
@@ -229,11 +221,22 @@
     return list;
   })();
 
+  // Ask for the algorithms of the selected backend each time the dialog opens
+  // or the backend changes.
+  let serverAlgorithms: string[] = [];
+  $: if (showGenerateDialog && generateBackend && isWailsAvailable()) {
+    fetchServerAlgorithms(generateBackend);
+  }
+
+  async function fetchServerAlgorithms(backendId: string): Promise<void> {
+    serverAlgorithms = [];
+    const types = await callBackend<SupportedKeyTypes>('KeyService', 'GetSupportedKeyTypes', 'local', backendId);
+    // An answer for a backend that is no longer selected is dropped.
+    if (backendId === generateBackend) serverAlgorithms = types?.algorithms ?? [];
+  }
+
   // Available algorithms based on selected purpose and backend
-  $: availableAlgorithms = (() => {
-    const caps = backends.find(b => b.id === generateBackend)?.capabilities;
-    return getAlgorithmsForPurpose(generatePurpose, caps);
-  })();
+  $: availableAlgorithms = getAlgorithmsForPurpose(generatePurpose, serverAlgorithms);
 
   // Server's Backends() returns only full-service backends (excludes partial key providers)
   $: keyProviders = backends;

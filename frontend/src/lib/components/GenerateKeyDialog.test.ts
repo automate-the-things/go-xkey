@@ -12,11 +12,12 @@ afterEach(() => {
   delete (window as any).go;
 });
 
-function installMock(generate: () => Promise<unknown>) {
+function installMock(generate: () => Promise<unknown>, algorithms?: string[]) {
   const GenerateKey = vi.fn(generate);
+  const types = algorithms ? { algorithms, purposes: [], curves: ['P-256'], key_sizes: [] } : null;
   (window as any).go = {
     services: {
-      KeyService: { GenerateKey, GetSupportedKeyTypes: vi.fn().mockResolvedValue(null) },
+      KeyService: { GenerateKey, GetSupportedKeyTypes: vi.fn().mockResolvedValue(types) },
     },
   };
   return GenerateKey;
@@ -98,6 +99,30 @@ describe('GenerateKeyDialog', () => {
     expect(onGenerated).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it.each(['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'ML-KEM-768', 'ML-KEM-1024'])(
+    'asks for a %s key by the exact name that the server gives',
+    async (name) => {
+      const names = ['rsa', 'ecdsa', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87', 'ML-KEM-768', 'ML-KEM-1024'];
+      const GenerateKey = installMock(() => Promise.resolve({ key_id: 'signing' }), names);
+      const { view } = renderDialog();
+      await fillIn(view);
+
+      const keyType = view.getByLabelText('Key Type') as HTMLSelectElement;
+      await waitFor(() => expect([...keyType.options].map((o) => o.value)).toEqual(names));
+      await fireEvent.change(keyType, { target: { value: name } });
+      expect(view.container.ownerDocument.body).not.toHaveTextContent('ML-KEM-512');
+
+      await fireEvent.click(view.getByRole('button', { name: 'Generate' }));
+      await waitFor(() => expect(GenerateKey).toHaveBeenCalledOnce());
+      expect(GenerateKey).toHaveBeenCalledWith('local', {
+        key_id: 'signing',
+        backend: 'software',
+        algorithm: name,
+        exportable: false,
+      });
+    },
+  );
 
   it('stays open and can be closed after a failure', async () => {
     installMock(() => Promise.reject(new Error('test failure')));
