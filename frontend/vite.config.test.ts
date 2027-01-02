@@ -4,7 +4,17 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'os';
 import path from 'path';
 import { build } from 'vite';
-import { aliasLines, dependencyFile, shippedStylesheets, stylesheetPaths, stylesheetRecord } from './vite.config';
+import type { Plugin, Rollup, UserConfig } from 'vite';
+import viteConfig, {
+  aliasLines,
+  dependencyFile,
+  noOutsideParts,
+  outsidePartsOfCss,
+  outsidePartsOfHtml,
+  shippedStylesheets,
+  stylesheetPaths,
+  stylesheetRecord,
+} from './vite.config';
 
 /**
  * Vite reports module IDs with forward slashes on every platform. The
@@ -208,4 +218,108 @@ describe('aliasLines', () => {
     const aliases = [{ find: '@go-xkms/sdk', replacement: 'C:\\f\\src\\lib\\vendor\\go-xkms-sdk' }];
     expect(aliasLines('C:\\f', aliases, path.win32)).toEqual(['@go-xkms/sdk\tsrc/lib/vendor/go-xkms-sdk']);
   });
+});
+
+/**
+ * The window takes every part from the program itself, so the build refuses
+ * a bundle that names an outside address as a part to load, and lets an
+ * address in a text or behind a link of the user pass.
+ */
+describe('noOutsideParts', () => {
+  const PAGE = '<!doctype html><html><head></head><body><script type="module" src="/src/main.js"></script></body></html>\n';
+
+  /** Builds a small program of files and returns the build's error message, or null when it passes. */
+  async function buildError(files: Record<string, string>): Promise<string | null> {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'xkey-outside-parts-')));
+    try {
+      for (const [file, text] of Object.entries({ 'index.html': PAGE, 'src/main.js': "import './app.css';\n", 'src/app.css': 'p { color: red; }\n', ...files })) {
+        mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        writeFileSync(path.join(root, file), text);
+      }
+      await build({ root, configFile: false, logLevel: 'silent', plugins: [noOutsideParts()], css: { postcss: { plugins: [] } }, build: { write: false } });
+      return null;
+    } catch (error) {
+      return (error as Error).message;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  const head = (part: string) => PAGE.replace('<head>', `<head>${part}`);
+  const script = (code: string) => `import './app.css';\n${code}\n`;
+
+  it.each<[string, string, string, string]>([
+    ['a stylesheet import', 'src/app.css', "@import url('https://fonts.example.com/css2?family=Inter');\n", 'https://fonts.example.com/css2?family=Inter'],
+    ['a font of a stylesheet', 'src/app.css', '@font-face { font-family: F; src: url(//cdn.example.com/f.woff2); }\np { font-family: F; }\n', '//cdn.example.com/f.woff2'],
+    ['a picture of a stylesheet', 'src/app.css', 'p { background: url("https://cdn.example.com/p.png"); }\n', 'https://cdn.example.com/p.png'],
+    ['a stylesheet of the page', 'index.html', head('<link rel="stylesheet" href="https://cdn.example.com/a.css">'), 'https://cdn.example.com/a.css'],
+    ['a script of the page', 'index.html', head('<script src="https://cdn.example.com/a.js"></script>'), 'https://cdn.example.com/a.js'],
+    ['a connection of the page', 'index.html', head('<link rel="preconnect" href="https://cdn.example.com">'), 'https://cdn.example.com'],
+    ['a module of a script', 'src/main.js', script("import('https://cdn.example.com/m.js').then(console.log);"), 'https://cdn.example.com/m.js'],
+    ['a request of a script', 'src/main.js', script("fetch('https://api.example.com/v1').then(console.log);"), 'https://api.example.com/v1'],
+    ['a picture a script sets', 'src/main.js', script("const i = document.createElement('img'); i.src = 'https://cdn.example.com/i.png'; document.body.append(i);"), 'https://cdn.example.com/i.png'],
+    ['a picture in the markup of a script', 'src/main.js', script("document.body.innerHTML = '<p><img alt=\"\" src=\"https://cdn.example.com/i.png\"></p>';"), 'https://cdn.example.com/i.png'],
+  ])('a part loaded from an outside address fails the build: %s', async (_part, file, text, address) => {
+    const message = await buildError({ [file]: text });
+    expect(message).toContain(address);
+    expect(message).toContain(file);
+  }, 60_000);
+
+  it('a link of the user and an address in a text pass the build', async () => {
+    const message = await buildError({
+      'index.html': head('<!-- <script src="https://cdn.example.com/a.js"></script> --><link rel="license" href="https://example.com/licence">'),
+      'src/app.css': '/* url(https://example.com/a.png) */\np { background: url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\'/%3E"); }\n',
+      'src/main.js': script(
+        "const ns = 'http://www.w3.org/2000/svg';\n" +
+          "document.body.innerHTML = '<a href=\"https://example.com/help\">Help</a><input placeholder=\"https://example.com\"><p>See https://example.com</p>';\n" +
+          'document.body.append(document.createElementNS(ns, "svg"));',
+      ),
+    });
+    expect(message).toBeNull();
+  }, 60_000);
+
+  it('reads each form a part is named in', () => {
+    expect(outsidePartsOfCss('@import "//a.example/a.css";@namespace svg url(http://www.w3.org/2000/svg);')).toEqual(['//a.example/a.css']);
+    expect(outsidePartsOfCss('p{background:image-set("a.png" 1x,"https://a.example/b.png" 2x)}')).toEqual(['https://a.example/b.png']);
+    expect(outsidePartsOfHtml('<img srcset="/a.png 1x, https://a.example/b.png 2x">')).toEqual(['https://a.example/b.png']);
+    expect(outsidePartsOfHtml('<svg><image href="https://a.example/b.svg"/></svg>')).toEqual(['https://a.example/b.svg']);
+    expect(outsidePartsOfHtml('<p style="background: url(https://a.example/b.png)">')).toEqual(['https://a.example/b.png']);
+  });
+});
+
+describe('the production build', () => {
+  it('the fonts of the window are in the bundle', async () => {
+    const config = await (viteConfig as unknown as () => Promise<UserConfig>)();
+    // The build that ships writes the record of its stylesheets; this one must not touch it.
+    const plugins = (config.plugins ?? []).flat().filter((plugin) => (plugin as Plugin)?.name !== 'xkey-stylesheet-record');
+    const result = (await build({ ...config, plugins, configFile: false, logLevel: 'silent', build: { ...config.build, write: false } })) as Rollup.RolldownOutput;
+
+    const files = new Set(result.output.map((output) => `/${output.fileName}`));
+    const text = (pattern: RegExp) =>
+      result.output
+        .filter((output) => pattern.test(output.fileName))
+        .map((output) => (output.type === 'chunk' ? output.code : String(output.source)))
+        .join('\n');
+    const css = text(/\.css$/);
+
+    const weights = new Map<string, Set<string>>();
+    for (const [face] of css.matchAll(/@font-face\s*\{[^}]*\}/g)) {
+      const family = /font-family:\s*["']?([^;"'}]+)/.exec(face)?.[1] ?? '';
+      const weight = /font-weight:\s*(\w+)/.exec(face)?.[1] ?? '400';
+      weights.set(family, (weights.get(family) ?? new Set()).add(weight));
+      const sources = [...face.matchAll(/url\(["']?([^"')]+)/g)].map((match) => match[1]);
+      expect(sources).not.toHaveLength(0);
+      for (const source of sources) expect(files).toContain(source);
+    }
+    expect([...weights.keys()].sort()).toEqual(['Inter', 'JetBrains Mono']);
+    for (const family of weights.values()) expect([...family].sort()).toEqual(['400', '500', '600', '700']);
+
+    expect(css + text(/\.(html|js)$/)).not.toMatch(/fonts\.(googleapis|gstatic)\.com/);
+
+    const notices = text(/THIRD-PARTY-NOTICES\.md$/);
+    for (const name of ['@fontsource/inter', '@fontsource/jetbrains-mono']) {
+      const section = notices.split('\n## ').find((part) => part.startsWith(`${name} - `));
+      expect(section).toContain('SIL OPEN FONT LICENSE');
+    }
+  }, 120_000);
 });
