@@ -1053,6 +1053,10 @@ func readPasswordStatusFromXKMSd(cmd *cobra.Command) (_ passwordStatusInfo, _ st
 
 // runPasswordAccessMode executes the password access-mode command.
 func runPasswordAccessMode(cmd *cobra.Command, args []string) (err error) {
+	if err := refuseUSBURL(cmd, resolveXKMSdURL()); err != nil {
+		return err
+	}
+
 	mode, _ := cmd.Flags().GetString("mode")
 
 	if mode == "" {
