@@ -20,11 +20,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -715,12 +713,7 @@ func TestBrowserService_ReapsProcess(t *testing.T) {
 			require.NoError(t, svc.OpenURL("https://example.com"))
 			require.NotNil(t, started)
 
-			// The kernel keeps the entry of a zombie until its parent waits.
-			entry := filepath.Join("/proc", strconv.Itoa(started.Process.Pid))
-			require.Eventually(t, func() bool {
-				_, err := os.Stat(entry)
-				return os.IsNotExist(err)
-			}, 10*time.Second, 10*time.Millisecond, "the ended program is still in the process table")
+			requireReaped(t, started.Process)
 		})
 	}
 }
