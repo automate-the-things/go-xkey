@@ -16,6 +16,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -99,14 +100,19 @@ var pcrProfileTable = map[int]string{
 
 // pcrLinuxTable is what Linux does with the operating system's registers.
 var pcrLinuxTable = map[int]string{
-	9:  "the files the boot loader or the kernel's stub loads",
+	8:  "GRUB: its commands and the kernel's command line",
+	9:  "the files that were loaded, and the load options of the kernel's own stub",
 	10: "the kernel's integrity measurements",
-	11: "the unified kernel image",
-	12: "the kernel's command line and configuration",
+	11: "systemd-stub: the unified kernel image",
+	12: "systemd-stub: the command line and configuration given to a unified kernel image",
+	13: "systemd-stub: the system extensions",
+	14: "shim: the state of the machine owner keys",
+	15: "systemd: the identity of the machine and its volumes",
 }
 
 // pcrLinuxHeading separates the profile's list from the uses Linux chose.
-const pcrLinuxHeading = "PCR 8-15 are the operating system's choice, not the profile's. Linux uses:"
+const pcrLinuxHeading = "PCR 8-15 are the operating system's choice, not the profile's.\n" +
+	"Common uses on Linux, depending on the boot loader:"
 
 var (
 	pcrHelpLine = regexp.MustCompile(`(?m)^  - PCR (\d+)(?:-(\d+))?: +(.+)$`)
@@ -138,13 +144,14 @@ func pcrList(t *testing.T, line *regexp.Regexp, text string) map[int]string {
 func TestTPMPCRs_HelpListsProfileRegisters(t *testing.T) {
 	profile, _, _ := strings.Cut(tpmPCRsCmd.Long, pcrLinuxHeading)
 
+	assert.Contains(t, strings.Join(strings.Fields(profile), " "), "What each register is for, by the")
 	assert.Equal(t, pcrProfileTable, pcrList(t, pcrHelpLine, profile))
 	assert.Contains(t, strings.Join(strings.Fields(profile), " "),
 		"TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1")
 }
 
 // TestTPMPCRs_HelpMarksLinuxRegisters: the help names what Linux does with
-// registers 9 to 12 apart from the list, as the operating system's choice.
+// registers 8 to 15 apart from the list, as the operating system's choice.
 func TestTPMPCRs_HelpMarksLinuxRegisters(t *testing.T) {
 	_, linux, found := strings.Cut(tpmPCRsCmd.Long, pcrLinuxHeading)
 
@@ -162,6 +169,58 @@ func TestTPMPCRs_DocsMatchHelp(t *testing.T) {
 	require.True(t, found, "the page does not mark the Linux uses as the operating system's choice")
 	assert.Equal(t, pcrProfileTable, pcrList(t, pcrDocsLine, profile))
 	assert.Equal(t, pcrLinuxTable, pcrList(t, pcrDocsLine, linux))
+	assert.Contains(t, linux, "Common uses on Linux, depending on the boot loader:")
 	assert.Contains(t, strings.Join(strings.Fields(profile), " "),
 		"TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1")
+}
+
+// TestTPMPCRs_TextLabelsMatchHelp: the text output labels each register with
+// the words the lists of the help give it.
+func TestTPMPCRs_TextLabelsMatchHelp(t *testing.T) {
+	profileHelp, linuxHelp, found := strings.Cut(tpmPCRsCmd.Long, pcrLinuxHeading)
+	require.True(t, found, "the help does not mark the Linux uses as the operating system's choice")
+	profile := pcrList(t, pcrHelpLine, profileHelp)
+	linux := pcrList(t, pcrHelpLine, linuxHelp)
+
+	var bank PCRBankOutput
+	var want []string
+	for register := range 24 {
+		bank.PCRs = append(bank.PCRs, PCRValue{Index: register, ValueHex: "aa"})
+		label := profile[register]
+		if register >= 8 && register <= 15 {
+			label += "; on Linux: " + linux[register]
+		}
+		want = append(want, fmt.Sprintf("  PCR[%2d]: aa (%s)", register, label))
+	}
+
+	var out strings.Builder
+	require.NoError(t, outputPCRsText(&out, &PCRsOutput{Banks: []PCRBankOutput{bank}}))
+
+	var got []string
+	for line := range strings.Lines(out.String()) {
+		if strings.HasPrefix(line, "  PCR[") {
+			got = append(got, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	assert.Equal(t, want, got)
+}
+
+// TestTPMPCRs_DesktopViewsMatchHelp: both desktop views give registers 0 to 7
+// the words of the help.
+func TestTPMPCRs_DesktopViewsMatchHelp(t *testing.T) {
+	viewLine := regexp.MustCompile(`(?m)^    (\d+)(-\d+)?: ["'](.+)["'],$`)
+	for _, view := range []string{"TPM.svelte", "TPMInfo.svelte"} {
+		t.Run(view, func(t *testing.T) {
+			source, err := os.ReadFile(filepath.Join("..", "..", "..", "frontend", "src", "views", view))
+			require.NoError(t, err)
+			_, rest, found := strings.Cut(string(source), "const pcrDescriptions")
+			require.True(t, found, "the view has no list of registers")
+			list, _, _ := strings.Cut(rest, "};")
+
+			words := pcrList(t, viewLine, list)
+			for register := range 8 {
+				assert.Equal(t, pcrProfileTable[register], words[register], "register %d", register)
+			}
+		})
+	}
 }

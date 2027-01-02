@@ -546,6 +546,7 @@ func TestOutputPCRsText_AnnotatesWellKnownPCRs(t *testing.T) {
 			{Index: 16, ValueHex: "dd"},
 			{Index: 23, ValueHex: "ee"},
 			{Index: 11, ValueHex: "ff"},
+			{Index: 24, ValueHex: "99"},
 		},
 	}}}
 
@@ -554,13 +555,14 @@ func TestOutputPCRsText_AnnotatesWellKnownPCRs(t *testing.T) {
 	out := buf.String()
 
 	assert.Contains(t, out, "Bank: sha256")
-	assert.Contains(t, out, "PCR[ 0]: aa (BIOS/UEFI firmware)")
-	assert.Contains(t, out, "PCR[ 7]: bb (Secure Boot policy)")
-	assert.Contains(t, out, "PCR[10]: cc (Linux IMA)")
-	assert.Contains(t, out, "PCR[16]: dd (Debug)")
-	assert.Contains(t, out, "PCR[23]: ee (Application)")
-	// PCR 11 has no well-known meaning and must render without annotation.
-	assert.Contains(t, out, "PCR[11]: ff\n")
+	assert.Contains(t, out, "PCR[ 0]: aa (the firmware's root of trust, BIOS, ")
+	assert.Contains(t, out, "PCR[ 7]: bb (the Secure Boot policy)")
+	assert.Contains(t, out, "PCR[10]: cc (defined by the operating system; on Linux: the kernel's integrity measurements)")
+	assert.Contains(t, out, "PCR[16]: dd (debug)")
+	assert.Contains(t, out, "PCR[23]: ee (application support)")
+	assert.Contains(t, out, "PCR[11]: ff (defined by the operating system; on Linux: systemd-stub: the unified kernel image)\n")
+	// No list names PCR 24, so it must render without annotation.
+	assert.Contains(t, out, "PCR[24]: 99\n")
 }
 
 func TestOutputPCRsText_TruncatesLongValues(t *testing.T) {
@@ -571,7 +573,7 @@ func TestOutputPCRsText_TruncatesLongValues(t *testing.T) {
 
 	var buf bytes.Buffer
 	require.NoError(t, outputPCRsText(&buf, output))
-	assert.Contains(t, buf.String(), strings.Repeat("9", 64)+"... (MBR/IPL code)")
+	assert.Contains(t, buf.String(), strings.Repeat("9", 64)+"... (the UEFI boot manager's code and the boot attempts)")
 }
 
 func TestOutputPCRsText_MultipleBanks(t *testing.T) {
