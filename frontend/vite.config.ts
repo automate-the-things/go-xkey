@@ -262,6 +262,9 @@ export default defineConfig(async () => {
     build: {
       outDir: 'dist',
       chunkSizeWarningLimit: 1600,
+      // A font stays a file of the program at any size: the content policy
+      // (pkg/gui/csp.go) allows no data: address for a font.
+      assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
       // The minifier drops the bundled packages' license comments (xterm.js
       // asks that its copyright and permission notice ship with every copy),
       // so emit every bundled dependency's license text into dist, where the
