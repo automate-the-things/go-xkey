@@ -3586,7 +3586,8 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 			var err error
 			switch record.state {
 			case processWorker:
-				err = loginWorkerOf(cmd, record.name).stop(out, record.worker.kind)
+				// The workers that are left have their own records here.
+				_, err = loginWorkerOf(cmd, record.name).stopOne(out, record.worker.kind)
 			case processUnknown:
 				err = &MessageError{Msg: record.unknownMessage()}
 			default:
@@ -3614,20 +3615,35 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 	return loginWorkerOf(cmd, args[0]).stop(out, "")
 }
 
-// stop ends w's background worker. It chooses the PID file and ends the
+// stop ends w's background worker as stopOne does, and names each other
+// worker that still runs under the same name with the command that stops it.
+func (w oidcLoginWorker) stop(out io.Writer, kind string) error {
+	left, err := w.stopOne(out, kind)
+	if err != nil {
+		return err
+	}
+	for _, record := range left {
+		_, _ = fmt.Fprintf(out, "Note: the worker of 'xkey oidc %s' (PID %d) has the same name and still runs; stop it with: xkey oidc stop %s%s\n",
+			record.worker.kind, record.pid, shellQuote(w.name), w.storeFlag())
+	}
+	return nil
+}
+
+// stopOne ends w's background worker. It chooses the PID file and ends the
 // process under the locks that every command which moves or replaces a worker
 // takes, so the worker it ends is the one it chose. A process that is not
 // known to be that worker gets no signal.
 //
 // kind is the command that started the worker. When it is empty, the worker of
 // a login goes before the one of the AWS provider of the same name.
-func (w oidcLoginWorker) stop(out io.Writer, kind string) error {
+// It returns the other workers it could have chosen, which still run.
+func (w oidcLoginWorker) stopOne(out io.Writer, kind string) (left []workerRecord, err error) {
 	if len(w.records()) == 0 {
-		return noWorkerError(w.name)
+		return nil, noWorkerError(w.name)
 	}
 	release, err := w.lockPIDFiles()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 	notStopped := noWorkerError(w.name)
@@ -3647,18 +3663,21 @@ func (w oidcLoginWorker) stop(out io.Writer, kind string) error {
 		}
 	}
 	if len(workers) == 0 {
-		return notStopped
+		return nil, notStopped
 	}
-	chosen := max(0, slices.IndexFunc(workers, func(record workerRecord) bool { return record.isWorker(loginWorker) }))
-	if err := stopProcess(out, workers[chosen].file, w.name); err != nil {
-		return err
+	chosen := workers[max(0, slices.IndexFunc(workers, func(record workerRecord) bool { return record.isWorker(loginWorker) }))]
+	if err := stopProcess(out, chosen.file, w.name); err != nil {
+		return nil, err
 	}
-	for _, record := range slices.Delete(workers, chosen, chosen+1) {
-		if record.isWorker(awsWorker) {
-			_, _ = fmt.Fprintf(out, "Note: the worker of 'xkey oidc aws' (PID %d) has the same name and still runs; run this command again to stop it\n", record.pid)
+	// Two files can name one process.
+	named := []int{chosen.pid}
+	for _, record := range workers {
+		if !slices.Contains(named, record.pid) {
+			named = append(named, record.pid)
+			left = append(left, record)
 		}
 	}
-	return nil
+	return left, nil
 }
 
 // stopProcess stops a process by PID file, whose lock the caller holds.

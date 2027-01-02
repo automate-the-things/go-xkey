@@ -939,6 +939,59 @@ func TestBackgroundWorkers_OfAWSAreFound(t *testing.T) {
 	}
 }
 
+// TestOIDCStop_NamesTheWorkersThatStillRun runs a worker in the main and in
+// the spare PID file of one provider: the command that stops the first names
+// the second and the command that stops it.
+func TestOIDCStop_NamesTheWorkersThatStillRun(t *testing.T) {
+	for i, store := range []string{"default", "given"} {
+		t.Run(store, func(t *testing.T) {
+			tokenStore := storesInOneDirectory(t)[i]
+			files := loginWorkerAt(tokenStore, "corp").pidFiles()
+			spare := files[slices.IndexFunc(files, func(file string) bool {
+				return filepath.Base(filepath.Dir(file)) == sparePIDDir
+			})]
+			args := []string{"oidc", "login", "--background-worker", "--provider-name", "corp"}
+			if tokenStore != defaultOIDCTokenStorePath {
+				args = append(args, "--token-store", tokenStore)
+			}
+			_, firstExited := startWorkerProcess(t, withShellAsWorker(t), files[0], "", args...)
+			second, secondExited := startWorkerProcess(t, withShellAsWorker(t), spare, "", args...)
+
+			cmd, out := storeCommand(t, tokenStore)
+			require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+			assertEnds(t, firstExited)
+			command := "xkey oidc stop corp"
+			if tokenStore != defaultOIDCTokenStorePath {
+				command += " --token-store " + tokenStore
+			}
+			assert.Contains(t, out.String(), "'xkey oidc login' (PID "+strconv.Itoa(second)+") has the same name and still runs; stop it with: "+command+"\n")
+			assertStillRuns(t, secondExited)
+
+			cmd, out = storeCommand(t, tokenStore)
+			require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+			assertEnds(t, secondExited)
+			assert.NotContains(t, out.String(), "still runs")
+		})
+	}
+}
+
+// TestOIDCStop_AllNamesNoWorkerItStops runs the same two workers: both end,
+// so the command names none as still running.
+func TestOIDCStop_AllNamesNoWorkerItStops(t *testing.T) {
+	tokenStore := storesInOneDirectory(t)[1]
+	files := loginWorkerAt(tokenStore, "corp").pidFiles()
+	_, firstExited := startOldWorker(t, files[0], tokenStore, "corp", "")
+	_, secondExited := startOldWorker(t, filepath.Join(filepath.Dir(files[0]), sparePIDDir, "corp.pid"), tokenStore, "corp", "")
+
+	cmd, out := storeCommand(t, tokenStore)
+	require.NoError(t, cmd.Flags().Set("all", "true"))
+	require.NoError(t, runOIDCStop(cmd, nil))
+	assertEnds(t, firstExited)
+	assertEnds(t, secondExited)
+	assert.Contains(t, out.String(), "Stopped 2 background refresh process(es).")
+	assert.NotContains(t, out.String(), "still runs")
+}
+
 // withoutProcReader makes the arguments of every process unreadable in /proc,
 // as on a system that has none.
 func withoutProcReader(t *testing.T) {
