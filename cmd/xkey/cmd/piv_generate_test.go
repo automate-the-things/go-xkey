@@ -340,6 +340,27 @@ func TestRunPivGenerate_ReplacesTheNamedKeyOfTheSlot(t *testing.T) {
 	require.False(t, publicKeysEqual(old, replaced))
 }
 
+// A question that could not be shown has no answer.
+func TestRunPivGenerate_QuestionNotShown(t *testing.T) {
+	withFilePIVStorage(t)
+	generatePIVSlotForTest(t, "self-signed")
+	oldKey, oldCert := slotStateForTest(t)
+
+	cmd, out := newPIVGenerateTestCmd(t)
+	input := strings.NewReader("y\n")
+	cmd.SetIn(input)
+	cmd.SetErr(failingWriter{})
+	err := runPivGenerate(cmd, []string{string(xkms.PIVSlotAuthentication)})
+	require.ErrorIs(t, err, ErrPIVReplaceNotConfirmed)
+	require.ErrorContains(t, err, "disk full")
+	require.Equal(t, 2, input.Len(), "the answer is not read")
+	require.Empty(t, out.String())
+
+	newKey, newCert := slotStateForTest(t)
+	require.True(t, publicKeysEqual(oldKey, newKey), "the key is unchanged")
+	require.Equal(t, oldCert, newCert, "the certificate is unchanged")
+}
+
 func TestRunPivGenerate_TPM2IsRefused(t *testing.T) {
 	dir := withFilePIVStorage(t)
 	loadedConfig.PIV.Backend = string(PIVBackendTPM2)

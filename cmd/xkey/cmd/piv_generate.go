@@ -537,18 +537,23 @@ func checkPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot x
 }
 
 // confirmPIVReplace says on standard error what the slot holds and asks whether
-// to replace it. Standard output can carry the CSR or the public key.
+// to replace it. Standard output can carry the CSR or the public key. The answer
+// is read only after the whole question is written.
 func confirmPIVReplace(cmd *cobra.Command, slot xkms.PIVSlot, held pivSlotContents) (bool, error) {
-	errOut := cmd.ErrOrStderr()
-	_, _ = fmt.Fprintf(errOut, "Slot %s (%s) already holds:\n", slot, xkms.PIVSlotName(slot))
+	var question strings.Builder
+	fmt.Fprintf(&question, "Slot %s (%s) already holds:\n", slot, xkms.PIVSlotName(slot))
 	if held.key != nil {
-		_, _ = fmt.Fprintf(errOut, "  Key: %s\n", formatPublicKeyInfo(&x509.Certificate{PublicKey: held.key}))
+		fmt.Fprintf(&question, "  Key: %s\n", formatPublicKeyInfo(&x509.Certificate{PublicKey: held.key}))
 	}
 	if held.cert != nil {
-		_, _ = fmt.Fprintf(errOut, "  Certificate: %s\n", held.cert.Subject)
-		_, _ = fmt.Fprintf(errOut, "  Expires: %s\n", held.cert.NotAfter.Format(time.RFC3339))
+		fmt.Fprintf(&question, "  Certificate: %s\n", held.cert.Subject)
+		fmt.Fprintf(&question, "  Expires: %s\n", held.cert.NotAfter.Format(time.RFC3339))
 	}
-	_, _ = fmt.Fprint(errOut, "A replaced key cannot be recovered.\nReplace what the slot holds [y/N]: ")
+	question.WriteString("A replaced key cannot be recovered.\nReplace what the slot holds [y/N]: ")
+	errOut := cmd.ErrOrStderr()
+	if _, err := io.WriteString(errOut, question.String()); err != nil {
+		return false, &SentinelCauseError{Sentinel: ErrPIVReplaceNotConfirmed, Cause: err}
+	}
 
 	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
