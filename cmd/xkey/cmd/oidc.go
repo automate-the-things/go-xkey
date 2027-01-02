@@ -2567,6 +2567,8 @@ func (w oidcLoginWorker) readRecord(pidFile string) workerRecord {
 	}
 	worker, ok := readWorker(pid)
 	switch {
+	case ok && worker.startedAfter(pidFile):
+		record.state = processUnknown
 	case ok:
 		record.worker, record.state = worker, processOther
 		if cmp.Or(worker.name, "default") == record.name && (worker.kind == awsWorker || worker.sameStore(w)) {
@@ -2662,8 +2664,8 @@ func moveSharedPIDFile(shared string) error {
 	if !running {
 		return nil
 	}
-	worker, ok := readLoginWorker(pid)
-	if !ok || !worker.tokenStoreSet || cmp.Or(worker.name, "default")+".pid" != filepath.Base(shared) {
+	worker, ok := readWorker(pid)
+	if !ok || worker.kind != loginWorker || worker.startedAfter(shared) || !worker.tokenStoreSet || cmp.Or(worker.name, "default")+".pid" != filepath.Base(shared) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(worker.pidFile()), 0700); err != nil {
@@ -2871,7 +2873,13 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 		args = append(args, "--provider", worker.savedProvider, "--provider-registration", worker.registration)
 	}
 	if worker.tokenStoreSet {
-		args = append(args, "--token-store", worker.tokenStore)
+		// A system without /proc does not tell the directory a relative
+		// path starts at.
+		path := worker.tokenStore
+		if path != "" {
+			path = expandPath(path)
+		}
+		args = append(args, "--token-store", path)
 	}
 	if worker.execCmd != "" {
 		args = append(args, "--exec", worker.execCmd)
@@ -3150,7 +3158,11 @@ const previousWorkerStopTimeout = 2 * time.Second
 // wait longer for it.
 func stopPreviousWorker(out io.Writer, pidFile string, worker oidcLoginWorker) (bool, error) {
 	pid, running := isProcessRunning(pidFile)
-	if !running || !isBackgroundWorker(pid, worker) {
+	if !running {
+		return false, nil
+	}
+	found, ok := readWorker(pid)
+	if !ok || found.kind != loginWorker || found.startedAfter(pidFile) || !found.sameAs(worker) {
 		return false, nil
 	}
 	process, err := os.FindProcess(pid)
@@ -3179,6 +3191,10 @@ var workerExecutable = os.Executable
 // commandLineTimeout bounds the wait for the arguments of a process that has
 // just started. They take less than a millisecond unless the system is busy.
 const commandLineTimeout = 2 * time.Second
+
+// workerStartTolerance is how long after its PID file a worker can seem to have
+// started.
+const workerStartTolerance = 10 * time.Second
 
 // readCommandLine reads the arguments of the process at proc, its directory
 // in /proc. Tests replace it to show a process that has just started.
@@ -3225,6 +3241,7 @@ type backgroundWorker struct {
 	oidcLoginWorker        // only the name is set for an awsWorker
 	kind            string // loginWorker or awsWorker
 	logFile         string
+	started         time.Time // zero when /proc told the rest
 }
 
 // readLoginWorker reads from the command line of process pid which login it
@@ -3238,8 +3255,9 @@ func readLoginWorker(pid int) (worker oidcLoginWorker, ok bool) {
 // hasExited reports whether process pid has ended and only waits for its
 // parent. The system does not show its program any more.
 func hasExited(pid int) bool {
-	if _, err := os.Readlink("/proc/self/exe"); err != nil {
-		return false
+	if !hasProc() {
+		process, err := readSystemProcess(pid)
+		return err == nil && process.ended
 	}
 	_, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
 	return errors.Is(err, os.ErrNotExist)
@@ -3250,7 +3268,6 @@ func hasExited(pid int) bool {
 // when the system does not tell. A worker that another version started can run
 // from another directory, so the name of the program is what counts.
 func readWorker(pid int) (worker backgroundWorker, ok bool) {
-	proc := "/proc/" + strconv.Itoa(pid)
 	want, err := workerExecutable()
 	if err != nil {
 		return backgroundWorker{}, false
@@ -3258,25 +3275,21 @@ func readWorker(pid int) (worker backgroundWorker, ok bool) {
 	// For a moment after its start a process already shows its program, but
 	// still an empty command line. The program is read again each time, as it
 	// is gone once the process has ended.
-	var data []byte
+	var process processInfo
 	for deadline := time.Now().Add(commandLineTimeout); ; time.Sleep(time.Millisecond) {
-		// An upgrade replaces the file under a running worker, and Linux
-		// then marks its path.
-		program, err := os.Readlink(proc + "/exe")
-		if err != nil || filepath.Base(strings.TrimSuffix(program, " (deleted)")) != filepath.Base(want) {
+		process, err = readProcess(pid)
+		if err != nil || process.ended || filepath.Base(process.program) != filepath.Base(want) {
 			return backgroundWorker{}, false
 		}
-		if data, err = readCommandLine(proc); err != nil {
-			return backgroundWorker{}, false
-		}
-		if len(data) > 0 {
+		if len(process.args) > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
 			return backgroundWorker{}, false
 		}
 	}
-	args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+	args := process.args
+	worker.started = process.started
 	if len(args) < 3 || args[1] != "oidc" || (args[2] != loginWorker && args[2] != awsWorker) {
 		return backgroundWorker{}, false
 	}
@@ -3310,7 +3323,7 @@ func readWorker(pid int) (worker backgroundWorker, ok bool) {
 	}
 	// A relative path starts at the worker's directory, not at this one's.
 	if ok && worker.tokenStoreSet && !filepath.IsAbs(worker.tokenStore) && !strings.HasPrefix(worker.tokenStore, "~/") {
-		dir, err := os.Readlink(proc + "/cwd")
+		dir, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
 		if err != nil {
 			return backgroundWorker{}, false
 		}
@@ -3320,6 +3333,17 @@ func readWorker(pid int) (worker backgroundWorker, ok bool) {
 }
 
 // isProcessRunning checks if a process with the given PID file is running.
+// startedAfter reports whether the worker started after pidFile was written. The
+// process the file names has ended then, and its PID is another one's. The
+// system tells the time in whole seconds, and its clock can be set meanwhile.
+func (b backgroundWorker) startedAfter(pidFile string) bool {
+	if b.started.IsZero() {
+		return false
+	}
+	info, err := os.Stat(pidFile)
+	return err != nil || b.started.After(info.ModTime().Add(workerStartTolerance))
+}
+
 func isProcessRunning(pidFile string) (int, bool) {
 	data, err := os.ReadFile(pidFile)
 	if err != nil {

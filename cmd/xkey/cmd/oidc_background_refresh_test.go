@@ -878,6 +878,110 @@ func TestBackgroundWorkers_OfAWSAreFound(t *testing.T) {
 	}
 }
 
+// withoutProcReader makes the arguments of every process unreadable in /proc,
+// as on a system that has none.
+func withoutProcReader(t *testing.T) {
+	t.Helper()
+	previous := readCommandLine
+	readCommandLine = func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	t.Cleanup(func() { readCommandLine = previous })
+}
+
+// TestBackgroundWorkers_WithoutProcALoginReplacesTheWorker proves that each
+// login finds the worker of the one before it on a system without /proc, so
+// that a third login still has a PID file to use, and that stop ends the last.
+func TestBackgroundWorkers_WithoutProcALoginReplacesTheWorker(t *testing.T) {
+	for index, name := range []string{"default store", "given store"} {
+		t.Run(name, func(t *testing.T) {
+			newPID := longStandInWorker(t)
+			store := storesInOneDirectory(t)[index]
+			withoutProcReader(t)
+			previous := 0
+			for range 3 {
+				out, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+				require.NoError(t, err)
+				if previous != 0 {
+					assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(previous)+")")
+				}
+				assert.NotContains(t, out, "cannot be identified")
+				previous = newPID()
+			}
+			status := statusOfStore(t, store)
+			assert.Contains(t, status, "Background Refresh Processes (1):")
+			assert.Contains(t, status, pidLine(previous))
+
+			cmd, out := storeCommand(t, store)
+			require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+			assert.Contains(t, out.String(), "(PID "+strconv.Itoa(previous)+")")
+			assert.Contains(t, statusOfStore(t, store), "No background refresh processes running.")
+		})
+	}
+}
+
+// TestBackgroundWorkers_WithoutProcStopAllFindsThem proves that stop ends the
+// worker of the named provider alone, and stop --all the others, on a system
+// without /proc.
+func TestBackgroundWorkers_WithoutProcStopAllFindsThem(t *testing.T) {
+	newPID := longStandInWorker(t)
+	store := storesInOneDirectory(t)[1]
+	withoutProcReader(t)
+	pids := map[string]int{}
+	for _, name := range []string{"home", "my work", "other"} {
+		_, err := startNamedOIDCRefresh(t, name, store, filepath.Join(t.TempDir(), "refresh.log"))
+		require.NoError(t, err)
+		pids[name] = newPID()
+	}
+
+	cmd, out := storeCommand(t, store)
+	require.NoError(t, runOIDCStop(cmd, []string{"my work"}))
+	assert.Contains(t, out.String(), "Stopped background refresh for 'my work' (PID "+strconv.Itoa(pids["my work"])+")")
+	status := statusOfStore(t, store)
+	assert.Contains(t, status, pidLine(pids["home"]))
+	assert.NotContains(t, status, pidLine(pids["my work"]))
+	assert.Contains(t, status, pidLine(pids["other"]))
+
+	cmd, out = storeCommand(t, store)
+	require.NoError(t, cmd.Flags().Set("all", "true"))
+	require.NoError(t, runOIDCStop(cmd, nil))
+	assert.Contains(t, out.String(), "Stopped 2 background refresh process(es).")
+	assert.Contains(t, statusOfStore(t, store), "No background refresh processes running.")
+}
+
+// TestBackgroundWorkers_WithoutProcALaterProcessIsLeftAlone proves that a
+// process that started long after the PID file was written gets no signal: the
+// PID belongs to another process by then.
+func TestBackgroundWorkers_WithoutProcALaterProcessIsLeftAlone(t *testing.T) {
+	store := storesInOneDirectory(t)[1]
+	pidFile := getPIDFile(store, "corp")
+	pid, exited := startOldWorker(t, pidFile, store, "corp", "")
+	written := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(pidFile, written, written))
+	withoutProcReader(t)
+
+	cmd, _ := storeCommand(t, store)
+	require.ErrorContains(t, runOIDCStop(cmd, []string{"corp"}), "process "+strconv.Itoa(pid)+", which")
+	stopped, err := stopPreviousWorker(&bytes.Buffer{}, pidFile, loginWorkerAt(store, "corp"))
+	require.NoError(t, err)
+	assert.False(t, stopped)
+	assertStillRuns(t, exited)
+}
+
+// TestStartBackgroundRefresh_GivesTheWorkerAnAbsoluteStore proves that the
+// command line of a worker tells its store on its own. A system without /proc
+// does not show the directory a relative path starts at.
+func TestStartBackgroundRefresh_GivesTheWorkerAnAbsoluteStore(t *testing.T) {
+	workers := runningWorkers(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	_, err := startOIDCRefresh(t, "tokens", filepath.Join(dir, "refresh.log"))
+	require.NoError(t, err)
+	args := workers()[0].Args
+	at := slices.Index(args, "--token-store")
+	require.Positive(t, at)
+	assert.Equal(t, filepath.Join(dir, "tokens"), args[at+1])
+}
+
 // linkedStore returns a token store and a symbolic link to it that is in
 // another directory.
 func linkedStore(t *testing.T) (store, link string) {
