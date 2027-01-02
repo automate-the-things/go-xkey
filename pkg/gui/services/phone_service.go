@@ -307,8 +307,12 @@ type PhoneService struct {
 	// slot during a teardown's drain was reported as disconnected by the
 	// teardown that followed it — a live session the UI showed as down.
 	connMu          sync.Mutex
-	activeTransport *phone.BLETransport     // nil when disconnected
-	activeSession   *bootstrap.NoiseSession // nil when disconnected
+	activeTransport *phone.BLETransport // nil when disconnected
+
+	// activeChannel is the channel of the connection, the one that passed the
+	// liveness check. Every use of the connection goes through it. It is nil
+	// when disconnected.
+	activeChannel pairing.Channel
 
 	// activeDevice names the device the published connection belongs to. The
 	// slot alone cannot answer "whose connection is this?", and teardown has
@@ -316,8 +320,8 @@ type PhoneService struct {
 	// when it belongs to a different device.
 	activeDevice string
 
-	// activeStaticKey is the protected key backing activeSession. The session
-	// reads its pages in place, so it is released alongside the session in
+	// activeStaticKey is the protected key backing activeChannel. The channel
+	// reads its pages in place, so it is released alongside the channel in
 	// closeActiveConnectionLocked and never before.
 	activeStaticKey *bootstrap.NoiseStaticKey
 
@@ -337,7 +341,7 @@ type PhoneService struct {
 	pending    []connNotice
 	delivering bool
 
-	// activeUsers counts operations that took a reference to activeSession
+	// activeUsers counts operations that took a reference to activeChannel
 	// and are still using it outside connMu — attestation runs BLE round
 	// trips and cannot hold the lock for their duration. Teardown drains this
 	// before destroying the key, so a disconnect racing an attestation cannot
@@ -1302,17 +1306,23 @@ func (s *PhoneService) Connect(name string) error {
 	// It runs against the shared decision in pkg/attestation rather than a
 	// GUI-local copy. That this package could not reach the verifier at all is
 	// why the GUI went without the check while the CLI had it.
-	if err := s.proveDeviceLiveness(connectCtx, pairing.NewNoiseChannel(transport, session), device); err != nil {
+	//
+	// The channel is the only one this connection gets: the one that passes
+	// here is the one that is published.
+	answers := &loggedTransport{Transport: transport}
+	channel := pairing.NewNoiseChannel(answers, session)
+	if err := s.proveDeviceLiveness(connectCtx, channel, device); err != nil {
 		cleanupErr := errors.Join(transport.Disconnect(), transport.Close())
 		s.log.Error("device liveness attestation failed; refusing to publish the session",
 			"device", name, "error", err)
 		return errors.Join(ErrPhoneAttestationRequired, err, cleanupErr)
 	}
 
-	// Store transport + session on PhoneService fields. A refusal is ours to
+	// Store transport + channel on PhoneService fields. A refusal is ours to
 	// clean up: published stays false, so the deferred cleanup releases the
 	// key this call generated.
-	if err := s.publishConnection(name, transport, session, localKey); err != nil {
+	answers.log = s.log
+	if err := s.publishConnection(name, transport, channel, localKey); err != nil {
 		cleanupErr := errors.Join(transport.Disconnect(), transport.Close())
 		return errors.Join(err, cleanupErr)
 	}
@@ -1533,13 +1543,19 @@ func (s *PhoneService) emitPolicyViolationEvent(deviceName string, mismatches ma
 // bytes only the transport sees.
 type loggedTransport struct {
 	pairingproto.Transport
+
+	// log is nil until the connection is published, so the liveness check
+	// before that logs no answer.
 	log *slog.Logger
 }
 
-func (t loggedTransport) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+func (t *loggedTransport) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
 	response, err := t.Transport.SendAndReceive(ctx, message)
 	if err != nil {
 		return nil, err
+	}
+	if t.log == nil {
+		return response, nil
 	}
 	t.log.Debug("attestation response received",
 		"ciphertext_len", len(response),
@@ -1548,22 +1564,23 @@ func (t loggedTransport) SendAndReceive(ctx context.Context, message []byte) ([]
 	return response, nil
 }
 
-// acquireActiveConnection takes a reference to the live transport and session,
-// and returns the channel over both, so they can be used outside connMu without
-// teardown freeing the static key underneath. The release function must be called exactly once, and until it
-// is, closeActiveConnectionLocked will block rather than destroy.
+// acquireActiveConnection takes a reference to the live connection and returns
+// its channel, so it can be used outside connMu without teardown freeing the
+// static key underneath. Every caller gets the channel that passed the liveness
+// check. The release function must be called exactly once, and until it is,
+// closeActiveConnectionLocked will block rather than destroy.
 //
 // It reports false when nothing is connected.
 func (s *PhoneService) acquireActiveConnection() (pairing.Channel, func(), bool) {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
 
-	if s.activeTransport == nil || s.activeSession == nil {
+	if s.activeTransport == nil || s.activeChannel == nil {
 		return nil, nil, false
 	}
 
+	channel := s.activeChannel
 	s.activeUsers.Add()
-	channel := pairing.NewNoiseChannel(loggedTransport{Transport: s.activeTransport, log: s.log}, s.activeSession)
 
 	release := func() {
 		s.connMu.Lock()
@@ -1575,7 +1592,7 @@ func (s *PhoneService) acquireActiveConnection() (pairing.Channel, func(), bool)
 }
 
 // performAttestation runs the attestation flow using the active BLE
-// connection. It leases the transport and session -- the round trip is far
+// connection. It leases the connection's channel -- the round trip is far
 // too long to hold connMu, but teardown must not destroy the session's
 // static key while it is in flight -- then delegates to attestOverTransport
 // for the actual exchange.
@@ -1863,14 +1880,14 @@ func (s *PhoneService) GetAttestationPolicy(deviceName string) (*pairing.PairedD
 // It is a method rather than inline code in Connect because those two refusals
 // are the contract; the only way to test them is to be able to attempt a
 // publication at the moment they apply.
-func (s *PhoneService) publishConnection(name string, transport *phone.BLETransport, session *bootstrap.NoiseSession, key *bootstrap.NoiseStaticKey) error {
+func (s *PhoneService) publishConnection(name string, transport *phone.BLETransport, channel pairing.Channel, key *bootstrap.NoiseStaticKey) error {
 	s.connMu.Lock()
 
 	// REFUSE BEFORE TOUCHING THE PUBLISHED CONNECTION. Tearing down whatever is
 	// connected and only then discovering that this publication is not allowed
 	// takes an unrelated device down with it: a Connect(A) that went stale
 	// during Unpair(A) would arrive here with B connected, destroy or retain
-	// B's protected key and clear B's transport and session, and only then
+	// B's protected key and clear B's transport and channel, and only then
 	// refuse — leaving the service reporting B connected with nothing behind
 	// it. The refusal has to come first precisely because the teardown below
 	// is destructive.
@@ -1892,7 +1909,7 @@ func (s *PhoneService) publishConnection(name string, transport *phone.BLETransp
 			"confirmed drained", "device", name, "error", closeErr)
 	}
 
-	if s.activeTransport != nil || s.activeSession != nil || s.activeStaticKey != nil {
+	if s.activeTransport != nil || s.activeChannel != nil || s.activeStaticKey != nil {
 		s.connMu.Unlock()
 
 		s.log.Warn("another connection was published during teardown; "+
@@ -1918,7 +1935,7 @@ func (s *PhoneService) publishConnection(name string, transport *phone.BLETransp
 		return ErrPhoneDeviceNotFound
 	}
 
-	s.publishConnectionLocked(name, transport, session, key)
+	s.publishConnectionLocked(name, transport, channel, key)
 	s.connMu.Unlock()
 
 	return nil
@@ -1934,9 +1951,9 @@ func (s *PhoneService) publishConnection(name string, transport *phone.BLETransp
 // already inside that drain — a Connect racing a Disconnect over the same
 // lease counter — has to be able to publish without waiting on it a second
 // time.
-func (s *PhoneService) publishConnectionLocked(name string, transport *phone.BLETransport, session *bootstrap.NoiseSession, key *bootstrap.NoiseStaticKey) {
+func (s *PhoneService) publishConnectionLocked(name string, transport *phone.BLETransport, channel pairing.Channel, key *bootstrap.NoiseStaticKey) {
 	s.activeTransport = transport
-	s.activeSession = session
+	s.activeChannel = channel
 	s.activeStaticKey = key
 	s.activeDevice = name
 	s.setConnectedLocked(name)
@@ -1969,7 +1986,7 @@ func (s *PhoneService) teardownActiveConnection(name, reason string) error {
 	s.connMu.Lock()
 	closeErr := s.closeActiveConnectionLocked()
 
-	if s.activeTransport != nil || s.activeSession != nil {
+	if s.activeTransport != nil || s.activeChannel != nil {
 		replacement := s.activeDevice
 		s.connMu.Unlock()
 
@@ -2013,19 +2030,19 @@ func (s *PhoneService) closeActiveConnectionLocked() error {
 	//
 	// The wait below releases the mutex — that is what lets leaseholders
 	// reach their release() — and a concurrent Connect can take it in that
-	// window and publish a new transport, session and protected key. Code
-	// after the wait that still read s.activeSession and s.activeStaticKey
-	// would then clear the NEW session and destroy the NEW key: a service
+	// window and publish a new transport, channel and protected key. Code
+	// after the wait that still read s.activeChannel and s.activeStaticKey
+	// would then clear the NEW channel and destroy the NEW key: a service
 	// left half-connected, with a live session reading freed pages.
 	//
 	// Clearing the fields first also closes the door behind us:
-	// acquireActiveConnection refuses once activeTransport or activeSession
+	// acquireActiveConnection refuses once activeTransport or activeChannel
 	// is nil, so no further lease can be taken against the generation being
 	// torn down.
 	transport := s.activeTransport
 	key := s.activeStaticKey
 	s.activeTransport = nil
-	s.activeSession = nil
+	s.activeChannel = nil
 	s.activeStaticKey = nil
 	s.activeDevice = ""
 

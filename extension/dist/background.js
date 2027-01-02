@@ -38,6 +38,8 @@ function toBase64(bytes) {
 let sessionCrypto = null;
 let port = null;
 let connected = false;
+/** The session that is being opened, shared by everyone who needs one. */
+let connecting = null;
 let sessionTimer = null;
 let sessionTimeoutSec = 300; // 5 minutes, 0 = no timeout
 /** Whether the native host requires pairing before the session can proceed. */
@@ -83,16 +85,143 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     tabDomainHistory.delete(tabId);
 });
 // ---------------------------------------------------------------------------
+// Pending save and update offers
+// ---------------------------------------------------------------------------
+/** How long an offer waits for its answer, over all the pages that show it. */
+const OFFER_LIFETIME_MS = 60_000;
+const pendingOffers = new Map();
+function dropOffer(offer) {
+    if (!offer)
+        return;
+    clearTimeout(offer.timer);
+    if (pendingOffers.get(offer.tabId) === offer) {
+        pendingOffers.delete(offer.tabId);
+    }
+}
+/** The origin of a page, or null for a frame or a page without one. */
+function pageOrigin(sender) {
+    try {
+        return senderOrigin(sender);
+    }
+    catch {
+        return null;
+    }
+}
+/** The offer for the page that asks. A page of another site ends the offer. */
+function offerFor(sender) {
+    const offer = sender.tab?.id == null ? undefined : pendingOffers.get(sender.tab.id);
+    if (offer && offer.origin !== pageOrigin(sender)) {
+        dropOffer(offer);
+        return undefined;
+    }
+    return offer;
+}
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    const offer = pendingOffers.get(tabId);
+    if (!offer || !changeInfo.url)
+        return;
+    if (pageOrigin({ frameId: 0, url: changeInfo.url }) !== offer.origin) {
+        dropOffer(offer);
+    }
+});
+chrome.tabs.onRemoved.addListener((tabId) => dropOffer(pendingOffers.get(tabId)));
+/**
+ * Check a submitted login, and keep it for the tab until the user answers.
+ * It is kept from the start: the page can be gone before the check is done.
+ */
+async function checkAndKeepOffer(message, sender) {
+    const check = handleMessage(message, sender);
+    const tabId = sender.tab?.id;
+    const origin = pageOrigin(sender);
+    if (tabId == null || !origin)
+        return check;
+    dropOffer(pendingOffers.get(tabId));
+    const offer = {
+        id: crypto.randomUUID(),
+        tabId,
+        origin,
+        domain: message.domain,
+        username: message.username,
+        password: message.password,
+        title: sender.tab?.title || message.domain,
+        checked: check.then(() => undefined),
+        open: false,
+        expiresAt: Date.now() + OFFER_LIFETIME_MS,
+        timer: setTimeout(() => dropOffer(offer), OFFER_LIFETIME_MS),
+    };
+    pendingOffers.set(tabId, offer);
+    const result = (await check);
+    const differs = result.password_differs === true && !!result.existing_id;
+    if (result.type !== 'check_result' || (result.exists && !differs)) {
+        dropOffer(offer);
+        return result;
+    }
+    offer.existingID = result.exists ? result.existing_id : undefined;
+    offer.open = true;
+    return { ...result, offer_id: offer.id };
+}
+/** Tell a new page which offer waits for it. The password stays here. */
+async function describeOffer(sender) {
+    await offerFor(sender)?.checked;
+    // The tab may have moved on during the check.
+    const offer = offerFor(sender);
+    if (!offer?.open)
+        return { type: 'pending_offer' };
+    return {
+        type: 'pending_offer',
+        offer: {
+            id: offer.id,
+            domain: offer.domain,
+            username: offer.username,
+            existing_id: offer.existingID,
+            expires_in_ms: offer.expiresAt - Date.now(),
+        },
+    };
+}
+/** Save or update the login of an offer that the user accepted. */
+async function acceptOffer(offerID, sender) {
+    const offer = offerFor(sender);
+    if (!offer?.open || offer.id !== offerID) {
+        return { type: 'error', message: 'The offer has ended' };
+    }
+    offer.open = false;
+    const { domain, username, password, title, existingID } = offer;
+    const result = (await handleMessage(existingID
+        ? { type: 'update_credential', id: existingID, domain, username, password }
+        : { type: 'save_credential', domain, username, password, title }, sender));
+    if (!existingID && result.password_differs && result.existing_id) {
+        // The login was stored since the check, so the page asks once more.
+        offer.existingID = result.existing_id;
+        offer.open = true;
+    }
+    else {
+        dropOffer(offer);
+    }
+    return result;
+}
+// ---------------------------------------------------------------------------
 // Connection management
 // ---------------------------------------------------------------------------
+/**
+ * Make sure there is a session with the native host. Callers at the same time
+ * share one attempt, so none of them closes the connection of another.
+ */
+async function connect() {
+    if (!connecting) {
+        if (connected && port && sessionCrypto?.ready) {
+            return;
+        }
+        connecting = openSession().finally(() => {
+            connecting = null;
+        });
+    }
+    return connecting;
+}
 /**
  * Connect to the native messaging host and perform X25519 ECDH handshake
  * with Ed25519 identity binding.
  */
-async function connect() {
-    if (connected && port && sessionCrypto?.ready) {
-        return;
-    }
+async function openSession() {
     // Clean up any prior state.
     disconnect();
     // 1. Open native messaging port.
@@ -142,9 +271,10 @@ async function connect() {
     wireDisconnectHandler();
     connected = true;
     resetSessionTimer();
-    // Fetch policy to update session timeout.
+    // Fetch policy to update session timeout. This goes past the queue: the
+    // request at its head may be the one that waits for this session.
     try {
-        const policyResp = await sendRequest({
+        const policyResp = await exchange({
             type: 'autofill',
             autofill: { action: 'policy' },
         });
@@ -324,10 +454,17 @@ function generateChallenge() {
  * Send a request to the native host and wait for its response.
  *
  * The protocol answers one request at a time and in order, so a request
- * waits for the one before it.
+ * waits for the one before it. When that one timed out, its connection is
+ * closed, and this request opens a new session.
  */
 function sendRequest(request) {
-    const response = lastRequest.then(() => exchange(request));
+    const response = lastRequest.then(async () => {
+        // A new session would end a pairing that waits for the user's code.
+        if (!pairingRequired) {
+            await connect();
+        }
+        return exchange(request);
+    });
     lastRequest = response.catch(() => undefined);
     return response;
 }
@@ -338,9 +475,15 @@ async function exchange(request) {
     if (!connected || !port || !sessionCrypto?.ready) {
         throw new Error('Not connected to xKey');
     }
+    // The request, its listener and its answer all belong to this connection.
+    const requestPort = port;
+    const requestCrypto = sessionCrypto;
     // Serialize and encrypt.
     const plaintext = JSON.stringify(request);
-    const { nonce, ciphertext } = await sessionCrypto.encrypt(plaintext);
+    const { nonce, ciphertext } = await requestCrypto.encrypt(plaintext);
+    if (port !== requestPort) {
+        throw new Error('Native host disconnected');
+    }
     const encMsg = {
         type: 'encrypted',
         nonce,
@@ -361,27 +504,29 @@ async function exchange(request) {
         }
         pendingResolve = resolve;
         pendingReject = reject;
-        // Timeout for response.
-        const timeout = setTimeout(() => {
-            // A disconnect may have ended this request and let the next one start.
+        const handler = (msg) => {
+            clearTimeout(timeout);
+            requestPort.onMessage.removeListener(handler);
             if (pendingResolve === resolve) {
                 pendingResolve = null;
                 pendingReject = null;
             }
+            resolve(msg);
+        };
+        // An answer that comes after the timeout would reach the next request on
+        // this connection, so the connection ends with the request.
+        const timeout = setTimeout(() => {
+            requestPort.onMessage.removeListener(handler);
+            // A disconnect may have ended this request and let the next one start.
+            if (port === requestPort) {
+                disconnect();
+            }
             reject(new Error('Native host response timeout'));
         }, timeoutMs);
-        const handler = (msg) => {
-            clearTimeout(timeout);
-            port?.onMessage.removeListener(handler);
-            const savedResolve = pendingResolve;
-            pendingResolve = null;
-            pendingReject = null;
-            savedResolve?.(msg);
-        };
-        port.onMessage.addListener(handler);
+        requestPort.onMessage.addListener(handler);
     });
     // Send the encrypted message.
-    port.postMessage(encMsg);
+    requestPort.postMessage(encMsg);
     // Wait for and decrypt response.
     const rawResponse = await responsePromise;
     const encResp = rawResponse;
@@ -393,7 +538,7 @@ async function exchange(request) {
         }
         throw new Error('Unexpected response type from native host');
     }
-    const decrypted = await sessionCrypto.decrypt(encResp.nonce, encResp.ciphertext);
+    const decrypted = await requestCrypto.decrypt(encResp.nonce, encResp.ciphertext);
     const response = JSON.parse(decrypted);
     if (response.status === 'error') {
         throw new Error(response.error || 'Unknown error from xKey');
@@ -723,9 +868,28 @@ async function handleMessage(message, _sender) {
         return { type: 'error', message: errMsg };
     }
 }
+/** Answer a message about an offer here, and every other one through xKey. */
+async function answerMessage(message, sender) {
+    switch (message.type) {
+        case 'check_credential':
+            return checkAndKeepOffer(message, sender);
+        case 'pending_offer':
+            return describeOffer(sender);
+        case 'accept_offer':
+            return acceptOffer(message.offer_id, sender);
+        case 'drop_offer': {
+            const offer = offerFor(sender);
+            if (offer?.id === message.offer_id)
+                dropOffer(offer);
+            return { type: 'offer_dropped' };
+        }
+        default:
+            return handleMessage(message, sender);
+    }
+}
 // Register message listener.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    handleMessage(message, sender).then(sendResponse);
+    answerMessage(message, sender).then(sendResponse);
     return true; // Keep the message channel open for async response.
 });
 //# sourceMappingURL=background.js.map
