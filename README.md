@@ -119,19 +119,21 @@ four variants, each binary with a `.sha256` file:
 |---|---|
 | `xkey-<version>-linux-<arch>` | standard: the desktop app and the command-line tool |
 | `xkey-<version>-linux-<arch>-fips` | desktop app and command-line tool, FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag; set `GODEBUG=fips140=only` for strict mode) |
-| `xkey-cli-<version>-linux-<arch>` | command-line tool only, static (`nogui` tag): for a server without a desktop |
-| `xkey-cli-<version>-linux-<arch>-fips` | command-line tool only, static, FIPS 140-3 capable |
+| `xkey-cli-<version>-linux-<arch>` | command-line tool only (`nogui` tag): for a server without a desktop |
+| `xkey-cli-<version>-linux-<arch>-fips` | command-line tool only, FIPS 140-3 capable |
 
-The desktop app uses GTK 3 and WebKitGTK 4.1 of your distribution, and the
-`xkey-<version>` binaries do not start without them, not even as a
-command-line tool:
+Every binary needs glibc 2.36 or newer (Debian 12 or later, Ubuntu 24.04 or
+later, a current Fedora); with an older glibc or another C library, build from
+source. The desktop app also uses GTK 3, WebKitGTK 4.1 and libusb of your
+distribution, and the `xkey-<version>` binaries do not start without them, not
+even as a command-line tool:
 
 ```sh
-sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0   # Debian 12 or later, Ubuntu 24.04 or later
-sudo dnf install gtk3 webkit2gtk4.1               # Fedora
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libusb-1.0-0   # Debian 12 or later, Ubuntu 24.04 or later
+sudo dnf install gtk3 webkit2gtk4.1 libusb1                     # Fedora
 ```
 
-On a server without a desktop take `xkey-cli`, which needs no library.
+On a server without a desktop take `xkey-cli`, which needs no library but glibc.
 
 The release workflow builds all four with the `ble` tag and the first two with
 the desktop tags (`production` among them), and stops if a build lacks them.
