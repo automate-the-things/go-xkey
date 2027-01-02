@@ -263,7 +263,7 @@ func init() {
 }
 
 // runPivGenerate executes the piv generate command.
-func runPivGenerate(cmd *cobra.Command, args []string) error {
+func runPivGenerate(cmd *cobra.Command, args []string) (err error) {
 	out := cmd.OutOrStdout()
 	logger := slog.Default()
 	pivCfg, err := buildPIVConfig(cmd)
@@ -345,6 +345,7 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { err = closeWithError(storage, err) }()
 
 	// A command run without Execute (a direct RunE call) has no context;
 	// the PIV manager reads the caller's tenant from it, so default it as
@@ -572,13 +573,32 @@ func ensurePIVInitialized(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Lo
 }
 
 // initializePIV is ensurePIVInitialized for a caller that reads the certificate
-// store, which it returns.
+// store, which it returns open. The caller closes it. After a failure it is
+// closed already.
 func initializePIV(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) (xkms.PIVCertificateStorage, error) {
 	// Create storage backend.
 	storage, err := createPIVStorage(pivCfg, logger)
 	if err != nil {
 		return nil, errors.Join(ErrPIVStorageCreationFailed, err)
 	}
+	if err := registerPIVStorage(cmd, pivCfg, storage, logger); err != nil {
+		return nil, closeWithError(storage, err)
+	}
+	return storage, nil
+}
+
+// closeWithError closes c and returns err, joined with the error of the close
+// when that fails too.
+func closeWithError(c io.Closer, err error) error {
+	if closeErr := c.Close(); closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return err
+}
+
+// registerPIVStorage gives the certificate store to the PIV manager and opens
+// the key backend that belongs to it.
+func registerPIVStorage(cmd *cobra.Command, pivCfg *PIVConfig, storage xkms.PIVCertificateStorage, logger *slog.Logger) error {
 
 	// Initialize PIV manager (idempotent via sync.Once internally).
 	if initErr := xkms.InitializePIV(&xkms.PIVManagerConfig{
@@ -586,13 +606,13 @@ func initializePIV(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) (
 			string(pivCfg.Backend): storage,
 		},
 	}); initErr != nil {
-		return nil, initErr
+		return initErr
 	}
 
 	// Register the store for the backend (handles the case where PIV was
 	// already initialized but this backend was not yet registered).
 	if err := xkms.RegisterPIVStore(string(pivCfg.Backend), storage); err != nil {
-		return nil, err
+		return err
 	}
 
 	// PKCS#11 and software keys persist in a key backend the PIV manager
@@ -600,15 +620,15 @@ func initializePIV(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) (
 	switch pivCfg.Backend {
 	case PIVBackendPKCS11:
 		if err := ensurePKCS11Backend(pivCfg, logger); err != nil {
-			return nil, err
+			return err
 		}
 	case PIVBackendSoftware:
 		if err := ensureSoftwarePIVKeyStore(cmd, logger); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	return storage, nil
+	return nil
 }
 
 // parsePIVSlot parses a slot string into a PIVSlot.

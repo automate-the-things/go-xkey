@@ -22,7 +22,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"io"
 	"os"
@@ -85,15 +84,7 @@ func TestRunPivGenerate_RunsUnderTheCommandContext(t *testing.T) {
 	require.NoError(t, runPivGenerate(gen, []string{slot}))
 	require.NotEmpty(t, out.String())
 
-	resp, err := xkms.GetPIVCertificate(gen.Context(), &transport.GetPIVCertificateRequest{
-		Backend: string(PIVBackendSoftware),
-		Slot:    slot,
-		Format:  "pem",
-	})
-	require.NoError(t, err)
-	block, _ := pem.Decode(resp.Certificate)
-	require.NotNil(t, block, "the stored slot certificate is PEM")
-	cert, err := x509.ParseCertificate(block.Bytes)
+	cert, err := slotCertForTest(t)
 	require.NoError(t, err)
 	require.NotEmpty(t, cert.Subject.OrganizationalUnit)
 	require.Equal(t, tenant, cert.Subject.OrganizationalUnit[0],
@@ -359,6 +350,56 @@ func TestRunPivGenerate_QuestionNotShown(t *testing.T) {
 	newKey, newCert := slotStateForTest(t)
 	require.True(t, publicKeysEqual(oldKey, newKey), "the key is unchanged")
 	require.Equal(t, oldCert, newCert, "the certificate is unchanged")
+}
+
+// requireCertStoreClosedForTest checks that the certificate storage the last
+// command opened does not answer any more.
+func requireCertStoreClosedForTest(t *testing.T) {
+	t.Helper()
+	_, err := xkms.GetPIVCertificate(t.Context(), &transport.GetPIVCertificateRequest{
+		Backend: string(PIVBackendSoftware),
+		Slot:    string(xkms.PIVSlotAuthentication),
+		Format:  "pem",
+	})
+	require.ErrorContains(t, err, "closed")
+}
+
+func TestRunPivGenerate_ClosesTheCertificateStorage(t *testing.T) {
+	withFilePIVStorage(t)
+	home := os.Getenv("HOME")
+
+	_, _, err := regenerateForTest(t, strings.NewReader(""))
+	require.NoError(t, err)
+	requireCertStoreClosedForTest(t)
+
+	_, _, err = regenerateForTest(t, strings.NewReader("n\n"))
+	require.NoError(t, err)
+	requireCertStoreClosedForTest(t)
+
+	_, _, err = regenerateForTest(t, strings.NewReader(""))
+	require.ErrorIs(t, err, ErrPIVReplaceNotConfirmed)
+	requireCertStoreClosedForTest(t)
+
+	breakKeyStoreForTest(t, home)
+	_, _, err = regenerateForTest(t, strings.NewReader("y\n"))
+	require.Error(t, err)
+	requireCertStoreClosedForTest(t)
+}
+
+type closerForTest struct{ err error }
+
+func (c closerForTest) Close() error { return c.err }
+
+// An error of the close never hides the first error.
+func TestCloseWithError(t *testing.T) {
+	first, closing := errors.New("first"), errors.New("close")
+	require.NoError(t, closeWithError(closerForTest{}, nil))
+	require.Equal(t, first, closeWithError(closerForTest{}, first))
+	require.ErrorIs(t, closeWithError(closerForTest{err: closing}, nil), closing)
+
+	err := closeWithError(closerForTest{err: closing}, first)
+	require.ErrorIs(t, err, first)
+	require.ErrorIs(t, err, closing)
 }
 
 func TestRunPivGenerate_TPM2IsRefused(t *testing.T) {
