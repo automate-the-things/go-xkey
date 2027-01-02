@@ -57,8 +57,7 @@ func TestDirectRequestPathSerializesTheCipherState(t *testing.T) {
 	transport := backend.transport
 	backend.mu.RUnlock()
 
-	backend.mu.Lock()
-	backend.transport = &countingTransport{
+	beginTestSession(t, backend, &countingTransport{
 		Transport: transport,
 		enter: func() {
 			mu.Lock()
@@ -73,8 +72,7 @@ func TestDirectRequestPathSerializesTheCipherState(t *testing.T) {
 			inFlight--
 			mu.Unlock()
 		},
-	}
-	backend.mu.Unlock()
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

@@ -182,8 +182,9 @@ func TestInitTPMForAttestation_PinsHostConfiguration(t *testing.T) {
 	tpm := &c704dClosingTPM{}
 	opened := c704dStubAttestationTPM(t, tpm, nil)
 
-	got, err := initTPMForAttestation("/dev/tpm-pinned", xkms.PCRBankSHA384, logger)
+	got, storeErr, err := initTPMForAttestation("/dev/tpm-pinned", xkms.PCRBankSHA384, false, logger)
 	require.NoError(t, err)
+	require.NoError(t, storeErr)
 	assert.Same(t, tpm, got)
 
 	params := *opened

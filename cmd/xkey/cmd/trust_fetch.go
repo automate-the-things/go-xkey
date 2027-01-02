@@ -129,6 +129,9 @@ func registerTrustFetchFlags(cmd *cobra.Command) {
 // runTrustFetch executes the fetch subcommand.
 func runTrustFetch(cmd *cobra.Command, args []string) error {
 	target := args[0]
+	if err := refuseUSBURL(cmd, target); err != nil {
+		return err
+	}
 	return executeTrustFetch(cmd, target)
 }
 
@@ -142,6 +145,9 @@ func runTrustImportPlatform(cmd *cobra.Command, args []string) error {
 	hostPort = strings.TrimPrefix(hostPort, "https://")
 	hostPort = strings.TrimPrefix(hostPort, "http://")
 	hostPort = strings.TrimSuffix(hostPort, "/")
+	if err := refuseUSBHostPort(cmd, hostPort); err != nil {
+		return err
+	}
 
 	target := "https://" + hostPort + xkms.TrustFetcherDefaultBundlePath
 	if _, err := url.Parse(target); err != nil {

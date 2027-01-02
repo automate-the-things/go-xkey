@@ -479,7 +479,7 @@ func TestP5C_AttestDevice_AttestFailReturnsResultWithError(t *testing.T) {
 	svc := NewPhoneService()
 	svc.connState.deviceName.Store("Pixel 9")
 	svc.connState.connected.Store(true)
-	// No activeTransport/activeSession -> performAttestation returns ErrPhoneNotConnected.
+	// No activeTransport/activeChannel -> performAttestation returns ErrPhoneNotConnected.
 
 	var emitted events.Event
 	svc.SetEventEmitter(func(evt events.Event) {
@@ -943,7 +943,7 @@ func TestP5C_CloseActiveConnectionLocked_NoTransportNoSession(t *testing.T) {
 	svc.closeActiveConnectionLocked()
 	svc.connMu.Unlock()
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 }
 
 // ===========================================================================
