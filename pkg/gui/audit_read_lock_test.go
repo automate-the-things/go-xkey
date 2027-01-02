@@ -2,13 +2,16 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
@@ -121,6 +124,122 @@ func TestApp_LockDropsAndRestoresAuditAuthorizer(t *testing.T) {
 
 	require.NoError(t, app.appLockService.Unlock(auditReadPassword))
 	requireAuditReadsAllowed(t, app)
+}
+
+// TestApp_LockWhileAuditReadsRun locks and unlocks the app while the four
+// audit reads run. Each read answers or refuses for want of an authorizer, and
+// every transition has taken effect when it returns.
+func TestApp_LockWhileAuditReadsRun(t *testing.T) {
+	app := newUnlockedAuditApp(t)
+	reads := map[string]func() error{
+		"AuditService.GetEntries": func() error {
+			_, err := app.auditService.GetEntries(nil)
+			return err
+		},
+		"AuditService.ExportEntries": func() error {
+			_, err := app.auditService.ExportEntries("json", nil)
+			return err
+		},
+		"AdminService.GetAuditLogs": func() error {
+			_, err := app.adminService.GetAuditLogs(nil)
+			return err
+		},
+		"AdminService.ExportAuditLogs": func() error {
+			_, err := app.adminService.ExportAuditLogs("json")
+			return err
+		},
+	}
+
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	stopReaders := sync.OnceFunc(func() {
+		close(stop)
+		readers.Wait()
+	})
+	defer stopReaders()
+	for name, read := range reads {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				var denied *services.AuditReadDeniedError
+				if err := read(); err != nil && (!errors.As(err, &denied) || denied.Reason != "no authorizer") {
+					t.Errorf("%s: %v", name, err)
+					return
+				}
+			}
+		})
+	}
+
+	for range 4 {
+		lockAuditApp(t, app)
+		requireStartupRefusesAuditReads(t, app)
+		require.NoError(t, app.appLockService.Unlock(auditReadPassword))
+		requireAuditReadsAllowed(t, app)
+	}
+	stopReaders()
+}
+
+// TestApp_ShutdownDropsAuditAuthorizer verifies that the four audit reads
+// refuse after the shutdown, and that the lock hook does not allow them again.
+func TestApp_ShutdownDropsAuditAuthorizer(t *testing.T) {
+	app := newUnlockedAuditApp(t)
+	requireAuditReadsAllowed(t, app)
+
+	app.shutdown(context.Background())
+	requireStartupRefusesAuditReads(t, app)
+
+	app.onLockStateChanged()
+	requireStartupRefusesAuditReads(t, app)
+}
+
+// fixedAuditAuthorizerSource is an embedded service with RBAC.
+type fixedAuditAuthorizerSource struct{}
+
+func (fixedAuditAuthorizerSource) EnabledAuthorizer() xkmssdk.QRDBAuthorizer {
+	return &auditReadGrantAuthorizer{subject: "auditor"}
+}
+
+// TestApp_SyncAuditAuthorizerFollowsBarrier verifies for each state of the
+// barrier whether the audit services get the authorizer.
+func TestApp_SyncAuditAuthorizerFollowsBarrier(t *testing.T) {
+	create := func(t *testing.T, app *App) {
+		t.Helper()
+		require.NoError(t, app.barrierService.Initialize(auditReadPassword, "passphrase"))
+	}
+	tests := []struct {
+		name          string
+		behindBarrier bool
+		prepare       func(t *testing.T, app *App)
+		allowed       bool
+	}{
+		{name: "no barrier service", prepare: func(_ *testing.T, app *App) { app.barrierService = nil }, allowed: true},
+		{name: "installation without a barrier", prepare: func(*testing.T, *App) {}, allowed: true},
+		{name: "key store behind an unsealed barrier", behindBarrier: true, prepare: create, allowed: true},
+		{name: "key store behind a sealed barrier", behindBarrier: true, prepare: sealBarrierOnDisk},
+		{name: "plain key store beside a sealed barrier", prepare: sealBarrierOnDisk},
+		{name: "key store behind a barrier that is gone", behindBarrier: true, prepare: func(*testing.T, *App) {}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newWiredApp(t)
+			require.NoError(t, app.auditStore.LogCryptoOperation(appInitAuditOp, "software", "key-a", "dev", "dev", true, nil, 1))
+			BindAuditIdentity(app, context.Background(), xkmssdk.QRDBIdentity{Subject: "auditor", TenantID: "system"})
+			tt.prepare(t, app)
+			app.setAuditAuthorizerSource(fixedAuditAuthorizerSource{}, tt.behindBarrier)
+
+			app.syncAuditAuthorizer()
+
+			if tt.allowed {
+				requireAuditReadsAllowed(t, app)
+				return
+			}
+			requireStartupRefusesAuditReads(t, app)
+		})
+	}
 }
 
 // TestApp_FailedAutoUnsealDropsAuditAuthorizer verifies that the four audit
