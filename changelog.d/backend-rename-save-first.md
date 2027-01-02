@@ -1,0 +1,1 @@
+**admin**: renaming a backend changes nothing when the configuration cannot be loaded or saved. Before, the call failed but the window showed the new name until the next start ([#114](https://github.com/automate-the-things/go-xkey/issues/114)).
