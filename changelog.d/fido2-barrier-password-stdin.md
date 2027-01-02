@@ -1,0 +1,1 @@
+**fido2**: `xkey fido2 --barrier-password-stdin` reads standard input once, when the barrier asks for its password, and not at all when the barrier needs none. Input that cannot be read or is empty stops the start, and no PIN is read from standard input in the same call ([#112](https://github.com/automate-the-things/go-xkey/issues/112)).

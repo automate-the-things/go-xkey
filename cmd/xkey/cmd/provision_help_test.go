@@ -16,9 +16,14 @@ var (
 	helpFlagPattern = regexp.MustCompile(`--[a-z][a-z0-9-]*`)
 
 	// helpInvocationPattern matches a call of xkey in help text, up to the
-	// end of the line, a quote or a shell operator.
-	helpInvocationPattern = regexp.MustCompile(`\bxkey [^\n"'|;&]*`)
+	// end of the line, a shell operator or the quote that ends the call. A
+	// quote that starts an argument is part of the call, with all it holds.
+	helpInvocationPattern = regexp.MustCompile(
+		`\bxkey (?:"[^"\n]*"|'[^'\n]*')?(?:[ =](?:"[^"\n]*"|'[^'\n]*')|[^\n"'|;&])*`)
 )
+
+// barrierPasswordFlags are the flags that give a barrier password.
+var barrierPasswordFlags = []string{"--barrier-password-stdin", "--barrier-password-file"}
 
 // helpFlagRef is one long flag named in help text, with the command that must
 // have it.
@@ -56,7 +61,7 @@ func textFlagRefs(t *testing.T, cmd *cobra.Command, texts ...string) []helpFlagR
 			if strings.HasPrefix(word, "-") {
 				break
 			}
-			path = append(path, word)
+			path = append(path, strings.Trim(word, `"'`))
 		}
 		target, _, err := RootCmd.Find(path)
 		require.NoError(t, err, "a text of %q calls %q", cmd.CommandPath(), call)
@@ -69,6 +74,26 @@ func textFlagRefs(t *testing.T, cmd *cobra.Command, texts ...string) []helpFlagR
 		refs = append(refs, helpFlagRef{cmd: cmd, flag: flag})
 	}
 	return refs
+}
+
+// A quoted argument does not end a call, so the flag after it belongs to the
+// command that is called; the quotes around a call do.
+func TestTextFlagRefs_QuotedArgument(t *testing.T) {
+	chrome, _, err := RootCmd.Find([]string{"extension", "install", "chrome"})
+	require.NoError(t, err)
+	valid := helpFlagRef{cmd: chrome, flag: "--profile-dir"}
+	refused := helpFlagRef{cmd: chrome, flag: "--chrome-profile-dir"}
+	assert.NotNil(t, chrome.Flag("profile-dir"))
+	assert.Nil(t, chrome.Flag("chrome-profile-dir"))
+
+	for text, want := range map[string][]helpFlagRef{
+		`xkey extension install "chrome" --profile-dir "$DIR"`:               {valid},
+		`xkey extension install "chrome" --chrome-profile-dir "$DIR"`:        {refused},
+		`xkey extension install 'chrome' --profile-dir='a dir'`:              {valid},
+		`run "xkey extension install chrome --profile-dir DIR" or "--agent"`: {valid, {cmd: provisionCmd, flag: "--agent"}},
+	} {
+		assert.Equal(t, want, textFlagRefs(t, provisionCmd, text), "%s", text)
+	}
 }
 
 // TestProvisionHelp_NamesOnlyFlagsThatExist proves every flag named in the
@@ -89,7 +114,10 @@ func TestProvisionHelp_NamesOnlyFlagsThatExist(t *testing.T) {
 	// example, and a call of another command in a flag description.
 	chrome, _, err := RootCmd.Find([]string{"extension", "install", "chrome"})
 	require.NoError(t, err)
-	assert.Contains(t, refs, helpFlagRef{cmd: provisionCmd, flag: "--barrier-password-stdin"})
+	for _, flag := range barrierPasswordFlags {
+		assert.Contains(t, refs, helpFlagRef{cmd: provisionCmd, flag: flag})
+	}
+	assert.Contains(t, provisionCmd.Long, barrierPasswordSource.envVar)
 	assert.Contains(t, refs, helpFlagRef{cmd: provisionCmd, flag: "--agent"})
 	assert.Contains(t, refs, helpFlagRef{cmd: chrome, flag: "--profile-dir"})
 }

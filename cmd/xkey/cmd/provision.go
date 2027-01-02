@@ -22,7 +22,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -254,11 +253,11 @@ func resolveProvisionHome() (string, error) {
 	if home == "" {
 		return "", ErrProvisionHomeRequired
 	}
-	abs, err := filepath.Abs(home)
+	path, err := xhome.SystemPath(home)
 	if err != nil {
 		return "", &ProvisionError{Step: "resolve_home", Err: err}
 	}
-	return abs, nil
+	return path, nil
 }
 
 // The scope and the name of the SSH key provisioning makes for the agent.
@@ -391,7 +390,7 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 	result := &AgentProvisionResult{
 		Agent:      agent,
 		Home:       home.Root,
-		HomeExport: fmt.Sprintf("export XKEY_HOME=%s", home.Root),
+		HomeExport: "export " + xhome.EnvHome + "=" + shellQuote(home.Root),
 		SocketPath: resolvedSocketPath(cmd),
 	}
 

@@ -294,6 +294,46 @@ func TestNewFIDO2Device_SealedPairingOpensItsBarrier(t *testing.T) {
 	}
 }
 
+// The TPM opens a tpm2 barrier without a password alone, so a start that names
+// no password source still gets the barrier that the pairing is sealed under.
+func TestNewFIDO2Device_SealedPairingOpensATPM2BarrierWithoutPassword(t *testing.T) {
+	for _, storage := range []FIDO2StorageType{FIDO2StorageTypeFile, FIDO2StorageTypeMemory} {
+		t.Run(string(storage), func(t *testing.T) {
+			_, phoneDevice, record := pairedSignerPhone(t)
+			home := os.Getenv("HOME")
+			dataDir := backupTestDataDir(home)
+			require.NoError(t, os.MkdirAll(dataDir, 0700))
+			tpm := withTPM2Barrier(t, home, dataDir, "")
+			resetViperForTest(t)
+			t.Setenv("SUDO_USER", "")
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			sealPairingRecord(t, record, dataDir)
+			tpm.unseals = nil
+
+			initiator, served := serveReconnect(t, phoneDevice)
+			withPhoneLink(t, phoneLinkOpeners{
+				backend: func(cfg *phone.PhoneKeyBackendConfig) (*phone.PhoneKeyBackend, error) {
+					return phone.NewPhoneKeyBackendWithTransport(cfg, initiator)
+				},
+			})
+			barriers := recordFIDO2Barriers(t)
+			cfg := seedPINConfig(t, storage, filepath.Join(t.TempDir(), "fido2"), "")
+			cfg.Backend = "phone"
+			cfg.PhoneDevice = record.Name
+			require.False(t, cfg.lazyBarrierPassword().given(), "the start must name no password source")
+
+			device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+			require.NoError(t, err)
+			require.NoError(t, <-served, "phone responder failed")
+			assert.Len(t, *barriers, 1)
+			assert.Equal(t, []string{""}, tpm.unseals)
+			require.NoError(t, device.Close())
+		})
+	}
+}
+
 // Under sudo the passkeys are in root's barrier and the pairing in the
 // invoking user's: one read of the password file opens both, and only the
 // daemon's own stays open.
