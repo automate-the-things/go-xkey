@@ -6540,13 +6540,19 @@ jobs:
   # expression, and CI Gate checks the job as `full`. On a pull request the
   # steps run only when a path the app is built from changed; on every other
   # event they always run. Not in MQ_PROOF_JOBS, for the reason xkey-legs
-  # gives, so the `if:` reads no mq_skip.
+  # gives, so the `if:` reads no mq_skip. The tests share one backend and run
+  # one at a time, so the suite is split over three runners: each test runs in
+  # exactly one part. The result of the job is red when any part is.
   playwright:
-    name: Playwright [xKey GUI]
+    name: Playwright [xKey GUI, ${{ matrix.part }}/3]
     runs-on: ubuntu-latest
     needs: [preflight]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     permissions:
       contents: read
     steps:
@@ -6599,6 +6605,8 @@ jobs:
 
       - name: make playwright-test-docker
         if: ${{ steps.app.outputs.changed != 'false' }}
+        env:
+          E2E_SHARD: ${{ matrix.part }}/3
         run: make playwright-test-docker
 
       # The container writes both below the checkout it mounts. A run that
@@ -6606,7 +6614,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ failure() || cancelled() }}
         with:
-          name: playwright-report-${{ github.run_attempt }}
+          name: playwright-report-${{ matrix.part }}-${{ github.run_attempt }}
           path: |
             frontend/playwright-report/
             frontend/test-results/
