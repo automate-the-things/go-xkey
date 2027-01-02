@@ -74,7 +74,11 @@ Agent-enrollment surface (`cmd/xkey/cmd/device_enroll.go`):
   swappable in tests, that writes each file of an enrollment.
 - Errors: `ErrDeviceEnrollServerRequired`, `ErrDeviceEnrollServerInvalid`,
   `ErrDeviceEnrollCodeUnsupported`, `ErrDeviceEnrollMasterUnreachable`,
-  `ErrDeviceEnrollTrustAnchorInvalid`.
+  `ErrDeviceEnrollTrustAnchorInvalid`, `ErrDeviceEnrollInUse` (another
+  enrollment is writing to the same certificate directory),
+  `ErrDeviceEnrollNotRegularFile` (the path of an enrollment file holds something
+  else, such as a directory or a symlink). With each of the last two, no
+  enrollment file is replaced.
 - File constants: `deviceEnrollKeyFile` (`agent-key.pem`, mode 0600),
   `deviceEnrollCSRFile` (`agent-csr.pem`), `deviceEnrollCertFile`
   (`agent-cert.pem`), `deviceEnrollCAFile` (`ca-cert.pem`) — all written under

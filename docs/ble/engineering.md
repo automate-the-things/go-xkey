@@ -35,6 +35,9 @@
   once for each connect, and the phone is scanned again. A transport that
   implements `StaleEntryRemover` and reports that it removed nothing saves the
   second scan.
+- **The scan found the phone at another address.** The saved entry is not
+  cleaned, and there is no second scan for it. The connect goes to the address
+  that the scan found. The saved address goes along only for the log.
 - **The scan failed or found no phone.** The saved address is the fallback, and
   only a transport that implements `UnconfirmedConnector` connects to it. With
   any other transport that attempt is skipped, and the connect ends with

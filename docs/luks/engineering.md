@@ -126,7 +126,10 @@ Order of operations, each gated on the previous one succeeding:
 
 If any of steps 2–5 fails, the function returns before deleting the source
 or the staging copy. If the removal of the source in step 6 fails, part of the
-source can be gone, and the staging copy is kept. In both cases the staging directory is left on disk and its path is
+source can be gone, and the staging copy is kept. If only the `CheckPath` after
+that removal fails, the files of the source are already gone, and the staging copy
+is kept as well. The volume is locked then and holds the verified copy. Both
+failures of step 6 are errors of the operation `remove_original`. In all these cases the staging directory is left on disk and its path is
 written to `out` (`"Migration failed: staged copy preserved at %s"`, followed
 by a warning that the directory holds an unencrypted copy of the secrets and
 should be securely deleted once what is needed has been copied out). A failed
@@ -184,7 +187,8 @@ instead of being deleted; a still-mounted directory holds the copied data,
 and removing it would delete that data. If `IsMounted()` itself returns an
 error, the directory is likewise left in place with a warning. Only when
 `IsMounted()` returns `false` without error does it call
-`os.RemoveAll(tmpMount)`.
+`os.Remove(tmpMount)`, which removes only an empty directory. When that fails, it
+writes a warning to `out`.
 
 On a copy failure, `importDataToVolume` also attempts a best-effort
 `vol.Lock()`; if that itself fails, it reports that `tmpMount` is still

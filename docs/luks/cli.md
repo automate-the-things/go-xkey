@@ -190,7 +190,9 @@ After `--cleanup`, the app refuses password imports into the directory that is
 left. Fails
 with `ImportDataError` if
 `--source` does not exist or is empty, or if the LUKS volume at `--path`
-does not exist yet (create it first with `luks2 seal`). Requires root.
+does not exist yet (create it first with `luks2 seal`). A source that holds only
+the container does not count as empty, so a second run after `--cleanup` does not
+fail for that reason. Requires root.
 
 ## migrate — move to a new or larger container
 
