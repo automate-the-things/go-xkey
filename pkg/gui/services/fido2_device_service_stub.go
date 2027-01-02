@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/notify"
@@ -53,14 +54,18 @@ type FIDO2DeviceStatus struct {
 	Reason                 string `json:"reason,omitempty"`
 	RawReason              string `json:"raw_reason,omitempty"`
 	AuthenticatorAvailable bool   `json:"authenticator_available"` // Authenticator works via IPC even when UHID unavailable
+	// PasskeyNotice says which passkeys made in the app are lost when it closes,
+	// or that the app cannot tell. Empty when passkeys last.
+	PasskeyNotice string `json:"passkey_notice,omitempty"`
 }
 
 // FIDO2DeviceService is a stub for non-Linux platforms where UHID is not available.
 // All lifecycle methods return ErrFIDO2UHIDNotAvailable.
 type FIDO2DeviceService struct {
-	log         *slog.Logger
-	auditLogger audit.Logger
-	lastError   string
+	log           *slog.Logger
+	auditLogger   audit.Logger
+	lastError     string
+	passkeyNotice atomic.Value // stores string
 }
 
 // NewFIDO2DeviceService creates a new FIDO2DeviceService stub.
@@ -80,6 +85,16 @@ func (s *FIDO2DeviceService) SetEmitFunc(_ func(eventType string, data any)) {}
 // device is not running. This is surfaced by GetStatus in the Reason field.
 func (s *FIDO2DeviceService) SetLastError(reason string) {
 	s.lastError = reason
+}
+
+// SetFIDO2PasskeyNotice records the statement GetStatus carries about how
+// long passkeys last; an empty notice clears it. It is a function and not a
+// method because every exported method of the service is bound to the
+// frontend, which must not set the statement.
+func SetFIDO2PasskeyNotice(s *FIDO2DeviceService, notice string) {
+	if s != nil {
+		s.passkeyNotice.Store(notice)
+	}
 }
 
 // SetAuditLogger is a no-op on non-Linux platforms.
@@ -107,6 +122,9 @@ func (s *FIDO2DeviceService) IsRunning() bool {
 func (s *FIDO2DeviceService) GetStatus() *FIDO2DeviceStatus {
 	status := &FIDO2DeviceStatus{
 		Running: false,
+	}
+	if notice, ok := s.passkeyNotice.Load().(string); ok {
+		status.PasskeyNotice = notice
 	}
 	if s.lastError != "" {
 		status.Reason = s.lastError

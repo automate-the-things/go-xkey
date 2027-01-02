@@ -2524,6 +2524,7 @@ export namespace services {
 	    reason?: string;
 	    raw_reason?: string;
 	    authenticator_available: boolean;
+	    passkey_notice?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new FIDO2DeviceStatus(source);
@@ -2539,6 +2540,7 @@ export namespace services {
 	        this.reason = source["reason"];
 	        this.raw_reason = source["raw_reason"];
 	        this.authenticator_available = source["authenticator_available"];
+	        this.passkey_notice = source["passkey_notice"];
 	    }
 	}
 	export class FIDO2RPPolicy {
