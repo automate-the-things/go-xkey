@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import Pairing from './Pairing.svelte';
@@ -322,8 +322,8 @@ describe('Pairing view key backend switch', () => {
     removeBackend();
   });
 
-  async function findSwitch(view: ReturnType<typeof render>, name = 'Pixel'): Promise<HTMLElement> {
-    return view.findByRole('switch', { name: `Use ${name} as a key backend` });
+  async function findSwitch(name = 'Pixel'): Promise<HTMLElement> {
+    return screen.findByRole('switch', { name: `Use ${name} as a key backend` });
   }
 
   function errors(): string[] {
@@ -331,8 +331,8 @@ describe('Pairing view key backend switch', () => {
   }
 
   it('makes the phone a key backend by its name and takes that back', async () => {
-    const view = render(Pairing);
-    const sw = await findSwitch(view);
+    render(Pairing);
+    const sw = await findSwitch();
     expect(sw).toHaveAttribute('aria-checked', 'false');
 
     await fireEvent.click(sw);
@@ -349,8 +349,8 @@ describe('Pairing view key backend switch', () => {
     svc.PhoneService.SetDeviceAsBackend = vi.fn(async () => {
       throw new Error('config is read-only');
     });
-    const view = render(Pairing);
-    const sw = await findSwitch(view);
+    render(Pairing);
+    const sw = await findSwitch();
     await fireEvent.click(sw);
 
     await vi.waitFor(() => expect(errors()).toHaveLength(1));
@@ -362,8 +362,8 @@ describe('Pairing view key backend switch', () => {
   it('keeps the switch unchanged and unusable while the call runs', async () => {
     let finish: () => void = () => {};
     svc.PhoneService.SetDeviceAsBackend = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
-    const view = render(Pairing);
-    const sw = await findSwitch(view);
+    render(Pairing);
+    const sw = await findSwitch();
     await fireEvent.click(sw);
 
     expect(sw).toBeDisabled();
@@ -378,7 +378,7 @@ describe('Pairing view key backend switch', () => {
 
   it('gives an extension and an agent no switch', async () => {
     const view = render(Pairing);
-    await findSwitch(view);
+    await findSwitch();
     await vi.waitFor(() => expect(view.getByText('Builder')).toBeInTheDocument());
     await vi.waitFor(() => expect(view.getByText(`Extension (${origin})`)).toBeInTheDocument());
     expect(view.getAllByRole('switch')).toHaveLength(1);
@@ -414,15 +414,15 @@ describe('Pairing view key backend switch', () => {
 
   it('keeps the stored value when the phone connects and when the view opens again', async () => {
     stored = [listed('Pixel', address, true)];
-    const view = render(Pairing);
-    expect(await findSwitch(view)).toHaveAttribute('aria-checked', 'true');
+    render(Pairing);
+    expect(await findSwitch()).toHaveAttribute('aria-checked', 'true');
 
     emitPhoneConnected('Pixel', address);
     await tick();
-    expect(await findSwitch(view)).toHaveAttribute('aria-checked', 'true');
+    expect(await findSwitch()).toHaveAttribute('aria-checked', 'true');
 
     cleanup();
-    const again = render(Pairing);
-    expect(await findSwitch(again)).toHaveAttribute('aria-checked', 'true');
+    render(Pairing);
+    expect(await findSwitch()).toHaveAttribute('aria-checked', 'true');
   });
 });
