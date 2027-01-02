@@ -24,7 +24,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -179,7 +182,7 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	}
 
 	// 2. Create logger.
-	logger, logCloser, err := createServeLogger(cmd)
+	logger, auditLogger, logCloser, err := createServeLogger(cmd)
 	if err != nil {
 		return err
 	}
@@ -215,7 +218,6 @@ func runExtensionServe(cmd *cobra.Command, _ []string) error {
 	passwordSvc := services.NewStaticPasswordService(nil)
 	oathSvc := services.NewOATHService(nil)
 
-	auditLogger := audit.NewSlogLogger(logger)
 	autofillSvc := services.NewAutoFillService(passwordSvc, oathSvc, appLockSvc, auditLogger, logger)
 
 	noBarrier, _ := cmd.Flags().GetBool("no-barrier")
@@ -665,24 +667,94 @@ func initHeadlessAuthenticator(backend xkms.StorageBackend, pinSvc *services.PIN
 	return auth, nil
 }
 
-// createServeLogger creates an slog.Logger based on command flags. If --log-file
-// is set, the logger writes to that file; otherwise it writes to stderr.
-func createServeLogger(cmd *cobra.Command) (*slog.Logger, io.Closer, error) {
+// createServeLogger creates an slog.Logger based on command flags, and the audit
+// logger beside it, which does not follow --log-level. If --log-file is set,
+// both write to that file; otherwise they write to stderr.
+func createServeLogger(cmd *cobra.Command) (*slog.Logger, *serveAuditLogger, io.Closer, error) {
 	levelStr, _ := cmd.Flags().GetString("log-level")
-	level := parseSlogLevel(levelStr)
+	options := &slog.HandlerOptions{Level: parseSlogLevel(levelStr)}
 
 	logFile, _ := cmd.Flags().GetString("log-file")
 	if logFile != "" {
 		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
-			return nil, nil, &SentinelCauseError{Sentinel: ErrServeLogFileOpenFailed, Cause: err}
+			return nil, nil, nil, &SentinelCauseError{Sentinel: ErrServeLogFileOpenFailed, Cause: err}
 		}
-		handler := slog.NewJSONHandler(f, &slog.HandlerOptions{Level: level})
-		return slog.New(handler), f, nil
+		return slog.New(slog.NewJSONHandler(f, options)), newServeAuditLogger(f), f, nil
 	}
 
-	handler := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level})
-	return slog.New(handler), nil, nil
+	return slog.New(slog.NewJSONHandler(os.Stderr, options)), newServeAuditLogger(os.Stderr), nil, nil
+}
+
+// serveAuditLogger writes the audit events to the log of the server. Unlike the
+// diagnostic logger it does not follow --log-level, and an event of the
+// autofill service that could not be written is an error.
+type serveAuditLogger struct {
+	*audit.SlogLogger
+
+	mu      sync.Mutex // one event at a time, so failure belongs to it
+	failure *atomic.Pointer[error]
+}
+
+// newServeAuditLogger returns an audit logger that writes to w.
+func newServeAuditLogger(w io.Writer) *serveAuditLogger {
+	failure := &atomic.Pointer[error]{}
+	handler := &serveAuditHandler{
+		Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}),
+		failure: failure,
+	}
+	return &serveAuditLogger{SlogLogger: audit.NewSlogLogger(slog.New(handler)), failure: failure}
+}
+
+// Log implements audit.Logger.
+func (l *serveAuditLogger) Log(e audit.Entry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failure.Store(nil)
+	if err := l.SlogLogger.Log(e); err != nil {
+		return err
+	}
+	cause := l.failure.Load()
+	if cause == nil || e.Operation.Severity() == audit.SeverityInformational {
+		return nil
+	}
+	return &audit.ErrAuditWriteFailed{Operation: e.Operation, Cause: *cause}
+}
+
+// LogServiceEvent implements audit.Logger.
+func (l *serveAuditLogger) LogServiceEvent(op audit.OperationType, details map[string]any) error {
+	return l.Log(audit.Entry{Timestamp: time.Now(), Operation: op, Success: true, Details: details})
+}
+
+// serveAuditHandler keeps the error of a failed write, which slog.Logger
+// discards. It returns the error too, so it acknowledges its writes.
+type serveAuditHandler struct {
+	slog.Handler
+	failure *atomic.Pointer[error]
+}
+
+var _ audit.AcknowledgingHandler = (*serveAuditHandler)(nil)
+
+// AcknowledgesWrites implements audit.AcknowledgingHandler.
+func (h *serveAuditHandler) AcknowledgesWrites() bool { return true }
+
+// Handle implements slog.Handler.
+func (h *serveAuditHandler) Handle(ctx context.Context, r slog.Record) error {
+	err := h.Handler.Handle(ctx, r)
+	if err != nil {
+		h.failure.Store(&err)
+	}
+	return err
+}
+
+// WithAttrs implements slog.Handler.
+func (h *serveAuditHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &serveAuditHandler{Handler: h.Handler.WithAttrs(attrs), failure: h.failure}
+}
+
+// WithGroup implements slog.Handler.
+func (h *serveAuditHandler) WithGroup(name string) slog.Handler {
+	return &serveAuditHandler{Handler: h.Handler.WithGroup(name), failure: h.failure}
 }
 
 // parseSlogLevel converts a string log level to an slog.Level.

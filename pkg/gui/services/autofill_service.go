@@ -701,7 +701,7 @@ func (s *AutoFillService) auditCredentialEvent(op audit.OperationType, domain, u
 		"username": username,
 	}
 	if failure != nil {
-		details["error"] = failure.Error()
+		return s.auditStore.Log(audit.Entry{Timestamp: time.Now(), Operation: op, Error: failure.Error(), Details: details})
 	}
 	return s.auditStore.LogServiceEvent(op, details)
 }
