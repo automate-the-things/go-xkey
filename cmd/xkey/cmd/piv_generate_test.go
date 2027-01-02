@@ -411,7 +411,7 @@ func TestLookUpPIVSlot_PKCS11(t *testing.T) {
 		"unlisted key":                      {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true}, want: inSlot.signer.Public()},
 		"empty slot":                        {token: &fakePIVToken{hasSlots: true}},
 		"empty token without slots":         {token: &fakePIVToken{}},
-		"key not found in an occupied slot": {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true, slotErr: errTokenNoKeyForTest}, wantErr: ErrPIVSlotStateUnknown},
+		"key not found in an occupied slot": {token: &fakePIVToken{unlisted: []tokenKey{inSlot}, hasSlots: true, slotErr: errTokenNoKeyForTest}, wantErr: errPIVSlotStateUnknown},
 		"token failure":                     {token: &fakePIVToken{hasSlots: true, slotErr: errTokenForTest}, wantErr: errTokenForTest},
 		"keys cannot be listed":             {token: &fakePIVToken{hasSlots: true, listErr: errTokenForTest}, wantErr: errTokenForTest},
 		"another slot's key has the name":   {token: &fakePIVToken{listed: []tokenKey{misnamed}, hasSlots: true}, wantErr: errPIVSlotKeyAmbiguous},
