@@ -69,6 +69,7 @@ None open.
 
 ## Later
 
+- **unattested-phone** — a phone that cannot be verified can be used where the setting allows it, off by default, and is marked as unattested — [#545](https://github.com/automate-the-things/go-xkey/issues/545), [plan](docs/plans/545.md), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
 - **policy-phone-push** — `xkey policy push` hands the organization's signed policy to a paired phone and reports its answer — [#628](https://github.com/automate-the-things/go-xkey/issues/628), [docs/plans/628.md](docs/plans/628.md) — blocked: waits on `signed-policy-file` and [go-xkms#4677](https://github.com/automate-the-things/go-xkms/issues/4677)
 - **phone-boot-key-list** — a phone with its own, self-signed system is accepted when its boot key is on a kept list — [#566](https://github.com/automate-the-things/go-xkey/issues/566), [SPEC](docs/SPEC.md#features) — open
