@@ -362,11 +362,12 @@ func TestSSHAuthorizedKeyService_AuditHidesTheLineInAStoreError(t *testing.T) {
 	bare := strings.TrimSuffix(line, " "+comment)
 
 	for name, tc := range map[string]struct{ entry, text, fault, reason string }{
-		"line":                  {"laptop", line, "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
-		"line with a break":     {"laptop", line + "\n", "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
-		"quoted line":           {"laptop", "from=\"10.0.0.1\" " + line, fmt.Sprintf("cannot write %q", "from=\"10.0.0.1\" "+line), "cannot write \"" + fingerprint + "\""},
-		"key data":              {"laptop", line, "cannot write <" + blob + ">", "cannot write <" + fingerprint + ">"},
-		"line and the key data": {"laptop", line, line + ": " + blob, fingerprint + ": " + fingerprint},
+		"line":                     {"laptop", line, "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
+		"line with a break":        {"laptop", line + "\n", "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
+		"quoted line":              {"laptop", "from=\"10.0.0.1\" " + line, fmt.Sprintf("cannot write %q", "from=\"10.0.0.1\" "+line), "cannot write \"" + fingerprint + "\""},
+		"quoted line with a break": {"laptop", "from=\"10.0.0.1\" " + line + "\n", fmt.Sprintf("cannot write %q", "from=\"10.0.0.1\" "+line), "cannot write \"" + fingerprint + "\""},
+		"key data":                 {"laptop", line, "cannot write <" + blob + ">", "cannot write <" + fingerprint + ">"},
+		"line and the key data":    {"laptop", line, line + ": " + blob, fingerprint + ": " + fingerprint},
 		"name without the comment of the line": {bare, line, "cannot write <" + line + "> as <" + bare + ">",
 			"cannot write <" + fingerprint + "> as <" + fingerprint + ">"},
 		"name with a comment the line has not": {line, bare, "cannot write <" + bare + "> as <" + line + ">",
@@ -385,6 +386,7 @@ func TestSSHAuthorizedKeyService_AuditHidesTheLineInAStoreError(t *testing.T) {
 			require.ErrorContains(t, err, tc.fault)
 			requireNoKeyLine(t, log, line)
 			require.NotContains(t, fmt.Sprintf("%+v", log.entries), comment)
+			require.NotContains(t, fmt.Sprintf("%+v", log.entries), "10.0.0.1")
 			keyID := tc.entry
 			if keyID != "laptop" {
 				keyID = fingerprint
