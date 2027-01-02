@@ -54,9 +54,9 @@ var (
 	// the question whether to replace what it holds.
 	ErrPIVReplaceNotConfirmed = errors.New("piv: the slot is not empty and no answer could be read; use --force to replace what it holds")
 
-	// ErrPIVSlotStateUnknown indicates a token that found no key for the slot
+	// errPIVSlotStateUnknown indicates a token that found no key for the slot
 	// but does not say that the slot is empty.
-	ErrPIVSlotStateUnknown = errors.New("piv: the token does not say whether the slot is empty, so nothing is changed")
+	errPIVSlotStateUnknown = errors.New("piv: the token does not say whether the slot is empty, so nothing is changed")
 
 	// ErrPIVCASignedUnsupported indicates the ca-signed output format, for
 	// which xkey has no certificate authority.
@@ -471,7 +471,7 @@ func lookUpPIVSlot(ctx context.Context, backend PIVBackendType, storage xkms.PIV
 	case errors.Is(err, ErrPIVSlotKeyNotFound):
 	case errors.Is(err, xkms.ErrBackendKeyNotFound):
 		if emptyErr := checkPIVTokenSlotEmpty(ctx, backend, slot); emptyErr != nil {
-			return pivSlotContents{}, &SentinelCauseError{Sentinel: ErrPIVSlotStateUnknown, Cause: errors.Join(err, emptyErr)}
+			return pivSlotContents{}, &SentinelCauseError{Sentinel: errPIVSlotStateUnknown, Cause: errors.Join(err, emptyErr)}
 		}
 	default:
 		return pivSlotContents{}, err
