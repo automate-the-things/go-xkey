@@ -101,7 +101,7 @@ var pcrProfileTable = map[int]string{
 // pcrLinuxTable is what Linux does with the operating system's registers.
 var pcrLinuxTable = map[int]string{
 	8:  "GRUB: its commands and the kernel's command line",
-	9:  "the files that were loaded, and the load options of the kernel's own stub",
+	9:  "GRUB: the files it loads; the kernel's own EFI stub: the initrd and the stub's load options",
 	10: "the kernel's integrity measurements",
 	11: "systemd-stub: the unified kernel image",
 	12: "systemd-stub: the command line and configuration given to a unified kernel image",
@@ -205,22 +205,41 @@ func TestTPMPCRs_TextLabelsMatchHelp(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-// TestTPMPCRs_DesktopViewsMatchHelp: both desktop views give registers 0 to 7
-// the words of the help.
+// TestTPMPCRs_DesktopViewsMatchHelp: the desktop's file of registers gives
+// both lists of the help, and both views take their words from it.
 func TestTPMPCRs_DesktopViewsMatchHelp(t *testing.T) {
-	viewLine := regexp.MustCompile(`(?m)^    (\d+)(-\d+)?: ["'](.+)["'],$`)
+	src := filepath.Join("..", "..", "..", "frontend", "src")
+	source, err := os.ReadFile(filepath.Join(src, "lib", "utils", "pcrUses.ts"))
+	require.NoError(t, err)
+
+	useLine := regexp.MustCompile(`(?m)^  (\d+)(-\d+)?: ["'](.+)["'],$`)
+	for name, uses := range map[string][]pcrUse{
+		"pcrProfileUses": pcrProfileUses,
+		"pcrLinuxUses":   pcrLinuxUses,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, rest, found := strings.Cut(string(source), "export const "+name+":")
+			require.True(t, found, "the file has no such list")
+			list, _, found := strings.Cut(rest, "\n};")
+			require.True(t, found, "the list has no end")
+
+			want := map[int]string{}
+			for _, use := range uses {
+				for register := use.first; register <= use.last; register++ {
+					want[register] = use.holds
+				}
+			}
+			assert.Equal(t, want, pcrList(t, useLine, list))
+		})
+	}
+
 	for _, view := range []string{"TPM.svelte", "TPMInfo.svelte"} {
 		t.Run(view, func(t *testing.T) {
-			source, err := os.ReadFile(filepath.Join("..", "..", "..", "frontend", "src", "views", view))
+			source, err := os.ReadFile(filepath.Join(src, "views", view))
 			require.NoError(t, err)
-			_, rest, found := strings.Cut(string(source), "const pcrDescriptions")
-			require.True(t, found, "the view has no list of registers")
-			list, _, _ := strings.Cut(rest, "};")
-
-			words := pcrList(t, viewLine, list)
-			for register := range 8 {
-				assert.Equal(t, pcrProfileTable[register], words[register], "register %d", register)
-			}
+			assert.Contains(t, string(source), "import { pcrDescription } from '$lib/utils/pcrUses';")
+			assert.Contains(t, string(source), "description: pcrDescription(pcr.index),")
+			assert.NotContains(t, string(source), "pcrDescriptions")
 		})
 	}
 }

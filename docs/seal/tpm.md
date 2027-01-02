@@ -91,13 +91,16 @@ Common uses on Linux, depending on the boot loader:
 | Register | Holds on Linux |
 |---|---|
 | 8 | GRUB: its commands and the kernel's command line |
-| 9 | the files that were loaded, and the load options of the kernel's own stub |
+| 9 | GRUB: the files it loads; the kernel's own EFI stub: the initrd and the stub's load options |
 | 10 | the kernel's integrity measurements |
 | 11 | systemd-stub: the unified kernel image |
 | 12 | systemd-stub: the command line and configuration given to a unified kernel image |
 | 13 | systemd-stub: the system extensions |
 | 14 | shim: the state of the machine owner keys |
 | 15 | systemd: the identity of the machine and its volumes |
+
+To read more: "Measured Boot" in the GRUB manual, and the systemd page
+"TPM2 PCR Measurements Made by systemd".
 
 `xkey tpm quote` signs PCR values with the IAK, so run `install` first:
 
