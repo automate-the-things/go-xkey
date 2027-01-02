@@ -46,6 +46,15 @@ func waitLimit(left time.Duration) time.Duration {
 	return left / 2
 }
 
+// waitLimitOf returns how long a wait of t that starts now may take.
+func waitLimitOf(t *testing.T) time.Duration {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		return waitLimit(time.Until(deadline))
+	}
+	return waitWithoutDeadline
+}
+
 // waitUntil waits for something that must happen: until ready reports true. It
 // returns an endedEarlyError when the code under test, which sends its result
 // to done, ends first, and errWaitLimit when the deadline of the test binary is
@@ -53,11 +62,7 @@ func waitLimit(left time.Duration) time.Duration {
 // ready may still run, so the caller leaves alone what ready writes.
 func waitUntil(t *testing.T, done <-chan error, ready func() bool) error {
 	t.Helper()
-	limit := waitWithoutDeadline
-	if deadline, ok := t.Deadline(); ok {
-		limit = waitLimit(time.Until(deadline))
-	}
-	return waitUntilLimit(limit, done, ready)
+	return waitUntilLimit(waitLimitOf(t), done, ready)
 }
 
 // requireUntil is waitUntil for a test that cannot go on without the event,
@@ -73,16 +78,40 @@ func requireUntil(t *testing.T, done <-chan error, what string, ready func() boo
 // the value. what names the event.
 func requireReceive[T any](t *testing.T, events <-chan T, what string) T {
 	t.Helper()
-	var value T
-	requireUntil(t, nil, what, func() bool {
-		select {
-		case value = <-events:
-			return true
-		default:
-			return false
-		}
-	})
+	value, err := receiveWithin(waitLimitOf(t), events)
+	if err != nil {
+		t.Fatalf("waiting for %s: %v", what, err)
+	}
 	return value
+}
+
+// receiveWithin returns the next value from events, the zero value when events
+// is closed, or errWaitLimit when nothing came within limit.
+func receiveWithin[T any](limit time.Duration, events <-chan T) (T, error) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	value, ok := receiveBefore(timer.C, events)
+	if !ok {
+		return value, fmt.Errorf("%w (%s)", errWaitLimit, limit)
+	}
+	return value, nil
+}
+
+// receiveBefore is receiveWithin with the end of the wait given. It reports
+// whether there was a value or a close. When both are ready the event counts.
+func receiveBefore[T any](end <-chan time.Time, events <-chan T) (T, bool) {
+	select {
+	case value := <-events:
+		return value, true
+	case <-end:
+	}
+	select {
+	case value := <-events:
+		return value, true
+	default:
+		var none T
+		return none, false
+	}
 }
 
 // waitUntilLimit is waitUntil with its limit given. It calls ready on another
@@ -179,4 +208,33 @@ func TestRequireReceive_ReturnsTheValueOrTheClose(t *testing.T) {
 	assert.Equal(t, "opened", requireReceive(t, events, "a value"))
 	close(events)
 	assert.Empty(t, requireReceive(t, events, "the close"))
+}
+
+// TestReceiveBefore_TakesAnEventThatIsThereAtTheEnd repeats the wait, because
+// a select takes either of two channels that are ready.
+func TestReceiveBefore_TakesAnEventThatIsThereAtTheEnd(t *testing.T) {
+	end := make(chan time.Time)
+	close(end)
+	for range 200 {
+		events := make(chan string, 1)
+		events <- "opened"
+		value, ok := receiveBefore(end, events)
+		require.True(t, ok, "the event was there when the wait ended")
+		require.Equal(t, "opened", value)
+
+		close(events)
+		value, ok = receiveBefore(end, events)
+		require.True(t, ok, "the close was there when the wait ended")
+		require.Empty(t, value)
+	}
+}
+
+func TestReceiveWithin_LeavesALateEventInTheChannel(t *testing.T) {
+	events := make(chan string, 1)
+	_, err := receiveWithin(30*time.Millisecond, events)
+	require.EqualError(t, err, "it did not happen within the limit of the wait (30ms)")
+	require.ErrorIs(t, err, errWaitLimit)
+
+	events <- "late"
+	assert.Equal(t, "late", requireReceive(t, events, "the late event"))
 }
