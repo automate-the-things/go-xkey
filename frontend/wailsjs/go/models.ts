@@ -391,6 +391,7 @@ export namespace ipc {
 	    exists?: boolean;
 	    password_differs?: boolean;
 	    existing_id?: string;
+	    existing_version?: string;
 	    updated?: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -408,6 +409,7 @@ export namespace ipc {
 	        this.exists = source["exists"];
 	        this.password_differs = source["password_differs"];
 	        this.existing_id = source["existing_id"];
+	        this.existing_version = source["existing_version"];
 	        this.updated = source["updated"];
 	    }
 	

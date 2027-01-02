@@ -6,6 +6,8 @@ import {autofill} from '../models';
 import {authenticator} from '../models';
 import {context} from '../models';
 
+export function CheckCredential(arg1:string,arg2:string,arg3:string):Promise<ipc.AutofillResult>;
+
 export function GetAutoFillPolicy():Promise<ipc.AutofillPolicyResult>;
 
 export function GetCredential(arg1:string,arg2:string):Promise<ipc.AutofillFillResult>;
@@ -21,6 +23,8 @@ export function GetStatus():Promise<ipc.AutofillStatus>;
 export function GetTOTPByID(arg1:string):Promise<ipc.AutofillTOTP>;
 
 export function GetTOTPForDomain(arg1:string):Promise<ipc.AutofillTOTP>;
+
+export function HandleAutofillCheck(arg1:string,arg2:string,arg3:string):Promise<ipc.AutofillResult>;
 
 export function HandleAutofillFocus():Promise<ipc.AutofillResult>;
 
@@ -40,7 +44,7 @@ export function HandleAutofillTOTP(arg1:string):Promise<ipc.AutofillResult>;
 
 export function HandleAutofillTOTPByID(arg1:string):Promise<ipc.AutofillResult>;
 
-export function HandleAutofillUpdate(arg1:string,arg2:string,arg3:string,arg4:string):Promise<ipc.AutofillResult>;
+export function HandleAutofillUpdate(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<ipc.AutofillResult>;
 
 export function IgnoreDomain(arg1:string):Promise<ipc.AutofillResult>;
 
@@ -68,4 +72,4 @@ export function SetRegistrationDir(arg1:string):Promise<void>;
 
 export function SetRequireAuthentication(arg1:boolean):Promise<void>;
 
-export function UpdateCredential(arg1:string,arg2:string,arg3:string,arg4:string):Promise<ipc.AutofillResult>;
+export function UpdateCredential(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<ipc.AutofillResult>;
