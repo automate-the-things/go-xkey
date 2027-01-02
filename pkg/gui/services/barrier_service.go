@@ -906,14 +906,15 @@ var ErrBarrierRecordStale = errors.New("barrier_service: the record of the user 
 // undoPasswordChange re-wraps the root key from newPassword back to
 // currentPassword and puts the binding record back to binding, since a write
 // that failed may still have stored its value. A record that cannot be put back
-// is ErrBarrierRecordStale. The record is left alone when
-// the barrier stays on newPassword. The caller holds the credential
-// transaction.
+// is ErrBarrierRecordStale. When the barrier stays on newPassword, the record
+// of a password of its own is tried once more instead. The caller holds the
+// credential transaction.
 func (s *BarrierService) undoPasswordChange(currentPassword, newPassword string, binding BarrierPINBinding) error {
 	committed, err := s.changePassword(newPassword, currentPassword)
 	if !committed {
 		s.log.Error("barrier: password change not undone", "error", err)
-		return errors.Join(ErrBarrierResealFailed, err)
+		return errors.Join(ErrBarrierResealFailed, err,
+			s.staleRecord(s.writePINBinding(BarrierPINBindingOwnPassword)))
 	}
 	if got, readErr := s.pinBinding(); readErr == nil && got == binding {
 		return err

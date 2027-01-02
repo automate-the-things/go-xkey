@@ -1233,16 +1233,34 @@ func TestBarrierService_ChangePassword_RecordRestoreFails_ReportsStaleRecord(t *
 }
 
 // When the undo fails too, the error says so and the barrier stays on the new
-// password.
+// password. The record is tried once more; when that fails as well, it is
+// reported as stale.
 func TestBarrierService_ChangePassword_RecordWriteFails_UndoFails(t *testing.T) {
-	svc, storage := newRecordFaultBarrier(t, "oldpass", BarrierPINBindingUserPIN)
-	storage.faults = 1
-	storage.failOn(opUpdate, 2, 2)
+	for name, tc := range map[string]struct {
+		faults int
+		record BarrierPINBinding
+		stale  int
+	}{
+		"second record write works": {1, BarrierPINBindingOwnPassword, 0},
+		"second record write fails": {2, BarrierPINBindingUserPIN, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, storage := newRecordFaultBarrier(t, "oldpass", BarrierPINBindingUserPIN)
+			storage.faults = tc.faults
+			storage.failOn(opUpdate, 2, 2)
+			var logged strings.Builder
+			svc.log = slog.New(slog.NewTextHandler(&logged, nil))
 
-	err := svc.ChangePassword("oldpass", "newpass")
-	require.ErrorIs(t, err, errTestStorage)
-	require.ErrorIs(t, err, ErrBarrierResealFailed)
-	requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+			err := svc.ChangePassword("oldpass", "newpass")
+			require.ErrorIs(t, err, errTestStorage)
+			require.ErrorIs(t, err, ErrBarrierResealFailed)
+			require.Equal(t, tc.stale == 1, errors.Is(err, ErrBarrierRecordStale))
+			require.Zero(t, storage.faults, "every record write must have been tried")
+			require.Len(t, logLinesWith(logged.String(), "record="+barrierPINBindingKey), tc.stale)
+			requirePINBinding(t, svc, tc.record)
+			requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+		})
+	}
 }
 
 // A barrier that no password wraps refuses the change and gets no record.
