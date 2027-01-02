@@ -932,22 +932,26 @@ coverage-full: frontend-build
 	@# A pipeline's status is tee's under /bin/sh (no pipefail), and a failing
 	@# test still writes a nonempty profile: the test process's own status is
 	@# carried out of the pipeline in a file, so a failing assertion fails here.
-	@rm -f $(COVERAGE_DIR)/unit.exit; \
+	@# The file is in a directory of this run alone, so that another
+	@# coverage-full at the same time cannot answer for it.
+	@run_dir=$$(mktemp -d "$(COVERAGE_DIR)/run.XXXXXX") || exit 1; \
+		trap 'rm -rf "$${run_dir:?}"' EXIT; trap 'exit 1' HUP INT TERM; \
 		{ $(GOTEST) -race -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$(UNIT_TEST_PKGS) 2>&1; echo $$? > $(COVERAGE_DIR)/unit.exit; } | tee $(COVERAGE_DIR)/unit.log; \
+		$(UNIT_TEST_PKGS) 2>&1; echo $$? > "$$run_dir/unit.exit"; } | tee $(COVERAGE_DIR)/unit.log; \
 		tee_status=$$?; \
-		$(call coverage_run_ok,$$tee_status,$(COVERAGE_DIR)/unit.exit,unit tests); \
+		$(call coverage_run_ok,$$tee_status,"$$run_dir/unit.exit",unit tests); \
 		if [ ! -f "$(COVERAGE_DIR)/unit.out" ] || [ ! -s "$(COVERAGE_DIR)/unit.out" ]; then \
 			echo "$(RED)✗ Unit test coverage profile missing or empty$(RESET)"; \
 			exit 1; \
 		fi
 	@echo "$(CYAN)Step 2: Running integration tests with coverage...$(RESET)"
-	@rm -f $(COVERAGE_DIR)/integration.exit; \
+	@run_dir=$$(mktemp -d "$(COVERAGE_DIR)/run.XXXXXX") || exit 1; \
+		trap 'rm -rf "$${run_dir:?}"' EXIT; trap 'exit 1' HUP INT TERM; \
 		{ $(GO) test $(INTEGRATION_TEST_FLAGS) -race \
 		-coverprofile=$(COVERAGE_DIR)/integration.out -covermode=atomic \
-		./test/integration/... 2>&1; echo $$? > $(COVERAGE_DIR)/integration.exit; } | tee $(COVERAGE_DIR)/integration.log; \
+		./test/integration/... 2>&1; echo $$? > "$$run_dir/integration.exit"; } | tee $(COVERAGE_DIR)/integration.log; \
 		tee_status=$$?; \
-		$(call coverage_run_ok,$$tee_status,$(COVERAGE_DIR)/integration.exit,integration tests); \
+		$(call coverage_run_ok,$$tee_status,"$$run_dir/integration.exit",integration tests); \
 		if [ ! -f "$(COVERAGE_DIR)/integration.out" ] || [ ! -s "$(COVERAGE_DIR)/integration.out" ]; then \
 			echo "$(RED)✗ Integration test coverage profile missing or empty$(RESET)"; \
 			exit 1; \

@@ -42,6 +42,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -260,32 +261,53 @@ func loadTCGFixture(t *testing.T, name string) map[string]json.RawMessage {
 // Two messages with the same shape differ only in their values.
 func jsonShape(t *testing.T, raw json.RawMessage) interface{} {
 	t.Helper()
+	shape, err := shapeOfJSON(raw)
+	require.NoError(t, err)
+	return shape
+}
+
+// shapeOfJSON is jsonShape for a caller that returns its error.
+func shapeOfJSON(raw json.RawMessage) (interface{}, error) {
 	trimmed := bytes.TrimSpace(raw)
-	require.NotEmpty(t, trimmed)
+	if !json.Valid(trimmed) {
+		return nil, fmt.Errorf("not a JSON value: %q", trimmed)
+	}
 	switch trimmed[0] {
 	case '{':
 		var obj map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(trimmed, &obj))
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return nil, err
+		}
 		shape := make(map[string]interface{}, len(obj))
 		for k, v := range obj {
-			shape[k] = jsonShape(t, v)
+			member, err := shapeOfJSON(v)
+			if err != nil {
+				return nil, err
+			}
+			shape[k] = member
 		}
-		return shape
+		return shape, nil
 	case '[':
 		var arr []json.RawMessage
-		require.NoError(t, json.Unmarshal(trimmed, &arr))
-		if len(arr) == 0 {
-			return "array"
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return nil, err
 		}
-		return []interface{}{jsonShape(t, arr[0])}
+		if len(arr) == 0 {
+			return "array", nil
+		}
+		first, err := shapeOfJSON(arr[0])
+		if err != nil {
+			return nil, err
+		}
+		return []interface{}{first}, nil
 	case '"':
-		return "string"
+		return "string", nil
 	case 't', 'f':
-		return "bool"
+		return "bool", nil
 	case 'n':
-		return "null"
+		return "null", nil
 	default:
-		return "number"
+		return "number", nil
 	}
 }
 
@@ -1450,14 +1472,17 @@ var (
 	// errPhoneExpectsNoEKError: the phone's fixture records a refusal where
 	// the desktop answers with a result, or another refusal.
 	errPhoneExpectsNoEKError = errors.New("the phone expects a refusal the desktop does not answer with")
+	// errNoEKMemberShape: both answer with a result of the same members, but
+	// the phone cannot read one of the desktop's.
+	errNoEKMemberShape = errors.New("a member of the desktop's result has another shape than the phone's")
 	// errNoEKFixture: the fixtures do not say what the phone expects.
 	errNoEKFixture = errors.New("the phone's fixtures must record exactly one answer for a TPM with no EK certificate")
 )
 
 // compareNoEKAnswer compares the desktop's answer to remote.getTCGCSRIDevID
 // on a TPM with no EK certificate with the one the phone's fixtures in dir
-// record. It returns nil only when both are a result of the same members, or
-// both are the same refusal.
+// record. It returns nil only when both are a result of the same members, each
+// of the same type and shape, or both are the same refusal.
 func compareNoEKAnswer(dir string, resp *tcgWireResponse) error {
 	result, resultErr := os.ReadFile(filepath.Join(dir, tcgNoEKResultFixture))
 	refusal, refusalErr := os.ReadFile(filepath.Join(dir, tcgNoEKErrorFixture))
@@ -1498,6 +1523,19 @@ func compareNoEKAnswer(dir string, resp *tcgWireResponse) error {
 	wantMembers, gotMembers := slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(got))
 	if !slices.Equal(wantMembers, gotMembers) {
 		return fmt.Errorf("the desktop's result has the members %v, the phone's %v", gotMembers, wantMembers)
+	}
+	for _, member := range wantMembers {
+		wantShape, err := shapeOfJSON(want[member])
+		if err != nil {
+			return fmt.Errorf("%w: %s: %s: %w", errNoEKFixture, tcgNoEKResultFixture, member, err)
+		}
+		gotShape, err := shapeOfJSON(got[member])
+		if err != nil {
+			return fmt.Errorf("%s: %w", member, err)
+		}
+		if !reflect.DeepEqual(wantShape, gotShape) {
+			return fmt.Errorf("%w: %s is %v, the phone's %v", errNoEKMemberShape, member, gotShape, wantShape)
+		}
 	}
 	return nil
 }
@@ -1552,6 +1590,30 @@ func TestCompareNoEKAnswer(t *testing.T) {
 	t.Run("desktop's result has an ekCert the phone's has not", func(t *testing.T) {
 		require.Error(t, compareNoEKAnswer(tcgFixtureDir, &tcgWireResponse{Result: withEK}))
 	})
+}
+
+// TestCompareNoEKAnswer_MemberShape proves the comparison reads past the
+// names of the members. The results are inputs made up for this test.
+func TestCompareNoEKAnswer_MemberShape(t *testing.T) {
+	const phone = `{"csr":"AA==","count":1,"info":{"bank":"sha256"},"pcrs":[0,1]}`
+	for _, tt := range []struct {
+		name, desktop string
+		wantErr       error
+	}{
+		{"other values", `{"pcrs":[7],"info":{"bank":"sha1"},"count":2,"csr":"BB=="}`, nil},
+		{"a number for a string", `{"csr":1,"count":1,"info":{"bank":"sha256"},"pcrs":[0,1]}`, errNoEKMemberShape},
+		{"null for a string", `{"csr":null,"count":1,"info":{"bank":"sha256"},"pcrs":[0,1]}`, errNoEKMemberShape},
+		{"a string for a number", `{"csr":"AA==","count":"1","info":{"bank":"sha256"},"pcrs":[0,1]}`, errNoEKMemberShape},
+		{"another member inside an object", `{"csr":"AA==","count":1,"info":{"alg":"sha256"},"pcrs":[0,1]}`, errNoEKMemberShape},
+		{"another type inside an object", `{"csr":"AA==","count":1,"info":{"bank":11},"pcrs":[0,1]}`, errNoEKMemberShape},
+		{"an array of strings for one of numbers", `{"csr":"AA==","count":1,"info":{"bank":"sha256"},"pcrs":["0"]}`, errNoEKMemberShape},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, tcgNoEKResultFixture), []byte(phone), 0o600))
+			require.ErrorIs(t, compareNoEKAnswer(dir, &tcgWireResponse{Result: json.RawMessage(tt.desktop)}), tt.wantErr)
+		})
+	}
 }
 
 // assertNoEKRefusalMatchesPhone checks the desktop's refusal of
