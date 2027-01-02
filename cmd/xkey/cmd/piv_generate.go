@@ -54,6 +54,10 @@ var (
 	// the question whether to replace what it holds.
 	ErrPIVReplaceNotConfirmed = errors.New("piv: the slot is not empty and no answer could be read; use --force to replace what it holds")
 
+	// ErrPIVSlotStateUnknown indicates a token that found no key for the slot
+	// but does not say that the slot is empty.
+	ErrPIVSlotStateUnknown = errors.New("piv: the token does not say whether the slot is empty, so nothing is changed")
+
 	// ErrPIVCASignedUnsupported indicates the ca-signed output format, for
 	// which xkey has no certificate authority.
 	ErrPIVCASignedUnsupported = errors.New("piv: output format ca-signed is not supported; use csr and import the signed certificate")
@@ -464,8 +468,11 @@ func lookUpPIVSlot(ctx context.Context, backend PIVBackendType, storage xkms.PIV
 	switch {
 	case err == nil:
 		held.key = signer.Public()
-	case errors.Is(err, ErrPIVSlotKeyNotFound),
-		errors.Is(err, xkms.ErrBackendKeyNotFound) && pivTokenSlotEmpty(backend, slot):
+	case errors.Is(err, ErrPIVSlotKeyNotFound):
+	case errors.Is(err, xkms.ErrBackendKeyNotFound):
+		if emptyErr := checkPIVTokenSlotEmpty(ctx, backend, slot); emptyErr != nil {
+			return pivSlotContents{}, &SentinelCauseError{Sentinel: ErrPIVSlotStateUnknown, Cause: errors.Join(err, emptyErr)}
+		}
 	default:
 		return pivSlotContents{}, err
 	}
@@ -480,27 +487,52 @@ func lookUpPIVSlot(ctx context.Context, backend PIVBackendType, storage xkms.PIV
 	return held, nil
 }
 
-// pivTokenSlotEmpty reports whether a token positively says that it has no PIV
-// slots or that the slot holds no key. Its "key not found" alone does not: the
-// SDK reports other failures to reach a key that way too.
-func pivTokenSlotEmpty(backendType PIVBackendType, slot xkms.PIVSlot) bool {
+// Reasons why a token does not say that a slot is empty.
+var (
+	errPIVTokenNoSlotInfo   = errors.New("piv: the key backend has no slot information")
+	errPIVTokenSlotOccupied = errors.New("piv: the token has a key for the slot")
+)
+
+// checkPIVTokenSlotEmpty fails unless a token says that the slot holds no key.
+// Its "key not found" alone does not say so: the SDK reports other failures to
+// reach a key that way too. A missing slot model does not either: the SDK has
+// one only after a login through the YubiKey library. The list of the token's
+// keys decides then.
+func checkPIVTokenSlotEmpty(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) error {
 	backend, err := xkms.GetBackend(string(backendType))
 	if err != nil {
-		return false
+		return err
 	}
 	provider, ok := backend.KeyProvider().(interface{ SlotModel() xkms.PIVSlotModel })
 	if !ok {
-		return false
+		return errPIVTokenNoSlotInfo
 	}
 	model := provider.SlotModel()
 	if model == nil {
-		return true
+		keys, err := backend.ListKeys(ctx)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if key != nil && strings.EqualFold(key.PIVSlot, string(slot)) {
+				return errPIVTokenSlotOccupied
+			}
+		}
+		return nil
 	}
 	if err := model.Refresh(); err != nil {
-		return false
+		return err
 	}
 	info, err := model.SlotOccupancy(slot)
-	return err == nil && info != nil && !info.Occupied
+	switch {
+	case err != nil:
+		return err
+	case info == nil:
+		return errPIVTokenNoSlotInfo
+	case info.Occupied:
+		return errPIVTokenSlotOccupied
+	}
+	return nil
 }
 
 // checkPIVSlotKeyName refuses a slot when a key other than held, the key in the
