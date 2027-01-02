@@ -26,17 +26,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/automate-the-things/go-xkey/pkg/nativemsg"
+	"github.com/automate-the-things/go-xkey/pkg/nssdb"
 	"github.com/jeremyhahn/go-xkms/sdk/go/truststore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -634,6 +637,108 @@ func TestRebuildUpdatesHash(t *testing.T) {
 	data2, err := os.ReadFile(hashPath)
 	require.NoError(t, err)
 	assert.NotEqual(t, string(data1), string(data2))
+}
+
+// refusedDatabases holds, for each error that refuses a database for its
+// password entry, the change to a new database that leads to it.
+var refusedDatabases = []struct {
+	change string
+	want   error
+}{
+	{"UPDATE metaData SET item2 = x'00' WHERE id = 'password'", nssdb.ErrPasswordInit},
+	{"UPDATE metaData SET item1 = x'00' WHERE id = 'password'", nssdb.ErrPasswordNotEmpty},
+}
+
+// seedRefusedDatabase makes the database of family one that a sync refuses.
+func seedRefusedDatabase(t *testing.T, svc *SecureBrowserService, family nativemsg.Browser, change string) {
+	t.Helper()
+	dir, ok := svc.targetNSSDBDir(family)
+	require.True(t, ok)
+	require.NoError(t, nssdb.InitDir(dir))
+	db, err := sql.Open("sqlite", filepath.Join(dir, "key4.db"))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	_, err = db.Exec(change)
+	require.NoError(t, err)
+}
+
+// TestRebuildNamesRefusedProfiles verifies that Rebuild returns an error for
+// each profile whose database was refused, and still writes the other one.
+func TestRebuildNamesRefusedProfiles(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+
+	both := []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox}
+	for _, tc := range refusedDatabases {
+		for _, refused := range [][]nativemsg.Browser{both[:1], both[1:], both} {
+			t.Run(fmt.Sprintf("%v %v", tc.want, refused), func(t *testing.T) {
+				svc, _ := newTestSecureBrowserService(t, []*x509.Certificate{testSecureBrowserCA(t, "Rebuild CA")})
+				for _, family := range refused {
+					seedRefusedDatabase(t, svc, family, tc.change)
+				}
+
+				err := svc.Rebuild()
+
+				require.ErrorIs(t, err, tc.want)
+				require.ErrorIs(t, err, ErrSecureBrowserNSSDB)
+				for _, family := range both {
+					_, hashErr := svc.readTrustHash(family)
+					if slices.Contains(refused, family) {
+						assert.ErrorContains(t, err, string(family)+": ")
+						assert.Empty(t, targetLabels(t, svc, family))
+						assert.ErrorIs(t, hashErr, ErrSecureBrowserHashRead)
+						continue
+					}
+					assert.NotContains(t, err.Error(), string(family)+": ")
+					assert.Len(t, targetLabels(t, svc, family), 1)
+					assert.NoError(t, hashErr)
+				}
+			})
+		}
+	}
+}
+
+// TestLaunchReportsRefusedProfile verifies that a launch whose database was
+// refused returns the reason and starts no browser, and that the other family
+// still launches with its certificate.
+func TestLaunchReportsRefusedProfile(t *testing.T) {
+	if !nssdbOutsideFIPS(t) {
+		return
+	}
+
+	binaries := map[nativemsg.Browser]string{
+		nativemsg.BrowserChrome:  "/usr/bin/google-chrome",
+		nativemsg.BrowserFirefox: "/usr/bin/firefox",
+	}
+	for _, tc := range refusedDatabases {
+		for refused := range binaries {
+			t.Run(fmt.Sprintf("%v %s", tc.want, refused), func(t *testing.T) {
+				svc, _ := newTestSecureBrowserService(t, []*x509.Certificate{testSecureBrowserCA(t, "Launch CA")})
+				seedRefusedDatabase(t, svc, refused, tc.change)
+				started := 0
+				svc.execCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+					started++
+					return mockSecureBrowserExecCommand(ctx, name, args...)
+				}
+
+				result, err := svc.LaunchBrowser(binaries[refused], "https://example.com")
+				require.ErrorIs(t, err, tc.want)
+				assert.ErrorContains(t, err, tc.want.Error())
+				assert.Nil(t, result)
+				assert.Zero(t, started)
+
+				for family, binary := range binaries {
+					if family == refused {
+						continue
+					}
+					result, err = svc.LaunchBrowser(binary, "https://example.com")
+					require.NoError(t, err)
+					assert.Equal(t, 1, result.CertCount)
+				}
+			})
+		}
+	}
 }
 
 // TestPurposeChangeKeepsSyncedCertificateOut changes the purpose of one CA
