@@ -1,0 +1,1 @@
+**gui**: locking the app takes the right to read the audit log away from the audit and admin pages until the app is unlocked again ([#106](https://github.com/automate-the-things/go-xkey/issues/106)). The audit log also stays closed when the start after an automatic unseal of the barrier fails, and from the shutdown on.
