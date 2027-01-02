@@ -4,7 +4,7 @@ import type { Plugin } from 'vite';
 import type { AcceptedPlugin, Plugin as PostcssPlugin } from 'postcss';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 
 const NOTICES = 'THIRD-PARTY-NOTICES.md';
 
@@ -116,12 +116,13 @@ export function aliasLines(
  * resolved aliases beside it (the inventory finds the vendored go-xkms SDK
  * through them).
  */
-export function stylesheetRecord(): { postcss: PostcssPlugin; vite: Plugin } {
+export function stylesheetRecord(): { postcss: PostcssPlugin; vite: Plugin; files: () => string[] } {
   const read = new Map<string, Set<string>>();
   let shipped: string[] = [];
   let aliases: string[] = [];
   let root = process.cwd();
   return {
+    files: () => [...read.values()].flatMap((deps) => [...deps]),
     postcss: {
       postcssPlugin: 'xkey-stylesheet-record',
       OnceExit(css, { result }) {
@@ -240,10 +241,167 @@ function sourceCopyrightHeaders(): Plugin {
   };
 }
 
+/** Matches an address outside the program: one that names a server. */
+const OUTSIDE = String.raw`(?:(?:https?|wss?|ftp):|\/\/)`;
+const OUTSIDE_ADDRESS = new RegExp(`^\\s*${OUTSIDE}`, 'i');
+
+/** The <link> relations that name a document for the reader and load nothing. */
+const LINK_TEXT_ONLY = new Set(['alternate', 'author', 'bookmark', 'canonical', 'help', 'license', 'next', 'prev', 'search']);
+
+/** The functions and constructors whose first argument is an address they load. */
+const LOADERS = new Set(['fetch', 'importScripts', 'EventSource', 'SharedWorker', 'WebSocket', 'Worker']);
+
+/** Returns the outside addresses a stylesheet loads: its imports, and its url() and image-set() parts. */
+export function outsidePartsOfCss(css: string): string[] {
+  const code = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@namespace[^;]*;/gi, '');
+  const found: string[] = [];
+  const address = `["']?\\s*(${OUTSIDE}[^"')\\s;]*)`;
+  for (const start of [String.raw`@import\s*`, String.raw`url\(\s*`, String.raw`image-set\([^;{}]*?["']`]) {
+    for (const match of code.matchAll(new RegExp(start + address, 'gi'))) found.push(match[1]);
+  }
+  return [...new Set(found)];
+}
+
+/**
+ * Returns the outside addresses a page or a piece of markup loads. The
+ * address of a link that the user opens (<a href>, <form action>) is not one.
+ */
+export function outsidePartsOfHtml(html: string): string[] {
+  const found: string[] = [];
+  const markup = html.replace(/<!--[\s\S]*?-->/g, '');
+  for (const style of markup.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style/gi)) found.push(...outsidePartsOfCss(style[1]));
+  for (const [, name, text] of markup.matchAll(/<([a-z][\w:-]*)((?:[^"'>]|"[^"]*"|'[^']*')*)/gi)) {
+    const tag = name.toLowerCase();
+    const attributes = new Map<string, string>();
+    for (const [, key, a, b, c] of text.matchAll(/([^\s"'=\/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
+      attributes.set(key.toLowerCase(), a ?? b ?? c);
+    }
+    for (const [key, value] of attributes) {
+      if (key === 'style') found.push(...outsidePartsOfCss(value));
+      if (key === 'srcdoc') found.push(...outsidePartsOfHtml(value));
+      const relations = (attributes.get('rel') ?? '').toLowerCase().split(/\s+/);
+      const loads =
+        key === 'src' || key === 'poster' || key === 'background' || (key === 'data' && tag === 'object') ||
+        ((key === 'href' || key === 'xlink:href') &&
+          (['image', 'use', 'feimage', 'script'].includes(tag) || (tag === 'link' && !relations.every((r) => LINK_TEXT_ONLY.has(r)))));
+      if (loads && OUTSIDE_ADDRESS.test(value)) found.push(value.trim());
+      if (key === 'srcset' || key === 'imagesrcset') {
+        found.push(...value.split(',').map((part) => part.trim().split(/\s+/)[0]).filter((part) => OUTSIDE_ADDRESS.test(part)));
+      }
+    }
+  }
+  return [...new Set(found)];
+}
+
+/** A node of the syntax tree that the bundler's parser returns. */
+type SyntaxNode = { type: string; [key: string]: unknown };
+
+/**
+ * Returns the outside addresses a script loads: a module it imports, the
+ * first argument of a loader (fetch, a worker), a `src` it sets, and the
+ * parts that the markup and the styles in its strings name, as a compiled
+ * Svelte component holds them. An address in any other string is a text.
+ */
+export function outsidePartsOfScript(program: unknown): string[] {
+  const found: string[] = [];
+  const isNode = (value: unknown): value is SyntaxNode =>
+    typeof value === 'object' && value !== null && typeof (value as SyntaxNode).type === 'string';
+  /** Returns the text a literal has, or the text a template literal begins with. */
+  const textOf = (value: unknown): string => {
+    if (!isNode(value)) return '';
+    if (value.type === 'Literal' && typeof value.value === 'string') return value.value;
+    if (value.type !== 'TemplateLiteral') return '';
+    return (value.quasis as { value: { cooked: string | null } }[])[0]?.value.cooked ?? '';
+  };
+  const nameOf = (value: unknown): string => {
+    if (!isNode(value)) return '';
+    if (value.type === 'MemberExpression') return nameOf(value.property) || textOf(value.property);
+    return value.type === 'Identifier' ? (value.name as string) : '';
+  };
+  const address = (value: unknown) => {
+    const text = textOf(value);
+    if (OUTSIDE_ADDRESS.test(text)) found.push(text.trim());
+  };
+  const visit = (node: SyntaxNode) => {
+    const args = (node.arguments ?? []) as unknown[];
+    if (/^(Import|Export).*(Declaration|Expression)$/.test(node.type)) address(node.source);
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+      if (LOADERS.has(nameOf(node.callee))) address(args[0]);
+      if (nameOf(node.callee) === 'setAttribute' && textOf(args[0]) === 'src') address(args[1]);
+    }
+    if (node.type === 'AssignmentExpression' && nameOf(node.left) === 'src') address(node.right);
+    const text =
+      node.type === 'TemplateLiteral'
+        ? (node.quasis as { value: { cooked: string | null } }[]).map((quasi) => quasi.value.cooked ?? '').join('')
+        : textOf(node);
+    if (text.includes('<')) found.push(...outsidePartsOfHtml(text));
+    else if (/url\(|@import|image-set\(/i.test(text)) found.push(...outsidePartsOfCss(text));
+    for (const child of Object.values(node)) {
+      for (const item of Array.isArray(child) ? child : [child]) if (isNode(item)) visit(item);
+    }
+  };
+  if (isNode(program)) visit(program);
+  return [...new Set(found)];
+}
+
+/**
+ * Fails the build when a stylesheet, a script or a page of the bundle names
+ * an outside address as a part to load: the window takes every part from the
+ * program itself, and the content policy (pkg/gui/csp.go) would block the
+ * part. The bundle is what is checked, so a part that a package brings along
+ * counts too. The error names the address, the file of the bundle and, where
+ * the address stands in one as written, the source file.
+ * stylesheets returns the files of the stylesheets the build read, for the
+ * ones PostCSS inlined, which are no modules of their own.
+ */
+export function noOutsideParts(stylesheets: () => Iterable<string> = () => []): Plugin {
+  let root = process.cwd();
+  return {
+    name: 'xkey-no-outside-parts',
+    apply: 'build',
+    configResolved(config) {
+      root = config.root;
+    },
+    generateBundle: {
+      order: 'post',
+      handler(_options, bundle) {
+        const sources = new Set<string>();
+        for (const id of [...this.getModuleIds(), ...stylesheets()]) {
+          // A virtual module, which has no file, begins with a null byte.
+          if (!id.startsWith('\0')) sources.add(path.resolve(root, id.split('?')[0]));
+        }
+        const sourceOf = (address: string): string => {
+          const files = [...sources].filter(
+            (file) => statSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, 'utf8').includes(address),
+          );
+          return files.map((file) => path.relative(root, file).split(path.sep).join('/')).sort().join(', ');
+        };
+        const errors: string[] = [];
+        for (const output of Object.values(bundle)) {
+          let found: string[] = [];
+          if (output.type === 'chunk') {
+            found = outsidePartsOfScript(this.parse(output.code));
+          } else if (/\.(css|html)$/.test(output.fileName)) {
+            const text = typeof output.source === 'string' ? output.source : new TextDecoder().decode(output.source);
+            found = output.fileName.endsWith('.css') ? outsidePartsOfCss(text) : outsidePartsOfHtml(text);
+          }
+          for (const address of found) {
+            const source = sourceOf(address);
+            errors.push(`${output.fileName}${source && source !== output.fileName ? ` (from ${source})` : ''}: ${address}`);
+          }
+        }
+        if (errors.length > 0) {
+          this.error(`a part to load has an address outside the program; build it in instead:\n${errors.join('\n')}`);
+        }
+      },
+    },
+  };
+}
+
 export default defineConfig(async () => {
   const record = stylesheetRecord();
   return {
-    plugins: [svelte(), sourceCopyrightHeaders(), record.vite],
+    plugins: [svelte(), sourceCopyrightHeaders(), record.vite, noOutsideParts(record.files)],
     css: { postcss: { plugins: await postcssPlugins(record.postcss) } },
     resolve: {
       alias: {
@@ -262,6 +420,9 @@ export default defineConfig(async () => {
     build: {
       outDir: 'dist',
       chunkSizeWarningLimit: 1600,
+      // A font stays a file of the program at any size: the content policy
+      // (pkg/gui/csp.go) allows no data: address for a font.
+      assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
       // The minifier drops the bundled packages' license comments (xterm.js
       // asks that its copyright and permission notice ship with every copy),
       // so emit every bundled dependency's license text into dist, where the
