@@ -1,0 +1,1 @@
+**tenant-service-end**: the window no longer has calls that create, show, list or delete the tenants of a server; no view used them. Manage tenants with `xkmsctl tenant` or the console of the server ([#630](https://github.com/automate-the-things/go-xkey/issues/630)).
