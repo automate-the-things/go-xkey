@@ -1572,6 +1572,65 @@ func TestAutoFillService_CheckCredential_Refused(t *testing.T) {
 	assert.ErrorIs(t, err, ipc.ErrAutofillLocked)
 }
 
+// An audit that cannot be recorded leaves the store as it was.
+func TestAutoFillService_CredentialWrite_AuditFails(t *testing.T) {
+	for name, requireAudit := range map[string]func(*AutoFillService){
+		"audit enabled": func(*AutoFillService) {},
+		"audit forced": func(svc *AutoFillService) {
+			policy := *svc.policy.Load()
+			policy.AuditEnabled = false
+			svc.policy.Store(&policy)
+			svc.SetEnterprisePolicy(&EnterpriseExtensionPolicy{Enabled: true, ForceAudit: true})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newTestAutoFillService(t)
+			requireAudit(svc)
+			auditErr := errors.New("audit backend unavailable")
+			svc.auditStore = &failingAutofillAuditLogger{err: auditErr}
+			before, err := svc.passwordSvc.ListPasswords()
+			require.NoError(t, err)
+			octocat := entriesOf(t, svc, "octocat")[0]
+
+			_, err = svc.SaveCredential("new.example", "alice", "pw", "")
+			assert.ErrorIs(t, err, auditErr)
+			_, err = svc.UpdateCredential(octocat.ID, octocat.UpdatedAt, "github.com", "octocat", "changed")
+			assert.ErrorIs(t, err, auditErr)
+			_, err = svc.CheckCredential("github.com", "octocat", "changed")
+			assert.ErrorIs(t, err, auditErr)
+
+			after, err := svc.passwordSvc.ListPasswords()
+			require.NoError(t, err)
+			assert.ElementsMatch(t, before, after)
+		})
+	}
+}
+
+// failingWriteStore is a real store that refuses every new or changed entry.
+type failingWriteStore struct {
+	staticpw.Store
+	err error
+}
+
+func (s *failingWriteStore) Add(*staticpw.StaticPassword) error    { return s.err }
+func (s *failingWriteStore) Update(*staticpw.StaticPassword) error { return s.err }
+
+// A change that fails after its event was recorded is recorded as failed.
+func TestAutoFillService_CredentialWrite_StoreFails(t *testing.T) {
+	svc, auditStore := newTestAutoFillService(t)
+	octocat := entriesOf(t, svc, "octocat")[0]
+	storeErr := errors.New("store unavailable")
+	svc.passwordSvc.SetStore(&failingWriteStore{Store: svc.passwordSvc.store, err: storeErr})
+
+	before := mustCount(t, auditStore)
+	_, err := svc.SaveCredential("new.example", "alice", "pw", "")
+	assert.ErrorIs(t, err, storeErr)
+	assert.Equal(t, before+2, mustCount(t, auditStore))
+	_, err = svc.UpdateCredential(octocat.ID, octocat.UpdatedAt, "github.com", "octocat", "changed")
+	assert.ErrorIs(t, err, storeErr)
+	assert.Equal(t, before+4, mustCount(t, auditStore))
+}
+
 func TestAutoFillService_UpdateCredential_ReadOnly(t *testing.T) {
 	svc, _ := newTestAutoFillService(t)
 	entry := &staticpw.StaticPassword{Name: "Managed", Username: "alice", Password: "old", URL: "https://work.example", ReadOnly: true}
