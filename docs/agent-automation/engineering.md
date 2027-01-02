@@ -224,7 +224,13 @@ enforce: the SO can reset or unblock the user, but the user cannot reset the
 SO. Because `--pin-stdin`, `--so-pin-stdin` and `resolveBarrierPassword`'s
 interactive fallback all read the *same* standard input stream, only one of
 the three may use its stdin form in a given invocation; the other two must
-come from their file/environment-variable form.
+come from another form. `provision` has these forms, in precedence order:
+
+- User PIN: `--pin-stdin`, then `XKEY_PIN`. There is no file flag.
+- SO PIN: `--so-pin-stdin`, then `XKEY_SO_PIN`. There is no file flag.
+- Barrier password: `--barrier-password-stdin`, then
+  `--barrier-password-file` (the first line of the file), then
+  `XKEY_BARRIER_PASSWORD`, then a prompt when standard input is a terminal.
 
 `runProvisionPersistentPreRun` resolves `--home`/`XKEY_HOME` and exports it
 as `XKEY_HOME` (`os.Setenv`) before calling `RootCmd.PersistentPreRunE`
