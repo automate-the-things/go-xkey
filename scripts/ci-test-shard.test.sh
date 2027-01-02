@@ -112,25 +112,41 @@ while read -r p _; do
 	printf 'package p\n\n// %4000s\n' '' >"$MOD/$p/p_test.go"
 done < <("$PARTS" --packages)
 pkg solo 90000
-words() { printf '%s\n' a b c notest racy solo {cmd/xkey/cmd,pkg/gui,pkg/gui/services}@{1,2,3,4}/4 | sort | xargs; }
-eq "each split package has 4 parts" "cmd/xkey/cmd 4 pkg/gui 4 pkg/gui/services 4" "$("$PARTS" --packages | sort | xargs)"
+# count PACKAGE prints its number of parts; words_of PACKAGE prints a word for
+# each part.
+count() { "$PARTS" --packages | awk -v pkg="$1" '$1 == pkg { print $2 }'; }
+words_of() {
+	local n
+	n=$(count "$1")
+	seq -f "$1@%g/$n" 1 "$n" | xargs
+}
+words() { printf '%s\n' a b c notest racy solo "$(words_of cmd/xkey/cmd)" "$(words_of pkg/gui)" "$(words_of pkg/gui/services)" | tr ' ' '\n' | sort | xargs; }
+eq "each split package has its number of parts" "cmd/xkey/cmd 5 pkg/gui 4 pkg/gui/services 4" "$("$PARTS" --packages | sort | xargs)"
 for n in 1 2 4 5; do exact "$n shard(s), with parts" "$n" "$(words)"; done
-# together N prints the most parts of one package that a shard of N holds.
+# together N PACKAGE prints how many parts of the package each shard of N
+# holds, the most first.
 together() {
 	local i
 	for i in $(seq 1 "$1"); do
-		shard "$i" "$1" | tr ' ' '\n' | grep @ | cut -d@ -f1 | sort | uniq -c
-	done | sort -rn | awk 'NR == 1 { print $1 }'
+		shard "$i" "$1" | tr ' ' '\n' | grep -c "^$2@"
+	done | sort -rn | xargs
 }
-for n in 4 5; do eq "$n shards: no shard holds two parts of a package" 1 "$(together "$n")"; done
-eq "2 shards: each holds two parts of a package" 2 "$(together 2)"
+for p in pkg/gui pkg/gui/services; do
+	eq "5 shards: no shard holds two parts of $p" "1 1 1 1 0" "$(together 5 "$p")"
+	eq "4 shards: no shard holds two parts of $p" "1 1 1 1" "$(together 4 "$p")"
+	eq "2 shards: each holds two parts of $p" "2 2" "$(together 2 "$p")"
+done
+# Five parts: four shards cannot hold them one each.
+eq "5 shards: no shard holds two parts of cmd/xkey/cmd" "1 1 1 1 1" "$(together 5 cmd/xkey/cmd)"
+eq "4 shards: one holds two parts of cmd/xkey/cmd, none holds more" "2 1 1 1" "$(together 4 cmd/xkey/cmd)"
+eq "2 shards: they hold three and two parts of cmd/xkey/cmd" "3 2" "$(together 2 cmd/xkey/cmd)"
 export GO_TEST_PKGS='./b ./cmd/xkey/cmd'
-exact "a scoped selection with a split package" 4 "b $(echo cmd/xkey/cmd@{1,2,3,4}/4)"
+exact "a scoped selection with a split package" 4 "b $(words_of cmd/xkey/cmd)"
 # pkg/gui is the parent directory of pkg/gui/services: neither is the other.
 export GO_TEST_PKGS='./pkg/gui'
-exact "pkg/gui alone" 4 "$(echo pkg/gui@{1,2,3,4}/4)"
+exact "pkg/gui alone" 4 "$(words_of pkg/gui)"
 export GO_TEST_PKGS='./pkg/gui/services'
-exact "pkg/gui/services alone" 4 "$(echo pkg/gui/services@{1,2,3,4}/4)"
+exact "pkg/gui/services alone" 4 "$(words_of pkg/gui/services)"
 unset GO_TEST_PKGS
 for part in 1 2 3 4; do
 	gui=$("$PARTS" --select "example.test/m/pkg/gui@$part/4")
@@ -147,10 +163,11 @@ section "the patterns on this repository's tests"
 # it: grep reads the patterns, which are plain regular expressions, as go test
 # does.
 picks() {
-	local names part flag pattern
+	local names n part flag pattern
 	names=$(cat)
-	for part in 1 2 3 4; do
-		read -r flag pattern < <("$PARTS" --select "$1@$part/4")
+	n=$(count "$1")
+	for part in $(seq 1 "$n"); do
+		read -r flag pattern < <("$PARTS" --select "$1@$part/$n")
 		if [ "$flag" = -run ]; then
 			printf '%s\n' "$names" | grep -E -- "$pattern"
 		else
@@ -167,8 +184,9 @@ while read -r p least; do
 	eq "$p: no name in two parts" "" "$(printf '%s\n' "$names" | picks "$p" | awk '$1 != 1')"
 	eq "$p: an example, a fuzz test and a lower-case name are in the last part" "$(printf '1 %s\n' Example FuzzP Test_p)" \
 		"$(printf '%s\n' Example FuzzP Test_p | picks "$p")"
-	for part in 1 2 3; do
-		pattern=$("$PARTS" --select "$p@$part/4")
+	n=$(count "$p")
+	for part in $(seq 1 $((n - 1))); do
+		pattern=$("$PARTS" --select "$p@$part/$n")
 		if [ "${#pattern}" -lt 100 ]; then ok "$p: pattern $part is short"; else no "$p: pattern $part is short" "under 100 characters" "$pattern"; fi
 	done
 done <<'EOF'
