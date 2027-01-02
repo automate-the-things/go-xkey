@@ -41,6 +41,15 @@ function installMock() {
       SaveSession: vi.fn(),
       DeleteSession: vi.fn().mockResolvedValue(undefined),
     },
+    SSHHostKeyService: {
+      ListHostKeys: vi.fn().mockResolvedValue([]),
+      RemoveHostKey: vi.fn().mockResolvedValue(null),
+    },
+    SSHAuthorizedKeyService: {
+      ListAuthorizedKeys: vi.fn().mockResolvedValue([]),
+      AddAuthorizedKey: vi.fn().mockResolvedValue(null),
+      RemoveAuthorizedKey: vi.fn().mockResolvedValue(null),
+    },
   };
   (window as any).go = { services };
   return services;
@@ -180,6 +189,119 @@ describe('SSH view folders', () => {
     expect(await view.findByLabelText('Folder options for Office')).toBeInTheDocument();
     expect(backend.SSHProfileService.RenameFolder).toHaveBeenCalledWith('Work', 'Office');
     expect(view.queryByLabelText('Folder options for Work')).toBeNull();
+  });
+});
+
+describe('SSH view host keys and authorized keys', () => {
+  const pin = {
+    host: 'bastion.example.com',
+    fingerprint: 'SHA256:pin',
+    algorithm: 'ssh-ed25519',
+    source: 'tofu',
+    added_at: '2026-01-01T00:00:00Z',
+  };
+  const line = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 ci-runner';
+  const authorized = { name: 'ci-runner', line, fingerprint: 'SHA256:ci', algorithm: 'ssh-ed25519' };
+  const messages = () => get(notifications).map((n) => JSON.stringify(n)).join('\n');
+
+  it('lists and removes host key pins', async () => {
+    const backend = installMock();
+    const { ListHostKeys, RemoveHostKey } = backend.SSHHostKeyService;
+    ListHostKeys.mockResolvedValue([pin]);
+    const view = render(SSH);
+    await fireEvent.click(view.getByTestId('ssh-tab-host-keys'));
+    const row = await view.findByTestId('ssh-host-key-row');
+    expect(row).toHaveTextContent('bastion.example.com');
+    expect(row).toHaveTextContent('ssh-ed25519');
+    expect(row).toHaveTextContent('SHA256:pin');
+
+    await fireEvent.click(view.getByRole('button', { name: 'Remove' }));
+    expect(await view.findByRole('heading', { name: 'Remove Host Key' })).toBeInTheDocument();
+    expect(RemoveHostKey).not.toHaveBeenCalled();
+    await fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(view.queryByRole('heading', { name: 'Remove Host Key' })).toBeNull());
+    expect(RemoveHostKey).not.toHaveBeenCalled();
+
+    await fireEvent.click(view.getByRole('button', { name: 'Remove' }));
+    await view.findByRole('heading', { name: 'Remove Host Key' });
+    ListHostKeys.mockResolvedValue([]);
+    await fireEvent.click(view.getAllByRole('button', { name: 'Remove' }).at(-1)!);
+    expect(await view.findByText('No Host Keys')).toBeInTheDocument();
+    expect(RemoveHostKey).toHaveBeenCalledExactlyOnceWith('bastion.example.com');
+    expect(view.queryByTestId('ssh-host-key-row')).toBeNull();
+  });
+
+  it('lists, adds and removes authorized keys', async () => {
+    const backend = installMock();
+    const { ListAuthorizedKeys, AddAuthorizedKey, RemoveAuthorizedKey } = backend.SSHAuthorizedKeyService;
+    const view = render(SSH);
+    await fireEvent.click(view.getByTestId('ssh-tab-authorized-keys'));
+    expect(await view.findByText('No Authorized Keys')).toBeInTheDocument();
+
+    // A refused key shows the reason and keeps what was typed.
+    await fireEvent.click(view.getByTestId('ssh-authorized-key-add'));
+    const name = await view.findByLabelText('Name') as HTMLInputElement;
+    const text = view.getByLabelText('Public key') as HTMLTextAreaElement;
+    await fireEvent.input(name, { target: { value: 'ci-runner' } });
+    await fireEvent.input(text, { target: { value: `${line}\nsecond line` } });
+    AddAuthorizedKey.mockRejectedValueOnce('only one key can be added at a time');
+    await fireEvent.click(view.getByRole('button', { name: 'Add' }));
+    expect(await view.findByTestId('ssh-authorized-key-error'))
+      .toHaveTextContent('only one key can be added at a time');
+    expect(AddAuthorizedKey).toHaveBeenLastCalledWith('ci-runner', `${line}\nsecond line`);
+    expect(name.value).toBe('ci-runner');
+    expect(text.value).toBe(`${line}\nsecond line`);
+
+    ListAuthorizedKeys.mockResolvedValue([authorized]);
+    await fireEvent.input(text, { target: { value: line } });
+    await fireEvent.click(view.getByRole('button', { name: 'Add' }));
+    const row = await view.findByTestId('ssh-authorized-key-row');
+    expect(AddAuthorizedKey).toHaveBeenLastCalledWith('ci-runner', line);
+    expect(row).toHaveTextContent('ci-runner');
+    expect(row).toHaveTextContent('ssh-ed25519');
+    expect(row).toHaveTextContent('SHA256:ci');
+    await waitFor(() => expect(view.queryByRole('heading', { name: 'Add Authorized Key' })).toBeNull());
+
+    // A removal that fails keeps the question open with the reason.
+    await fireEvent.click(view.getByRole('button', { name: 'Remove' }));
+    await view.findByRole('heading', { name: 'Remove Authorized Key' });
+    expect(RemoveAuthorizedKey).not.toHaveBeenCalled();
+    const confirm = view.getAllByRole('button', { name: 'Remove' }).at(-1)!;
+    RemoveAuthorizedKey.mockRejectedValueOnce(`store refused ${line}`);
+    await fireEvent.click(confirm);
+    expect(await view.findByTestId('ssh-authorized-key-remove-error')).toHaveTextContent('store refused');
+
+    ListAuthorizedKeys.mockResolvedValue([]);
+    await fireEvent.click(confirm);
+    expect(await view.findByText('No Authorized Keys')).toBeInTheDocument();
+    expect(RemoveAuthorizedKey).toHaveBeenLastCalledWith('ci-runner');
+
+    // The key line stands in no notification and no log.
+    expect(messages()).not.toContain('AAAAC3NzaC1lZDI1NTE5');
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('AAAAC3NzaC1lZDI1NTE5');
+  });
+
+  it.each([
+    {
+      tab: 'ssh-tab-host-keys', what: 'host keys', empty: 'No Host Keys',
+      list: (b: ReturnType<typeof installMock>) => b.SSHHostKeyService.ListHostKeys,
+    },
+    {
+      tab: 'ssh-tab-authorized-keys', what: 'authorized keys', empty: 'No Authorized Keys',
+      list: (b: ReturnType<typeof installMock>) => b.SSHAuthorizedKeyService.ListAuthorizedKeys,
+    },
+  ])('shows a store error and not an empty list: $what', async ({ tab, what, empty, list }) => {
+    const load = list(installMock());
+    load.mockRejectedValue(new Error('store locked'));
+    const view = render(SSH);
+    await fireEvent.click(view.getByTestId(tab));
+    expect(await view.findByTestId('ssh-load-error')).toHaveTextContent(`Failed to load ${what}: store locked`);
+    expect(view.queryByText(empty)).toBeNull();
+
+    load.mockResolvedValue([]);
+    await fireEvent.click(view.getByTestId('ssh-load-retry'));
+    expect(await view.findByText(empty)).toBeInTheDocument();
+    expect(view.queryByTestId('ssh-load-error')).toBeNull();
   });
 });
 

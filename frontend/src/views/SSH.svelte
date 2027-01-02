@@ -4,6 +4,7 @@
   import ViewToolbar from '$lib/components/ViewToolbar.svelte';
   import Button from '$lib/components/Button.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
+  import Input from '$lib/components/Input.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import BackendSelector from '$lib/components/BackendSelector.svelte';
   import BackendBadge from '$lib/components/BackendBadge.svelte';
@@ -42,11 +43,11 @@
     SSHConsoleSessionRecord,
   } from '$lib/api/backend';
   import SSHConsole from '$lib/components/SSHConsole.svelte';
-  import { sshDefaultConsoleMode } from '$lib/stores/ssh';
+  import { createSSHAuthorizedKeys, createSSHHostKeys, sshDefaultConsoleMode } from '$lib/stores/ssh';
 
   // ── Tab state ────────────────────────────────────────────────────────────────
 
-  type SSHTab = 'keys' | 'profiles';
+  type SSHTab = 'keys' | 'profiles' | 'host-keys' | 'authorized-keys';
   // The SSH application is primarily a connection manager, so it opens on the
   // Profiles tab; the Keys tab is a filtered view of the SSH key store.
   let activeTab: SSHTab = 'profiles';
@@ -172,6 +173,100 @@
     }
   }
 
+  // ── Host keys tab state ──────────────────────────────────────────────────────
+
+  const hostKeys = createSSHHostKeys();
+
+  // A connection can pin a key at any time, so each visit reads the list again.
+  function openHostKeysTab(): void {
+    activeTab = 'host-keys';
+    hostKeys.load();
+  }
+
+  /** Host whose pin the open dialog asks about, or null. */
+  let removeHostKeyTarget: string | null = null;
+  let removingHostKey = false;
+
+  async function handleRemoveHostKey(): Promise<void> {
+    if (!isWailsAvailable() || removeHostKeyTarget === null) return;
+    const host = removeHostKeyTarget;
+    removingHostKey = true;
+    const { ok, error } = await hostKeys.remove(host);
+    removingHostKey = false;
+    removeHostKeyTarget = null;
+    if (ok) {
+      addNotification('success', `Host key of "${host}" removed`);
+    } else {
+      addNotification('error', `Failed to remove the host key of "${host}": ${error}`);
+    }
+    await hostKeys.load();
+  }
+
+  // ── Authorized keys tab state ────────────────────────────────────────────────
+
+  const authorizedKeys = createSSHAuthorizedKeys();
+
+  function openAuthorizedKeysTab(): void {
+    activeTab = 'authorized-keys';
+    authorizedKeys.load();
+  }
+
+  let showAddAuthorizedKey = false;
+  let newAuthorizedKeyName = '';
+  let newAuthorizedKeyLine = '';
+  let addAuthorizedKeyError = '';
+  let addingAuthorizedKey = false;
+
+  function openAddAuthorizedKey(): void {
+    newAuthorizedKeyName = '';
+    newAuthorizedKeyLine = '';
+    addAuthorizedKeyError = '';
+    showAddAuthorizedKey = true;
+  }
+
+  // The service checks the name and the line. A refusal keeps the dialog open
+  // with what was typed. No notification names the entry or the reason: the key
+  // itself can have been typed as the name, and a reason can repeat it.
+  async function handleAddAuthorizedKey(): Promise<void> {
+    if (!isWailsAvailable()) return;
+    addingAuthorizedKey = true;
+    addAuthorizedKeyError = '';
+    const { ok, error } = await authorizedKeys.add(newAuthorizedKeyName, newAuthorizedKeyLine);
+    addingAuthorizedKey = false;
+    if (!ok) {
+      addAuthorizedKeyError = `Failed to add the key: ${error}`;
+      return;
+    }
+    showAddAuthorizedKey = false;
+    addNotification('success', 'Authorized key added');
+    await authorizedKeys.load();
+  }
+
+  /** Name of the authorized key the open dialog asks about, or null. */
+  let removeAuthorizedKeyTarget: string | null = null;
+  let removeAuthorizedKeyError = '';
+  let removingAuthorizedKey = false;
+
+  function askRemoveAuthorizedKey(name: string): void {
+    removeAuthorizedKeyError = '';
+    removeAuthorizedKeyTarget = name;
+  }
+
+  async function handleRemoveAuthorizedKey(): Promise<void> {
+    if (!isWailsAvailable() || removeAuthorizedKeyTarget === null) return;
+    removingAuthorizedKey = true;
+    removeAuthorizedKeyError = '';
+    const { ok, error } = await authorizedKeys.remove(removeAuthorizedKeyTarget);
+    removingAuthorizedKey = false;
+    if (ok) {
+      removeAuthorizedKeyTarget = null;
+      addNotification('success', 'Authorized key removed');
+    } else {
+      removeAuthorizedKeyError = `Failed to remove the key: ${error}`;
+    }
+    await authorizedKeys.load();
+  }
+
   // ── Connections tab state ────────────────────────────────────────────────────
 
   let profiles: SSHProfileEntry[] = [];
@@ -232,12 +327,20 @@
   $: loadErrors = (
     activeTab === 'profiles'
       ? [profilesError, foldersError]
-      : [keySource === 'local' ? localKeysError : keysError]
+      : activeTab === 'host-keys'
+        ? [loadErrorMessage('host keys', $hostKeys.error)]
+        : activeTab === 'authorized-keys'
+          ? [loadErrorMessage('authorized keys', $authorizedKeys.error)]
+          : [keySource === 'local' ? localKeysError : keysError]
   ).filter((message) => message !== '');
 
   async function retryLoad(): Promise<void> {
     if (activeTab === 'profiles') {
       await loadProfiles();
+    } else if (activeTab === 'host-keys') {
+      await hostKeys.load();
+    } else if (activeTab === 'authorized-keys') {
+      await authorizedKeys.load();
     } else if (keySource === 'local') {
       await loadLocalKeys();
     } else {
@@ -692,6 +795,32 @@
         <span class="ssh-tab-indicator"></span>
       {/if}
     </button>
+    <button
+      class="ssh-tab text-label-large"
+      class:ssh-tab--active={activeTab === 'host-keys'}
+      role="tab"
+      aria-selected={activeTab === 'host-keys'}
+      data-testid="ssh-tab-host-keys"
+      on:click={openHostKeysTab}
+    >
+      Host Keys
+      {#if activeTab === 'host-keys'}
+        <span class="ssh-tab-indicator"></span>
+      {/if}
+    </button>
+    <button
+      class="ssh-tab text-label-large"
+      class:ssh-tab--active={activeTab === 'authorized-keys'}
+      role="tab"
+      aria-selected={activeTab === 'authorized-keys'}
+      data-testid="ssh-tab-authorized-keys"
+      on:click={openAuthorizedKeysTab}
+    >
+      Authorized Keys
+      {#if activeTab === 'authorized-keys'}
+        <span class="ssh-tab-indicator"></span>
+      {/if}
+    </button>
   </div>
 
   {#if loadErrors.length > 0}
@@ -846,6 +975,109 @@
           icon={mdiSsh}
           title="No Local Keys"
           description="No SSH keys found in your ssh-agent or ~/.ssh directory."
+        />
+      {/if}
+    </div>
+  {/if}
+
+  <!-- ── HOST KEYS TAB ── -->
+  {#if activeTab === 'host-keys'}
+    <div class="ssh-content" data-testid="ssh-host-keys">
+      {#if $hostKeys.entries.length > 0}
+        <div class="ssh-key-table">
+          <table>
+            <thead>
+              <tr>
+                <th class="text-label-medium">Host</th>
+                <th class="text-label-medium">Type</th>
+                <th class="text-label-medium">Fingerprint</th>
+                <th class="text-label-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each $hostKeys.entries as entry (entry.host)}
+                <tr class="ssh-key-row" data-testid="ssh-host-key-row">
+                  <td class="key-name text-body-medium">{entry.host}</td>
+                  <td class="text-body-medium">{entry.algorithm || '—'}</td>
+                  <td class="fingerprint text-body-small">{entry.fingerprint || '—'}</td>
+                  <td class="actions-cell">
+                    <Button
+                      variant="text"
+                      size="sm"
+                      icon={mdiDelete}
+                      on:click={() => (removeHostKeyTarget = entry.host)}
+                    >
+                      Remove
+                    </Button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else if $hostKeys.loaded && loadErrors.length === 0}
+        <EmptyState
+          icon={mdiSsh}
+          title="No Host Keys"
+          description="xkey pins the key of a server when you accept it while connecting."
+        />
+      {/if}
+    </div>
+  {/if}
+
+  <!-- ── AUTHORIZED KEYS TAB ── -->
+  {#if activeTab === 'authorized-keys'}
+    <div class="ssh-content" data-testid="ssh-authorized-keys">
+      <ViewToolbar>
+        <div class="toolbar-spacer"></div>
+        <Button
+          variant="primary"
+          size="sm"
+          icon={mdiPlus}
+          data-testid="ssh-authorized-key-add"
+          on:click={openAddAuthorizedKey}
+        >
+          Add Key
+        </Button>
+      </ViewToolbar>
+
+      {#if $authorizedKeys.entries.length > 0}
+        <div class="ssh-key-table">
+          <table>
+            <thead>
+              <tr>
+                <th class="text-label-medium">Name</th>
+                <th class="text-label-medium">Type</th>
+                <th class="text-label-medium">Fingerprint</th>
+                <th class="text-label-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each $authorizedKeys.entries as entry (entry.name)}
+                <tr class="ssh-key-row" data-testid="ssh-authorized-key-row">
+                  <td class="key-name text-body-medium">{entry.name}</td>
+                  <td class="text-body-medium">{entry.algorithm || '—'}</td>
+                  <td class="fingerprint text-body-small">{entry.fingerprint || '—'}</td>
+                  <td class="actions-cell">
+                    <Button
+                      variant="text"
+                      size="sm"
+                      icon={mdiDelete}
+                      on:click={() => askRemoveAuthorizedKey(entry.name)}
+                    >
+                      Remove
+                    </Button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else if $authorizedKeys.loaded && loadErrors.length === 0}
+        <EmptyState
+          icon={mdiSsh}
+          title="No Authorized Keys"
+          description="Add the public keys you want xkey to keep as authorized_keys entries."
         />
       {/if}
     </div>
@@ -1103,6 +1335,79 @@
     <svelte:fragment slot="actions">
       <Button variant="outline" on:click={() => (showDeleteConfirm = false)}>Cancel</Button>
       <Button variant="danger" loading={deleting} on:click={handleDelete}>Delete</Button>
+    </svelte:fragment>
+  </Modal>
+
+  <!-- ── HOST KEYS TAB DIALOGS ── -->
+
+  <Modal
+    open={removeHostKeyTarget !== null}
+    title="Remove Host Key"
+    maxWidth="400px"
+    busy={removingHostKey}
+    on:close={() => { removeHostKeyTarget = null; }}
+  >
+    <p class="confirm-message text-body-medium">
+      Are you sure you want to remove the pinned key of <strong>{removeHostKeyTarget}</strong>?
+      xkey then no longer knows this server by its key.
+    </p>
+    <svelte:fragment slot="actions">
+      <Button variant="outline" disabled={removingHostKey} on:click={() => { removeHostKeyTarget = null; }}>Cancel</Button>
+      <Button variant="danger" loading={removingHostKey} on:click={handleRemoveHostKey}>Remove</Button>
+    </svelte:fragment>
+  </Modal>
+
+  <!-- ── AUTHORIZED KEYS TAB DIALOGS ── -->
+
+  <Modal bind:open={showAddAuthorizedKey} title="Add Authorized Key" maxWidth="600px" busy={addingAuthorizedKey}>
+    <div class="authorized-key-form">
+      <Input
+        id="ssh-authorized-key-name"
+        label="Name"
+        bind:value={newAuthorizedKeyName}
+        disabled={addingAuthorizedKey}
+      />
+      <label class="authorized-key-label text-label-medium" for="ssh-authorized-key-line">Public key</label>
+      <!-- A text area keeps line breaks, so the service sees what was pasted. -->
+      <textarea
+        id="ssh-authorized-key-line"
+        class="authorized-key-line"
+        rows="4"
+        placeholder="ssh-ed25519 AAAA... comment"
+        bind:value={newAuthorizedKeyLine}
+        disabled={addingAuthorizedKey}
+      ></textarea>
+      {#if addAuthorizedKeyError}
+        <p class="authorized-key-error text-body-small" role="alert" data-testid="ssh-authorized-key-error">
+          {addAuthorizedKeyError}
+        </p>
+      {/if}
+    </div>
+    <svelte:fragment slot="actions">
+      <Button variant="outline" disabled={addingAuthorizedKey} on:click={() => (showAddAuthorizedKey = false)}>Cancel</Button>
+      <Button variant="primary" loading={addingAuthorizedKey} on:click={handleAddAuthorizedKey}>Add</Button>
+    </svelte:fragment>
+  </Modal>
+
+  <Modal
+    open={removeAuthorizedKeyTarget !== null}
+    title="Remove Authorized Key"
+    maxWidth="400px"
+    busy={removingAuthorizedKey}
+    on:close={() => { removeAuthorizedKeyTarget = null; }}
+  >
+    <p class="confirm-message text-body-medium">
+      Are you sure you want to remove <strong>{removeAuthorizedKeyTarget}</strong> from the keys xkey stores?
+      This action cannot be undone.
+    </p>
+    {#if removeAuthorizedKeyError}
+      <p class="authorized-key-error text-body-small" role="alert" data-testid="ssh-authorized-key-remove-error">
+        {removeAuthorizedKeyError}
+      </p>
+    {/if}
+    <svelte:fragment slot="actions">
+      <Button variant="outline" disabled={removingAuthorizedKey} on:click={() => { removeAuthorizedKeyTarget = null; }}>Cancel</Button>
+      <Button variant="danger" loading={removingAuthorizedKey} on:click={handleRemoveAuthorizedKey}>Remove</Button>
     </svelte:fragment>
   </Modal>
 
@@ -1683,6 +1988,39 @@
   }
 
   /* ── Confirm dialogs ── */
+  .authorized-key-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .authorized-key-label {
+    color: var(--color-on-surface-variant);
+    padding-left: 4px;
+  }
+
+  .authorized-key-line {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--color-outline-variant);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-container-lowest);
+    color: var(--color-on-surface);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    resize: vertical;
+  }
+
+  .authorized-key-line:focus {
+    outline: none;
+    border-color: var(--color-primary);
+  }
+
+  .authorized-key-error {
+    color: var(--color-error);
+  }
+
   .confirm-message {
     color: var(--color-on-surface);
     margin: 0;
