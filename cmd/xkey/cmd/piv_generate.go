@@ -537,6 +537,7 @@ func checkPIVTokenSlotEmpty(ctx context.Context, backendType PIVBackendType, slo
 
 // checkPIVSlotKeyName refuses a slot when a key other than held, the key in the
 // slot, has the slot's key name: generation deletes every key with that name.
+// Two keys with the name are refused too, also when both state the slot.
 // held is nil for a slot without a key.
 func checkPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot, held crypto.PublicKey) error {
 	backend, err := xkms.GetBackend(string(backendType))
@@ -547,24 +548,28 @@ func checkPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot x
 	if err != nil {
 		return err
 	}
+	var named *xkms.KeyAttributes
 	for _, key := range keys {
 		if key == nil || !xkms.ScopeIsSystem(key.TenantID) || key.CN != pkgxkms.PivSlotCN(slot) {
 			continue
 		}
-		switch {
-		case held != nil && strings.EqualFold(key.PIVSlot, string(slot)):
-			// The one key that states the slot is the key in it.
-		case held != nil && key.PIVSlot == "":
-			named, err := backend.Signer(ctx, key)
-			if err != nil {
-				return errors.Join(errPIVSlotKeyAmbiguous, err)
-			}
-			if !publicKeysEqual(held, named.Public()) {
-				return errPIVSlotKeyAmbiguous
-			}
-		default:
+		if named != nil {
 			return errPIVSlotKeyAmbiguous
 		}
+		named = key
+	}
+	if named == nil {
+		return nil
+	}
+	if held == nil || named.PIVSlot != "" && !strings.EqualFold(named.PIVSlot, string(slot)) {
+		return errPIVSlotKeyAmbiguous
+	}
+	signer, err := backend.Signer(ctx, named)
+	if err != nil {
+		return errors.Join(errPIVSlotKeyAmbiguous, err)
+	}
+	if !publicKeysEqual(held, signer.Public()) {
+		return errPIVSlotKeyAmbiguous
 	}
 	return nil
 }
