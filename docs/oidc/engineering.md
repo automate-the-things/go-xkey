@@ -130,7 +130,9 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
 - **`Load` on a value that does not parse as `OIDCStoredToken`, or whose
   `Issuer` is empty, returns `ErrOIDCNoTokensFound`**, not a parse error —
   this is what makes "no migration" safe: a leftover file in an older format (or an
-  empty `{}`) reads as "log in again," never a crash.
+  empty `{}`) reads as "log in again," never a crash. A session whose refresh
+  token is not kept as its refresh key says, or whose kind of refresh key is
+  unknown, is refused: `Load` returns `ErrOIDCSessionRefused`.
 - **A refresh of the CLI's OIDC session saves its tokens only over the session
   that it loaded.** When the stored session changed meanwhile, or the save
   fails, the refreshed tokens are not saved. `xkey oidc refresh` then fails. The
@@ -341,13 +343,16 @@ from a barrier backend) is the only `TokenStore` implementation.
 
 | Sentinel | Meaning |
 |---|---|
-| `ErrOIDCNoTokensFound` | Nothing is stored, or what is stored does not parse as the current format |
+| `ErrOIDCNoTokensFound` | Nothing is stored, or what is stored does not parse as the current format. A refused session is `ErrOIDCSessionRefused` instead |
 | `ErrOIDCTokenStoreFailed` | `Save` failed, or `openOIDCTokenStore` could not resolve a backend (wraps the underlying cause — often `ErrBarrierStoreOpenFailed`) |
 | `ErrOIDCTokenLoadFailed` | A command's `Load` call failed for a reason other than "not found" |
 | `ErrOIDCProtectedMemory` | The mlocked allocation for a token field failed (`secure.NewBufferFromBytes` error) |
 | `ErrBarrierStoreOpenFailed` | (`barrier_store.go`) An initialized barrier exists but could not be unsealed |
 | `ErrOIDCInvalidRefreshToken` | `refresh` (or the auto-refresh loop) has no refresh token to use; the loop stops |
 | `ErrOIDCSessionChanged` | The stored session is not, or no longer, the one that the refresh began with, so the refreshed tokens are not saved. `refresh` returns it as the cause of `ErrOIDCTokenStoreFailed`. The auto-refresh loop returns it only when the store holds the session of another login, or none |
+| `ErrOIDCSessionRefused` | The refresh key of the session and the way its refresh token is kept do not fit together, or the kind of the refresh key is unknown. Such a session is neither stored nor used. `token` and `refresh` fail with it as the cause of `ErrOIDCTokenLoadFailed`. The auto-refresh loop writes it to its output or log and stops |
+| `ErrOIDCProviderChanged` | The saved provider that a background worker reads its client secret from is gone, or its name, issuer, client ID or saved token endpoint is not the one that the login selected. The worker sends no request, writes the error with the provider name to its log and stops |
+| `ErrOIDCStoreNotConditional` | The backend of the token store has no compare-and-swap, so a refresh cannot save its tokens only over the session that it loaded. The refreshed tokens are not saved. `refresh` fails with it as the cause of `ErrOIDCTokenStoreFailed`. The auto-refresh loop writes it to its output or log and tries again at the next interval |
 
 The AWS credentials writer (`pkg/oidc/handlers/errors.go`):
 
