@@ -1,6 +1,6 @@
 # Upgrading xkey
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-25
 > How to replace the xkey binary with a new release: back up, verify, install, check, and go back.
 
 No code or test checks that data written by one release opens with another.
@@ -80,29 +80,40 @@ The release workflow (`.github/workflows/release.yml`) publishes, for each
 
 | Asset | Build |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: the desktop app and the command line |
+| `xkey-<version>-linux-<arch>` | standard: desktop app and command line, needs GTK 3 and WebKitGTK 4.1 |
 | `xkey-<version>-linux-<arch>-fips` | standard, FIPS 140-3 capable |
 | `xkey-cli-<version>-linux-<arch>` | CLI only: the `nogui` tag, links no Wails or WebKit |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
 
+The `xkey-cli` assets are the command line only, static, and need no other
+package: **a server takes `xkey-cli`**. The other two hold the desktop app as
+well, and **do not start at all, not even for a command, without GTK 3 and
+WebKitGTK 4.1**. Install those before you replace the binary:
+
+```bash
+sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0   # Debian 12, Ubuntu 24.04 or later
+sudo dnf install gtk3 webkit2gtk4.1               # Fedora
+```
+
 All four are built with the tag set `XKEY_RELEASE_TAGS`
 (`pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,ble`), so each one has the
-phone commands over Bluetooth. The standard and FIPS assets also hold the
-desktop app. They need GTK 3 and WebKitGTK 4.1, and do not start without them,
-not even as a command-line tool. On a server without a desktop take an
-`xkey-cli` asset, which needs no library. The packages to install are in
-[release.md](../release.md#the-binaries).
+phone commands over Bluetooth. `go version -m <binary>` prints the tags of a
+binary: `production` stands for the desktop app, `ble` for Bluetooth.
 
-Some older releases have no desktop app and no Bluetooth in any asset
-([release.md](../release.md#the-binaries)). `go version -m <binary>` prints the
-tags of a binary: `production` stands for the desktop app, `ble` for Bluetooth.
+**If you replace an older binary, check which asset it was.** Up to
+`v0.67.29-alpha` every asset was a CLI, also the ones named
+`xkey-<version>-linux-<arch>`, and ran without GTK. On a server that has one of
+those, change to `xkey-cli-<version>-linux-<arch>`, which is a CLI as well.
+Some older releases have no Bluetooth in any asset either
+([release.md](../release.md#the-binaries)).
 
 `<version>` is the tag without its leading `v`. Each binary has a
-`<asset>.sha256` file, the output of `sha256sum`. Tags with `alpha`, `beta` or
+`<asset>.sha256` file, the output of `sha256sum`, and an SBOM,
+`<asset>.cdx.json` ([release.md](../release.md#the-sbom-files)). Tags with `alpha`, `beta` or
 `rc` in the version are published as pre-releases.
 
-The workflow publishes no signature or attestation. The `.sha256` file shows
-the download is intact; it comes from the same release, so it does not prove
+The workflow publishes no signature or attestation, and the SBOM is not signed
+either. The `.sha256` file shows the download is intact; it comes from the same release, so it does not prove
 who built the binary.
 
 ```bash

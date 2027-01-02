@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — API
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No network transport serves sealing from xkey. The API is the GUI's Wails
@@ -18,8 +18,8 @@ and tests: [engineering.md](engineering.md).
 | Sealers available here | `AvailableSealers() []SealerInfo`; a backend whose check failed, panicked or gave no answer is an entry with `available: false` and the reason in `error`, beside the backends that can seal; no client, or a backend that is not registered or cannot seal, is left out. `BestSealer() *SealerInfo` chooses among the available entries |
 | Whether sealing works now | `CanSeal() (bool, error)`, for the default backend; a check that failed, panicked or gave no answer is returned as the error; no client, or a backend that is not registered, is `false` without an error |
 | List sealed blobs | `ListBlobs() (entries []SealedBlobEntry, retErr error)`; no stored blobs is an empty list, storage that cannot be listed is `ErrSealStorageFailed`; a record that cannot be loaded or has no `backend_id` is logged and left out; the sealed passphrase of an encrypted volume is kept apart and is not listed; until the data directory is open, `ErrSealStorageNotReady` |
-| Seal data | `SealData(req *SealRequest) (entry *SealedBlobEntry, retErr error)` |
-| Unseal a blob | `UnsealData(id string, password string) (result string, retErr error)` |
+| Seal data | `SealData(req *SealRequest) (*SealedBlobEntry, error)` |
+| Unseal a blob | `UnsealData(id string, password string) (string, error)` |
 | Delete a blob | `DeleteBlob(id string) error`; removes the record first, then the TPM object of a blob sealed on this machine's TPM. If the record cannot be removed, the object stays too. If only the object cannot be removed, the error names it and matches `ErrSealObjectLeft`; a retry in the same run removes it. A record that cannot be read is kept (`ErrSealStorageFailed`), one that can be read but not decoded is deleted |
 | Default sealing backend | `DefaultBackend() string`, `SetDefaultBackend(backend string)` |
 | Blob directory | `StorageDir() string`; `App` moves the blobs to the data directory with `OpenSealStorage`, a function and not a method, so the window cannot call it |
@@ -46,13 +46,14 @@ constructs it, so it is not bound.
 ## Errors
 
 `SealService` sentinels: `ErrSealTPMNotAvailable`, `ErrSealNotSupported`,
-`ErrSealInvalidLabel`, `ErrSealInvalidData`, `ErrSealBlobNotFound`,
+`ErrSealCheckFailed`, `ErrSealInvalidLabel`, `ErrSealInvalidData`, `ErrSealBlobNotFound`,
 `ErrSealStorageFailed`, `ErrSealDecodeFailed`, `ErrSealMarshalFailed`,
 `ErrSealUnmarshalFailed`, `ErrSealPasswordRequired`,
 `ErrSealPolicyMismatch`, `ErrSealStorageDirNotSet`,
 `ErrSealStorageDirRelative`, `ErrSealBackendNotFound`,
 `ErrSealPolicyRequiresTPM`, `ErrSealNoClient`,
-`ErrSealBlobBackendIDMissing`, `ErrSealInvalidBlobID`, `ErrSealObjectLeft`.
+`ErrSealBlobBackendIDMissing`, `ErrSealInvalidBlobID`,
+`ErrSealStorageNotReady`, `ErrSealObjectLeft`.
 
 `AutoUnsealService` sentinels: `ErrAutoUnsealTPMNotAvailable`,
 `ErrAutoUnsealNotConfigured`, `ErrAutoUnsealSealFailed`,

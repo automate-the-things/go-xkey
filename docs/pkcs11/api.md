@@ -1,6 +1,6 @@
 # PKCS#11 — API
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/QUIC/MCP transport surface. This feature is reachable through
@@ -26,7 +26,7 @@ Wails-bound methods on `pkg/gui/services.PKCS11Service`
 | Go-side, not called by the frontend (Wails binds them too) | `SetContext`, `SetConnectHook`, `SetDisconnectHook`, `SetManager`, `GetManager`, `SetRegistry` |
 
 `Connect` refuses a YubiKey library with an empty `soPin`
-(`ErrPKCS11SOPINRequired`) before it reaches the manager — see
+(`ErrPKCS11SOPINRequired`) before it opens a session — see
 [engineering.md](engineering.md#invariants). On success it updates the
 injected `backendregistry.Registry` (state `Ready`, with the connected
 slot/library/token-label recorded as metadata) and fires the
@@ -43,7 +43,7 @@ Response types (`PKCS11ModuleInfo`, `PKCS11SlotInfo`, `PKCS11TokenInfo`,
 
 Server: `pkg/ipc.Server` with a `PKCS11IPCHandler` registered
 (`pkg/gui/services/pkcs11_ipc_handler.go`). Client:
-`pkg/pkcs11.IPCTransport`. Transport: newline-free JSON, one request
+`pkg/pkcs11.IPCTransport`. Transport: JSON, one request
 per connection, over the socket resolved as described in
 [engineering.md](engineering.md#configuration). The GUI serves it only
 while local app access is on and xKey is unlocked; otherwise there is no
@@ -134,7 +134,10 @@ a format and without a `backend` with PEM.
 
 Response envelope (`pkg/ipc.Response`): `status` (`ok`/`error`),
 `error` (message, when `status == "error"`), and the action's result in
-`pkcs11`. Error text is sanitized: only fixed messages reach the client
+`pkcs11`. A request refused before dispatch gets `ipc: invalid message` with
+what is wrong, for example `ipc: invalid message: data is required for sign`,
+or `ipc: protocol error` with the decode error when it is not valid JSON. The
+error text of a handler is sanitized: only fixed messages reach the client
 (`publicErrors`, `pkg/ipc/server.go`). These are the invalid-message,
 sealed-barrier and autofill-disabled messages, and the refusals of a PIV request
 that names no backend:

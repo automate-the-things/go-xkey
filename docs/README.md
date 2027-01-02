@@ -252,7 +252,7 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | tpm-simulator-tests-only | [configuration/](configuration/) | The TPM simulator is for tests only; a software TPM (swtpm) is named by socket path, address or device path; status in its SPEC row |
 | tls-no-fallback | [agent/](agent/) | The agent connection: neither side starts without its certificate, TLS 1.3 only, no early data |
 | tpm-honest-results | [phone-hsm/](phone-hsm/), [setup-wizard/](setup-wizard/) | The attestation answer to the phone, which claims no verified boot state, and what the wizard does when TPM provisioning fails |
-| share-custody | [seal/](seal/) | Planned: a share holder's share of a split unseal or recovery key; requirements in its SPEC row |
+| share-custody | [share-custody/](share-custody/) | A share holder's keys and sealed shares of a split unseal or recovery key: `xkey share request`, `list` and `delete`. Planned: `claim`, `submit`, `export`, `import` and a view in the window; requirements in its SPEC row |
 | tpm-policy-reference-values | [seal/](seal/) | Planned: a branch of a TPM policy set from a signed CoRIM with no server; requirements in its SPEC row |
 | barrier-pin-binding | [seal/](seal/) | Planned: the record of whether the barrier is bound to the user PIN; requirements in its SPEC row |
 | pin-change-atomic, password-key-derivation | [seal/](seal/) | Planned: requirements in their SPEC rows |

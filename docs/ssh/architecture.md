@@ -1,6 +1,6 @@
 # SSH — Architecture
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -28,10 +28,10 @@ operator's already-configured `ssh_config`/`ssh-agent` setup looks like.
 Both front ends open the same store. The GUI reads and writes only scope
 `user`, owner `local` (`pkg/gui/services/ssh_service.go`), and the CLI's
 `connect` and `console` look keys and pins up under owner `local` on the
-local store. Keys made in the app therefore show in `xkey ssh keys list`;
+local store unless `--key-owner` or a profile names another. Keys made in the app therefore show in `xkey ssh keys list`;
 a key or pin made by the CLI's `keys` or `host-keys` verbs, whose
-`--owner` defaults to `$USER`, shows in the app and is used by `connect`
-only if it was made with `--owner local`.
+`--owner` defaults to `$USER`, shows in the app, and is used by `connect`
+without `--key-owner`, only if it was made with `--owner local`.
 
 ## Shape chosen: one shared storage resolver, routed by barrier state
 
@@ -71,6 +71,10 @@ policy opens it; for every other barrier it is always read. The check looks
 only for the root key, so it is the same whether the app is locked or
 unlocked. A needed password that is missing or a barrier that does not open is
 an error, never a plain store.
+
+`connect`, `console` and the import of an encrypted key off a terminal read
+standard input themselves, so they refuse `--barrier-password-stdin`, with or
+without a server (`refuseSSHStdinConflict`).
 
 `connect` and `console` can open the store more than once, so a password is
 kept in the command's context and read once. The local key backends run over
@@ -119,8 +123,11 @@ the same `KeySource` concept (`Profile.KeySource`,
    hardware-backed key's private material never leaves its backend. See
    root docs for the agent/console mechanics.
 2. **Local, pinned** (`KeySource == "local"` with `--identity` or
-   `--ssh-config-alias`) — one specific operator-owned key (an identity
-   file, an agent-held fingerprint, or an `ssh_config` alias) is used.
+   `--ssh-config-alias`) — the operator's own key, named by an identity
+   file, an agent-held fingerprint, or an `ssh_config` alias. `connect`
+   still runs plain `ssh`: a file becomes `-i`, an alias becomes the
+   target, and an agent fingerprint adds no option, so the agent offers
+   its keys as usual. The console signs with the named key itself.
 3. **Local, unpinned / no key** — a plain passthrough `ssh` invocation
    with no xkey involvement at all: no in-process agent, no temporary
    `known_hosts`, no injected options. `ssh_config`, `ProxyJump`, and the

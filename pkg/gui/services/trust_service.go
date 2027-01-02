@@ -348,7 +348,11 @@ func (s *TrustService) AddCertificatesPEM(pemData string) (int, error) {
 	if s.store == nil {
 		return 0, nil
 	}
-	n, err := s.store.AddPEM([]byte(pemData))
+	var n int
+	err := s.update(func(store truststore.TrustStore) (addErr error) {
+		n, addErr = store.AddPEM([]byte(pemData))
+		return addErr
+	})
 	if err == nil && n > 0 {
 		s.notifyMutate()
 	}
@@ -363,7 +367,7 @@ func (s *TrustService) RemoveCertificate(fingerprint string) error {
 	if s.store == nil {
 		return nil
 	}
-	err := s.store.RemoveCertificate(fingerprint)
+	err := s.update(func(store truststore.TrustStore) error { return store.RemoveCertificate(fingerprint) })
 	if err == nil {
 		s.notifyMutate()
 	}
@@ -455,7 +459,11 @@ func (s *TrustService) importCertificatePath(filePath string) (int, error) {
 
 	// Detect PEM vs DER by checking for the PEM header.
 	if strings.Contains(string(data), "BEGIN CERTIFICATE") {
-		n, addErr := s.store.AddPEM(data)
+		var n int
+		addErr := s.update(func(store truststore.TrustStore) (err error) {
+			n, err = store.AddPEM(data)
+			return err
+		})
 		if addErr != nil {
 			s.log.Error("ImportCertificateFile: AddPEM failed", "path", filePath, "error", addErr)
 			return 0, &WrappedError{Msg: fmt.Sprintf("parse PEM from %s", filePath), Err: addErr}
@@ -473,7 +481,7 @@ func (s *TrustService) importCertificatePath(filePath string) (int, error) {
 		return 0, &WrappedError{Msg: fmt.Sprintf("parse DER from %s", filePath), Err: err}
 	}
 
-	if err := s.store.AddCertificate(cert); err != nil {
+	if err := s.update(func(store truststore.TrustStore) error { return store.AddCertificate(cert) }); err != nil {
 		s.log.Error("ImportCertificateFile: AddCertificate failed", "path", filePath, "error", err)
 		return 0, &WrappedError{Msg: fmt.Sprintf("add certificate from %s", filePath), Err: err}
 	}
@@ -554,7 +562,11 @@ func (s *TrustService) ImportFromTrustStrap(req TrustStrapImportRequest) (int, e
 	// File the bundle exactly as "xkey trust bootstrap" and "xkey trust
 	// fetch" do: under bootstrap-ca, sourced to the server. Auto-classifying
 	// it would let the server choose an attestation purpose (#1312).
-	result, err := s.store.ImportPEM(bundle.PEM, truststore.BootstrapImportOptions(cfg.ServerURL))
+	var result truststore.ImportResult
+	err = s.update(func(store truststore.TrustStore) (importErr error) {
+		result, importErr = store.ImportPEM(bundle.PEM, truststore.BootstrapImportOptions(cfg.ServerURL))
+		return importErr
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -1100,12 +1112,11 @@ func (s *TrustService) RemoveFromSystem(fingerprint string, password string) err
 
 // IsSystemInstalled checks if a certificate is installed in the OS trust store.
 func (s *TrustService) IsSystemInstalled(fingerprint string) (bool, error) {
-	if s.store == nil {
-		return false, nil
-	}
-
 	if len(fingerprint) < osLabelFingerprintLen {
 		return false, ErrFingerprintTooShort
+	}
+	if s.store == nil {
+		return false, nil
 	}
 	label := "xkey-" + fingerprint[:osLabelFingerprintLen]
 

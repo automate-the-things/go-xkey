@@ -1,6 +1,6 @@
 # Static Passwords — CLI
 
-> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `password` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every flag below is read from the `init()` functions of
@@ -149,14 +149,15 @@ standard input.
 `vault recover`: the factor is a credential on your FIDO2 security key
 (relying party: the server's `passkey_rp_id`, WebAuthn prf salt transform; see
 `go-xkms/docs/password-vault/architecture.md`). The key's PIN is always
-required and comes from `--pin-stdin` or `XKEY_PIN`; a PIN given without
+required and comes from `--pin-stdin` or `XKEY_PIN`; `--pin-stdin` without
 `--passkey` is refused. A passkey cannot be rotated: enroll a new one and
 remove the old one.
 
 `--key-factor piv|certificate|tpm` enrolls (or recovers with) a key held in
 one of xKey's key backends -- the same local key store the xkey app runs,
 opened with the barrier password (`--barrier-password-stdin`,
-`--barrier-password-file`, `XKEY_BARRIER_PASSWORD`):
+`--barrier-password-file`, `XKEY_BARRIER_PASSWORD`, or a prompt in the
+terminal when none of them is set):
 
 | Flag | Meaning |
 |---|---|
@@ -240,8 +241,7 @@ while the daemon runs. Each is bound to a Viper key (`fido2.*`) with
 the global Viper singleton, which the `xkey` command tree never points at a
 config file (`ReadInConfig`) and never enables for the environment
 (`AutomaticEnv`/`SetEnvPrefix`). No `XKEY_FIDO2_*` environment variable
-reaches these settings today, whatever the command's own `--help` text
-says — only the flag does. Set these via flags. The daemon's IPC socket is the global `--socket` flag
+reaches these settings today — only the flag does. Set these via flags. The daemon's IPC socket is the global `--socket` flag
 (above), which `XKEY_IPC_SOCKET` also sets.
 
 | Flag | Default | Description |

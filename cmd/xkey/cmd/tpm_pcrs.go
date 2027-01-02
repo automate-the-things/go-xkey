@@ -47,29 +47,67 @@ var (
 	pcrsIndices string
 )
 
+// pcrProfileSource names the document pcrProfileUses is taken from.
+const pcrProfileSource = "TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52,\n" +
+	"section 3.3.4, table 1"
+
+// pcrUse says what the registers first to last hold.
+type pcrUse struct {
+	first, last int
+	holds       string
+}
+
+// pcrProfileUses is the use of each register as pcrProfileSource defines it.
+// docs/seal/tpm.md gives the same list.
+var pcrProfileUses = []pcrUse{
+	{0, 0, "the firmware's root of trust, BIOS, host platform extensions, embedded option ROMs and PI drivers"},
+	{1, 1, "the host platform's configuration"},
+	{2, 2, "UEFI drivers and applications: their code"},
+	{3, 3, "UEFI drivers and applications: their configuration and data"},
+	{4, 4, "the UEFI boot manager's code and the boot attempts"},
+	{5, 5, "the boot manager's configuration and data, and the partition table"},
+	{6, 6, "specific to the maker of the host platform"},
+	{7, 7, "the Secure Boot policy"},
+	{8, 15, "defined by the operating system"},
+	{16, 16, "debug"},
+	{17, 22, "the dynamic root of trust and what it starts"},
+	{23, 23, "application support"},
+}
+
+// pcrLinuxUses is what Linux does with registers the profile leaves to the
+// operating system.
+var pcrLinuxUses = []pcrUse{
+	{9, 9, "the files the boot loader or the kernel's stub loads"},
+	{10, 10, "the kernel's integrity measurements"},
+	{11, 11, "the unified kernel image"},
+	{12, 12, "the kernel's command line and configuration"},
+}
+
+// pcrUseLines renders uses as the lines of a help list.
+func pcrUseLines(uses []pcrUse) string {
+	var b strings.Builder
+	for _, use := range uses {
+		registers := strconv.Itoa(use.first)
+		if use.last != use.first {
+			registers += "-" + strconv.Itoa(use.last)
+		}
+		_, _ = fmt.Fprintf(&b, "  - PCR %-6s %s\n", registers+":", use.holds)
+	}
+	return b.String()
+}
+
 // tpmPCRsCmd represents the tpm pcrs command
 var tpmPCRsCmd = &cobra.Command{
 	Use:   "pcrs",
 	Short: "Display PCR values",
 	Long: `Display Platform Configuration Register (PCR) values.
 
-PCRs contain measurements of the platform's boot and runtime state:
-  - PCR 0:  BIOS/UEFI firmware code
-  - PCR 1:  BIOS/UEFI firmware configuration
-  - PCR 2:  Option ROMs
-  - PCR 3:  Option ROM configuration
-  - PCR 4:  MBR/IPL code
-  - PCR 5:  MBR/IPL configuration
-  - PCR 6:  State transitions and wake events
-  - PCR 7:  Secure Boot policy
-  - PCR 8:  OS-specific measurements
-  - PCR 9:  Kernel command line
-  - PCR 10: Linux IMA (file integrity)
-  - PCR 11-15: Application-specific
-  - PCR 16: Debug PCR
-  - PCR 17-22: Trusted platform measurements
-  - PCR 23: Application support
-
+PCRs contain measurements of the platform's boot and runtime state. What a PC's
+firmware measures into each register, by the
+` + pcrProfileSource + `:
+` + pcrUseLines(pcrProfileUses) + `
+PCR 8-15 are the operating system's choice, not the profile's. Linux uses:
+` + pcrUseLines(pcrLinuxUses) + `
 Examples:
   # Show all PCRs for all banks
   xkey tpm pcrs

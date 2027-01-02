@@ -1,6 +1,6 @@
 # Setup Wizard — API
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 One transport: Wails bindings, called from the frontend as
@@ -28,10 +28,15 @@ JSON forms of the Go types in `setup_wizard_service.go`.
 
 `SetupResult` is `{success, errors[], warnings[], setup_complete}`. A
 rejected pre-flight check, encrypted storage of an earlier run that cannot be
-opened, and a TPM provisioning failure (see errors in
+opened, encrypted storage that was created but does not open, a new volume
+chosen after a run in the same process created the barrier without one, a PIN
+store that cannot be opened for onboarding, an onboarding SO PIN that does not
+verify, and a TPM provisioning failure (see errors in
 [engineering.md](engineering.md#errors)) arrive as the binding's error, not
-as a result. Any other failed step gives a result with `success` false; then
-`setup_complete` is false too. `ApplySOProvisioning` always returns
+as a result. Any other failure that stops setup is an entry in `errors`, with
+`success` false; then `setup_complete` is false too. A step that setup can go
+on without, such as auto-unseal, adds only an entry to `warnings` when it
+fails, and `success` stays true. `ApplySOProvisioning` always returns
 `setup_complete` false, because onboarding completes setup.
 
 `ApplySetup` and `ApplySOProvisioning` provision the TPM keys and the
@@ -59,6 +64,9 @@ must send back, in `ApplySetup`:
 | `quick_setup` | bool | `true` when the PINs came from `GenerateSetupPINs` |
 | `deployment_mode` | string | `"personal"` |
 | `so_pin_recorded` | bool | the operator's acknowledgement that the SO PIN is recorded outside this device |
+
+`ApplySetup` also needs `mode`, in quick setup too: `standalone`, `server` or
+`both`. Any other value is refused.
 
 With `quick_setup: true` and `so_pin_recorded: false` the binding returns
 the error `setup_wizard: generated SO PIN must be acknowledged as recorded

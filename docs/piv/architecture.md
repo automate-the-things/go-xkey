@@ -1,6 +1,6 @@
 # PIV Certificate Management — Architecture
 
-> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `piv` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope: the xkey CLI/GUI surface, not the PIV storage implementation
@@ -24,16 +24,20 @@ path, TPM device, PKCS#11 library/token/PIN/SO-PIN) that
 `createPIVStorage` turns into an `xkms.PIVCertificateStorage`
 (`go-xkms/sdk/go/pivcert.go`, re-exporting `go-xkms/pkg/pivcert`). `store`,
 `show`, `list`, `export`, `delete`, `status` and `import` call that storage
-directly. Only `csr` and `generate` go through the SDK's process-wide PIV
+directly. `csr` and `generate` go through the SDK's process-wide PIV
 manager: they register the storage with it (`xkms.InitializePIV`,
 `xkms.RegisterPIVStore`; `ensurePIVInitialized` in `piv_generate.go`, also
-called from `piv_csr.go`). Every subcommand uses the SDK types
+called from `piv_csr.go`). To verify a certificate, `import` also initializes
+the manager and opens the backend's key store (`openPIVSlotSigner` in
+`piv_import.go`). Every subcommand uses the SDK types
 (`xkms.PIVSlot`, `xkms.PIVSlotName`, `xkms.PIVPrimarySlots`,
 `xkms.PIVCertFormat`, `xkms.ValidatePIVSlot`). xkey owns none of the slot or
 storage logic itself; it owns flag parsing and output formatting. The
 exception is the key a certificate request is signed with: `piv csr`,
-`cert request` and the desktop app find it, and build the request, with
-`pkg/pivslot` (see [engineering.md](engineering.md)). `piv generate` calls
+`cert request`, the desktop app and the embedded transport
+(`pkg/pkcs11/service.go`) find it, and build the request, with
+`pkg/pivslot` (see [engineering.md](engineering.md)). `piv import` finds the
+key it verifies against in the same way. `piv generate` calls
 `xkms.GeneratePIVKey` (`piv_generate.go`), which also builds the self-signed
 certificate.
 
@@ -56,8 +60,9 @@ built with the matching tag:
 | TPM2 | `tpm2` | `cmd/xkey/cmd/piv_tpm2.go` | `piv_tpm2_stub.go` → `ErrPIVTPM2BuildTagRequired` |
 
 The `software`/file backend has no build tag and is always available. Its
-keys live in xKey's barrier-protected key store (`keys/`), reached through
-the same `localKeyBackends` the vault key factors use and handed to the PIV
+keys live in xKey's barrier-protected key store (`keys/`), the same store the
+vault key factors use. It is opened with the software backend alone
+(`openKeyDatastore`, `startSoftwareKeyBackend`) and handed to the PIV
 manager by `InitPIVBackendResolver`, exactly as the PKCS#11 backend hands
 over its token (`ensureSoftwarePIVKeyStore`, `piv_software.go`). This
 mirrors the pattern [device](../device/) uses for its `ble` tag and
@@ -69,13 +74,15 @@ capability split with an identical `--help` surface, not a runtime flag.
 `pkg/gui/services/piv_service.go`'s `PIVService` is the Wails-bound
 counterpart to the CLI. It picks between two code paths per call:
 
-- **Local** — direct SDK calls, used when `SetLocalEnabled(true)` and the
-  configured local backend supports it (`getLocalSlots`,
-  `getLocalCertificate`, `generateLocalKey`). When a PKCS#11 token is chosen
+- **Local** — direct SDK calls, used when no transport client is set and
+  `SetLocalEnabled(true)` was called (`getLocalSlots`,
+  `getLocalCertificate`, `generateLocalKey`). `ExportPublicKey` and
+  `SelfSignExistingKey` are always local. When a PKCS#11 token is chosen
   and another one is connected, the call is refused.
 - **Remote** — a `transport.Client` call to xkmsd (`getRemoteSlots`,
-  `getRemoteCertificate`, `generateRemoteKey`), used for backends the local
-  process cannot reach directly (hardware HSMs behind xkmsd, for example).
+  `getRemoteCertificate`, `generateRemoteKey`), used whenever a transport
+  client is set. `GenerateKeyAdvanced` uses it only when `CASource` is also
+  `remote`; otherwise it is local.
 
 `GetCAAvailability()` reports, for each of the two paths (`local` and
 `remote`), whether a CA can sign PIV keys: `local` when local storage is

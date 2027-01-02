@@ -1,6 +1,6 @@
 # Deploying xkey as a Service
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How to run the virtual FIDO2 authenticator (`xkey fido2`) as a systemd service on a Linux host.
 
 This page covers one host running `xkey fido2` under systemd, with a service

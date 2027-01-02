@@ -263,6 +263,59 @@ func TestSSHHostKeyService_RemoveIsAudited(t *testing.T) {
 		errors.New(strings.ReplaceAll(err.Error(), line, lineFingerprint)))
 }
 
+func TestSSHHostKeyService_SettersDuringOperations(t *testing.T) {
+	svc, client := setupHostKeys(t, storage.New())
+	log := &recordingAuditLogger{}
+	const host = "alpha.example.com"
+
+	runWithSetters(t, func() {
+		svc.SetContext(context.Background())
+		svc.SetEmbeddedClient(client)
+		svc.SetAuditLogger(log)
+	}, func() {
+		pinTestHost(t, client, sshConnectOwner, host)
+		got, err := svc.ListHostKeys()
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.NoError(t, svc.RemoveHostKey(host))
+	})
+}
+
+func TestSSHHostKeyService_CallKeepsItsSet(t *testing.T) {
+	const host = "alpha.example.com"
+	// The two clients have different pins for one host.
+	setupBoth := func(t *testing.T) (svc *SSHHostKeyService, first, second sshclient.Client, fingerprint, otherFingerprint string) {
+		t.Helper()
+		svc, first = setupHostKeys(t, storage.New())
+		_, second = setupHostKeys(t, storage.New())
+		return svc, first, second, pinTestHost(t, first, sshConnectOwner, host), pinTestHost(t, second, sshConnectOwner, host)
+	}
+
+	t.Run("remove", func(t *testing.T) {
+		svc, first, second, fingerprint, otherFingerprint := setupBoth(t)
+		log, otherLog := runAcrossSetters(t, svc, first, second, func() error {
+			return svc.RemoveHostKey(host)
+		}, "List", "Remove")
+		pins, err := listSSHHostKeys(context.Background(), first)
+		require.NoError(t, err)
+		require.Empty(t, pins)
+		require.Equal(t, otherFingerprint, pinnedSSHFingerprint(context.Background(), second, host))
+		requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, host, fingerprint, nil)
+		require.Empty(t, otherLog.entries)
+	})
+
+	t.Run("list", func(t *testing.T) {
+		svc, first, second, fingerprint, _ := setupBoth(t)
+		var got []*SSHHostKeyInfo
+		runAcrossSetters(t, svc, first, second, func() (err error) {
+			got, err = svc.ListHostKeys()
+			return err
+		}, "List")
+		require.Len(t, got, 1)
+		require.Equal(t, fingerprint, got[0].Fingerprint)
+	})
+}
+
 // TestSSHHostKeyE2E_RemovedPinIsAskedAgain accepts a host key in the console,
 // reconnects without a question, removes the pin through the service, and is
 // asked for the same key again.

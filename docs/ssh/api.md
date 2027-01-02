@@ -1,6 +1,6 @@
 # SSH — API
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/QUIC/MCP transport surface belongs to xkey itself — the
@@ -40,9 +40,10 @@ server whose SSH API could not be dialed, and key operations then fail
 closed rather than fall back to the local store.
 `SupportedAlgorithms` derives its answer from the backend's registered
 category (software/tpm2/pkcs11/phone) via the SDK's
-`sshclient.SupportedAlgorithms` — the same mapping the CLI's `--type`
-validation implicitly relies on — so, for example, a `tpm2` backend never
-offers `ed25519` (TPM 2.0 has no native Ed25519 key object type).
+`sshclient.SupportedAlgorithms`, so, for example, a `tpm2` backend never
+offers `ed25519` (TPM 2.0 has no native Ed25519 key object type). The CLI
+does not use this mapping: `--type` accepts the same five names for every
+backend, and the backend refuses a type it cannot generate.
 
 ### `SSHProfileService` (`ssh_profile_service.go`) — connection profiles
 
@@ -73,10 +74,10 @@ offers `ed25519` (TPM 2.0 has no native Ed25519 key object type).
 `launch` (xkey-managed key, in-process agent) or `launchPassthrough`
 (local/no-key) depending on the resolved `KeySource` — see
 [architecture.md](architecture.md#shape-chosen-three-ways-to-reach-a-host-chosen-by-key-source).
-A launched session is tracked (`register`/`watch`) so `StopAll` (called on
-app shutdown) can end every one: it syncs the host keys a last time, stops the
-session's agent and removes the session. It does not end the `ssh` process in
-the terminal.
+A session launched with an xkey-managed key is tracked (`register`/`watch`)
+so `StopAll` (called on app shutdown) can end every one: it syncs the host
+keys a last time, stops the session's agent and removes the session. It does
+not end the `ssh` process in the terminal.
 
 ### `SSHConsoleService` (`ssh_console_service.go`) — embedded console
 
@@ -90,14 +91,14 @@ the terminal.
 
 `Open*` returns an `SSHConsoleEndpoint{URL, Token}`: `URL` is a
 `ws://127.0.0.1:<port>/console?token=<token>` address on a lazily-started
-loopback server (`ensureServer`), and `Token` is single-use — the
-frontend's xterm.js client (wrapping `sshclient.NewConsoleWSHandler`, root
-SDK) dials it to open the actual PTY stream. The signer(s) for the
+loopback server (`ensureServer`, which serves the root SDK's
+`sshclient.NewConsoleWSHandler`), and `Token` is single-use — the
+frontend's xterm.js client dials it to open the actual PTY stream. The signer(s) for the
 connection are resolved *before* the endpoint is returned
 (`open`/`resolveLocalParams`), so a bad key reference surfaces as a GUI
 dialog error rather than a WebSocket handshake failure. An issued-but-
-never-connected ticket is purged after 2 minutes
-(`consoleTicketTTL`). See [`go-xkms/docs/ssh-sessions/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/engineering.md#websocket-wire-protocol) for the WebSocket wire protocol
+never-connected ticket is refused after 2 minutes (`consoleTicketTTL`), and
+removed when the next ticket is issued. See [`go-xkms/docs/ssh-sessions/engineering.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/engineering.md#websocket-wire-protocol) for the WebSocket wire protocol
 (binary terminal frames, JSON control frames, host-key confirmation
 round trip).
 
@@ -107,6 +108,7 @@ round trip).
 |---|---|
 | List `ssh_config(5)` hosts | `ListConfigHosts() ([]SSHConfigHostEntry, error)` |
 | List local agent/`~/.ssh` keys | `ListLocalKeys() ([]SSHLocalKeyInfo, error)` |
+| Wiring | `SetLogger` |
 
 A thin pass-through to `pkg/sshlocal` — see
 [engineering.md](engineering.md#package-pkgsshlocal).
@@ -120,8 +122,8 @@ functions; there is no separate "API" for them beyond that Go surface.
 
 ## See also
 
-- [Architecture](architecture.md) — why the console is a loopback
-  WebSocket server rather than a direct Wails call
+- [Architecture](architecture.md) — the shared store, client selection and
+  key-source paths these services build on
 - [Engineering](engineering.md) — exported surface, invariants, tests
 - [CLI](cli.md) — the CLI's equivalent surface
 - Root SSH transports (REST/gRPC/QUIC/MCP/unix, `Session.Dial`, the

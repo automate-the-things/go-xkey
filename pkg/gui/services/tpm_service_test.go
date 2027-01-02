@@ -2346,6 +2346,52 @@ func TestVerifyTPM_WhileManufacturerCAIsImported(t *testing.T) {
 	requireVerified(t, svc, true)
 }
 
+// openImportStore holds an import open: an add waits until the store is asked
+// for a certificate, and asked then runs before the answer.
+type openImportStore struct {
+	truststore.TrustStore
+	adding  chan struct{}
+	proceed chan struct{}
+	asked   func()
+}
+
+func (s *openImportStore) AddCertificateWithOptions(cert *x509.Certificate, opts *truststore.AddCertificateOptions) error {
+	close(s.adding)
+	<-s.proceed
+	return s.TrustStore.AddCertificateWithOptions(cert, opts)
+}
+
+func (s *openImportStore) Contains(fingerprint string) (bool, error) {
+	if asked := s.asked; asked != nil {
+		s.asked = nil
+		asked()
+	}
+	return s.TrustStore.Contains(fingerprint)
+}
+
+// TestVerifyTPM_CAImportedAndRemovedDuringVerification ends an open import and
+// removes its certificate after VerifyTPM has listed the imported CAs.
+func TestVerifyTPM_CAImportedAndRemovedDuringVerification(t *testing.T) {
+	svc, caPEM, caCert, _ := newVerifyService(t)
+	files, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
+	require.NoError(t, err)
+	defer files.Close()
+	store := &openImportStore{TrustStore: files, adding: make(chan struct{}), proceed: make(chan struct{})}
+	svc.SetTrustStore(store)
+
+	imported := make(chan error, 1)
+	go func() { imported <- svc.ImportManufacturerCA(caPEM) }()
+	<-store.adding
+	store.asked = func() {
+		close(store.proceed)
+		assert.NoError(t, <-imported)
+		assert.NoError(t, files.RemoveCertificate(truststore.Fingerprint(caCert)))
+	}
+
+	requireVerified(t, svc, false)
+	require.Nil(t, store.asked, "the import ended during the verification")
+}
+
 // A CA imported before the store was there is trusted until the store holds
 // it with another purpose.
 func TestVerifyTPM_StoreDecidesForCAImportedBeforeIt(t *testing.T) {

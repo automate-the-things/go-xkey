@@ -1,6 +1,6 @@
 # BLE Transport — API
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No REST or gRPC surface: BLE is a local radio link between this host and a
@@ -47,10 +47,10 @@ type DiscoveredDevice struct {
 | `timeoutSeconds` outside `1..120` | `ErrPhoneInvalidTimeout` |
 | adapter unavailable / not built with `-tags ble` | `ErrPhoneBLEUnavailable` |
 | scan started but failed | `ErrPhoneScanFailed` |
-| empty `address`, key generation, connect or handshake failed | `ErrPhonePairFailed` |
+| empty `address`, or key generation, connect, handshake, the pairing confirmation exchange or saving the record failed | `ErrPhonePairFailed` |
 | a barrier is initialized on this host but not open | `ErrPhoneBarrierRequired` |
 | the phone declined the pairing confirmation | `phone.ErrPairingRejected` |
-| the phone's advertised device name is invalid | `ErrPhoneInvalidDeviceName` |
+| the device name in the phone's pairing confirmation is invalid | `ErrPhoneInvalidDeviceName` |
 | pairing-time attestation could not be verified | `ErrPhonePairAttestationRefused` |
 | the name is already used by a different paired device | `ErrPhoneDeviceNameCollision` (in a `DetailError`) |
 
@@ -162,7 +162,9 @@ The core methods are the `Method*` constants in
 same package. Byte fields
 (`credentialId`, `publicKey`, `dataHash`, `signature`) are `[]byte` and
 therefore standard base64 in JSON. Further method families (attestation,
-sync, PIV, OATH, backup, sharing) live in the sibling `protocol_*.go` files.
+sync, PIV, OATH, backup, sharing, device enrollment, IDevID, `local.*` and
+`remote.*`) live in the sibling `protocol_*.go` files, and user verification
+in `verify_user.go`.
 
 #### ping
 
@@ -382,7 +384,12 @@ Codes -32008 through -32040 cover backend denial, attestation, ECDH/HMAC,
 pairing, sharing, backup, OATH, PIV, sync, feature and platform
 availability, attestation-protocol downgrade, sync approval and the
 transport message limit (`ErrorCodeBackendDenied` through
-`ErrorCodeMessageTooLarge`).
+`ErrorCodeMessageTooLarge`). Codes -32041 through -32043 are the user
+verification refusals (`ErrorCodeVerifyUserNotEnrolled` through
+`ErrorCodeNotPaired`), -32044 through -32054 the password vault refusals
+(`ErrorCodeVaultNotInitialized` through `ErrorCodeVaultLocked`), and -32055
+through -32065 the refusals of the phone's key store, session and PIN gate
+(`ErrorCodeKeyGenerationFailed` through `ErrorCodePINLocked`).
 
 ### COSE Key Format
 
@@ -405,7 +412,8 @@ Public keys are returned in COSE_Key format (CBOR encoded):
 | Operation | Timeout |
 |-----------|---------|
 | BLE scan | 30 seconds (`ScanTimeout`, `pkg/phone/phone.go:86`) |
-| Connection | 10 seconds (`ConnectTimeout`, `phone.go:89`) |
+| Pairing, from connect through attestation | 60 seconds in total (`device pair` and the GUI's `Pair`) |
+| `ConnectTimeout` config default | 10 seconds (`phone.go:89`); it does not set the pairing limit |
 | Operation (sign, generate) | 60 seconds (`OperationTimeout`, `phone.go:92`) |
 
-Operations requiring biometric may take longer as they wait for user interaction.
+The operation timeout includes the wait for the user's biometric on the phone.

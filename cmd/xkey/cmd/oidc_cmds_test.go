@@ -101,17 +101,27 @@ func mustOIDCStoredToken(t *testing.T, provider, issuer, clientID, access, refre
 
 // --- path helpers ---
 
+// getPIDFile returns the PID file of the worker for providerName. Only the
+// default token store is one the user did not set.
+func getPIDFile(tokenStore, providerName string) string {
+	return oidcLoginWorker{
+		name:          providerName,
+		tokenStore:    tokenStore,
+		tokenStoreSet: tokenStore != defaultOIDCTokenStorePath,
+	}.pidFile()
+}
+
 func TestOIDCPathHelpers_DeriveFromTokenStore(t *testing.T) {
 	store := "/var/lib/xkey/tokens.json"
 
 	assert.Equal(t, "/var/lib/xkey/pids", getPIDDir(store))
-	assert.Equal(t, "/var/lib/xkey/pids/okta.pid", getPIDFile(store, "okta"))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/okta.pid", getPIDFile(store, "okta"))
 	assert.Equal(t, "/var/lib/xkey/pids/okta.status.json", getStatusFile(store, "okta"))
 	assert.Equal(t, "/var/lib/xkey/logs/okta.log", getDefaultLogFile(store, "okta"))
 
 	// An unnamed provider falls back to "default" so the files never collide
 	// with the PID directory itself.
-	assert.Equal(t, "/var/lib/xkey/pids/default.pid", getPIDFile(store, ""))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/default.pid", getPIDFile(store, ""))
 	assert.Equal(t, "/var/lib/xkey/pids/default.status.json", getStatusFile(store, ""))
 	assert.Equal(t, "/var/lib/xkey/logs/default.log", getDefaultLogFile(store, ""))
 }
@@ -121,6 +131,8 @@ func TestOIDCPathHelpers_ExpandTilde(t *testing.T) {
 	t.Setenv("HOME", home)
 
 	assert.Equal(t, filepath.Join(home, "xkey", "pids"), getPIDDir("~/xkey/tokens.json"))
+	assert.Equal(t, filepath.Join(home, ".xkey", "pids", "okta.pid"), getPIDFile(defaultOIDCTokenStorePath, "okta"),
+		"the default store keeps its path")
 	assert.Equal(t, filepath.Join(home, "xkey", "logs", "okta.log"),
 		getDefaultLogFile("~/xkey/tokens.json", "okta"))
 }

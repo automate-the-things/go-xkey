@@ -88,7 +88,7 @@ Returns `ErrUserPresenceHandlerRequired` (`user_presence.go:28`) when
 | `OnCredentialCreated` | `func(cred *StoredCredential)` | callback after `MakeCredential` stores a new credential |
 | `OnAssertionCompleted` | `func(rpID string)` | callback after a successful `GetAssertion`; used by AutoFill to suppress refiring |
 | `UnifiedPIN` | `bool` | propagates the host PIN service's user PIN to this authenticator's CTAP2 PIN hash on set/change/verify |
-| `PolicyIntegrityProvider` | `PolicyIntegrityProvider` | HMAC-signs and verifies RP policy integrity |
+| `PolicyIntegrityProvider` | `PolicyIntegrityProvider` | HMAC-signs and verifies the policy fields the Security Officer controls (`PolicyFields`) |
 | `RPPolicyStore` | `RPPolicyStore` | per-RP policy storage |
 | `Transports` | `[]string` | transports advertised in `getInfo` |
 | `EnableEnterpriseAttestation` | `bool` | enables enterprise attestation |
@@ -220,7 +220,12 @@ sentinel to CTAP2 status byte for every one of them.
 | `StatusUVInvalid` | `ErrUVInvalid` |
 | `StatusCredentialExcluded` | `ErrCredentialExcluded` |
 | `StatusUnsupportedExtension` | `ErrUnsupportedExtension` |
-| `StatusMissingParameter` | `ErrMissingClientDataHash`, `ErrMissingRP`, `ErrMissingRPID`, `ErrMissingUser`, `ErrMissingUserID`, `ErrMissingPubKeyCredParams`, `ErrMissingCredentialID`, `ErrMissingRPIDHash`, `ErrMissingUserInfo` |
+| `StatusMissingParameter` | `ErrMissingClientDataHash`, `ErrMissingRP`, `ErrMissingRPID`, `ErrMissingUser`, `ErrMissingUserID`, `ErrMissingPubKeyCredParams`, `ErrMissingCredentialID`, `ErrMissingRPIDHash`, `ErrMissingUserInfo`, `ErrLargeBlobsMissingPinUvAuthProtocol` |
+| `StatusInvalidCommand` | `ErrInvalidCommand`, `ErrCommandNotSupported`, `ErrCredMgmtNotEnabled` |
+| `StatusInvalidSubcommand` | `ErrInvalidSubcommand` |
+| `StatusInvalidCBOR` | `ErrCBORDecodingFailed` |
+| `StatusInvalidParameter` | `ErrInvalidParameter` (wrapped by `ErrHMACSecretInvalidInput` and `ErrHMACSecretInvalidSalt`), `ErrUnsupportedPINProtocol`, `ErrLargeBlobsGetSetConflict`, `ErrLargeBlobsMissingOffset`, `ErrLargeBlobsMissingLength`, `ErrLargeBlobsSetExceedsLength`, `ErrLargeBlobsInvalidOffset` |
+| `StatusInvalidLength` | `ErrLargeBlobsInvalidLength` |
 | `StatusKeyStoreFull` | `ErrResidentKeyLimitReached`, `ErrCredentialLimitReached` |
 | `StatusLimitExceeded` / `StatusUnsupportedAlgorithm` | `ErrLimitExceeded` / `ErrUnsupportedCryptoAlgorithm`, `ErrNoSupportedAlgorithm` |
 | `StatusLargeBlobStorageFull` / `StatusInvalidSeq` | `ErrLargeBlobsStorageFull` / `ErrLargeBlobsInvalidSeq` |
@@ -240,7 +245,7 @@ Defaults are the `defaultFIDO2*` constants in `cmd/xkey/cmd/fido2.go`.
 | `--serial` | `""` | device serial; generated when empty |
 | `--pin` | `true` | enable PIN support |
 | `--set-pin-stdin` | `false` | read the initial PIN to establish from standard input (needs `--pin`; refused if a PIN is already set) |
-| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input (`srkUserPINSource`, `pin_input.go`; else `--pin-file`, then `XKEY_PIN`) |
+| `--pin-stdin` | `false` | read the user PIN, the Platform SRK auth for `--backend tpm2`, from standard input (`srkUserPINSource`, `pin_input.go`; else `--pin-file`, then `XKEY_PIN`, then a terminal prompt) |
 | `--pin-file` | `""` | read that PIN from a file's first line |
 | `--interactive` | `false` | ask for the touch at the terminal instead of over the IPC socket |
 | `--require-touch` | `true` | require a touch even after a verified PIN |
@@ -476,8 +481,11 @@ backend that cannot reach its TPM does not silently become `software`.
   TPM auto-unseal policy, otherwise directly. A barrier made by
   `xkey barrier init` has the password typed at init bound to the sealed
   object, so the direct unseal needs that password. A barrier without a
-  password opens with the TPM alone, and a password given for it causes a
-  warning. `FIDO2Config.Validate` does not ask for a password.
+  password opens with the TPM alone. When the TPM unseals the barrier without
+  the password that was given, by the policy or directly, the log has the
+  warning `the given barrier password was not used: the TPM unsealed the
+  barrier without it` (`warnUnusedBarrierPassword`,
+  `cmd/xkey/cmd/barrier_store.go`). `FIDO2Config.Validate` does not ask for a password.
   `openFIDO2Barrier` fails with `ErrFIDO2BarrierPasswordRequired` when the
   barrier needs a password and none is configured.
 
@@ -494,8 +502,9 @@ material through `keybackend` to software, TPM or phone. RP policies are
 - **Browser end to end** — Playwright specs in `test/integration/webauthn`,
   and `go-xkms/test/integration/webauthn-browser`. The specs in
   `test/integration/webauthn` use virtual authenticators that Chrome makes
-  itself, not xkey's CDP bridge. Go tests in `pkg/cdp` and
-  `cmd/xkey/cmd/fido2_cdp_test.go` cover the bridge.
+  itself, not xkey's CDP bridge. Go tests in `pkg/cdp`,
+  `cmd/xkey/cmd/fido2_cdp_test.go` and `cmd/xkey/cmd/fido2_cdp_close_test.go`
+  cover the bridge.
 - **Cross-module** — `test/xkmsd/logins` drives xkey against a
   real relying party.
 - **Daemon end to end** — `test/integration/fido2` starts `xkey fido2` and
@@ -511,7 +520,7 @@ material through `keybackend` to software, TPM or phone. RP policies are
 
 `--notify` selects how the user-presence prompt reaches a human: `dialog`
 (interactive), `passive` (desktop notification), `log`, or `none`.
-**`--notify none` combined with `--require-touch true` produces an
+**`--notify none` combined with `--require-touch=true` produces an
 authenticator that waits silently for a touch nobody was asked for** — the
 symptom is a browser that hangs until the timeout. `--notify-command` replaces
 the `dialog` and `passive` notifications with a custom command.

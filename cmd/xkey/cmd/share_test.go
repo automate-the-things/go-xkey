@@ -33,6 +33,7 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/sharecustody"
 	qrdb "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 const (
@@ -360,7 +361,7 @@ func TestShareDelete_AuditFailureIsReported(t *testing.T) {
 	saveTestHolding(t, "ops", "grpcs://server1:9090", "alice", 1)
 	errAudit := errors.New("audit log is full")
 	previous := newShareAuditLogger
-	newShareAuditLogger = func() audit.Logger { return &failingAuditLogger{err: errAudit} }
+	newShareAuditLogger = func(xkms.StorageBackend, string) shareAuditLogger { return &failingAuditLogger{err: errAudit} }
 	t.Cleanup(func() { newShareAuditLogger = previous })
 
 	cmd, _ := newShareTestCmd(t, shareDeleteCmd, "y\n")
@@ -464,6 +465,39 @@ func TestShareDelete_UnreadableKeysAreAnError(t *testing.T) {
 	cmd, out = newShareTestCmd(t, shareDeleteCmd, "y\n")
 	require.ErrorIs(t, runShareDelete(cmd, []string{"ops"}), ErrShareKeysRemain)
 	assert.Empty(t, out.String())
+}
+
+// TestShareDelete_StorageErrorOnTheKeysKeepsNoHolding verifies that a storage
+// that cannot read the keys does not keep the holding.
+func TestShareDelete_StorageErrorOnTheKeysKeepsNoHolding(t *testing.T) {
+	initShareTestBarrier(t)
+	noShareTPM(t)
+	require.NoError(t, requestShare(t, "ops").err)
+	saveTestHolding(t, "ops", "grpcs://server1:9090", "alice", 1)
+	errRead := errors.New("the storage cannot be read")
+	restore := useShareStorage(t, shareTestStorage{getPrefix: sharecustody.KeysPrefix, getErr: errRead})
+
+	cmd, out := newShareTestCmd(t, shareDeleteCmd, "n\n")
+	require.NoError(t, runShareDelete(cmd, []string{"ops"}))
+	assert.Contains(t, out.String(), `holder "alice"`)
+	requireHolding(t, "ops", true)
+
+	cmd, out = newShareTestCmd(t, shareDeleteCmd, "y\n")
+	err := runShareDelete(cmd, []string{"ops"})
+	require.ErrorIs(t, err, ErrShareKeysRemain)
+	require.ErrorIs(t, err, errRead)
+	assert.Contains(t, out.String(), "Its keys cannot be read and are not deleted.")
+	assert.Contains(t, out.String(), "[y/N]")
+	assert.Contains(t, out.String(), `Deleted share "ops"`)
+	assert.NotContains(t, out.String(), "Deleted the keys")
+	requireHolding(t, "ops", false)
+
+	// Without a holding there is nothing to delete while the keys cannot be read.
+	cmd, out = newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.ErrorIs(t, runShareDelete(cmd, []string{"ops"}), errRead)
+	assert.Empty(t, out.String())
+	restore()
+	assert.NotNil(t, storedShareKeys(t, "ops"))
 }
 
 // TestShareDelete_KeepsAPIVKeyThatIsNotOfTheShare verifies that a slot whose key

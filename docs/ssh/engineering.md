@@ -1,6 +1,6 @@
 # SSH — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -100,8 +100,8 @@ directly — only the SDK.
   and for a `tpm2` barrier only when it was made with one and no TPM
   auto-unseal policy opens it (`openBarrier`, `barrier_store.go`).
 - `connect`, `console` and `keys import` of an encrypted key off a terminal
-  refuse `--barrier-password-stdin` for every kind of barrier and without one
-  (`refuseSSHStdinConflict`, `ssh.go`).
+  refuse `--barrier-password-stdin` for every kind of barrier, without one,
+  and with a server (`refuseSSHStdinConflict`, `ssh.go`).
 - `connect` and `console` take a target for a plain hostname only when no
   profile has that name; a store that cannot be opened or read is an error
   (`lookupSSHProfile`, `ssh_connect.go`).
@@ -122,8 +122,9 @@ directly — only the SDK.
   A key-less invocation always falls through to local/passthrough rather
   than erroring.
 - `SSHConsoleService`'s issued tickets are **single-use**: `resolve`
-  deletes the ticket from its map on first lookup, and unclaimed tickets
-  are purged after `consoleTicketTTL` (2 minutes).
+  deletes the ticket from its map on first lookup. It refuses a ticket
+  older than `consoleTicketTTL` (2 minutes), and `issueTicket` removes such
+  tickets when it issues the next one.
 - `SSHConsoleService.hostKeyPolicy` and `SSHConnectService.strictPolicy`
   both default to `"ask"`; `knownHostsPolicy` on both defaults to
   `"barrier"` — chosen so a fresh install's first connection raises a
@@ -159,12 +160,12 @@ restore a choice across restarts happens entirely on the frontend side,
 outside this module's Go surface.
 
 ## Known gaps
-- **Local, encrypted PEM import is CLI/embedded-only.** Root docs note
-  encrypted PEM import over remote transports is not supported (no
-  passphrase channel); the xkey CLI's `ssh keys import` reads the
-  passphrase via `sshPassphraseProvider` (terminal, no echo, or stdin) but
-  this only works against the embedded transport, not a `--server`
-  target.
+- **Encrypted PEM import does not work over every transport.** The xkey
+  CLI's `ssh keys import` reads the passphrase via `sshPassphraseProvider`
+  (terminal, no echo, or stdin). The local store, `http(s)://` and
+  `quic://` servers take it. The `grpc(s)://`, `unix://` and `mcp(s)://`
+  clients have no passphrase field and do not send it, so an encrypted PEM
+  is refused there.
 
 ## Tests
 
@@ -190,7 +191,8 @@ outside this module's Go surface.
   real WebSocket client and an in-process SSH server, so it covers first
   contact on a fresh install, which a test that pre-pins the host does not.
 - `cmd/xkey/cmd/ssh_cmds_test.go` — every `keys`/`host-keys`/
-  `authorized-keys` verb, success and error cases.
+  `authorized-keys` verb, success and error cases. A successful
+  `keys import` is in `ssh_import_test.go`.
 - `cmd/xkey/cmd/ssh_connect_test.go` — `resolveSSHConnect` /
   `buildLocalSSHArgs` resolution logic (profile merge, `--local`
   inference, target parsing).

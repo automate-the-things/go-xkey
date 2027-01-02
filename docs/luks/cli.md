@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — CLI
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 All LUKS commands live under `xkey luks2` and require root (directly, or via
@@ -78,10 +78,33 @@ sudo xkey luks2 seal --mount-point /mnt/xkey
 echo -e "mypassphrase\nmypassphrase" | sudo xkey luks2 seal   # scripted (passphrase + confirmation)
 ```
 
-Process: prompts for passphrase with confirmation → creates a sparse file of
-the requested size → formats it LUKS2 → creates an ext4 filesystem inside →
-migrates existing plaintext data from the mount point unless
-`--skip-migrate` → locks the container (unless `--unseal`).
+Process: prompts for passphrase with confirmation → waits for a running write
+to the data directory and locks the directory → checks it for existing data →
+creates a sparse file of the requested size → formats it LUKS2 → creates an ext4
+filesystem inside → migrates the existing plaintext data from the mount point →
+leaves the container locked, or unlocks and mounts it with `--unseal`. With
+`--skip-migrate`, `seal` does not wait, lock, check or migrate.
+
+The data directory is the mount point. The rest of this section is about `seal`
+without `--skip-migrate`:
+
+- **The wait.** `seal` waits up to 30 seconds for a password import in the xKey
+  app to end its write. If the write still runs then, `seal` fails: no volume was
+  created and no data was moved. Close the app or let the import end, then run
+  the command again. Ctrl+C (SIGINT) or SIGTERM ends the wait with the same
+  result.
+- **A signal later.** From the creation on, a signal ends the command at once,
+  without a clean-up. The new container, the staging copy of your data or a
+  mounted volume can stay behind. See
+  [user.md](user.md#if-seal-or-import-data-is-interrupted-partway-through).
+- **A missing data directory.** `seal` creates it with mode 0700 and owner root,
+  and locks it. Without `--unseal` it stays behind, empty unless the container is
+  in it. If no volume is created, `seal` removes it again. This is about a
+  directory given with `--mount-point`: every `xkey` command creates a missing
+  home when it starts, and that one stays. If the directory cannot be created,
+  `seal` fails before it creates the volume.
+- **The lock.** `seal` holds it until the command ends, so also during the mount
+  of `--unseal`. Until then a password import in the app saves nothing there.
 
 ## unseal — unlock and mount
 
@@ -130,12 +153,18 @@ sudo xkey luks2 import-data [flags]
 | `--unseal` | Unlock the volume at `--mount-point` after import/cleanup, in the same elevated command | `false` |
 | `--mount-point` | Final mount point used with `--unseal` | `~/.xkey` |
 
-The source must not contain the container. `import-data` copies every
-file and directory under `--source` into the volume, with no exclusion, so
-a container inside the source is copied into itself. The defaults overlap:
-the default source `~/.xkey` holds the default container
-`~/.xkey/xkey.luks`. Pass a `--source` that does not hold the `--path`
-file, as in these examples, where the data to import is in `~/xkey-import`:
+`import-data` copies every file and directory under `--source` into the volume,
+except the container itself. So the source can hold the container, as the default
+source `~/.xkey` does with the default container `~/.xkey/xkey.luks`. `--cleanup`
+leaves the container where it is, with and without `--backup`. `--backup` fails
+if the container is in the earlier `<source>-backup`, which it would replace.
+
+`import-data` refuses a source with a link to a directory in it. It names the
+link, and nothing is copied or removed. Replace the link with the directory, or
+move it out of the source. For a link to a file, it copies the content of the
+file. `--source` itself can be a link to a directory.
+
+In these examples the data to import is in `~/xkey-import`:
 
 ```bash
 sudo xkey luks2 import-data --source ~/xkey-import --path ~/.xkey/xkey.luks --cleanup
@@ -149,15 +178,16 @@ volume at a temporary mount point (not `--mount-point`), copies `--source`
 into it with `Volume.CopyDataToVolume`, and locks it again before any
 `--cleanup`/`--unseal` step runs — this ordering closes the window in which
 a still-running application could recreate plaintext data in `--source`
-between cleanup and the final mount. `--cleanup` recreates `--source` as
-an empty directory afterwards, so the volume can be mounted on it.
+between cleanup and the final mount. After `--cleanup`, `--source` is
+a directory that is empty or holds only the container, so the volume can be
+mounted on it.
 
 When `--source` is the data directory of a running xKey app, `import-data` waits
 until a password import in the app has ended the write in progress, and only then
 starts to copy. Until the command ends, a password import in the app saves
 nothing there: it stops and reports the entries it did not import as failed.
-After `--cleanup`, the app refuses password imports into the new, empty
-directory. Fails
+After `--cleanup`, the app refuses password imports into the directory that is
+left. Fails
 with `ImportDataError` if
 `--source` does not exist or is empty, or if the LUKS volume at `--path`
 does not exist yet (create it first with `luks2 seal`). Requires root.
@@ -197,7 +227,8 @@ output shows, check its contents, then remove the old container yourself.
 A temporary mount point (`xkey-migrate-old-*` or `xkey-migrate-new-*` in the
 temporary directory) that is still mounted is left in place with a warning,
 because removing it would remove the contents of the container. Lock it with
-`xkey luks2 lock`, then remove the empty directory.
+`xkey luks2 lock --path <container> --mount-point <directory>`, then remove
+the empty directory.
 
 ## wipe — securely destroy a container
 
@@ -256,7 +287,10 @@ systemd unit.
   when a non-root invocation hits a locked, configured volume; run the
   suggested `sudo xkey luks2 unseal`, or re-run your original command as
   root.
-- **"luks: volume not found"** (`luks.ErrVolumeNotFound`) — no container at
+- **"unseal: check_volume: no encrypted volume found"**,
+  **"import-data: validate: LUKS volume does not exist"**,
+  **"migrate: no source container found"** or
+  **"wipe: check_container: no container found"** — no container at
   the expected path;
   check `ls -la ~/.xkey/xkey.luks` or pass `--path`.
 - **"Volume already unlocked and mounted at …"** from `unseal` — not an

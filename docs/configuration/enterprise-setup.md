@@ -1,6 +1,6 @@
 # Enterprise Setup Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How personal and enterprise deployments differ; the wizard flows are normative in [setup-wizard](../setup-wizard/architecture.md), the policy fields and HMAC in [enterprise-mode.md](enterprise-mode.md).
 
 ## Deployment Modes

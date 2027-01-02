@@ -3,6 +3,7 @@ package gitsigning
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"os"
@@ -231,10 +232,32 @@ func TestSign_KeyWithTouchAsksEachTime(t *testing.T) {
 	require.NoError(t, f.sign(t.Context()))
 }
 
+// setCredentials gives each variable a random value of its own, which nothing
+// else in the environment of a build can hold.
+func setCredentials(t *testing.T, names ...string) map[string]string {
+	t.Helper()
+	credentials := make(map[string]string, len(names))
+	for _, name := range names {
+		credentials[name] = rand.Text()
+		t.Setenv(name, credentials[name])
+	}
+	return credentials
+}
+
+// assertNotPassedOn looks for the names and the values of the credentials in
+// env, the output of env(1). A failure names the variable and prints nothing
+// else of the environment.
+func assertNotPassedOn(t *testing.T, credentials map[string]string, env string) {
+	t.Helper()
+	for name, value := range credentials {
+		assert.False(t, strings.Contains("\n"+env, "\n"+name+"="), "the variable %s reached ssh-keygen", name)
+		assert.False(t, strings.Contains(env, value), "the value of %s reached ssh-keygen", name)
+	}
+}
+
 func TestSign_OtherOperationsGoToSSHKeygen(t *testing.T) {
 	isolate(t)
-	t.Setenv("XKEY_BARRIER_PASSWORD", "secret")
-	t.Setenv("XKMSD_TOKEN", "secret")
+	credentials := setCredentials(t, "XKEY_BARRIER_PASSWORD", "XKMSD_TOKEN")
 	fakeKeygen(t, `printf '[%s]' "$@"; cat; env >&2; exit 42`)
 	for _, args := range [][]string{
 		{"-Y", "verify", "-n", "git", "-f", "a file", "-I", "me", "-s", "x"},
@@ -249,7 +272,7 @@ func TestSign_OtherOperationsGoToSSHKeygen(t *testing.T) {
 		assert.Equal(t, 42, code)
 		want := "[" + strings.Join(args, "][") + "]payload"
 		assert.Equal(t, want, out.String())
-		assert.NotContains(t, env.String(), "secret")
+		assertNotPassedOn(t, credentials, env.String())
 	}
 	assert.True(t, IsSign([]string{"-Y", "sign", "-n", "git"}))
 	assert.True(t, IsSign([]string{"-Ysign"}))
@@ -263,13 +286,11 @@ func TestSign_OtherOperationsGoToSSHKeygen(t *testing.T) {
 
 func TestSign_NoSecretReachesSSHKeygen(t *testing.T) {
 	f := newSignFixture(t)
-	for _, name := range []string{"XKEY_BARRIER_PASSWORD", "XKEY_PIV_PKCS11_PIN", "XKMSD_TOKEN", "AWS_SECRET_ACCESS_KEY", "VAULT_TOKEN"} {
-		t.Setenv(name, "a-secret")
-	}
+	credentials := setCredentials(t, "XKEY_BARRIER_PASSWORD", "XKEY_PIV_PKCS11_PIN", "XKMSD_TOKEN", "AWS_SECRET_ACCESS_KEY", "VAULT_TOKEN")
 	seen := filepath.Join(f.home, "seen")
 	fakeKeygen(t, `env > '`+seen+`'; exec "$REAL" "$@"`)
 	require.NoError(t, f.sign(t.Context()))
-	assert.NotContains(t, readFile(t, seen), "a-secret")
+	assertNotPassedOn(t, credentials, readFile(t, seen))
 }
 
 func TestHomeOf(t *testing.T) {

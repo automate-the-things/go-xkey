@@ -1,6 +1,6 @@
 # Suites against a live xkmsd
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > How the tests that drive xkey against a real go-xkms server (`xkmsd`) run, locally and in CI.
 
@@ -20,14 +20,17 @@ These suites live under `test/xkmsd/`, outside `./test/integration/...`, which r
 ## Running them
 
 - Set `XKMS_SRC` to a go-xkms checkout at the version `go.mod` requires. Each suite's `TestMain` builds `xkmsd` (and `xkmsctl`) from it, starts the server and sets the environment the harness reads. A go-xkms release cannot be built from the module cache, because its `go.mod` replaces `go-xkms/sdk/go` with a local path.
-- `make integration-test-xkmsd` and `make integration-test-xkmsd-oidc-credentials` compile before `go test` starts, because `-timeout` counts from the start of the test program and a slow build in `TestMain` would use up the tests' time. The recipe builds `xkmsd` and `xkmsctl` from `XKMS_SRC` with the tags and flags of `xkmsdtest.Build` and discards the programs; `TestMain`'s own build then finds the packages in the Go build cache and only links. Keep the two sets of flags the same: a different flag misses the cache. Without `XKMS_SRC` both targets stop with a message that says what to set, and a failed build stops them with its own error. A relative `XKMS_SRC` is resolved from the repository root.
+- `make integration-test-xkmsd` and `make integration-test-xkmsd-oidc-credentials` compile before `go test` starts, because `-timeout` counts from the start of the test program and a slow build in `TestMain` would use up the tests' time. The recipe builds `xkmsd` and `xkmsctl` from `XKMS_SRC` with the tags and flags of `xkmsdtest.Build` and discards the programs; `TestMain`'s own build then finds the packages in the Go build cache and only links. Keep the two sets of flags the same: a different flag misses the cache. Without `XKMS_SRC` both targets stop with a message that says what to set, and a failed build stops them with its own error. These two targets resolve a relative `XKMS_SRC` from the repository root; the logins and live-pairing targets need an absolute path.
 - The `xkey` binary each target runs:
   - `make integration-test-xkmsd`: the API suite runs the binary `XKEY_CLI_BIN` names. A caller's value wins; unset, the recipe builds `build/bin/xkey-xkmsd-api` (tag `codec_json`) and sets `XKEY_CLI_BIN` to it.
   - `make integration-test-xkmsd-logins`: the recipe builds `build/bin/xkey-logins` (tag `codec_json`) and sets `XKEY_CLI_BIN` to it, so a caller's `XKEY_CLI_BIN` has no effect.
   - `make integration-test-xkmsd-oidc-credentials`: the suite's `TestMain` always builds its own `xkey` from this module (`env.xkey`, tags `codec_cbor codec_json codec_msgpack pkcs11`) and ignores `XKEY_CLI_BIN`; the recipe compiles it into the build cache first.
+  - `make integration-test-xkmsd-live-pairing`: the suite builds its own binaries and ignores `XKEY_CLI_BIN`. `TestMain` builds the one for the PIV login (tags `codec_cbor codec_json codec_msgpack pkcs11`), and the phone test builds one with tags `ble codec_json softphone`.
+  - `make integration-test-xkmsd-live-pairing-real`: the phone test runs the release binary `XKEY_REAL_PHONE_XKEY` names.
 - The suites that need root get the environment they read through `scripts/sudo-with-env.sh`: a temporary file of mode 0600 that the root shell reads and removes, so no value is in an argument list. `make sudo-with-env-selftest`, in the lint-gates job, proves it.
 - The logins suite uses `sudo` for uhid only where `sudo -n` works. Without uhid the virtual authenticator cannot start.
 - The logins suite needs root and `/dev/uhid`: the virtual authenticator opens uhid and the harness creates a hidraw node. Its build needs only Go (the version `go.mod` names) and a C compiler: `xkey`, `xkmsd` and the suite link no C library beyond libc.
+- The OIDC credential suite and both live-pairing targets need `softhsm2-util` and `/usr/lib/softhsm/libsofthsm2.so`: the PIV login keeps its key on a SoftHSM token. Without them they fail.
 - The truststrap runner needs go-xkms's bootstrap stack and runs as root inside it. It runs `xkmsctl` from `XKMSCTL`; unset, it runs `go-xkms/cmd/xkmsctl` through `go run` at the go-xkms version `go.mod` requires.
 
 ## Where the logins suite runs in CI

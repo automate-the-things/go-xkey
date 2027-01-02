@@ -1,6 +1,6 @@
 # Phone as HSM — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone-hsm` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `pkg/pairing`
@@ -10,8 +10,8 @@
 The pairing package defines no Noise session of its own. It takes
 `*bootstrap.NoiseSession` from `go-xkms/sdk/go/bootstrap`
 (`go-xkms/sdk/go/bootstrap/bootstrap.go:196`), a type alias of the one interactive
-Noise XX session in `go-xkms/pkg/trust/bootstrap/noise_session.go:51`
-(`Noise_XX_25519_ChaChaPoly_SHA256`, `NoiseXXProtocolName` at line 28).
+Noise XX session in `go-xkms/pkg/trust/bootstrap/noise_session.go:59`
+(`Noise_XX_25519_ChaChaPoly_SHA256`, `NoiseXXProtocolName` at line 29).
 `InlineExchange`, `NewMessageRouter` and `ShortAuthString` all take that
 session.
 
@@ -21,9 +21,10 @@ The wire types live in `go-xkms/pkg/pairingproto`, one file per
 concern: `protocol.go` (core), `protocol_attestation.go`, `protocol_piv.go`,
 `protocol_oath.go`, `protocol_backup.go`, `protocol_sharing.go`,
 `protocol_sync.go`, `protocol_device_enrollment.go`, `protocol_idevid.go`,
-`protocol_local.go` and `protocol_remote.go`, with `fragmentation.go`,
-`handshake_common.go`, `transport.go`, `constants.go` and `errors.go` beside
-them.
+`protocol_local.go` and `protocol_remote.go`, with `attest_challenge.go`,
+`verify_user.go`, `aoa.go`, `usb_transport.go`, `usb_transport_stub.go`,
+`fragmentation.go`, `handshake_common.go`, `transport.go`, `constants.go` and
+`errors.go` beside them.
 
 This package serves them with one bridge per concern: `bridge.go` (core),
 `bridge_attestation.go`, `bridge_piv.go`, `bridge_oath.go`,
@@ -87,14 +88,16 @@ request. A GUI-driven bridge (none exists yet; the GUI does not currently
 build a phone-initiated bridge at all) would want a live per-request prompt
 instead and should implement its own `SyncApprovalFunc`.
 
-Every field above is optional. When one is `nil`, its methods answer with a
+Every field in the table above is optional. When one is `nil`, its methods answer with a
 typed "not configured" sentinel (`ErrOATHNotConfigured`, `ErrPIVNotConfigured`,
 `ErrSyncNotConfigured`, all mapped to JSON-RPC `ErrorCodeFeatureUnavailable`)
 instead of a fabricated empty success — the same "unavailable here, not
 broken" distinction `ErrTPMNotConfigured` already draws for a host with no
 TPM. `remote.syncStatus` is the one exception: with no `SyncService` it
 reports an empty status (nothing has been synced yet) rather than an error,
-since that is a legitimate status, not a missing feature.
+since that is a legitimate status, not a missing feature. For the three gated
+sync methods the approval check runs first, so a missing or refusing
+`SyncApproval` is reported before a missing `SyncService`.
 
 **Sync writes are quarantined and audited.** `remote.syncTrustStore`
 stores every certificate the phone sends under `truststore.PurposeSynced`,
@@ -108,12 +111,15 @@ failure, with the item counts; a failed audit write fails the call as
 above) is audited the same way, as its own entry, before the apply that
 never runs.
 
-`cmd/xkey/cmd/device_listen_handler.go`'s `buildListenBridgeConfig` is the
-one place that wires all three, plus the audit identity — `AuditLogger` is
+`cmd/xkey/cmd/device_listen_handler.go`'s `buildBridgeConfigOverBarrier` is the
+one place that wires all three (`buildListenBridgeConfig` calls it with no open
+barrier), plus the audit identity — `AuditLogger` is
 `audit.NewSlogLogger`, `DeviceID`/`DeviceName` the paired device's BLE address
-and name: it opens the OATH store through `openOATHStore` and the
-sync service through `openSyncService` — the exact constructors `xkey oath`
-and `xkey device sync` themselves call — and builds the PIV storage provider
+and name: it opens the sync service through `openSyncService` and serves OATH
+from the store the sync sources opened. When they opened none, it opens the
+OATH store through `openBridgeOATHStore`, which calls `openOATHStore`, or
+`openOATHStores` over a barrier the caller already opened for the same data
+directory. It builds the PIV storage provider
 from the same `createPIVStorage` construction `xkey piv` uses, so a
 credential, certificate, or trust store entry the phone reaches through the
 bridge is the same one those commands read and write. A collaborator that
@@ -124,14 +130,16 @@ family reporting itself unconfigured.
 
 `cmd/xkey/cmd/fido2_phone_bridge.go`'s `connectXKMSdBridge` — the bridge
 `xkey fido2` builds when it pairs the FIDO2 phone backend to xkmsd — calls
-this exact same `buildListenBridgeConfig`, passing the `fido2` command's own
-`--barrier-password-stdin`/`--barrier-password-file` flags through,
-so a phone paired through `xkey fido2` reaches `remote.oath*`,
-`remote.pivListSlots`/`pivGetCert` and `remote.sync*` exactly as one paired
-through `xkey device listen` does. There is exactly one place either
-command wires these collaborators, and exactly one place
-(`listenBridgeCollaborators.Close`, called from both `connectListenBridge`'s
-and `connectXKMSdBridge`'s shutdown paths) that releases them.
+this exact same `buildBridgeConfigOverBarrier` through `newPhoneBridge`, passing
+the `fido2` command's own `--barrier-password-stdin`/`--barrier-password-file`
+flags and the barrier the daemon already opened, so a phone paired through
+`xkey fido2` reaches the same OATH store, PIV storage and sync service as one
+paired through `xkey device listen`. It passes no `SyncApproval`, so
+`remote.syncOATH`, `remote.syncPasswords` and `remote.syncAll` are refused there
+with `ErrSyncApprovalRequired`. There is exactly one place either
+command wires these collaborators, and exactly one method that releases them:
+`listenBridgeCollaborators.Close`, called when `device listen` or `device relay`
+ends, from `phoneBackendWithBridge.Close`, and when building the bridge fails.
 
 **`remote.createBackup` and `remote.restoreBackup` take a password**
 (`bridge_backup.go`). Both params carry a required `password`,
@@ -148,7 +156,7 @@ zeroed. The password and its length are never logged.
 `backup_data` in the create result and the restore params is the
 JSON-encoded `backup.EncryptedBackup` envelope (AES-256-GCM plus its KDF
 record). The archived stores come from `BridgeConfig.BackupTrustStore`,
-`BackupOATH` and `BackupPasswords`. `buildListenBridgeConfig` fills them from
+`BackupOATH` and `BackupPasswords`. `buildBridgeConfigOverBarrier` fills them from
 the stores `xkey device listen` already opens for sync. The live `remote.oath*`
 handlers use that same OATH store instance, which the sync sources own and close.
 A file-backed store reads its file only when it opens, so a second instance
@@ -240,17 +248,21 @@ pairing keys are configured (`ErrNoiseNotConfigured`).
 - **No streaming.** Every operation is a unary `Request`; USB AOA is
   request/response.
 - **Only the store methods travel.** The USB transport sends the `Password*`
-  and `SealStore*` methods to the phone as JSON-RPC requests; every other
+  and `SealStore*` methods to the phone as JSON-RPC requests, except
+  `PasswordStoreSetAccessMode`; that method and every other
   server method it implements (TPM policy, trust roots, OIDC credentials,
   attestation endorsements and reference values, signing key bindings, tenant
-  TPM) returns `ErrNotSupported`. No xkey command calls the store methods over
+  TPM, crypto policy, issued CA import, offline signing requests, release CoRIM
+  signing) returns `ErrNotSupported`. No xkey command calls the store methods over
   USB today.
 - **Private keys never cross the channel.** No protocol message can export one.
 - **Secret results are wiped once encoded.** `RemoteDecryptResult`,
-  `RemoteDeriveKeyResult` and `RemoteActivateCredentialResult` implement
+  `RemoteDeriveKeyResult`, `RemoteActivateCredentialResult`,
+  `RemoteImportSharedKeyResult`, `RemoteSyncOATHResult`,
+  `RemoteSyncPasswordsResult` and `RemoteSyncAllResult` implement
   `Destroy`, which `Bridge.HandleRequest` calls after marshalling the result,
-  so the plaintext, shared secret or recovered credential secret the backend
-  returned is zeroed with `secure.Wipe`. A handler that fails its audit write
+  so the secret bytes the result carries are wiped. A decrypt, derive-key,
+  activate-credential or import-shared-key handler that fails its audit write
   wipes the same bytes before returning. The message loop wipes the encoded
   result and the response frame as soon as the Noise session has encrypted
   them. The phone-initiated listeners do the same: `xkey device
@@ -265,11 +277,11 @@ pairing keys are configured (`ErrNoiseNotConfigured`).
 
 ## The cipher suite is fixed, and not FIPS-approved
 
-`NoiseXXProtocolName` (`go-xkms/pkg/trust/bootstrap/noise_session.go:28`) is a
+`NoiseXXProtocolName` (`go-xkms/pkg/trust/bootstrap/noise_session.go:29`) is a
 constant: `Noise_XX_25519_ChaChaPoly_SHA256`. ChaChaPoly is not FIPS-approved,
 there is **no AES-GCM alternative**: in FIPS mode go-xkms refuses to create
 the session (`bootstrap.ErrNoiseFIPSUnsupported`), and `pkg/pairing/fips_test.go`
-skips the Noise tests there. The suite
+asserts that refusal and runs the Noise tests again with `fips140=off`. The suite
 is also fixed in the Android compatibility tests, and the separate `Noise_NK`
 bootstrap path delegates to `go-truststrap/pkg/noiseproto`.
 
@@ -279,7 +291,7 @@ cross-repo work. It is recorded here rather than glossed.
 ## Error semantics
 
 `go-xkms/pkg/pairingproto/errors.go`; transport-side, `ErrNoiseNotConfigured`,
-`ErrNotConnected`, `ErrNotSupported`, `ErrRequestFailed`,
+`ErrNotConnected`, `ErrDirtyState`, `ErrNotSupported`, `ErrRequestFailed`,
 wrapped in `errs.Detail` with `transport.ErrConnectionFailed`,
 `ErrInvalidRequest` or `ErrInvalidResponse`.
 
@@ -341,8 +353,8 @@ the SHA-256 of the device's persistent **attested key**'s
 3. **It is derived from a verified attestation — on every path.**
    `performPairingAttestation` (`cmd/xkey/cmd/device_pair.go`) and
    `device attest-device` (`cmd/xkey/cmd/device_attest_device.go`) both call
-   `attestation.AttestOverSession`, which loads the trust material before it
-   asks for evidence and refuses unless the chain verifies against those
+   `attestation.AttestOverSession` with trust material they load before it
+   asks for evidence. It refuses unless the chain verifies against those
    anchors AND the device signs this exchange's challenge with the key that
    chain certifies. Both therefore apply the same hardware bar, so the gate
    that establishes the binding is never weaker than the one that re-checks
@@ -691,8 +703,8 @@ device listen`'s `listenRequestHandler`
 (`test/integration/phone`, `pkg/attestation/attesttest`,
 `pkg/phone/phone_happy_path_test.go`'s `mockPhoneResponder`).
 
-`attestation.AttestOverSession` (`pkg/attestation/device.go`) is the one
-exchange that runs outside the `MessageRouter`: it sends `local.attestDevice`
+`attestation.AttestOverSession` (`pkg/attestation/device.go`) runs outside the
+`MessageRouter`: it sends `local.attestDevice`
 and reads the answer directly, before any router starts on the connection.
 No router assigns its generation, so it stamps the fixed
 `attestRequestGeneration` (`math.MaxUint64`), the top of the generation
@@ -759,7 +771,7 @@ identity and an embedded-challenge freshness proof are mutually exclusive on
 that platform. Protocol version 2 therefore takes freshness from a live
 signature, not the certificate, and keeps both.
 
-**The transcript** (`pairing.BuildAttestTranscript`), fixed-width except for the
+**The transcript** (`pairingproto.BuildAttestTranscript`), fixed-width except for the
 length-prefixed purpose:
 
 ```
@@ -776,7 +788,7 @@ produced on; the **fingerprint** makes the signature commit to the identity
 being claimed.
 
 **The channel binding** is the anti-relay term
-(`pairing.ComputeAttestChannelBinding`): `SHA-256` over the two Noise static
+(`pairingproto.ComputeAttestChannelBinding`): `SHA-256` over the two Noise static
 public keys in **initiator-then-responder** order plus the length-prefixed
 prologue. Without it, an attacker completing its own Noise session with the
 desktop could forward the desktop's challenge to a genuine phone on a second
@@ -885,8 +897,8 @@ would be sufficient without a liveness check.
 Both `phone.TCPPairingConfig` and `phone.BLEPeripheralConfig` carry a
 required `LiveAttest pairingproto.LiveAttestFunc`. Immediately after the Noise
 handshake completes and before any request reaches `RequestHandler`, the
-responder runs it: derives `session.AttestChannelBinding()`, builds a
-`pairing.RPCExchange` from `pairing.InlineExchange` (raw send/receive
+responder runs it: derives `pairingproto.AttestChannelBinding(session)`, builds a
+`pairingproto.RPCExchange` from `pairing.InlineExchange` (raw send/receive
 primitives — `tcpSend`/`tcpReceive` for TCP, `sendMessage`/
 `receiveMessageTimeout` for BLE — since the responder has no independent
 request-driving loop of its own at this point), and calls the verifier. A
@@ -896,7 +908,7 @@ own fail-closed contract on the initiator side; a verifier that returns an
 error closes the connection before `RequestHandler` ever runs.
 
 `cmd/xkey/cmd/device_session_shared.go`'s `newLiveAttestor` — the same
-constructor `openDeviceSession`'s initiator path uses — is the verifier both
+constructor `newPairedDeviceBackendConfig` uses for the initiator side — is the verifier both
 `device listen` and `device relay` wire in. The wire content is
 `local.attestDevice`: the responder is, for this one exchange, the
 requester, exactly as for the other `local.*`
@@ -932,6 +944,7 @@ compare the quote with, so it does not claim a verified boot state.
 | `ErrTPM2Required` | Mode `tpm2` and no usable TPM | -32010 |
 | `pairingproto.ErrTPMUnavailable` | A TPM device node is present but the TPM would not open | -32009 |
 | `ErrAttestationGenerationFailed` | The TPM2 quote failed | -32009 |
+| `ErrInvalidAttestationNonce` | The request's nonce is not 32 bytes | -32602 |
 
 The mapping is `attestDeviceErrorToRPC`
 (`cmd/xkey/cmd/device_listen_handler.go`); its messages are fixed text, and
@@ -1089,8 +1102,9 @@ and answers `CTAP2_ERR_UV_INVALID`, or `CTAP2_ERR_UV_BLOCKED` once the retries
 are spent; a cancelled request spends none.
 
 **Trust and revocation.** The chain is built from the presented certificates
-with only the embedded Google Hardware Attestation roots as anchors
-(`go-xkms/pkg/attestation/android/extension.go:918`,
+with the pool from `attestation.LoadTrust` as anchors: the embedded Google
+Hardware Attestation roots and the trust store's `PurposeAndroidHardware`
+certificates (`go-xkms/pkg/attestation/android/extension.go:918`,
 `go-xkms/pkg/attestation/truststore/classify.go:46`); no intermediate is pinned. Every
 chain certificate is then checked against the revocation status list, as step
 3 describes.
@@ -1116,7 +1130,9 @@ server's bind address is `phone.relay_listen_address` in the unified config
 (`pkg/config`, validated as `host:port`; `XKEY_PHONE_RELAY_LISTEN_ADDRESS`),
 resolved by `xkey device relay` as flag (`--listen`) over configuration over
 the built-in default, `127.0.0.1:8444` — loopback only. Reachable from the network
-needs an explicit non-loopback address.
+needs an explicit non-loopback address. TCP is off by default: `xkey device relay`
+binds nothing and returns an error unless `--enable-tcp` or
+`phone.tcp_transport_enabled` turns it on.
 
 Device-side policy: `device_enrollment_policy.go`, `sharing_policy.go`.
 
@@ -1218,11 +1234,13 @@ is a policy question one level up, decided per surface:
 
 - **No barrier initialized on this host at all**: never refused. `Pair`
   writes the plaintext form and logs `slog.Warn` once, pointing at
-  `xkey barrier init`; `Connect`/`device listen`/`device attest-device` read
-  a (necessarily plaintext) record the same way, with the same warning.
+  `xkey barrier init`; `Connect`/`device listen`/`device relay`/`device attest-device`
+  read a (necessarily plaintext) record the same way; the three CLI commands log
+  the same warning.
 - **A barrier exists but cannot currently be opened** (sealed — an app lock
   — or the CLI wasn't given a working password): still refused
-  (`ErrPhoneBarrierRequired` / `ErrDeviceBarrierUnsealFailed`). The operator
+  (`ErrPhoneBarrierRequired` / `ErrDeviceBarrierUnsealFailed`, or
+  `ErrDeviceBarrierPasswordRequired` when no password was given). The operator
   chose to protect this key by initializing a barrier; a locked one is not
   consent to fall back to plaintext.
 
@@ -1242,24 +1260,25 @@ func openDeviceBarrier(cmd *cobra.Command) (pairing.NoiseKeyBarrier, func(), err
 func sealOrWarnLocalNoiseKey(logger *slog.Logger, deviceName string, barrier pairing.NoiseKeyBarrier, priv []byte) (string, error)
 ```
 
-`resolveNoiseKeyBarrier`/`openDeviceBarrier` tell "none configured" apart from
-"exists but sealed" using `BarrierService.IsInitialized()` (root key present
-on disk, regardless of seal state) and `IsUnsealed()` (root key present *and*
-currently open) together — `GetBarrier()` alone cannot: `BarrierService`
+`resolveNoiseKeyBarrier` tells "none configured" apart from
+"exists but sealed" using `BarrierService.rootKeyAbsent()` (no root key
+on disk, regardless of seal state; a failed lookup does not count as absent) and
+`IsUnsealed()` (the barrier is currently open) together — `GetBarrier()` alone cannot: `BarrierService`
 keeps its underlying `*xkms.Barrier` object across a `Seal()` call so a later
 `Unseal()` can reuse it, so `GetBarrier()` stays non-nil for a sealed barrier
 too. `noiseKeyBarrier()` (the read-only accessor `Connect` uses) checks
 `IsUnsealed()` for the same reason, even though it does not need to
 distinguish *why* a barrier is unavailable the way `resolveNoiseKeyBarrier`
-does.
+does. On the CLI, `openDeviceBarrier` checks for the root key with
+`barrierRootKeyExists`, then unseals the barrier.
 
 **Custody per surface:**
 
 | Surface | Where | Barrier source | No barrier configured | Exists but sealed |
 |---|---|---|---|---|
-| GUI `Pair`/`Connect` | `pkg/gui/services/phone_service.go` | `PhoneService.SetBarrierService`, re-resolved on every use so an app lock/unlock is honoured | plaintext + one `slog.Warn` | refuses (`ErrPhoneBarrierRequired`) |
-| CLI `device pair`, `device listen`, `device relay`, `device attest-device` | `cmd/xkey/cmd/device_barrier_shared.go` (`openDeviceBarrier`) | `--barrier-password-stdin`/`--barrier-password-file` flags, then `XKEY_BARRIER_PASSWORD`; resolved before the devices file is even read | plaintext + one `slog.Warn` | refuses (`ErrDeviceBarrierUnsealFailed`) |
-| Every other device-backed command (OATH sync, backup, sharing, re-attest, phone enrollment, FIDO2 phone backend) | `cmd/xkey/cmd/device_session_shared.go` (`unsealDeviceLocalKey`, behind `openDeviceSession`/`newPairedDeviceBackendConfig`) | `XKEY_BARRIER_PASSWORD` only, opened and closed around the one unseal | unaffected — a plaintext record needs no barrier | refuses (only reached for an already-sealed record, which always needs a barrier) |
+| GUI `Pair`/`Connect` | `pkg/gui/services/phone_service.go` | `PhoneService.SetBarrierService`, re-resolved on every use so an app lock/unlock is honoured | plaintext; `Pair` logs one `slog.Warn` | `Pair` refuses (`ErrPhoneBarrierRequired`); `Connect` refuses a sealed record (`ErrPhoneMissingKeys`) |
+| CLI `device pair`, `device listen`, `device relay`, `device attest-device` | `cmd/xkey/cmd/device_barrier_shared.go` (`openDeviceBarrier`) | `--barrier-password-stdin`/`--barrier-password-file` flags, then `XKEY_BARRIER_PASSWORD`; resolved before the devices file is even read | plaintext + one `slog.Warn` | refuses (`ErrDeviceBarrierPasswordRequired` with no password, else `ErrDeviceBarrierUnsealFailed`) |
+| Every other device-backed command (OATH sync, backup, sharing, re-attest, phone enrollment, FIDO2 phone backend) | `cmd/xkey/cmd/device_session_shared.go` (`unsealDeviceLocalKey`, behind `openDeviceSession`/`newPairedDeviceBackendConfig`) | `XKEY_BARRIER_PASSWORD` only, opened and closed around the one unseal; the FIDO2 phone backend uses the barrier `xkey fido2` opened, when there is one | unaffected — a plaintext record needs no barrier | refuses (only reached for an already-sealed record, which always needs a barrier) |
 
 **No migration.** A device's record stays in whichever form it was written
 in until the operator re-pairs it. There is no reseal-on-use: a
@@ -1280,7 +1299,7 @@ at pairing time, via `sealOrWarnLocalNoiseKey`.
 - **Command flow** — `cmd/xkey/cmd/device_pair_flow_test.go` (build tag
   `ble`) drives `runDevicePair` itself against an `attesttest.Phone` on a
   memory transport, through the command's seams (`pairingSeams`: transport,
-  devices file, attestation trust). It proves the wiring the helper tests
+  devices file, attestation trust, barrier). It proves the wiring the helper tests
   cannot: under the default policy a failed attestation returns before the
   devices file is written; with the user plane opted in, the record is saved
   with the Noise identity and no attestation claim; a verified attestation

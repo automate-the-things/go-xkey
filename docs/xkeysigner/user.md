@@ -1,6 +1,6 @@
 # xkeysigner — User Guide
 
-> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `xkeysigner` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 xkeysigner isn't something you run directly — it's the piece that lets a
@@ -21,7 +21,8 @@ xkeysigner is a desktop-with-a-PIV-key feature.
 
 Local app access is off by default. Turn it on with `xkey app-access enable`
 (or **Settings → Browser → Let other apps use my keys while xKey is open**),
-then open and unlock xKey.
+then open and unlock xKey. If xKey is already open, use the setting, or restart
+xKey after the command.
 
 You also need a key and its certificate in PIV slot `9a` (authentication).
 Everything built on xkeysigner asks for that slot. See the
@@ -33,7 +34,8 @@ other one:
 - After the app starts, the backend is `software` until you choose another one on
   the PIV page. Opening the page does not change the choice.
 - The backend can be the software store, the TPM or a hardware token of this
-  computer. A backend on a server is not used, and the PIV page does not list it.
+  computer. A backend on a server is not used. The PIV page lists one only while
+  the app is connected to that server.
 - While the app is connected to a server, it refuses these requests. If you chose
   a backend during the connection, choose one again after you disconnect.
 - A hardware token must be connected, and it must be the one you chose. The app
@@ -67,13 +69,13 @@ From that point on:
    operation with the key in that slot and sends back only the signature. The
    key must still be the one of the certificate from step 2.
 
-If your xKey barrier is sealed, this fails the same way any other
-PIV/PKCS#11 operation through the app would — unseal it first.
+If xKey is locked or its barrier is sealed, the app closes its socket and the
+tool cannot connect. Unlock or unseal xKey first.
 
 ## If it isn't working
 
-- **"socket not found"** — the xKey app isn't running, local app access
-  is off, or the build does not start its IPC listener. Run
+- **"socket not found"** — the xKey app isn't running, it is locked or
+  sealed, or local app access is off. Run
   `xkey app-access enable`, then open and unlock xKey. If the app is
   running and you still see this, the tool may be looking for the socket
   in a different place than the app opened it (this happens when
@@ -90,6 +92,8 @@ PIV/PKCS#11 operation through the app would — unseal it first.
 
 The app answers a refused request with one of these messages. xkeysigner does
 not pass the message on: a tool that uses it shows one of the two errors above.
+A tool that uses `xkms.WithXKeyAuth` shows only "xkey IPC authentication failed"
+for any failure before it connects to the server.
 The app's log has the message. A program that talks to the socket itself reads
 it in the response.
 
@@ -98,7 +102,7 @@ it in the response.
 | `ipc: barrier is sealed` | xKey is sealed. | Unseal xKey. |
 | `ipc: no backend is chosen for PIV` | The app does not know which backend to use. | Choose a backend on the PIV page. |
 | `ipc: the backend chosen for PIV is on a server` | The app is connected to a server, or the backend was chosen while it was. | Disconnect from the server, then choose a backend of this computer. |
-| `ipc: the connected token is not the one chosen for PIV` | The chosen token is not connected, another token is in its place or was connected after it, or the app cannot tell which token it is, for example because it has no serial number. | Connect the token you want to use, then choose that token on the PIV page. |
+| `ipc: the connected token is not the one chosen for PIV` | The chosen token is not connected, another token is in its place or was connected after it, or the app cannot tell which token it is, for example because it has no serial number. A certificate request also gets this message if the certificate in the slot is not of the key in the slot. | Connect the token you want to use, then choose that token on the PIV page. If the message comes back, store the certificate of the key in the slot. |
 | `ipc: the TPM in use is not the one chosen for PIV` | xKey has another TPM open than the one you chose, no TPM is open, the app cannot tell which device your choice uses, or the TPM is not in this computer. | Choose the TPM that xKey uses, or set the device of the chosen backend to that TPM and choose it again. |
 | `ipc: the backend chosen for PIV does not list the key of the slot` | The backend has a key in the slot, but the app cannot find it for certain in the list of keys. | Choose a backend where xKey created the key of the slot. |
 | `ipc: the key of the PIV slot is not the one of the certificate given out last` | The backend or the key changed after the tool got its certificate, or the certificate in the slot is not of the key in the slot. | Restart the tool, so that it asks for the certificate again. If the message comes back, store the certificate of the key in the slot. |
