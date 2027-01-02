@@ -20,7 +20,7 @@ barrier/SO-PIN flags shared across them) is documented once, in
 |---|---|
 | `device list` | — |
 | `device unpair <device-name>` | `--force` (skip confirmation) |
-| `device status` | `--device` (name filter; a name none of the paired devices has fails with `ErrDeviceNotFound`); prints the stored pairing record and does not contact the phone |
+| `device status` | `--device` (name filter; a name none of the paired devices has fails with `ErrDeviceNotFound`); prints the stored pairing record and does not contact the phone. `--check` (off by default; needs a `ble` build, else `ErrDeviceBLEUnavailable`) connects to each shown phone; see [below](#device-status---check) |
 | `device relay` | `--listen` (host:port; default `phone.relay_listen_address`, `127.0.0.1:8444`), `--device` (which paired device to serve), `--name` (accepted, but `relay` never reads it: no effect), `--timeout`, `--attestation-mode`, `--tpm-device`, `--tpm-enrollment`, `--tpm-pcr-bank`, `--allow-sync`, SO-PIN and barrier-password flags — the same set `device listen` registers — plus `--enable-tcp` (turn TCP on for this run; see below) |
 | `device enroll` | `--server` (required, `host:port`), `--code` (rejected — see below), `--name` (default: hostname), `--cert-profile` (default `client`), `--validity-days` (default `0`, the CA's default) |
 | `device connect <address>` | `--tls-cert`, `--tls-key`, `--tls-ca` |
@@ -39,9 +39,30 @@ invocation.
 ```
 xkey device list
 xkey device status --device "Pixel-8"     # stored record only; no BLE contact
+xkey device status --check                # ask every paired phone
+xkey device status --check --device "Pixel-8"
 xkey device unpair "Pixel-8"
 xkey device unpair "Pixel-8" --force
 ```
+
+## `device status --check`
+
+Connects to each shown phone, one after the other, with the identity check and
+the live attestation of every other device command, and asks it about itself.
+The wait for each phone is limited to 60 seconds, and Ctrl-C ends the command.
+A connection is closed before the next phone is asked.
+
+| Status line starts with | Meaning | Error |
+|---|---|---|
+| `Connected (the phone answered` | The phone passed the identity check. Its name, version, credentials and algorithms follow, as the phone reports them | none |
+| `Connected (the phone passed` | The phone passed the identity check but did not report about itself | `ErrDeviceNoReport` |
+| `No answer` | The phone is off, out of range or silent | `ErrDeviceNoAnswer` |
+| `Identity check failed` | What answered did not prove that it is the paired phone | `ErrDeviceIdentityCheckFailed` |
+| `Not checked` | The check could not start (no Bluetooth, or the pairing key cannot be read), or it was stopped | `ErrDeviceNotChecked` |
+
+A phone that fails does not keep the others from being asked, except after
+Ctrl-C. The command exits non-zero when one of the phones failed. Control
+characters in what a phone reports are replaced by spaces.
 
 ## `device relay`
 

@@ -99,6 +99,10 @@ time). It does not contact the phone: its Status line always reads
 "Paired (stored pairing record; connection not checked)". With `--device`, a
 name that none of your paired devices has is an error.
 
+To find out whether a phone answers, open the xKey app on it and run
+`xkey device status --check`. The Status line then says that the phone
+answered, that it did not answer, or that it failed the identity check.
+
 A handshake or attestation-fingerprint mismatch on a previously paired
 device is a security event, not routine connectivity noise — find out why
 the phone's identity changed before re-pairing with `--force`.
