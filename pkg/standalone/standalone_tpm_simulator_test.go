@@ -18,6 +18,8 @@ package standalone
 import (
 	"context"
 	"errors"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +67,27 @@ var registerUnstartable = sync.OnceValue(func() error {
 	})
 })
 
+// waitsForSimulator reports whether a goroutine is blocked on the lock that the
+// running simulator holds. The simulator has no call that only asks, so this
+// reads the stacks: a goroutine that has not reached the lock, or that has got
+// it, does not count.
+func waitsForSimulator() bool {
+	stacks := make([]byte, 1<<20)
+	n := runtime.Stack(stacks, true)
+	for n == len(stacks) {
+		stacks = make([]byte, 2*len(stacks))
+		n = runtime.Stack(stacks, true)
+	}
+	for _, stack := range strings.Split(string(stacks[:n]), "\n\n") {
+		state, frames, _ := strings.Cut(stack, "\n")
+		if strings.Contains(state, "[sync.Mutex.Lock") &&
+			strings.Contains(frames, "github.com/google/go-tpm-tools/simulator.Get(") {
+			return true
+		}
+	}
+	return false
+}
+
 func TestOpen_FailureAfterTheTPMStartedGivesTheTPMBack(t *testing.T) {
 	require.NoError(t, registerUnstartable())
 	datastore := xkms.NewStorageMemory()
@@ -80,7 +103,7 @@ func TestOpen_FailureAfterTheTPMStartedGivesTheTPMBack(t *testing.T) {
 		given <- err
 	}
 
-	var started, free bool
+	var started, inUse bool
 	bad := testParams(t, datastore)
 	bad.DefaultBackend = unstartable
 	bad.BackendConfigs["tpm2"] = map[string]interface{}{"use_simulator": true}
@@ -89,12 +112,20 @@ func TestOpen_FailureAfterTheTPMStartedGivesTheTPMBack(t *testing.T) {
 		keys, err := datastore.List(context.Background(), "tpm2/")
 		started = err == nil && len(keys) > 0
 
+		// Open cannot give the TPM back before this function returns, so a
+		// probe that waits for the TPM now proves that it is in use.
 		go waitForTPM()
-		select {
-		case err := <-given:
-			free = true
-			given <- err
-		case <-time.After(time.Second):
+		limit := time.After(30 * time.Second)
+		for !inUse {
+			select {
+			case err := <-given:
+				given <- err
+				return
+			case <-limit:
+				return
+			case <-time.After(5 * time.Millisecond):
+				inUse = waitsForSimulator()
+			}
 		}
 	}}
 
@@ -103,7 +134,7 @@ func TestOpen_FailureAfterTheTPMStartedGivesTheTPMBack(t *testing.T) {
 	require.ErrorIs(t, err, errUnstartable)
 	assert.Nil(t, store)
 	require.True(t, started, "the TPM backend started before the failure")
-	require.False(t, free, "the TPM was in use at the failure")
+	require.True(t, inUse, "the TPM was in use at the failure")
 
 	// Without this wait, a TPM that is not given back stops the next Open for
 	// ever.
