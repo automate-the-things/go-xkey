@@ -20,8 +20,15 @@ package cmd
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -29,8 +36,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 	"github.com/jeremyhahn/go-xkms/sdk/go/localtpm"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 )
 
@@ -47,12 +57,16 @@ func localSimTPMPolicies(t *testing.T, dataDir string) (*localtpm.Host, *slog.Lo
 	cfg := xkms.DefaultTPMConfig
 	require.NoError(t, xkmstest.EnrollPlatformSRK(opened.TPM(), &cfg))
 
+	// The signer comes from the data directory the way the CLI loads it.
+	params, err := localTPMPolicyParams(logger, dataDir, "")
+	require.NoError(t, err)
 	local, err := localtpm.Open(localtpm.Params{
-		TPM:       opened.TPM(),
-		Keys:      opened.Keys(),
-		DataDir:   dataDir,
-		OpenStore: openEngineStore,
-		Logger:    logger,
+		TPM:             opened.TPM(),
+		Keys:            opened.Keys(),
+		DataDir:         dataDir,
+		OpenStore:       openEngineStore,
+		Logger:          logger,
+		ReferenceSigner: params.ReferenceSigner,
 	})
 	require.NoError(t, err)
 	session := &localtpm.Host{Policies: local, Device: opened}
@@ -91,6 +105,96 @@ func TestTPMPolicyCommands_LocalModeLifecycle(t *testing.T) {
 
 	_, err = runTPMPolicyCommand(t, runTPMPolicyDelete, "boot")
 	require.NoError(t, err)
+}
+
+// newReferenceKey returns a new key that signs reference values.
+func newReferenceKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+// writeBootCoRIM writes a CoRIM signed by signer that predicts a new value of
+// PCR 23, and returns its path.
+func writeBootCoRIM(t *testing.T, signer *ecdsa.PrivateKey) string {
+	t.Helper()
+	next := sha256.Sum256([]byte("bootloader-v2"))
+	corim, err := appraisaltest.SignCoRIM(map[uint32][]byte{23: next[:]}, signer, nil)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "boot.corim")
+	require.NoError(t, os.WriteFile(path, corim, 0o600))
+	return path
+}
+
+// TestTPMPolicyCommands_LocalSignedBranchUpdate proves xKey local mode
+// approves an expected platform change: with the trusted reference signer
+// in the data directory, update --branch --reference-values applies a CoRIM
+// that signer signed, and one signed by another key is refused.
+func TestTPMPolicyCommands_LocalSignedBranchUpdate(t *testing.T) {
+	dataDir := t.TempDir()
+	key := newReferenceKey(t)
+	writeReferenceSigner(t, dataDir, key)
+	session, _ := localSimTPMPolicies(t, dataDir)
+	withTPMPolicyFlags(t, "23", "sha256", false, false)
+
+	_, err := runTPMPolicyCommand(t, runTPMPolicyCreate, "boot")
+	require.NoError(t, err)
+
+	_, err = runTPMPolicyBranchUpdate(t, "branch-1", writeBootCoRIM(t, newReferenceKey(t)))
+	require.ErrorIs(t, err, evidence.ErrCoRIMSignature, "a CoRIM from an untrusted signer must be refused")
+
+	out, err := runTPMPolicyBranchUpdate(t, "branch-1", writeBootCoRIM(t, key))
+	require.NoError(t, err)
+	assert.Contains(t, out, "approved: yes")
+
+	next := sha256.Sum256([]byte("bootloader-v2"))
+	updated := localPolicy(t, session, "boot")
+	require.Len(t, updated.Branches, 1)
+	require.Len(t, updated.Branches[0].Conditions, 1)
+	assert.Equal(t, hex.EncodeToString(next[:]), updated.Branches[0].Conditions[0].PCRValues[23], "the branch holds the value of the CoRIM")
+}
+
+// localPolicy returns the whole policy named name as the local TPM policy
+// service holds it.
+func localPolicy(t *testing.T, session *localtpm.Host, name string) *transport.TPMPolicy {
+	t.Helper()
+	p, err := session.TPMPolicyGet(t.Context(), &transport.TPMPolicyRequest{Name: name})
+	require.NoError(t, err)
+	return p
+}
+
+// TestTPMPolicyUpdate_NoSignerFileChangesNothing proves a signed update is
+// refused with a typed error when the data directory names no reference
+// signer, and that the policy stays as it was.
+func TestTPMPolicyUpdate_NoSignerFileChangesNothing(t *testing.T) {
+	session, _ := localSimTPMPolicies(t, t.TempDir())
+	withTPMPolicyFlags(t, "23", "sha256", false, false)
+	_, err := runTPMPolicyCommand(t, runTPMPolicyCreate, "boot")
+	require.NoError(t, err)
+	before := localPolicy(t, session, "boot")
+
+	_, err = runTPMPolicyBranchUpdate(t, "branch-1", writeBootCoRIM(t, newReferenceKey(t)))
+	require.ErrorIs(t, err, xkms.ErrTPMPolicyNoReferenceSigner)
+
+	assert.Equal(t, before, localPolicy(t, session, "boot"))
+}
+
+// TestTPMPolicyUpdate_OtherSignerChangesNothing proves a CoRIM signed by a
+// key other than the trusted reference signer leaves the policy as it was.
+func TestTPMPolicyUpdate_OtherSignerChangesNothing(t *testing.T) {
+	dataDir := t.TempDir()
+	writeReferenceSigner(t, dataDir, newReferenceKey(t))
+	session, _ := localSimTPMPolicies(t, dataDir)
+	withTPMPolicyFlags(t, "23", "sha256", false, false)
+	_, err := runTPMPolicyCommand(t, runTPMPolicyCreate, "boot")
+	require.NoError(t, err)
+	before := localPolicy(t, session, "boot")
+
+	_, err = runTPMPolicyBranchUpdate(t, "branch-1", writeBootCoRIM(t, newReferenceKey(t)))
+	require.ErrorIs(t, err, evidence.ErrCoRIMSignature)
+
+	assert.Equal(t, before, localPolicy(t, session, "boot"))
 }
 
 func TestTPMPolicyAutoUnseal_LocalSealsTheBarrierCredential(t *testing.T) {

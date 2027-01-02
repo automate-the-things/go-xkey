@@ -3067,7 +3067,7 @@ Usage: `xkey tpm policy update <name> [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--branch` | string |  | Update only the named branch, e.g. next (needs --reference-values) |
-| `--reference-values` | string |  | Signed CoRIM file the branch's PCR values are predicted from (needs --branch) |
+| `--reference-values` | string |  | Signed CoRIM file the branch's PCR values are predicted from (needs --branch; the local TPM also needs its signer in tpm-reference-signer.pem in the data directory) |
 
 ## xkey tpm policy verify
 

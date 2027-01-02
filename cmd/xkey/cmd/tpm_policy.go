@@ -243,8 +243,11 @@ With --branch <name> and --reference-values, only the named branch is
 updated, to the PCR values the signed CoRIM predicts the platform will hold
 once the images it describes are booted, so the update runs before the
 change and the objects unseal unattended after it. The CoRIM must verify
-under the reference signer xkmsd is configured with; the local TPM of this
-host has none, so there the update is refused. A policy with a "current" and a "next" branch approves the running image and the registered
+under the trusted reference signer: xkmsd's, or for the local TPM of this host
+the one in the file tpm-reference-signer.pem in the xKey data directory (a
+public key, or the root certificates the signer's chain must reach). Without
+that file the update is refused, and nothing changes. A policy with a
+"current" and a "next" branch approves the running image and the registered
 one at once: update "next" before the change, and both images unseal.`,
 	Example: `  # A policy without a pcr condition is re-approved by name
   xkey tpm policy update pin-only
@@ -354,7 +357,7 @@ func init() {
 	tpmPolicyUpdateCmd.Flags().StringVar(&tpmPolicyUpdateBranch, "branch", "",
 		"Update only the named branch, e.g. next (needs --reference-values)")
 	tpmPolicyUpdateCmd.Flags().StringVar(&tpmPolicyReferenceValues, "reference-values", "",
-		"Signed CoRIM file the branch's PCR values are predicted from (needs --branch)")
+		"Signed CoRIM file the branch's PCR values are predicted from (needs --branch; the local TPM also needs its signer in tpm-reference-signer.pem in the data directory)")
 
 	tpmPolicyCmd.AddCommand(tpmPolicyCreateCmd, tpmPolicyDescribeCmd, tpmPolicyListCmd, tpmPolicyGetCmd, tpmPolicyUpdateCmd,
 		tpmPolicyRevokeCmd, tpmPolicyVerifyCmd, tpmPolicyDeleteCmd, tpmPolicyObjectsCmd, tpmPolicyKeyCmd,
