@@ -607,8 +607,17 @@ func (k sharePIVKeys) Signer(ctx context.Context, ref string) (crypto.Signer, er
 	return pivslot.Signer(ctx, k.backend, xkms.PIVSlot(slot))
 }
 
-// DeleteKey implements sharecustody.CertificateKeys. A slot that has another
-// key by now stays as it is.
+// notFound is the answer for a slot that does not hold the key of the share.
+// Another token can have the same label, so only the software keys are sure.
+func (k sharePIVKeys) notFound() error {
+	if k.token == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", sharecustody.ErrTokenUnconfirmed, shareKeyRef{token: k.token}.place())
+}
+
+// DeleteKey implements sharecustody.CertificateKeys. The key that is deleted is
+// compared itself, because the slot can have another one since the first look.
 func (k sharePIVKeys) DeleteKey(ctx context.Context, ref string, public crypto.PublicKey) error {
 	key, err := shareKeyOn(k.token, ref)
 	if err != nil {
@@ -620,11 +629,22 @@ func (k sharePIVKeys) DeleteKey(ctx context.Context, ref string, public crypto.P
 		return err
 	}
 	if signer == nil || !publicKeysEqual(signer.Public(), public) {
-		return nil
+		return k.notFound()
 	}
 	attrs, err := pivslot.KeyToDelete(ctx, k.backend, slot)
 	if err != nil {
 		return err
+	}
+	backend, err := xkms.GetBackend(k.backend)
+	if err != nil {
+		return err
+	}
+	chosen, err := backend.Signer(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !publicKeysEqual(chosen.Public(), public) {
+		return k.notFound()
 	}
 	return xkms.DeleteKey(ctx, attrs)
 }
@@ -672,12 +692,14 @@ func (k shareTokenKeys) Signer(ctx context.Context, ref string) (crypto.Signer, 
 }
 
 // DeleteKey implements sharecustody.CertificateKeys. The SDK reports other
-// failures as "key not found" too, so the list of the token must agree.
+// failures as "key not found" too, so the list of the token must agree. Another
+// token can have the same label, so a key that is not there is never success.
 func (k shareTokenKeys) DeleteKey(ctx context.Context, ref string, public crypto.PublicKey) error {
 	name, err := shareKeyOn(k.token, ref)
 	if err != nil {
 		return err
 	}
+	unconfirmed := fmt.Errorf("%w: %s", sharecustody.ErrTokenUnconfirmed, shareKeyRef{token: k.token}.place())
 	attrs := shareTokenKeyAttrs(name)
 	signer, err := k.backend.Signer(ctx, attrs)
 	if errors.Is(err, xkms.ErrBackendKeyNotFound) {
@@ -686,14 +708,14 @@ func (k shareTokenKeys) DeleteKey(ctx context.Context, ref string, public crypto
 			return errors.Join(err, listErr)
 		}
 		if !slices.ContainsFunc(listed, func(key *xkms.KeyAttributes) bool { return key.CN == name }) {
-			return nil
+			return unconfirmed
 		}
 	}
 	if err != nil {
 		return err
 	}
 	if !publicKeysEqual(signer.Public(), public) {
-		return nil
+		return unconfirmed
 	}
 	return k.backend.DeleteKey(ctx, attrs)
 }
