@@ -242,12 +242,13 @@ func redactSSHKeys(texts ...string) *strings.Replacer {
 			}
 		}
 		if fingerprint != "" {
-			quoted := strconv.Quote(text)
-			trimmed := strings.TrimSpace(text)
-			whole = append(whole,
-				replacement{text, fingerprint},
-				replacement{quoted[1 : len(quoted)-1], fingerprint},
-				replacement{trimmed, fingerprint})
+			// A store trims the line, and its errors can quote either form.
+			for _, form := range []string{text, strings.TrimSpace(text)} {
+				quoted := strconv.Quote(form)
+				whole = append(whole,
+					replacement{form, fingerprint},
+					replacement{quoted[1 : len(quoted)-1], fingerprint})
+			}
 		}
 	}
 	// Of two strings that match at one place the replacer takes the first. The

@@ -362,11 +362,12 @@ func TestSSHAuthorizedKeyService_AuditHidesTheLineInAStoreError(t *testing.T) {
 	bare := strings.TrimSuffix(line, " "+comment)
 
 	for name, tc := range map[string]struct{ entry, text, fault, reason string }{
-		"line":                  {"laptop", line, "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
-		"line with a break":     {"laptop", line + "\n", "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
-		"quoted line":           {"laptop", "from=\"10.0.0.1\" " + line, fmt.Sprintf("cannot write %q", "from=\"10.0.0.1\" "+line), "cannot write \"" + fingerprint + "\""},
-		"key data":              {"laptop", line, "cannot write <" + blob + ">", "cannot write <" + fingerprint + ">"},
-		"line and the key data": {"laptop", line, line + ": " + blob, fingerprint + ": " + fingerprint},
+		"line":                     {"laptop", line, "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
+		"line with a break":        {"laptop", line + "\n", "cannot write <" + line + ">", "cannot write <" + fingerprint + ">"},
+		"quoted line":              {"laptop", "from=\"10.0.0.1\" " + line, fmt.Sprintf("cannot write %q", "from=\"10.0.0.1\" "+line), "cannot write \"" + fingerprint + "\""},
+		"quoted line with a break": {"laptop", "from=\"10.0.0.1\" " + line + "\n", fmt.Sprintf("cannot write %q", "from=\"10.0.0.1\" "+line), "cannot write \"" + fingerprint + "\""},
+		"key data":                 {"laptop", line, "cannot write <" + blob + ">", "cannot write <" + fingerprint + ">"},
+		"line and the key data":    {"laptop", line, line + ": " + blob, fingerprint + ": " + fingerprint},
 		"name without the comment of the line": {bare, line, "cannot write <" + line + "> as <" + bare + ">",
 			"cannot write <" + fingerprint + "> as <" + fingerprint + ">"},
 		"name with a comment the line has not": {line, bare, "cannot write <" + bare + "> as <" + line + ">",
@@ -385,6 +386,7 @@ func TestSSHAuthorizedKeyService_AuditHidesTheLineInAStoreError(t *testing.T) {
 			require.ErrorContains(t, err, tc.fault)
 			requireNoKeyLine(t, log, line)
 			require.NotContains(t, fmt.Sprintf("%+v", log.entries), comment)
+			require.NotContains(t, fmt.Sprintf("%+v", log.entries), "10.0.0.1")
 			keyID := tc.entry
 			if keyID != "laptop" {
 				keyID = fingerprint
@@ -603,7 +605,8 @@ func TestSSHAuthorizedKeyService_CallKeepsItsSet(t *testing.T) {
 	const name = "laptop"
 	line, fingerprint := newAuthorizedLine(t, "first")
 	otherLine, _ := newAuthorizedLine(t, "second")
-	lines := func(client sshclient.Client) []string {
+	lines := func(t *testing.T, client sshclient.Client) []string {
+		t.Helper()
 		entries, err := client.AuthorizedKeys().List(context.Background(), sshclient.ListAuthorizedKeysRequest{
 			Scope: sshDefaultScope, Owner: sshDefaultOwner,
 		})
@@ -621,8 +624,8 @@ func TestSSHAuthorizedKeyService_CallKeepsItsSet(t *testing.T) {
 		log, otherLog := runAcrossSetters(t, svc, first, second, func() error {
 			return svc.AddAuthorizedKey(name, line)
 		}, "Emit", "Add")
-		require.Equal(t, []string{line}, lines(first))
-		require.Empty(t, lines(second))
+		require.Equal(t, []string{line}, lines(t, first))
+		require.Empty(t, lines(t, second))
 		requireSSHAudit(t, log, audit.OpKeyCreated, sshAuditAuthorizedKeys, name, fingerprint, nil)
 		require.Empty(t, otherLog.entries)
 	})
@@ -642,8 +645,8 @@ func TestSSHAuthorizedKeyService_CallKeepsItsSet(t *testing.T) {
 		log, otherLog := runAcrossSetters(t, svc, first, second, func() error {
 			return svc.RemoveAuthorizedKey(name)
 		}, "Get", "Remove")
-		require.Empty(t, lines(first))
-		require.Equal(t, []string{otherLine}, lines(second))
+		require.Empty(t, lines(t, first))
+		require.Equal(t, []string{otherLine}, lines(t, second))
 		requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditAuthorizedKeys, name, fingerprint, nil)
 		require.Empty(t, otherLog.entries)
 	})
