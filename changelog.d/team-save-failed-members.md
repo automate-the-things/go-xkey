@@ -1,0 +1,1 @@
+**team-save-failed-members**: saving a team in the desktop app now shows an error that names each member who could not be added or removed, instead of a success message ([#97](https://github.com/automate-the-things/go-xkey/issues/97)). The other members are still saved, and the list of teams shows what is stored.
