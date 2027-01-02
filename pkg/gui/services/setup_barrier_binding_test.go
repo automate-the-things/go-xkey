@@ -109,6 +109,53 @@ func TestApplySetup_BarrierNotOpened_RecordsNothing(t *testing.T) {
 	}
 }
 
+// A barrier that this process has open under another password is not taken
+// for one that the user PIN opens: the setup fails and the record stays.
+func TestSetup_BarrierOpenUnderAnotherPassword_RecordStays(t *testing.T) {
+	for path, run := range map[string]struct {
+		harness func(*testing.T) *provisioningHarness
+		apply   func(*provisioningHarness) (*SetupResult, error)
+	}{
+		"ApplySetup": {
+			func(t *testing.T) *provisioningHarness { return newProvisioningHarness(t, nil) },
+			func(h *provisioningHarness) (*SetupResult, error) {
+				choices := provisioningChoices("passphrase")
+				choices.BarrierPassword = ""
+				return h.svc.ApplySetup(choices)
+			},
+		},
+		"ApplyUserOnboarding": {
+			newOnboardingHarness,
+			func(h *provisioningHarness) (*SetupResult, error) {
+				return h.svc.ApplyUserOnboarding(onboardingChoices())
+			},
+		},
+	} {
+		for name, record := range map[string]BarrierPINBinding{
+			"no record":      BarrierPINBindingAbsent,
+			"earlier record": BarrierPINBindingOwnPassword,
+		} {
+			t.Run(path+", "+name, func(t *testing.T) {
+				h := run.harness(t)
+				makeEarlierBarrier(t, h, testOwnBarrierPassword, record)
+				require.NoError(t, h.svc.barrierSvc.Unseal(testOwnBarrierPassword, "passphrase"))
+
+				res, err := run.apply(h)
+				require.NoError(t, err)
+				assert.False(t, res.SetupComplete)
+				requireBinding(t, h, record)
+				require.NoError(t, h.svc.barrierSvc.Seal())
+
+				require.Error(t, NewBarrierService(h.barrierDir, slog.Default()).Unseal(testUserPin, "passphrase"))
+				fresh := NewBarrierService(h.barrierDir, slog.Default())
+				require.NoError(t, fresh.Unseal(testOwnBarrierPassword, "passphrase"))
+				requirePINBinding(t, fresh, record)
+				require.NoError(t, fresh.Seal())
+			})
+		}
+	}
+}
+
 func TestApplySetup_RerunOverExistingBarrier_Record(t *testing.T) {
 	for name, tc := range map[string]struct {
 		opens    string // the password of the barrier that is there
@@ -185,6 +232,48 @@ func TestApplySOProvisioning_RecordsIndependent(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Success, "errors: %v", res.Errors)
 	requireBinding(t, h, BarrierPINBindingOwnPassword)
+}
+
+// SO provisioning over the barrier of an earlier run keeps the record of a
+// barrier that the user PIN opens.
+func TestApplySOProvisioning_RerunOverExistingBarrier_Record(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opens  string
+		record BarrierPINBinding
+		want   BarrierPINBinding
+	}{
+		"user PIN record stays": {testUserPin, BarrierPINBindingUserPIN, BarrierPINBindingUserPIN},
+		"no record":             {testOwnBarrierPassword, BarrierPINBindingAbsent, BarrierPINBindingOwnPassword},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			makeEarlierBarrier(t, h, tc.opens, tc.record)
+			choices := provisioningChoices("passphrase")
+			choices.BarrierPassword = tc.opens
+
+			res, err := h.svc.ApplySOProvisioning(choices)
+			require.NoError(t, err)
+			require.True(t, res.Success, "errors: %v", res.Errors)
+			requireBinding(t, h, tc.want)
+		})
+	}
+}
+
+func TestApplySOProvisioning_RecordNotReadable_LeftWithWarning(t *testing.T) {
+	h := newProvisioningHarness(t, nil)
+	makeEarlierBarrier(t, h, testUserPin, BarrierPINBindingUserPIN)
+	fault := h.breakRecord(recordFault{getKey: barrierPINBindingKey})
+	choices := provisioningChoices("passphrase")
+	choices.BarrierPassword = testUserPin
+
+	res, err := h.svc.ApplySOProvisioning(choices)
+	require.NoError(t, err)
+	require.NotZero(t, fault.hits, "the fault must be reached")
+	require.True(t, res.Success, "errors: %v", res.Errors)
+	assert.True(t, containsSubstring(res.Warnings, "barrier password record could not be read"), "warnings: %v", res.Warnings)
+
+	*fault = recordFault{}
+	requireBinding(t, h, BarrierPINBindingUserPIN)
 }
 
 func TestApplyUserOnboarding_UserPINOpensBarrier_RecordsBound(t *testing.T) {
@@ -290,6 +379,33 @@ func (h *provisioningHarness) breakRecord(fault recordFault) *recordFault {
 	return &fault
 }
 
+// A stored strategy that cannot be read gives the cause, with and without an
+// open barrier.
+func TestBarrierService_StoredStrategy_UnreadableGivesCause(t *testing.T) {
+	for name, open := range map[string]bool{"open barrier": true, "no barrier yet": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newProvisioningHarness(t, nil)
+			makeEarlierBarrier(t, h, testOwnBarrierPassword, BarrierPINBindingAbsent)
+			fault := h.breakRecord(recordFault{})
+			svc := h.svc.barrierSvc
+			if open {
+				require.NoError(t, svc.Unseal(testOwnBarrierPassword, "passphrase"))
+			}
+			strategy, err := svc.storedStrategy()
+			require.NoError(t, err)
+			require.Equal(t, string(xkms.StrategyPassphrase), strategy)
+
+			fault.getKey = barrierRootKeyPath
+			_, err = svc.storedStrategy()
+			var unavailable *ErrBarrierStrategyUnavailable
+			require.ErrorAs(t, err, &unavailable)
+			require.NotEmpty(t, unavailable.Strategy)
+			require.ErrorIs(t, err, errFakeDiskFull)
+			require.Empty(t, svc.persistedStrategy())
+		})
+	}
+}
+
 func TestApplySetup_RecordWriteFails(t *testing.T) {
 	for name, broken := range map[string]recordFault{
 		"record not written":     {putKey: barrierPINBindingKey},
@@ -307,6 +423,7 @@ func TestApplySetup_RecordWriteFails(t *testing.T) {
 			assert.False(t, h.cfg.SetupComplete)
 			assert.True(t, h.cfg.BarrierInitialized, "the barrier is there for the next run")
 			assert.True(t, containsSubstring(res.Errors, "barrier password record could not be written"), "errors: %v", res.Errors)
+			assert.True(t, containsSubstring(res.Errors, errFakeDiskFull.Error()), "the cause must be named: %v", res.Errors)
 
 			*fault = recordFault{}
 			requireBinding(t, h, BarrierPINBindingAbsent)

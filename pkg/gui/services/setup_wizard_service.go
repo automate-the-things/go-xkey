@@ -1460,6 +1460,25 @@ func (s *SetupWizardService) initBarrier(
 	}
 }
 
+// recordOwnBarrierPassword records, for SO provisioning, that the barrier has a
+// password of its own: onboarding sets the user PIN later. SO provisioning can
+// run again over a barrier that the user PIN opens already. The barrier has
+// one password and this run has opened it, so such a record still holds and
+// stays. A record that cannot be read stays too, with a warning; onboarding
+// replaces it.
+func (s *SetupWizardService) recordOwnBarrierPassword(result *SetupResult) {
+	binding, err := s.barrierSvc.pinBinding()
+	if err != nil {
+		slog.Warn("wizard: barrier password record not read, left as it is", "error", err)
+		result.Warnings = append(result.Warnings,
+			fmt.Sprintf("barrier password record could not be read: %v", err))
+		return
+	}
+	if binding != BarrierPINBindingUserPIN {
+		s.recordBarrierBinding(false, result)
+	}
+}
+
 // recordBarrierBinding records, in the barrier that setup has just opened,
 // whether the value that opened it is the user PIN. It replaces any record
 // there. A barrier sealed by hardware has no password to bind and gets no
@@ -1467,16 +1486,13 @@ func (s *SetupWizardService) initBarrier(
 // record that cannot be written fails the setup; the next run opens the
 // barrier again and writes it.
 func (s *SetupWizardService) recordBarrierBinding(userPIN bool, result *SetupResult) {
-	var err error
-	switch s.barrierSvc.persistedStrategy() {
-	case string(xkms.StrategyPassphrase):
+	strategy, err := s.barrierSvc.storedStrategy()
+	if err == nil && strategy == string(xkms.StrategyPassphrase) {
 		binding := BarrierPINBindingOwnPassword
 		if userPIN {
 			binding = BarrierPINBindingUserPIN
 		}
 		err = s.barrierSvc.writePINBinding(binding)
-	case "":
-		err = &ErrBarrierStrategyUnavailable{Strategy: ""}
 	}
 	if err != nil {
 		slog.Error("wizard: barrier password record not written", "error", err)
@@ -1818,8 +1834,7 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		barrierPW := choices.BarrierPassword
 		barrierInitialized, _, _ = s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
 		if barrierInitialized {
-			// There is no user PIN yet: onboarding sets it.
-			s.recordBarrierBinding(false, result)
+			s.recordOwnBarrierPassword(result)
 		}
 	} else {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")

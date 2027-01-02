@@ -16,6 +16,7 @@ package services
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -705,19 +706,49 @@ func (s *BarrierService) holdsBarrier() bool {
 // persistedStrategy returns the strategy that the stored root key was sealed
 // with, or "" when it cannot be read.
 func (s *BarrierService) persistedStrategy() string {
+	strategy, err := s.storedStrategy()
+	if err != nil {
+		return ""
+	}
+	return strategy
+}
+
+// storedStrategy returns the strategy that the stored root key was sealed
+// with. One that cannot be read is ErrBarrierStrategyUnavailable with the
+// cause.
+func (s *BarrierService) storedStrategy() (string, error) {
+	blob, err := s.sealedRootKey()
+	var sealed struct {
+		Strategy string `json:"strategy"`
+	}
+	if err == nil {
+		err = json.Unmarshal(blob, &sealed)
+	}
+	if err == nil && sealed.Strategy == "" {
+		err = errors.New("the stored root key names no strategy")
+	}
+	if err != nil {
+		return "", &SentinelCauseError{Sentinel: &ErrBarrierStrategyUnavailable{Strategy: "unknown"}, Cause: err}
+	}
+	return sealed.Strategy, nil
+}
+
+// sealedRootKey reads the stored root key, which is still sealed, from the
+// barrier of this service or, when it has none yet, from its directory.
+func (s *BarrierService) sealedRootKey() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := s.context()
 	if s.barrier != nil {
-		return string(s.barrier.PersistedStrategy(ctx))
+		return s.barrier.ExportSealedBlob(ctx)
 	}
 	dir, err := s.barrierDir()
 	if err != nil {
-		return ""
+		return nil, err
 	}
 	base, err := s.createBaseBackend(dir)
 	if err != nil {
-		return ""
+		return nil, err
 	}
 	defer func() {
 		if closeErr := base.Close(); closeErr != nil {
@@ -732,9 +763,9 @@ func (s *BarrierService) persistedStrategy() string {
 		PreferenceOrder: []xkms.StrategyID{strategy.ID()},
 	}, strategy)
 	if err != nil {
-		return ""
+		return nil, err
 	}
-	return string(barrier.PersistedStrategy(ctx))
+	return barrier.ExportSealedBlob(ctx)
 }
 
 // fallbackMarkPath names the file that records a barrier made with another
@@ -869,7 +900,8 @@ func (s *BarrierService) bindStores(barrier *xkms.Barrier, base xkms.StorageBack
 // A binding record that cannot be read stops the change with
 // ErrBarrierBindingUnreadable before currentPassword is tried. On a barrier
 // bound to the user PIN, a currentPassword that does not open it is
-// ErrBarrierCredentialNotVerified. When the record cannot be written, the
+// ErrBarrierCredentialNotVerified, and a newPassword equal to currentPassword
+// is ErrBarrierPasswordUnchanged. When the record cannot be written, the
 // re-wrap is undone and the change fails.
 func (s *BarrierService) ChangePassword(currentPassword, newPassword string) error {
 	// Seal waits until the root key and the record agree.
@@ -878,6 +910,10 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) err
 	binding, err := s.pinBinding()
 	if err != nil {
 		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
+	}
+	// The PIN would still open the barrier, which the new record would deny.
+	if binding == BarrierPINBindingUserPIN && currentPassword != "" && currentPassword == newPassword {
+		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, ErrBarrierPasswordUnchanged, nil)
 	}
 
 	committed, err := s.changePassword(currentPassword, newPassword)
@@ -899,30 +935,61 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) err
 	return err
 }
 
+// ErrBarrierPasswordUnchanged is returned when a password change on a barrier
+// bound to the user PIN names the current password as the new one.
+var ErrBarrierPasswordUnchanged = errors.New("barrier_service: the new password is the current password")
+
+// ErrBarrierRecordStale is returned when the barrier password and the record of
+// the user PIN may no longer agree, because the record could not be written.
+var ErrBarrierRecordStale = errors.New("barrier_service: the record of the user PIN may not match the barrier password")
+
 // undoPasswordChange re-wraps the root key from newPassword back to
 // currentPassword and puts the binding record back to binding, since a write
-// that failed may still have stored its value. The record is left alone when
-// the barrier stays on newPassword. The caller holds the credential
-// transaction.
+// that failed may still have stored its value. A record that cannot be put back
+// is ErrBarrierRecordStale. When the barrier stays on newPassword, the record
+// of a password of its own is tried once more instead. The caller holds the
+// credential transaction.
 func (s *BarrierService) undoPasswordChange(currentPassword, newPassword string, binding BarrierPINBinding) error {
-	committed, err := s.changePassword(newPassword, currentPassword)
+	committed, err := s.rewrapRootKey(newPassword, currentPassword, map[string]any{"undo": true})
 	if !committed {
 		s.log.Error("barrier: password change not undone", "error", err)
-		return errors.Join(ErrBarrierResealFailed, err)
+		return errors.Join(ErrBarrierResealFailed, err,
+			s.staleRecord(s.writePINBinding(BarrierPINBindingOwnPassword)))
 	}
 	if got, readErr := s.pinBinding(); readErr == nil && got == binding {
 		return err
 	}
+	var restoreErr error
 	if binding == BarrierPINBindingAbsent {
-		return errors.Join(err, s.GetBackend().Delete(s.context(), barrierPINBindingKey))
+		restoreErr = s.GetBackend().Delete(s.context(), barrierPINBindingKey)
+	} else {
+		restoreErr = s.writePINBinding(binding)
 	}
-	return errors.Join(err, s.writePINBinding(binding))
+	return errors.Join(err, s.staleRecord(restoreErr))
+}
+
+// staleRecord logs that writeErr may have left the binding record behind the
+// barrier password, and joins ErrBarrierRecordStale to it. A nil writeErr
+// gives nil.
+func (s *BarrierService) staleRecord(writeErr error) error {
+	if writeErr == nil {
+		return nil
+	}
+	s.log.Error("barrier: stale binding record, it may not match the barrier password",
+		"record", barrierPINBindingKey, "error", writeErr)
+	return errors.Join(ErrBarrierRecordStale, writeErr)
 }
 
 // changePassword is ChangePassword that also reports whether the new
 // password was committed, so a caller can tell a failed re-wrap from an
 // audit or cleanup error that follows a committed one.
 func (s *BarrierService) changePassword(currentPassword, newPassword string) (committed bool, err error) {
+	return s.rewrapRootKey(currentPassword, newPassword, nil)
+}
+
+// rewrapRootKey does the work of changePassword. Its audit events carry
+// details, so the undo of a change does not read as a change.
+func (s *BarrierService) rewrapRootKey(currentPassword, newPassword string, details map[string]any) (committed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -937,7 +1004,7 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	// go-qrdb checks the current credentials before it re-wraps the root key.
 	current, credErr := xkms.CredentialsFor(ctx, []byte(currentPassword))
 	if credErr != nil {
-		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, details)
 	}
 	defer func() {
 		if current.Secret != nil {
@@ -946,7 +1013,7 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	}()
 	creds, credErr := xkms.CredentialsFor(ctx, []byte(newPassword))
 	if credErr != nil {
-		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, details)
 	}
 	defer func() {
 		if creds.Secret != nil {
@@ -955,10 +1022,10 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	}()
 
 	if err := s.barrier.ChangePassword(ctx, current, creds); err != nil {
-		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, details)
 	}
 
-	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, nil); auditErr != nil {
+	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, details); auditErr != nil {
 		return true, auditErr
 	}
 	s.log.Info("barrier password changed")

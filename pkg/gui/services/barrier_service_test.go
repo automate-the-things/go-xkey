@@ -27,6 +27,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // newTestBarrierService creates a BarrierService backed by a temporary directory.
@@ -1037,10 +1039,19 @@ func TestBarrierService_ChangePassword_RoundTrip(t *testing.T) {
 // recordFaultBackend is a barrier storage on which the next faults writes of
 // the binding record fail. With stores set, a failing write still keeps its
 // value, as a file engine does when the directory sync after the rename fails.
+// With noDelete set, the record cannot be deleted.
 type recordFaultBackend struct {
 	failingBackend
-	faults int
-	stores bool
+	faults   int
+	stores   bool
+	noDelete bool
+}
+
+func (b *recordFaultBackend) Delete(ctx context.Context, key string) error {
+	if b.noDelete && strings.HasSuffix(key, barrierPINBindingKey) {
+		return errTestStorage
+	}
+	return b.failingBackend.Delete(ctx, key)
 }
 
 func (b *recordFaultBackend) Put(ctx context.Context, key string, value []byte) error {
@@ -1182,17 +1193,129 @@ func TestBarrierService_ChangePassword_RecordWriteFails_Undone(t *testing.T) {
 	}
 }
 
-// When the undo fails too, the error says so and the barrier stays on the new
-// password.
-func TestBarrierService_ChangePassword_RecordWriteFails_UndoFails(t *testing.T) {
-	svc, storage := newRecordFaultBarrier(t, "oldpass", BarrierPINBindingUserPIN)
-	storage.faults = 1
-	storage.failOn(opUpdate, 2, 2)
+// logLinesWith returns the lines of logged that contain text.
+func logLinesWith(logged, text string) []string {
+	var lines []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, text) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
 
-	err := svc.ChangePassword("oldpass", "newpass")
-	require.ErrorIs(t, err, errTestStorage)
-	require.ErrorIs(t, err, ErrBarrierResealFailed)
-	requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+// When the record cannot be put back after the undo, the change fails with
+// ErrBarrierRecordStale and one log line names the record.
+func TestBarrierService_ChangePassword_RecordRestoreFails_ReportsStaleRecord(t *testing.T) {
+	for name, tc := range map[string]struct {
+		binding BarrierPINBinding
+		fail    func(*recordFaultBackend)
+	}{
+		"bound": {BarrierPINBindingUserPIN, func(b *recordFaultBackend) { b.faults = 2 }},
+		"no record": {BarrierPINBindingAbsent, func(b *recordFaultBackend) {
+			b.faults, b.noDelete = 1, true
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, storage := newRecordFaultBarrier(t, "oldpass", tc.binding)
+			storage.stores = true
+			tc.fail(storage)
+			var logged strings.Builder
+			svc.log = slog.New(slog.NewTextHandler(&logged, nil))
+
+			err := svc.ChangePassword("oldpass", "newpass")
+			require.ErrorIs(t, err, ErrBarrierRecordStale)
+			require.ErrorIs(t, err, errTestStorage)
+			require.NotErrorIs(t, err, ErrBarrierResealFailed)
+			require.Zero(t, storage.faults, "every record write must have been tried")
+			require.Len(t, logLinesWith(logged.String(), "record="+barrierPINBindingKey), 1)
+			requireOnlyOpensWith(t, svc, "oldpass", "newpass")
+		})
+	}
+}
+
+// When the undo fails too, the error says so and the barrier stays on the new
+// password. The record is tried once more; when that fails as well, it is
+// reported as stale.
+func TestBarrierService_ChangePassword_RecordWriteFails_UndoFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		faults int
+		record BarrierPINBinding
+		stale  int
+	}{
+		"second record write works": {1, BarrierPINBindingOwnPassword, 0},
+		"second record write fails": {2, BarrierPINBindingUserPIN, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, storage := newRecordFaultBarrier(t, "oldpass", BarrierPINBindingUserPIN)
+			storage.faults = tc.faults
+			storage.failOn(opUpdate, 2, 2)
+			var logged strings.Builder
+			svc.log = slog.New(slog.NewTextHandler(&logged, nil))
+
+			err := svc.ChangePassword("oldpass", "newpass")
+			require.ErrorIs(t, err, errTestStorage)
+			require.ErrorIs(t, err, ErrBarrierResealFailed)
+			require.Equal(t, tc.stale == 1, errors.Is(err, ErrBarrierRecordStale))
+			require.Zero(t, storage.faults, "every record write must have been tried")
+			require.Len(t, logLinesWith(logged.String(), "record="+barrierPINBindingKey), tc.stale)
+			requirePINBinding(t, svc, tc.record)
+			requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+		})
+	}
+}
+
+// The audit event of an undo is marked as one, whether the undo works or not,
+// and the events of the change itself are not.
+func TestBarrierService_ChangePassword_UndoAuditedAsUndo(t *testing.T) {
+	for name, undone := range map[string]bool{"undo works": true, "undo fails": false} {
+		t.Run(name, func(t *testing.T) {
+			svc, storage := newRecordFaultBarrier(t, "oldpass", BarrierPINBindingUserPIN)
+			storage.faults = 1
+			if !undone {
+				storage.failOn(opUpdate, 2, 2)
+			}
+			auditLog := &recordingAuditLogger{}
+			svc.SetAuditLogger(auditLog)
+
+			require.Error(t, svc.ChangePassword("oldpass", "newpass"))
+			require.Len(t, auditLog.entries, 3)
+			for i, want := range []struct {
+				success bool
+				details map[string]any
+			}{
+				{true, nil},
+				{undone, map[string]any{"undo": true}},
+				{false, nil},
+			} {
+				entry := auditLog.entries[i]
+				require.Equal(t, audit.OpBarrierPasswordChanged, entry.Operation)
+				require.Equal(t, want.success, entry.Success)
+				require.Equal(t, want.details, entry.Details)
+			}
+		})
+	}
+}
+
+// On a barrier bound to the user PIN, the same password again is refused
+// before the barrier or the record is written.
+func TestBarrierService_ChangePassword_BoundBarrier_Unchanged_Refused(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("oldpass", "passphrase"))
+	require.NoError(t, svc.writePINBinding(BarrierPINBindingUserPIN))
+	before, err := svc.barrier.ExportSealedBlob(t.Context())
+	require.NoError(t, err)
+	auditLog := &recordingAuditLogger{}
+	svc.SetAuditLogger(auditLog)
+
+	require.ErrorIs(t, svc.ChangePassword("oldpass", "oldpass"), ErrBarrierPasswordUnchanged)
+	after, err := svc.barrier.ExportSealedBlob(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	require.Len(t, auditLog.entries, 1)
+	require.False(t, auditLog.entries[0].Success)
+	requirePINBinding(t, svc, BarrierPINBindingUserPIN)
+	requireOnlyOpensWith(t, svc, "oldpass", "newpass")
 }
 
 // A barrier that no password wraps refuses the change and gets no record.
