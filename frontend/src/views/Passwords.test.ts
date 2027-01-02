@@ -261,6 +261,119 @@ describe('A deletion that runs', () => {
   });
 });
 
+describe('A team save', () => {
+  const ops = { id: 1, name: 'Ops', owner_id: 'owner', members: ['alice', 'bob'] };
+  const messages = () => get(notificationsState).items.map(({ type, message }) => ({ type, message }));
+
+  // The backend keeps the members; a change of one of the refused ones fails.
+  function installTeams(teams: (typeof ops)[], refused: string[] = []) {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installMock();
+    let stored = teams;
+    const change = (update: (members: string[], id: string) => string[]) =>
+      vi.fn(async (name: string, id: string) => {
+        if (refused.includes(id)) throw 'refused';
+        stored = stored.map((t) => (t.name === name ? { ...t, members: update(t.members, id) } : t));
+      });
+    const service = {
+      ListTeams: vi.fn(async () => stored),
+      CreateTeam: vi.fn(async (name: string) => {
+        const created = { id: 2, name, owner_id: 'owner', members: [] };
+        stored = [...stored, created];
+        return created;
+      }),
+      AddMember: change((members, id) => [...members, id]),
+      RemoveMember: change((members, id) => members.filter((m) => m !== id)),
+    };
+    (window as any).go.services.TeamService = service;
+    return service;
+  }
+
+  async function openTeam(view: View, button: string) {
+    await fireEvent.click(await view.findByRole('button', { name: button }));
+    return within(await view.findByRole('dialog'));
+  }
+
+  async function addMembers(dialog: Awaited<ReturnType<typeof openTeam>>, ...ids: string[]) {
+    for (const id of ids) {
+      await fireEvent.input(dialog.getByPlaceholderText('User ID or username'), { target: { value: id } });
+      await fireEvent.click(dialog.getByRole('button', { name: 'Add member' }));
+    }
+  }
+
+  async function submit(dialog: Awaited<ReturnType<typeof openTeam>>, name: string) {
+    await fireEvent.click(dialog.getByRole('button', { name }));
+    await waitFor(() => expect(messages()).toHaveLength(1));
+  }
+
+  it('names the member that could not be added and saves the others', async () => {
+    const service = installTeams([ops], ['carol']);
+    const view = renderView();
+    const dialog = await openTeam(view, 'Manage Ops');
+    await addMembers(dialog, 'carol', 'dave');
+    await submit(dialog, 'Save');
+
+    expect(messages()).toEqual([{ type: 'error', message: 'Team "Ops" not fully updated: could not add carol' }]);
+    expect(service.AddMember.mock.calls).toEqual([['Ops', 'carol'], ['Ops', 'dave']]);
+    await waitFor(() => expect(service.ListTeams).toHaveBeenCalledTimes(2));
+
+    // The dialog shows what is stored, not what was asked for.
+    const again = await openTeam(view, 'Manage Ops');
+    await waitFor(() => expect(again.getByText('dave')).toBeInTheDocument());
+    expect(again.queryByText('carol')).toBeNull();
+  });
+
+  it('names the member that could not be removed and saves the others', async () => {
+    const service = installTeams([ops], ['alice']);
+    const view = renderView();
+    const dialog = await openTeam(view, 'Manage Ops');
+    await fireEvent.click(dialog.getByRole('button', { name: 'Remove alice' }));
+    await fireEvent.click(dialog.getByRole('button', { name: 'Remove bob' }));
+    await submit(dialog, 'Save');
+
+    expect(messages()).toEqual([{ type: 'error', message: 'Team "Ops" not fully updated: could not remove alice' }]);
+    expect(service.RemoveMember.mock.calls).toEqual([['Ops', 'alice'], ['Ops', 'bob']]);
+    await waitFor(() => expect(service.ListTeams).toHaveBeenCalledTimes(2));
+  });
+
+  it('names every failed member with what failed for it', async () => {
+    installTeams([ops], ['alice', 'carol', 'dave']);
+    const view = renderView();
+    const dialog = await openTeam(view, 'Manage Ops');
+    await fireEvent.click(dialog.getByRole('button', { name: 'Remove alice' }));
+    await addMembers(dialog, 'carol', 'dave');
+    await submit(dialog, 'Save');
+
+    expect(messages()).toEqual([
+      { type: 'error', message: 'Team "Ops" not fully updated: could not add carol, dave; could not remove alice' },
+    ]);
+  });
+
+  it('names the member that could not be added to a new team', async () => {
+    const service = installTeams([], ['carol']);
+    const view = renderView();
+    const dialog = await openTeam(view, 'Create team');
+    await fireEvent.input(dialog.getByPlaceholderText('e.g. Engineering'), { target: { value: 'Dev' } });
+    await addMembers(dialog, 'carol', 'dave');
+    await submit(dialog, 'Create');
+
+    expect(messages()).toEqual([{ type: 'error', message: 'Team "Dev" created, but could not add carol' }]);
+    expect(service.AddMember.mock.calls).toEqual([['Dev', 'carol'], ['Dev', 'dave']]);
+    expect(await view.findByRole('button', { name: 'Manage Dev' })).toBeInTheDocument();
+  });
+
+  it('shows the success message when every member is saved', async () => {
+    installTeams([ops]);
+    const view = renderView();
+    const dialog = await openTeam(view, 'Manage Ops');
+    await fireEvent.click(dialog.getByRole('button', { name: 'Remove alice' }));
+    await addMembers(dialog, 'carol');
+    await submit(dialog, 'Save');
+
+    expect(messages()).toEqual([{ type: 'success', message: 'Team "Ops" updated' }]);
+  });
+});
+
 describe('Passwords view', () => {
   it('shows why an update is refused and keeps the dialog with the loaded version', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});

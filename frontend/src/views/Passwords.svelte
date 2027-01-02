@@ -204,6 +204,23 @@
     deleteConfirmTeam = null;
   }
 
+  // Applies every membership change and returns one phrase for each kind of
+  // change that failed, with the names of its members.
+  async function saveTeamMembers(teamName: string, toAdd: string[], toRemove: string[]): Promise<string[]> {
+    const notAdded: string[] = [];
+    const notRemoved: string[] = [];
+    for (const userID of toAdd) {
+      if (!(await TeamService.addMember(teamName, userID))) notAdded.push(userID);
+    }
+    for (const userID of toRemove) {
+      if (!(await TeamService.removeMember(teamName, userID))) notRemoved.push(userID);
+    }
+    const failures: string[] = [];
+    if (notAdded.length > 0) failures.push(`could not add ${notAdded.join(', ')}`);
+    if (notRemoved.length > 0) failures.push(`could not remove ${notRemoved.join(', ')}`);
+    return failures;
+  }
+
   async function handleTeamSave(e: CustomEvent<{ name: string; members: string[] }>): Promise<void> {
     const { name, members } = e.detail;
     showTeamDialog = false;
@@ -215,26 +232,29 @@
         return;
       }
       // Add members to newly created team.
-      for (const userID of members) {
-        await TeamService.addMember(created.name, userID);
+      const failures = await saveTeamMembers(created.name, members, []);
+      if (failures.length > 0) {
+        addNotification('error', `Team "${name}" created, but ${failures.join('; ')}`, 0);
+      } else {
+        addNotification('success', `Team "${name}" created`);
       }
-      addNotification('success', `Team "${name}" created`);
       await loadTeams();
     } else if (teamToManage) {
-      const current = teamToManage.members ?? [];
+      // Another team can be opened while this one is saved.
+      const team = teamToManage;
+      const current = team.members ?? [];
       const toAdd = members.filter(m => !current.includes(m));
       const toRemove = current.filter(m => !members.includes(m));
-      for (const userID of toAdd) {
-        await TeamService.addMember(teamToManage.name, userID);
+      const failures = await saveTeamMembers(team.name, toAdd, toRemove);
+      if (failures.length > 0) {
+        addNotification('error', `Team "${team.name}" not fully updated: ${failures.join('; ')}`, 0);
+      } else {
+        addNotification('success', `Team "${team.name}" updated`);
       }
-      for (const userID of toRemove) {
-        await TeamService.removeMember(teamToManage.name, userID);
-      }
-      addNotification('success', `Team "${teamToManage.name}" updated`);
       await loadTeams();
       // Re-sync the selected team if it was the one we just edited.
-      if (selectedTeam?.id === teamToManage.id) {
-        selectedTeam = teams.find(t => t.id === teamToManage!.id) ?? null;
+      if (selectedTeam?.id === team.id) {
+        selectedTeam = teams.find(t => t.id === team.id) ?? null;
       }
     }
   }
