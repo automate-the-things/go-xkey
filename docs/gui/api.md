@@ -69,7 +69,6 @@ full method-by-method detail instead of repeating it.
 | `BrowserService` | `GetTrustBundlePath`, `SetTrustBundlePath`, `DetectBrowsers`, `GetConfig`, `SetConfig`, `OpenURL` | `browser_service.go` |
 | `SecureBrowserService` | `LaunchBrowser`, `LaunchBrowserWithOptions`, `DetectBrowsers`, `Rebuild` | `secure_browser_service.go` |
 | `APIExplorerService` | `Execute` (authenticated HTTP call), `ListAvailableTokens`, `GetHistory`, `DeleteHistoryEntry`, `ClearHistory`, `Close` | `api_explorer_service.go` |
-| `TenantService` | `CreateTenant`, `GetTenant`, `ListTenants`, `DeleteTenant` | `tenant_service.go` |
 | `PairingService` | Browser-extension pairing: request/verify/unpair, paired-extension listing and status, manifest install/uninstall — distinct from phone pairing | `pairing_service.go` |
 | `AppLockService` | Lock/unlock/auto-unlock, failed-attempt reset, activity recording, status. Locking seals the barrier and unlocking unseals it; the PIN path is for installations with no barrier — [methods](#applockservice) | `app_lock_service.go` |
 | `PasswordProtectionService` | `GetStatus`, `ExportPasswordsDecrypted` | `password_protection_service.go` |
@@ -79,6 +78,8 @@ full method-by-method detail instead of repeating it.
 | `FIDO2Service` | Credential list/get/delete; key backend listing and default (`ListKeyBackends`, `DefaultBackend`, `SetDefaultBackend`); relying-party listing; relying-party policy CRUD; phone-bridge start/stop/status/request handling; stored auth-response retrieval | `fido2_service.go` |
 | `FIDO2DeviceService` | Daemon start/stop/status; touch approve/deny/pending; user-presence/intent policy get/set; authenticator PIN check (`IsAuthenticatorPINSet`); `FixUHIDPermissions` | `fido2_device_service.go` |
 | `PIVService` | Slot listing and certificate get/import/export/delete; key generation (`GenerateKey`, `GenerateKeyAdvanced`), CSR, self-sign of an existing key, public-key export; CA availability; backend get/set | `piv_service.go` |
+
+The window has no call that manages the tenants of a server. `xkmsctl tenant create`, `show`, `list` and `delete` of go-xkms do, and so does the console of the server.
 
 ## Method signatures
 

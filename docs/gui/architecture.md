@@ -55,7 +55,7 @@ groups naturally by domain:
 | Phone | `PhoneService` — see [../phone/](../phone/architecture.md) |
 | Barrier / seal / lock | `SealService`, `SealProtectionService`, `BarrierService`, `BarrierAutoUnsealService`, `AutoUnsealService`, `AppLockService`, `PasswordProtectionService`, `PINService` |
 | Identity & auth | `AuthService`, `SecurityFactorService`, `OIDCService` (local providers), `OIDCServerService` (the connected xkmsd's server-side OIDC credentials, shown beside the local providers only while connected), `PairingService` (extension pairing) |
-| Admin & multi-tenant | `AdminService`, `TrustService`, `TenantService`, `TeamService`, `AgentService`, `ConnectionService` |
+| Admin & multi-tenant | `AdminService`, `TrustService`, `TeamService`, `AgentService`, `ConnectionService` |
 | Browser | `BrowserService`, `SecureBrowserService` (both appended only when non-nil), `AutoFillService` |
 | Storage, audit, misc | `StorageService`, `AuditService`, `NotificationService`, `ClipboardService`, `SetupWizardService`, `APIExplorerService` (appended only when non-nil), `AppService` |
 
@@ -175,7 +175,7 @@ pushes to the frontend over the Wails runtime event system — phone
 `phone:pairing_request`), key, OATH, FIDO2 (bridge lifecycle, touch
 required/resolved, credential created), attestation, policy (violation,
 tamper detected), TPM, settings, audit, server connection, setup, storage,
-barrier, auth mode, app lock, tenant, autofill, agent, extension pairing and
+barrier, auth mode, app lock, autofill, agent, extension pairing and
 vault browser-unlock events (`pkg/gui/events/events.go`). Each domain service emits
 its own subset; there is no central event bus beyond the shared `EventType`
 vocabulary and the Wails runtime's own dispatch. Some names in `events.go` are

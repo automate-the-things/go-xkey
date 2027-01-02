@@ -67,7 +67,6 @@ call — it blocks until the application exits.
 | `BrowserService` | `browserService` | Optional; appended only if non-nil |
 | `SecureBrowserService` | `secureBrowserService` | Optional; browser profile configuration |
 | `APIExplorerService` | `apiExplorerService` | Optional; authenticated HTTP client via ServerRegistry/TrustStore |
-| `TenantService` | `tenantService` | Tenant operations + events |
 | `AgentService` | `agentService` | Concurrent-safe agent operations |
 | `AutoFillService` | `autofillService` | AutoFill extension policy |
 | `PairingService` | `pairingService` | Browser-extension pairing (distinct from phone pairing) |
