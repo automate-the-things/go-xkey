@@ -1,9 +1,9 @@
 # Copyright (c) 2025 Jeremy Hahn
 # Copyright (c) 2025 Automate The Things, LLC
 #
-# This file is part of go-xkms.
+# This file is part of go-xkey.
 #
-# go-xkms is dual-licensed:
+# go-xkey is dual-licensed:
 #
 # 1. GNU Affero General Public License v3.0 (AGPL-3.0)
 #    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
@@ -14,19 +14,10 @@
 services:
   e2e:
     build:
-      context: ../../..
-      dockerfile: xkey/test/e2e/Dockerfile
+      context: ../..
+      dockerfile: test/e2e/Dockerfile
     volumes:
-      - ../../..:/workspace
-      # Sibling module mounts for go.mod replace directives.
-      # xkey/go.mod: replace ... => ../../go-qrdb resolves to /go-qrdb inside the container.
-      # The full in-house closure must be present so the relative replaces resolve.
-      - ../../../../go-codec:/go-codec:cached
-      - ../../../../go-frost:/go-frost:cached
-      - ../../../../go-objstore:/go-objstore:cached
-      - ../../../../go-qrdb:/go-qrdb:cached
-      - ../../../../go-quicraft:/go-quicraft:cached
-      - ../../../../go-truststrap:/go-truststrap:cached
+      - ../..:/workspace
       # Persist the Go build + module caches across `docker compose run --rm`
       # invocations so wails dev compiles incrementally instead of cold every
       # run (keeps startup well under the readiness timeout and speeds the suite).
@@ -38,12 +29,12 @@ services:
       - BASE_URL=http://localhost:34115
       - CGO_ENABLED=1
       - GOFLAGS=-buildvcs=false
-      - GONOSUMDB=*
-      - GONOSUMCHECK=*
+      # One part of the suite, e.g. E2E_SHARD=1/3. Empty runs all tests.
+      - E2E_SHARD=${E2E_SHARD:-}
     devices:
       - /dev/uhid:/dev/uhid
     privileged: true
-    working_dir: /workspace/xkey
+    working_dir: /workspace
 
 volumes:
   xkey-e2e-go-build:

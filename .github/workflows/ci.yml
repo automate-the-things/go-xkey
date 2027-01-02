@@ -6530,6 +6530,96 @@ jobs:
       - name: Browser extension unit tests
         working-directory: extension
         run: node --test src/*.test.ts
+
+  # CUSTOMIZE (go-xkey, #227): the Playwright run of the app. `make
+  # playwright-test-docker` builds the container of test/e2e (swtpm, SoftHSM,
+  # Xvfb, Chromium), starts the app in it with `wails dev` and drives its
+  # window. The container is privileged and takes /dev/uhid from the host, so
+  # the job has a hosted runner of its own and loads the module there. Full
+  # tier: the `if:` is the frontend job's and ends with CI_FULL_TIER's
+  # expression, and CI Gate checks the job as `full`. On a pull request the
+  # steps run only when a path the app is built from changed; on every other
+  # event they always run. Not in MQ_PROOF_JOBS, for the reason xkey-legs
+  # gives, so the `if:` reads no mq_skip. The tests share one backend and run
+  # one at a time, so the suite is split over three runners: each test runs in
+  # exactly one part. The result of the job is red when any part is.
+  playwright:
+    name: Playwright [xKey GUI, ${{ matrix.part }}/3]
+    runs-on: ubuntu-latest
+    needs: [preflight]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    permissions:
+      contents: read
+    steps:
+      # Two commits: on a pull request HEAD is the merge of its head into its
+      # base, and the next step compares it with its first parent, the base.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # A name that is a directory covers all below it. `changed` is false
+      # only when the comparison worked and found nothing; any doubt runs.
+      - name: Did a path the app is built from change?
+        id: app
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          watched=(frontend pkg cmd internal assets main_dev.go main_bindings.go
+            wails.json go.mod go.sum Makefile .dockerignore test/e2e test/e2esupport
+            scripts/build-softhsm.sh scripts/tool-pins.sh scripts/ci-mask-lan.sh
+            scripts/ci/run-fido2-uhid.sh .github/workflows/ci.yml)
+          changed=true
+          if [ "$EVENT" = pull_request ]; then
+            if [ "$(git rev-parse -q --verify 'HEAD^2')" = "$HEAD_SHA" ]; then
+              rc=0; git diff --quiet 'HEAD^1' HEAD -- "${watched[@]}" || rc=$?
+              case $rc in
+                0) changed=false ;;
+                1) ;;
+                *) echo "::warning::the changed files could not be read: the Playwright tests run" ;;
+              esac
+            else
+              echo "::warning::HEAD is not the merge of this pull request: the Playwright tests run"
+            fi
+          fi
+          echo "a path the app is built from changed: $changed"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before the image is built.
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Load uhid on the runner
+        if: ${{ steps.app.outputs.changed != 'false' }}
+        run: scripts/ci/run-fido2-uhid.sh load
+
+      - name: make playwright-test-docker
+        if: ${{ steps.app.outputs.changed != 'false' }}
+        env:
+          E2E_SHARD: ${{ matrix.part }}/3
+        run: make playwright-test-docker
+
+      # The container writes both below the checkout it mounts. A run that
+      # reaches the limit of the job is cancelled, and leaves its traces.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ failure() || cancelled() }}
+        with:
+          name: playwright-report-${{ matrix.part }}-${{ github.run_attempt }}
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
+          if-no-files-found: warn   # the container can fail before a test starts
   # <<< CUSTOMIZE
 
   # v1.78 (DS-11247, Tenant Agent order 2026-12-03 04:47Z): the template's
@@ -6729,7 +6819,7 @@ jobs:
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs. v1.30: lint
     # joins; publish-images is the one job outside the gate (see its comment).
-    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, ble-image, fido2-uhid, frontend, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, ble-image, fido2-uhid, frontend; no integration-image family
+    needs: [preflight, toolchain, row, lint, image, image-tests, image-coverage, lint-gates, xkey-legs, xkmsd-suites, ble-image, fido2-uhid, frontend, playwright, template-harness, gitleaks]   # #19: image-tests, image-coverage; v1.34; v1.35.2 signatures.yml; v1.55 row; v1.78 template-harness; v1.80 gitleaks; v1.85.0 toolchain; CUSTOMIZE (go-xkey): xkey-legs, xkmsd-suites, ble-image, fido2-uhid, frontend, playwright; no integration-image family
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6910,6 +7000,7 @@ jobs:
           check ble-image   "${{ needs.ble-image.result }}" ble   # CUSTOMIZE (go-xkey): only when a file of the image changed
           check fido2-uhid  "${{ needs.fido2-uhid.result }}" hosted   # CUSTOMIZE (go-xkey, #98): full tier on github.com only, gated by the job's if:
           check frontend    "${{ needs.frontend.result }}" code   # CUSTOMIZE (go-xkey)
+          check playwright  "${{ needs.playwright.result }}" full   # CUSTOMIZE (go-xkey, #227): gated by the job's if:
           check template-harness "${{ needs.template-harness.result }}" code   # v1.78
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
           exit $BAD

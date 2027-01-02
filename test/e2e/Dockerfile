@@ -1,9 +1,9 @@
 # Copyright (c) 2025 Jeremy Hahn
 # Copyright (c) 2025 Automate The Things, LLC
 #
-# This file is part of go-xkms.
+# This file is part of go-xkey.
 #
-# go-xkms is dual-licensed:
+# go-xkey is dual-licensed:
 #
 # 1. GNU Affero General Public License v3.0 (AGPL-3.0)
 #    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
@@ -41,6 +41,7 @@ RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-re
     curl \
     ca-certificates \
     git \
+    xz-utils \
     # Wails v2 GUI dependencies (GTK3, WebKit2GTK 4.1, libsoup3)
     libgtk-3-dev \
     libwebkit2gtk-4.1-dev \
@@ -87,37 +88,43 @@ RUN curl -fsSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar -C /usr/local
 ENV PATH="/usr/local/go/bin:/root/go/bin:${PATH}"
 
 # ---------------------------------------------------------------------------
-# Node.js 20.x LTS (Svelte/Vite frontend build + Playwright runtime)
+# Node.js at the repository's tool pin (Svelte/Vite frontend build + Playwright
+# runtime), checked against the pinned SHA-256.
 # ---------------------------------------------------------------------------
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | timeout 300 bash - && \
-    timeout 300 apt-get install -y --no-install-recommends nodejs && \
-    rm -rf /var/lib/apt/lists/*
+COPY scripts/tool-pins.sh /tmp/tool-pins.sh
+RUN . /tmp/tool-pins.sh && \
+    curl -fsSL -o /tmp/node.tar.xz \
+        "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" && \
+    echo "${NODE_SHA256_LINUX_AMD64}  /tmp/node.tar.xz" | sha256sum -c - && \
+    tar -C /usr/local --strip-components=1 --no-same-owner -xJf /tmp/node.tar.xz && \
+    rm -f /tmp/node.tar.xz /tmp/tool-pins.sh && node --version && npm --version
 
 # ---------------------------------------------------------------------------
-# Playwright system dependencies + Chromium browser
+# Playwright system dependencies + Chromium browser, at the Playwright version
+# of the frontend's lockfile, so the run does not download a second browser.
 # ---------------------------------------------------------------------------
-RUN timeout 600 npx playwright install --with-deps chromium
+COPY frontend/package-lock.json /tmp/playwright/package-lock.json
+RUN version=$(node -p 'require("/tmp/playwright/package-lock.json").packages["node_modules/@playwright/test"].version') && \
+    timeout 600 npx --yes "playwright@${version}" install --with-deps chromium && \
+    rm -rf /tmp/playwright
 
 # ---------------------------------------------------------------------------
-# Wails CLI (needed for `wails dev`), rebuilt against a newer golang.org/x/tools.
-# wails v2.12.0 pins x/tools v0.30.0, whose go/packages type-checker aborts with
-# `internal error: package "github.com/jeremyhahn/go-qrdb/sdk/go" without types`
-# when the bound type graph transitively reaches go-qrdb/sdk/go's generic DAO
-# types (e.g. via the authenticator RP policy store). Bumping x/tools to v0.45.0 fixes the
-# binding analysis so `wails dev` starts. The app's linked wails lib is unchanged.
-RUN mkdir -p /tmp/wails-cli && cd /tmp/wails-cli && \
-    GOFLAGS=-mod=mod GOWORK=off go mod init wailscli && \
-    GOFLAGS=-mod=mod GOWORK=off go get github.com/wailsapp/wails/v2@v2.12.0 && \
-    GOFLAGS=-mod=mod GOWORK=off go get golang.org/x/tools@v0.45.0 && \
-    GOFLAGS=-mod=mod GOWORK=off go build -o /usr/local/bin/wails github.com/wailsapp/wails/v2/cmd/wails && \
-    cd / && rm -rf /tmp/wails-cli && wails version
+# Wails CLI (needed for `wails dev`) at the version go.mod pins, installed as
+# pkg@version so its own dependencies stay out of this module, the way
+# `make generate-wailsjs` runs it.
+# ---------------------------------------------------------------------------
+COPY go.mod /tmp/wails-cli/go.mod
+RUN version=$(awk '$1 == "github.com/wailsapp/wails/v2" {print $2}' /tmp/wails-cli/go.mod) && \
+    test -n "$version" && \
+    GOBIN=/usr/local/bin go install "github.com/wailsapp/wails/v2/cmd/wails@${version}" && \
+    rm -rf /tmp/wails-cli && wails version
 
 # ---------------------------------------------------------------------------
 # Container setup
 # ---------------------------------------------------------------------------
 WORKDIR /workspace
 
-COPY xkey/test/e2e/entrypoint.sh /entrypoint.sh
+COPY test/e2e/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 ENTRYPOINT ["/entrypoint.sh"]

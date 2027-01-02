@@ -2,9 +2,9 @@
 # Copyright (c) 2025 Jeremy Hahn
 # Copyright (c) 2025 Automate The Things, LLC
 #
-# This file is part of go-xkms.
+# This file is part of go-xkey.
 #
-# go-xkms is dual-licensed:
+# go-xkey is dual-licensed:
 #
 # 1. GNU Affero General Public License v3.0 (AGPL-3.0)
 #    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
@@ -39,11 +39,6 @@ cleanup() {
             wait "$pid" 2>/dev/null || true
         fi
     done
-    # Restore the committed xkey/go.mod if we injected local-path replaces
-    # (the file is bind-mounted from the host, so leave it as committed).
-    if [ -f /tmp/xkey-go.mod.orig ]; then
-        cp /tmp/xkey-go.mod.orig /workspace/xkey/go.mod 2>/dev/null || true
-    fi
     echo "[entrypoint] Cleanup complete."
 }
 trap cleanup EXIT
@@ -131,7 +126,7 @@ export DISPLAY=:99
 # ---------------------------------------------------------------------------
 # 2.5. Initialize SoftHSM PIV test certificates
 # ---------------------------------------------------------------------------
-SOFTHSM_PIV_SETUP="/workspace/xkey/test/e2e/setup-softhsm-piv.sh"
+SOFTHSM_PIV_SETUP="/workspace/test/e2e/setup-softhsm-piv.sh"
 if [ -x "$SOFTHSM_PIV_SETUP" ]; then
     echo "[entrypoint] Setting up SoftHSM PIV test certificates..."
     bash "$SOFTHSM_PIV_SETUP"
@@ -144,7 +139,7 @@ fi
 # 3. Install frontend npm dependencies
 # ---------------------------------------------------------------------------
 echo "[entrypoint] Installing frontend npm dependencies..."
-cd /workspace/xkey/frontend
+cd /workspace/frontend
 npm ci
 echo "[entrypoint] Frontend dependencies installed."
 
@@ -159,72 +154,34 @@ echo "[entrypoint] Playwright Chromium installed."
 # 5. Download Go module dependencies
 # ---------------------------------------------------------------------------
 echo "[entrypoint] Downloading Go module dependencies..."
-export GONOSUMCHECK='*'
-export GONOSUMDB='*'
-export GOFLAGS='-buildvcs=false'
-
-# The upstream google/go-sev-guest v0.14.0 module was re-tagged, causing
-# checksum mismatches between local builds and Docker builds. Remove the
-# conflicting entries so go mod download accepts the proxy's archive.
-for f in /workspace/go.sum /workspace/xkey/go.sum /workspace/sdk/go/go.sum; do
-  if [ -f "$f" ]; then
-    grep -v 'google/go-sev-guest' "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
-  fi
-done
-
-# wails dev's binding generator (golang.org/x/tools/go/packages) does NOT honor
-# the git-config-based Gitea redirect for in-house TRANSITIVE modules, so it
-# tries to fetch them (e.g. go-qrdb@v0.0.0) from GitHub and fails. xkey/go.mod already
-# carries committed replaces for go-xkms and go-xkms/sdk/go for this reason;
-# the rest became xkey transitive deps after the embedded-qrdb unification.
-# Inject the remaining local-path replaces directly into the main module's
-# go.mod (always honored by go, workspace or not). The relative paths resolve
-# to the bind-mounted siblings (/workspace/xkey/../../go-qrdb => /go-qrdb).
-# cleanup() restores the committed file on exit.
-cp /workspace/xkey/go.mod /tmp/xkey-go.mod.orig
-for repl in \
-    "github.com/jeremyhahn/go-qrdb=../../go-qrdb" \
-    "github.com/jeremyhahn/go-qrdb/sdk/go=../../go-qrdb/sdk/go" \
-    "github.com/jeremyhahn/go-truststrap=../../go-truststrap" \
-    "github.com/jeremyhahn/go-codec=../../go-codec" \
-    "github.com/jeremyhahn/go-frost=../../go-frost" \
-    "github.com/jeremyhahn/go-objstore=../../go-objstore" \
-    "github.com/jeremyhahn/go-quicraft=../../go-quicraft"; do
-    (cd /workspace/xkey && go mod edit -replace "$repl")
-done
-echo "[entrypoint] Injected in-house module replaces into xkey/go.mod."
-
-# Populate go.sum for the full build list; the in-house modules above resolve
-# from their local-path replaces, so only the remaining public dependencies
-# are actually fetched.
-cd /workspace/xkey
-go mod download all
+# The modules come from the module proxy at the versions go.mod pins, each
+# checked against go.sum. Neither file is changed: the checkout is the host's.
+export GOFLAGS='-buildvcs=false -mod=readonly'
+cd /workspace
+go mod download
 echo "[entrypoint] Go modules downloaded."
 
-# Warm the build cache (compiled export data) for the full build graph with the
-# same tags wails uses. The wails binding generator loads packages with
-# golang.org/x/tools/go/packages in NeedTypes mode; against a COLD cache it
-# fails to obtain export data for the nested in-house generics module and aborts
-# with: internal error: package "github.com/jeremyhahn/go-qrdb/sdk/go" without
-# types was imported from an xkey package using its generic DAOs. Pre-building populates the
-# export data so the loader resolves types on the first pass.
-echo "[entrypoint] Warming Go build cache for wails binding generation..."
-go build -tags "ble production webkit2_41" ./... >/dev/null 2>&1 || true
+# Warm the build cache with the package `wails dev` compiles below, so a
+# compile error shows here and the wait for the server is short. The compiler
+# flags and the tags dev and devtools are the ones `wails dev` adds to its own
+# build. The cache is keyed by them, so they must match: with any other set the
+# app is compiled a second time.
+WAILS_TAGS="ble,codec_json,pkcs11,webkit2_41"
+echo "[entrypoint] Warming Go build cache for wails dev..."
+go build -o /dev/null -gcflags "all=-N -l" -tags "dev,${WAILS_TAGS},devtools" .
 echo "[entrypoint] Build cache warmed."
 
 # ---------------------------------------------------------------------------
 # 6. Start wails dev server in background
 # ---------------------------------------------------------------------------
-# The wails CLI in this image is rebuilt against x/tools v0.45.0 (see Dockerfile),
-# which fixes the "package go-qrdb/sdk/go without types" binding-analysis abort,
-# so a plain `wails dev` works.
 echo "[entrypoint] Starting wails dev server..."
 # Do NOT pass the `production` tag to `wails dev`: wails injects its own `dev`
 # build tag, and `production` would also compile wails' internal app_production.go,
 # colliding with app_dev.go (App.Run/CreateApp redeclared). xkey's GUI gate
 # (cmd/xkey/gui_enabled.go: //go:build production || dev || bindings) is satisfied
 # by the injected `dev` tag, so the GUI is still enabled.
-GONOSUMCHECK='*' GONOSUMDB='*' wails dev -tags "ble,codec_json,pkcs11,webkit2_41" &
+# -m and -nosyncgomod: wails runs no `go mod tidy` and leaves go.mod as it is.
+wails dev -m -nosyncgomod -tags "${WAILS_TAGS}" &
 WAILS_PID=$!
 CLEANUP_PIDS+=("$WAILS_PID")
 
@@ -255,10 +212,13 @@ fi
 # 8. Run Playwright E2E tests
 # ---------------------------------------------------------------------------
 echo "[entrypoint] Running Playwright E2E tests..."
-cd /workspace/xkey/frontend
+cd /workspace/frontend
 TEST_EXIT=0
 # E2E_SPEC (optional) narrows the run to specific spec files for fast iteration,
 # e.g. `docker compose run -e E2E_SPEC="trust-store.spec.ts" e2e`. Empty = all.
+#
+# E2E_SHARD (optional) runs one part of the suite, e.g. `1/3`; CI gives each
+# part a runner of its own. Empty = all.
 #
 # --workers=1: the real-backend harness drives ONE shared xkmsd backend (a
 # single-user desktop model — there is no per-session isolation, by design).
@@ -272,7 +232,11 @@ TEST_EXIT=0
 # past navigationTimeout while the dev server is busy. Retries absorb that
 # environmental flake without masking real failures (a genuine bug fails all
 # attempts). Matches the playwright.config CI default.
-npx playwright test --workers=1 --retries=2 ${E2E_SPEC:-} || TEST_EXIT=$?
+SHARD_ARGS=()
+if [ -n "${E2E_SHARD:-}" ]; then
+    SHARD_ARGS=("--shard=${E2E_SHARD}")
+fi
+npx playwright test --workers=1 --retries=2 "${SHARD_ARGS[@]}" ${E2E_SPEC:-} || TEST_EXIT=$?
 
 # ---------------------------------------------------------------------------
 # 9. Report results
