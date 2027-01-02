@@ -190,10 +190,20 @@ test('requests at the same time each get their own answer', async () => {
   assert.equal((b.data as Array<{ id: string }>)[0].id, 'at b.example');
 });
 
-/** Wait until the worker and the host, which encrypt in the background, got there. */
-async function until(condition: () => boolean) {
-  for (let i = 0; i < 2000 && !condition(); i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(condition(), 'this never happened');
+/** How long a busy machine may take; less than the 10 s after which the worker gives up on the host. */
+const WAIT_LIMIT_MS = 8000;
+
+/**
+ * Wait until the worker and the host, which encrypt in the background, got there.
+ * It ends by time: how many turns of the event loop the encryption takes depends on the load.
+ */
+async function until(what: string, condition: () => boolean) {
+  // A clock and a wait that the mocked timers of a test do not stop.
+  const end = performance.now() + WAIT_LIMIT_MS;
+  while (!condition()) {
+    assert.ok(performance.now() < end, `this did not happen within ${WAIT_LIMIT_MS} ms: ${what}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 test('a late answer never reaches the next request, which gets a new connection', async () => {
@@ -211,7 +221,7 @@ test('a late answer never reaches the next request, which gets a new connection'
   try {
     const a = send({ type: 'search', domain: 'a.example' });
     const waiting = [send({ type: 'search', domain: 'b.example' }), send({ type: 'search', domain: 'c.example' })];
-    await until(() => requests.length === 1);
+    await until('the host gets the first search', () => requests.length === 1);
     mock.timers.tick(10_000);
     assert.deepEqual(await a, { type: 'error', message: 'Native host response timeout' });
 
@@ -280,7 +290,7 @@ test('a page that loads during the check waits for the offer', async () => {
   answer = () => new Promise((resolve) => (finish = () => resolve({ status: 'ok', autofill: {} })));
   const check = send({ type: 'check_credential', ...login }, site);
   const offer = offerOn(site);
-  await until(() => requests.length === 1);
+  await until('the host gets the check', () => requests.length === 1);
   finish();
   const id = (await offer)?.id as string;
   assert.equal(id, (await check).offer_id);
