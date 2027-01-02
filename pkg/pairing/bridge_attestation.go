@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	gotpm2 "github.com/google/go-tpm/tpm2"
@@ -479,7 +480,7 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 		}
 	}
 
-	if err := storeEnrollmentCertPair(tpm, iakCert, idevidCert); err != nil {
+	if err := installEnrollmentCertPair(tpm, iakCert, idevidCert); err != nil {
 		b.logger.Error("enrollment certificate provisioning failed", "error", err)
 		if auditErr := b.logTPM(audit.OpTPMProvisioned, pairingproto.MethodRemoteStoreEnrollmentCerts, false, err); auditErr != nil {
 			return nil, auditErr
@@ -499,6 +500,38 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 		IAKCertFingerprint:    certFingerprint(iakCert),
 		IDevIDCertFingerprint: certFingerprint(idevidCert),
 	}, nil
+}
+
+// enrollmentPairMu lets one enrollment of this process store its pair after
+// the other. It is not a field of Bridge, because every paired phone has a
+// bridge of its own over the same TPM.
+var enrollmentPairMu sync.Mutex
+
+// pairWriteJournal is a TPM that journals its pair writes: WithEnrollmentJournal.
+type pairWriteJournal interface {
+	lockPairWrites() (unlock func(), err error)
+	repairPairWrite() error
+	beginPairWrite(prevIAK, prevIDevID, iakCert, idevidCert *x509.Certificate) error
+	endPairWrite()
+}
+
+// installEnrollmentCertPair stores a pair when no other enrollment does, and
+// after it has repaired a pair write that was cut off earlier.
+func installEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certificate) error {
+	enrollmentPairMu.Lock()
+	defer enrollmentPairMu.Unlock()
+
+	if journal, ok := tpm.(pairWriteJournal); ok {
+		unlock, err := journal.lockPairWrites()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := journal.repairPairWrite(); err != nil {
+			return err
+		}
+	}
+	return storeEnrollmentCertPair(tpm, iakCert, idevidCert)
 }
 
 // storeEnrollmentCertPair stores the IAK and IDevID certificates as a pair.
@@ -535,15 +568,28 @@ func storeEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certific
 		return fmt.Errorf("read the stored IDevID certificate: %w", err)
 	}
 
+	// The journal ends only when the slots are known to hold a pair: after a
+	// failed IAK write or a failed rollback the next enrollment repairs them.
+	journal, journaled := tpm.(pairWriteJournal)
+	if journaled {
+		if err := journal.beginPairWrite(prevIAK, prevIDevID, iakCert, idevidCert); err != nil {
+			return err
+		}
+	}
+
 	if err := tpm.ProvisionIAKCert(nil, iakCert); err != nil {
 		return fmt.Errorf("store the IAK certificate: %w", err)
 	}
 	err = tpm.ProvisionIDevIDCert(nil, idevidCert)
 	if err == nil {
+		if journaled {
+			journal.endPairWrite()
+		}
 		return nil
 	}
 	err = fmt.Errorf("store the IDevID certificate: %w", err)
 
+	rolledBack := true
 	var rollbackErr error
 	if prevIAK != nil {
 		rollbackErr = tpm.ProvisionIAKCert(nil, prevIAK)
@@ -551,12 +597,17 @@ func storeEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certific
 		rollbackErr = slots.DeleteIAKCertificate(nil)
 	}
 	if rollbackErr != nil {
+		rolledBack = false
 		err = errors.Join(err, fmt.Errorf("restore the previous IAK certificate: %w", rollbackErr))
 	}
 	if prevIDevID != nil {
 		if restoreErr := tpm.ProvisionIDevIDCert(nil, prevIDevID); restoreErr != nil {
+			rolledBack = false
 			err = errors.Join(err, fmt.Errorf("restore the previous IDevID certificate: %w", restoreErr))
 		}
+	}
+	if journaled && rolledBack {
+		journal.endPairWrite()
 	}
 	return err
 }

@@ -276,7 +276,7 @@ func openAttestationTPM(devicePath, pcrBank, storeDir string, logger *slog.Logge
 		}
 		return nil, err
 	}
-	return tpmModule, nil
+	return pairing.WithEnrollmentJournal(tpmModule, storeDir, logger), nil
 }
 
 // resolveListenEnroller decides which TPM, if any, the bridge answers TCG
