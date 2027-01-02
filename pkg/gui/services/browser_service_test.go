@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
@@ -1110,6 +1111,48 @@ func TestBrowserService_OpenURL_TrustSyncFailure_DoesNotFailOpen(t *testing.T) {
 	// Rebuild failure is logged, not propagated -- the browser still opens.
 	require.NoError(t, svc.OpenURL("https://example.com"))
 	assert.Equal(t, 1, syncer.calls)
+}
+
+// A browser that did not get the certificates still starts, and the window
+// gets one warning without a path or the text of the error.
+func TestBrowserService_OpenURL_TrustSyncFailure_WarnsOnce(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := NewBrowserService(filepath.Join(dir, "browser.json"), testLogger())
+	require.NoError(t, err)
+	svc.SetContext(context.Background())
+	require.NoError(t, svc.SetConfig(BrowserConfig{
+		DefaultBrowser:     BrowserSystem,
+		IncludeTrustBundle: true,
+	}))
+
+	cause := &os.PathError{Op: "open", Path: filepath.Join(dir, "cert9.db"), Err: os.ErrPermission}
+	syncer := &fakeTrustSyncer{err: cause}
+	svc.SetTrustSyncer(syncer)
+	var sent []events.Event
+	svc.SetEventEmitter(func(evt events.Event) { sent = append(sent, evt) })
+
+	var recorded [][]string
+	var mu sync.Mutex
+	svc.execCommand = fakeExecCommand(&recorded, &mu)
+
+	require.NoError(t, svc.OpenURL("https://example.com"))
+	mu.Lock()
+	assert.Len(t, recorded, 1, "the browser starts")
+	mu.Unlock()
+
+	require.Len(t, sent, 1)
+	assert.Equal(t, events.EventBrowserTrustNotUpdated, sent[0].Type)
+	payload, ok := sent[0].Payload.(events.BrowserTrustNotUpdatedPayload)
+	require.True(t, ok)
+	assert.Contains(t, payload.Message, "may not trust the certificates")
+	assert.NotContains(t, payload.Message, string(filepath.Separator))
+	assert.NotContains(t, payload.Message, cause.Err.Error())
+
+	// A sync that succeeds sends nothing more.
+	syncer.err = nil
+	require.NoError(t, svc.OpenURL("https://example.com"))
+	assert.Equal(t, 2, syncer.calls)
+	assert.Len(t, sent, 1)
 }
 
 func TestBrowserService_OpenURL_NoTrustSyncWhenDisabled(t *testing.T) {

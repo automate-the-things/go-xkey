@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/urlsafety"
 
+	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 )
 
@@ -111,6 +112,7 @@ type BrowserService struct {
 	// after construction (SecureBrowserService depends on this service, so
 	// the wiring cannot be a constructor argument in both directions).
 	trustSyncer TrustSyncer
+	emitter     func(events.Event) // sends events to the window; nil without one
 	logger      *slog.Logger
 
 	// execCommand is the function used to create exec.Cmd instances.
@@ -228,6 +230,13 @@ func (s *BrowserService) SetTrustSyncer(syncer TrustSyncer) {
 	s.trustSyncer = syncer
 }
 
+// SetEventEmitter sets the function that sends events to the window.
+func (s *BrowserService) SetEventEmitter(fn func(events.Event)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emitter = fn
+}
+
 // SetTrustBundlePath configures the path to the PEM trust bundle that
 // will be applied to browser processes via the SSL_CERT_FILE environment
 // variable.
@@ -278,7 +287,7 @@ func (s *BrowserService) OpenURL(url string) error {
 	)
 
 	// Make the browser actually trust the platform CAs before it starts.
-	// A sync failure is logged, not fatal: the user asked to open a URL, and
+	// A sync failure is logged and shown, not fatal: the user asked to open a URL, and
 	// refusing to launch would be a worse outcome than launching into a
 	// certificate warning they can still read.
 	s.syncBrowserTrust()
@@ -440,12 +449,19 @@ func (s *BrowserService) startAndReap(cmd *exec.Cmd) error {
 	return nil
 }
 
+// browserLaunchTrustWarning is what the window shows when a browser starts
+// without the current certificates.
+const browserLaunchTrustWarning = "The browser was opened, but its certificates could not be updated. " +
+	"This browser may not trust the certificates in your trust store."
+
 // syncBrowserTrust injects the trust store into the browsers' certificate
-// databases when IncludeTrustBundle is configured.
+// databases when IncludeTrustBundle is configured. A failure is logged and
+// the window warns the user.
 func (s *BrowserService) syncBrowserTrust() {
 	s.mu.RLock()
 	syncer := s.trustSyncer
 	include := s.config.IncludeTrustBundle
+	emit := s.emitter
 	s.mu.RUnlock()
 
 	if !include || syncer == nil {
@@ -454,6 +470,10 @@ func (s *BrowserService) syncBrowserTrust() {
 	if err := syncer.Rebuild(); err != nil {
 		s.logger.Warn("browser trust sync failed; the browser may not trust platform certificates",
 			"error", err)
+		if emit != nil {
+			emit(events.NewEvent(events.EventBrowserTrustNotUpdated,
+				events.BrowserTrustNotUpdatedPayload{Message: browserLaunchTrustWarning}))
+		}
 	}
 }
 
