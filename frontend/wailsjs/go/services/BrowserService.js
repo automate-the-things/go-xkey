@@ -26,6 +26,10 @@ export function SetContext(arg1) {
   return window['go']['services']['BrowserService']['SetContext'](arg1);
 }
 
+export function SetEventEmitter(arg1) {
+  return window['go']['services']['BrowserService']['SetEventEmitter'](arg1);
+}
+
 export function SetTrustBundlePath(arg1) {
   return window['go']['services']['BrowserService']['SetTrustBundlePath'](arg1);
 }
