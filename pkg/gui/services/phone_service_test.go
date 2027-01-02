@@ -27,6 +27,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -41,6 +42,72 @@ import (
 	"github.com/automate-the-things/go-xkey/pkg/gui/events"
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
+
+// TestPhoneService_SharedNameIsRefused checks that no method that changes or
+// attests a paired phone takes the first of two phones of one name.
+func TestPhoneService_SharedNameIsRefused(t *testing.T) {
+	const name = "Pixel"
+	tests := []struct {
+		name string
+		call func(svc *PhoneService) error
+	}{
+		{"enable as backend", func(svc *PhoneService) error { return svc.SetDeviceAsBackend(name, true) }},
+		{"disable as backend", func(svc *PhoneService) error { return svc.SetDeviceAsBackend(name, false) }},
+		{"set attestation policy", func(svc *PhoneService) error { return svc.SetAttestationPolicy(name) }},
+		{"clear attestation policy", func(svc *PhoneService) error { return svc.ClearAttestationPolicy(name) }},
+		{"attest", func(svc *PhoneService) error {
+			svc.connState.deviceName.Store(name)
+			svc.connState.connected.Store(true)
+			_, err := svc.AttestDevice(name)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			path := filepath.Join(home, ".xkey", "devices.yaml")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+
+			// Each call would change the first record if it were taken.
+			first := phoneConfigDevice{
+				Name:              name,
+				Address:           "AA:AA:AA:AA:AA:AA",
+				IsBackend:         tt.name == "disable as backend",
+				LastAttestation:   &pairing.PairedDeviceAttestationSnapshot{Verified: true, BootState: "verified"},
+				AttestationPolicy: &pairing.PairedDeviceAttestationPolicy{Enabled: true, BootState: "old"},
+			}
+			second := first
+			second.Address = "BB:BB:BB:BB:BB:BB"
+			before, err := yaml.Marshal(&phoneConfig{Devices: []phoneConfigDevice{first, second}})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path, before, 0600))
+
+			err = tt.call(NewPhoneService())
+			require.ErrorIs(t, err, ErrPhoneDeviceNameAmbiguous)
+			require.ErrorIs(t, err, pairing.ErrDeviceNameAmbiguous)
+
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after), "a refused call must not change the stored configuration")
+		})
+	}
+}
+
+// TestPhoneService_SetDeviceAsBackend_UnreadableConfig checks that a phone
+// configuration that cannot be read is reported with its cause, and not as a
+// phone that was not found.
+func TestPhoneService_SetDeviceAsBackend_UnreadableConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// A directory in place of the file cannot be read, not even by root.
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".xkey", "devices.yaml"), 0700))
+
+	err := NewPhoneService().SetDeviceAsBackend("Pixel", true)
+	require.ErrorIs(t, err, ErrPhoneDeviceListUnreadable)
+	require.ErrorIs(t, err, syscall.EISDIR)
+	assert.NotErrorIs(t, err, ErrPhoneDeviceNotFound)
+}
 
 func TestNewPhoneService(t *testing.T) {
 	svc := NewPhoneService()

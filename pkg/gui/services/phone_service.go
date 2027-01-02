@@ -1118,22 +1118,35 @@ func (s *PhoneService) SetDeviceAsBackend(name string, enabled bool) error {
 
 	cfg, err := s.loadConfig()
 	if err != nil {
-		return ErrPhoneDeviceNotFound
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrPhoneDeviceNotFound
+		}
+		s.log.Error("failed to load phone config", "error", err)
+		return &SentinelCauseError{Sentinel: ErrPhoneDeviceListUnreadable, Cause: err}
 	}
 
-	found := false
-	for i := range cfg.Devices {
-		if cfg.Devices[i].Name == name {
-			cfg.Devices[i].IsBackend = enabled
-			found = true
-			break
-		}
+	device, err := s.findDeviceByName(cfg, name)
+	if err != nil {
+		return err
 	}
-	if !found {
-		return ErrPhoneDeviceNotFound
-	}
+	device.IsBackend = enabled
 
 	return s.saveConfig(cfg)
+}
+
+// findDeviceByName returns the record in cfg of the one paired device with
+// this name. A name that more than one record has is refused, as in Connect:
+// taking the first one could change a phone the user did not mean.
+func (s *PhoneService) findDeviceByName(cfg *phoneConfig, name string) (*phoneConfigDevice, error) {
+	device, err := pairing.FindPairedDeviceByName(cfg.Devices, name)
+	if err != nil {
+		s.log.Error("refused: ambiguous device name", "device", name, "error", err)
+		return nil, errors.Join(ErrPhoneDeviceNameAmbiguous, err)
+	}
+	if device == nil {
+		return nil, ErrPhoneDeviceNotFound
+	}
+	return device, nil
 }
 
 // GetBackendDevices returns only devices that are marked as key backends.
@@ -1419,15 +1432,9 @@ func (s *PhoneService) AttestDevice(name string) (*AttestationResult, error) {
 		return nil, ErrPhoneAttestFailed
 	}
 
-	var device *phoneConfigDevice
-	for i := range cfg.Devices {
-		if cfg.Devices[i].Name == name {
-			device = &cfg.Devices[i]
-			break
-		}
-	}
-	if device == nil {
-		return nil, ErrPhoneDeviceNotFound
+	device, err := s.findDeviceByName(cfg, name)
+	if err != nil {
+		return nil, err
 	}
 
 	result, err := s.performAttestation(device)
@@ -1801,25 +1808,24 @@ func (s *PhoneService) SetAttestationPolicy(deviceName string) error {
 		return ErrPhoneDeviceNotFound
 	}
 
-	for i := range cfg.Devices {
-		if cfg.Devices[i].Name == deviceName {
-			if cfg.Devices[i].LastAttestation == nil {
-				return ErrPhonePolicyNotSet
-			}
-			last := cfg.Devices[i].LastAttestation
-			cfg.Devices[i].AttestationPolicy = &pairing.PairedDeviceAttestationPolicy{
-				Enabled:       true,
-				BootHash:      last.BootHash,
-				BootKeyHash:   last.BootKeyHash,
-				BootState:     last.BootState,
-				DeviceLocked:  last.DeviceLocked,
-				SecurityLevel: last.SecurityLevel,
-				SetAt:         time.Now().UTC(),
-			}
-			return s.saveConfig(cfg)
-		}
+	device, err := s.findDeviceByName(cfg, deviceName)
+	if err != nil {
+		return err
 	}
-	return ErrPhoneDeviceNotFound
+	last := device.LastAttestation
+	if last == nil {
+		return ErrPhonePolicyNotSet
+	}
+	device.AttestationPolicy = &pairing.PairedDeviceAttestationPolicy{
+		Enabled:       true,
+		BootHash:      last.BootHash,
+		BootKeyHash:   last.BootKeyHash,
+		BootState:     last.BootState,
+		DeviceLocked:  last.DeviceLocked,
+		SecurityLevel: last.SecurityLevel,
+		SetAt:         time.Now().UTC(),
+	}
+	return s.saveConfig(cfg)
 }
 
 // ClearAttestationPolicy removes the attestation policy for a device.
@@ -1833,13 +1839,12 @@ func (s *PhoneService) ClearAttestationPolicy(deviceName string) error {
 		return ErrPhoneDeviceNotFound
 	}
 
-	for i := range cfg.Devices {
-		if cfg.Devices[i].Name == deviceName {
-			cfg.Devices[i].AttestationPolicy = nil
-			return s.saveConfig(cfg)
-		}
+	device, err := s.findDeviceByName(cfg, deviceName)
+	if err != nil {
+		return err
 	}
-	return ErrPhoneDeviceNotFound
+	device.AttestationPolicy = nil
+	return s.saveConfig(cfg)
 }
 
 // GetAttestationPolicy returns the current attestation policy for a device.
