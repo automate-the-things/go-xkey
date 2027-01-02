@@ -14,7 +14,6 @@
 package services
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -35,7 +34,7 @@ import (
 
 // ===========================================================================
 // Part 9: Final coverage push from 89.8% to 90%+
-// Targets: 23 additional statements across tenant, agent, password
+// Targets: 23 additional statements across agent, password
 // protection, fido2, setup wizard, autofill, and piv services.
 // ===========================================================================
 
@@ -141,26 +140,6 @@ func (m *p9FailingStaticPWStore) MoveToFolder(string, string) error { return nil
 func (m *p9FailingStaticPWStore) Close() error                      { return nil }
 func (m *p9FailingStaticPWStore) CreateFolder(string) error         { return nil }
 func (m *p9FailingStaticPWStore) RemoveFolder(string) error         { return nil }
-
-// ===========================================================================
-// TenantService: getClient error paths (lines 110, 156, 208)
-// ===========================================================================
-
-func TestP9_TenantService_GetTenant_NoClient(t *testing.T) {
-	svc := NewTenantService()
-	svc.ctx = context.Background()
-
-	_, err := svc.GetTenant("test-tenant")
-	assert.ErrorIs(t, err, ErrTenantServiceNoClient)
-}
-
-func TestP9_TenantService_DeleteTenant_NoClient(t *testing.T) {
-	svc := NewTenantService()
-	svc.ctx = context.Background()
-
-	err := svc.DeleteTenant("test-tenant")
-	assert.ErrorIs(t, err, ErrTenantServiceNoClient)
-}
 
 // ===========================================================================
 // AgentService: StartServer with nil enrollment (lines 149-152)

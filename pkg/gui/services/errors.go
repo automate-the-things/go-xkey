@@ -710,18 +710,6 @@ var (
 	ErrCustodianInvalidTotal = errors.New("custodian_service: total must be >= threshold")
 )
 
-// TenantService errors.
-var (
-	// ErrTenantServiceNoClient indicates the tenant service has no connected client.
-	ErrTenantServiceNoClient = errors.New("tenant_service: no connected client")
-
-	// ErrTenantNameRequired indicates a tenant name is required.
-	ErrTenantNameRequired = errors.New("tenant_service: tenant name is required")
-
-	// ErrTenantIDRequired indicates a tenant ID is required.
-	ErrTenantIDRequired = errors.New("tenant_service: tenant ID is required")
-)
-
 // SetupWizardService enterprise errors.
 var (
 	// ErrSetupInvalidDeploymentMode indicates an invalid deployment mode was specified.
