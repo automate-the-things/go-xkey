@@ -4,18 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!--
-    Frame policy only (go-xkms#1274): the only <iframe> in the app is the
-    API Explorer response preview (APIExplorer.svelte), which renders
-    fetched HTML via srcdoc (an about:srcdoc document) and nothing else
-    opens a nested browsing context. script-src/style-src/connect-src/
-    img-src are deliberately left unrestricted here -- this file cannot be
-    exercised against a running GUI from this change's environment to
-    confirm a stricter policy would not break the Svelte build's inline
-    style attributes, xterm.js, or the Vite dev server. See
-    pkg/gui/csp.go (ContentSecurityPolicy) for the header applied to the
-    built Wails app, which carries the identical directives.
+    Every part of the window comes from the program itself. This is the
+    policy of the built app too, where pkg/gui/csp.go (ContentSecurityPolicy)
+    sends it as a header and gives the reason for each directive; a test there
+    keeps the two the same.
   -->
-  <meta http-equiv="Content-Security-Policy" content="frame-src 'self' about: data:; object-src 'none'; base-uri 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://127.0.0.1:*; frame-src 'self' about: data:; object-src 'none'; base-uri 'self'" />
   <title>xKey</title>
   <link rel="icon" type="image/png" href="/favicon.png" />
 </head>
