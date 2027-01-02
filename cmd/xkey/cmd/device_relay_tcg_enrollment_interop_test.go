@@ -187,11 +187,11 @@ func (r *recordingTCGEnroller) ProvisionIDevIDCert(_ []byte, cert *x509.Certific
 // IAKCertificate and IDevIDCertificate are the reads a certificate store
 // makes to roll back a failed pair; they hold nothing and are not recorded.
 func (r *recordingTCGEnroller) IAKCertificate() (*x509.Certificate, error) {
-	return nil, errRecordingTCGEnroller
+	return nil, xkms.ErrTPMIAKCertNotFound
 }
 
 func (r *recordingTCGEnroller) IDevIDCertificate() (*x509.Certificate, error) {
-	return nil, errRecordingTCGEnroller
+	return nil, xkms.ErrTPMIDevIDCertNotFound
 }
 
 func (r *recordingTCGEnroller) DeleteIAKCertificate([]byte) error {
