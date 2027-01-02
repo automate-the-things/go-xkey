@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -2065,6 +2066,98 @@ func TestAdminService_RenameBackend_PersistsToConfig(t *testing.T) {
 	saved := findLocalBackend(after, "pkcs11-hsm")
 	require.NotNil(t, saved)
 	assert.Equal(t, "My Secure HSM", saved.Name)
+	renamed, err := registry.Get("pkcs11-hsm")
+	require.NoError(t, err)
+	assert.Equal(t, "My Secure HSM", renamed.DisplayName)
+}
+
+// newRenameService returns a service whose registry has the backend
+// "pkcs11-hsm" with the name "Old Name".
+func newRenameService(t *testing.T) (*AdminService, backendregistry.Registry) {
+	t.Helper()
+	registry := backendregistry.NewMemoryRegistry()
+	require.NoError(t, registry.Register(&backendregistry.RegisteredBackend{
+		ID:          "pkcs11-hsm",
+		Category:    backendregistry.CategoryPKCS11,
+		Location:    backendregistry.LocationLocal,
+		DisplayName: "Old Name",
+	}))
+	svc := NewAdminService()
+	svc.SetBackendRegistry(registry)
+	return svc, registry
+}
+
+// TestAdminService_RenameBackend_FailureChangesNothing verifies that a rename
+// that cannot be saved leaves the registry and the config file as they were.
+func TestAdminService_RenameBackend_FailureChangesNothing(t *testing.T) {
+	const backend = "backends:\n  local:\n    - id: pkcs11-hsm\n      category: pkcs11\n      name: Old Name\n"
+	// An allow list under a key written with dots loads, but the config
+	// cannot be saved, for every user including root.
+	const notSaveable = "policy.pairing_allowed_applications:\n    - package_name: com.example.app\n"
+	tests := []struct {
+		name    string
+		file    string
+		loads   bool
+		wantErr error
+	}{
+		{"config cannot be loaded", "not: [valid yaml", false, ErrAdminConfigLoadFailed},
+		{"config cannot be saved", backend + notSaveable, true, ErrAdminConfigSaveFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateHome(t)
+			svc, registry := newRenameService(t)
+			require.NoError(t, os.WriteFile(config.ConfigPath(), []byte(tt.file), 0o600))
+			ucfg, err := config.LoadForEdit()
+			if tt.loads {
+				require.NoError(t, err)
+				require.NotNil(t, findLocalBackend(ucfg, "pkcs11-hsm"))
+			} else {
+				require.Error(t, err)
+			}
+
+			require.ErrorIs(t, svc.RenameBackend("pkcs11-hsm", "New Name"), tt.wantErr)
+
+			got, err := registry.Get("pkcs11-hsm")
+			require.NoError(t, err)
+			assert.Equal(t, "Old Name", got.DisplayName)
+			after, err := os.ReadFile(config.ConfigPath())
+			require.NoError(t, err)
+			assert.Equal(t, tt.file, string(after))
+		})
+	}
+}
+
+// TestAdminService_RenameBackend_UnknownKeepsFile verifies that a backend that
+// is in the config file but not in the registry is not renamed in the file.
+func TestAdminService_RenameBackend_UnknownKeepsFile(t *testing.T) {
+	isolateHome(t)
+	svc, registry := newRenameService(t)
+	const file = "backends:\n  local:\n    - id: unknown\n      category: pkcs11\n      name: Old Name\n"
+	require.NoError(t, os.WriteFile(config.ConfigPath(), []byte(file), 0o600))
+
+	require.ErrorIs(t, svc.RenameBackend("unknown", "New Name"), ErrAdminBackendNotFound)
+
+	after, err := os.ReadFile(config.ConfigPath())
+	require.NoError(t, err)
+	assert.Equal(t, file, string(after))
+	got, err := registry.Get("pkcs11-hsm")
+	require.NoError(t, err)
+	assert.Equal(t, "Old Name", got.DisplayName)
+}
+
+// TestAdminService_RenameBackend_RegistryOnlyWritesNoFile verifies that a
+// backend that is not in the config file is renamed in the registry only.
+func TestAdminService_RenameBackend_RegistryOnlyWritesNoFile(t *testing.T) {
+	isolateHome(t)
+	svc, registry := newRenameService(t)
+
+	require.NoError(t, svc.RenameBackend("pkcs11-hsm", "New Name"))
+
+	got, err := registry.Get("pkcs11-hsm")
+	require.NoError(t, err)
+	assert.Equal(t, "New Name", got.DisplayName)
+	assert.NoFileExists(t, config.ConfigPath())
 }
 
 func TestAdminService_RenameBackend_NotFound(t *testing.T) {
