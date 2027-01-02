@@ -92,6 +92,56 @@ a hard error instead: the operator named that path deliberately, so backup
 never auto-creates it. `restore` and `from-device` are unaffected: a
 destination store that does not exist yet is created normally.
 
+## Keys that a backup leaves out
+
+No PIV, SSH or FIDO2 private key is in a backup. `create` and `to-device` look
+for these keys and record their names in the backup. `create`, `to-device`,
+`contents`, `restore` and `from-device` print them under
+`Keys not in this backup:`. Each line has the kind, the name and the place of a
+key, for example `tpm2`. The place `unknown` means that the record of the key
+names none.
+
+The output can have two lists:
+
+| List | Meaning |
+|------|---------|
+| `Not included:` | Categories that this run skipped, with the reason. A later backup can hold a category that was skipped because its store did not exist yet. Only `create` and `to-device` print this list; it is not stored in the backup |
+| `Keys not in this backup:` | Keys that no backup holds. This list is stored in the backup |
+
+Instead of the second list, one of these texts can follow
+`Keys not in this backup:`
+
+| Text | Meaning |
+|------|---------|
+| `not recorded` | The backup does not say which keys it leaves out. It is older than the list, or a paired phone asked for it. Such keys can exist |
+| `none found when it was made` | The search found no such key, and no list was incomplete |
+
+The lists come from these places:
+
+- **FIDO2 and PIV:** the stores of the desktop app and those of the `xkey`
+  commands. A store that both use is read once. `xkey fido2` keeps nothing with
+  the storage type `memory`, so those credentials are not named.
+- **SSH:** the keys of this device. When an `xkmsd` server is configured, the SSH
+  keys of the server are listed too.
+
+A line `the list is incomplete:` with the reason follows when a list of one kind
+could not be read in full. The backup is still made. A store that cannot be read
+does not hide the keys of the other stores. The PIV list is always incomplete
+when a PIV store exists: only certificates can be read, so a key without a
+certificate is not named.
+
+You can complete a list in these cases. Make the backup again after that:
+
+| Reason | What to do |
+|--------|------------|
+| The barrier is sealed and no barrier password was given | Give the password with `--barrier-password-stdin`, `--barrier-password-file` or `XKEY_BARRIER_PASSWORD`. The search for keys does not ask for it |
+| The list is in a token and no PIN was given | Set `XKEY_PIV_PKCS11_PIN`. The PIV list still names only keys with a certificate |
+| The store is in use by another program | Close that program |
+
+The list holds site names and user names of FIDO2 credentials, and the owners and
+names of SSH keys. They are encrypted in the backup, but the commands print them
+as plain text on the screen.
+
 ## Failure modes
 
 | Situation | Behavior |

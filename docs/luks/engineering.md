@@ -128,7 +128,11 @@ If any of steps 2–5 fails, the function returns before deleting the source
 or the staging copy. If the removal of the source in step 6 fails, part of the
 source can be gone, and the staging copy is kept. If only the `CheckPath` after
 that removal fails, the files of the source are already gone, and the staging copy
-is kept as well. The volume is locked then and holds the verified copy. Both
+is kept as well. The volume is locked then. Do not count on its copy yet: when
+the container lies inside the source directory and that directory was removed or
+replaced, the container can be gone or at another path. `seal` keeps the staging
+directory for this case. Keep it until you have found the container, unlocked it
+and verified the encrypted copy. Both
 failures of step 6 are errors of the operation `remove_original`. In all these cases the staging directory is left on disk and its path is
 written to `out` (`"Migration failed: staged copy preserved at %s"`, followed
 by a warning that the directory holds an unencrypted copy of the secrets and
