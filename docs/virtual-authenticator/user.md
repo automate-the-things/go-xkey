@@ -84,6 +84,8 @@ set to `memory`. In that second case the records of all passkeys made in the
 app are lost, also when the key is in a cloud KMS or on a PKCS#11 token; that
 key stays where it is, but the passkey no longer works. When its configuration
 cannot be loaded, the app logs that it cannot tell whether passkeys outlast it.
+The FIDO2 page shows the same text as a notice under its status banner, on
+every tab. The notice cannot be closed; it is absent when passkeys are kept.
 
 `--barrier-password-stdin` reads standard input to its end, so typed at a
 terminal the password is shown and needs Ctrl-D to finish; use it for a pipe
