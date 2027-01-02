@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/stretchr/testify/require"
@@ -117,7 +118,7 @@ func TestProveLiveness_ExchangeTransportFailure(t *testing.T) {
 		log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	err := backend.proveLiveness(context.Background())
+	err := backend.proveLiveness(context.Background(), pairing.NewNoiseChannel(backend.transport, backend.session))
 
 	require.ErrorIs(t, err, transportErr)
 	require.Nil(t, gotResp)
@@ -145,7 +146,7 @@ func TestProveLiveness_ExchangeUndecryptableResponse(t *testing.T) {
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	err := backend.proveLiveness(context.Background())
+	err := backend.proveLiveness(context.Background(), pairing.NewNoiseChannel(backend.transport, backend.session))
 
 	require.Error(t, err)
 	require.Nil(t, gotResp)
@@ -173,7 +174,7 @@ func TestProveLiveness_ExchangeMalformedResponseJSON(t *testing.T) {
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	err := backend.proveLiveness(context.Background())
+	err := backend.proveLiveness(context.Background(), pairing.NewNoiseChannel(backend.transport, backend.session))
 
 	require.Error(t, err)
 	require.Nil(t, gotResp)
@@ -221,7 +222,7 @@ func TestProveLiveness_ExchangeSuccessRoundTrip(t *testing.T) {
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	err := backend.proveLiveness(context.Background())
+	err := backend.proveLiveness(context.Background(), pairing.NewNoiseChannel(backend.transport, backend.session))
 
 	require.NoError(t, err)
 	require.NoError(t, gotErr)
