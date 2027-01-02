@@ -51,7 +51,7 @@ async function openView() {
   return { view, operation, device, status };
 }
 
-async function exportFrom(view: ReturnType<typeof render>, format = 'json'): Promise<void> {
+async function exportFrom(view: Awaited<ReturnType<typeof openView>>['view'], format = 'json'): Promise<void> {
   await fireEvent.click(view.getByText('Export'));
   const dialog = view.getByRole('dialog');
   await fireEvent.change(within(dialog).getByLabelText('Export format'), { target: { value: format } });
