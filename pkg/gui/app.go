@@ -2110,18 +2110,26 @@ const memoryEnginePasskeyNotice = "All passkeys made here last for this session 
 // barrier-backed datastore, which outlasts the app unless the storage engine
 // under the barrier is memory. When the config that names the engine cannot be
 // loaded, it logs that instead of a statement about the engine; the keys of a
-// store without a barrier are in memory with any engine.
+// store without a barrier are in memory with any engine. The FIDO2 device
+// status carries what was logged, for the FIDO2 page, and nothing when passkeys
+// last.
 func (a *App) reportPasskeyLifetime(behindBarrier bool) {
+	var notices []string
 	kind, err := a.storageEngineKind()
 	if err != nil {
-		a.log.Warn("storage engine unknown: cannot tell whether passkeys outlast xKey", "error", err)
+		const unknown = "storage engine unknown: cannot tell whether passkeys outlast xKey"
+		a.log.Warn(unknown, "error", err)
+		notices = append(notices, unknown)
 	}
 	switch {
 	case kind == memoryStorageEngine:
 		a.log.Warn(memoryEnginePasskeyNotice)
+		notices = append(notices, memoryEnginePasskeyNotice)
 	case !behindBarrier:
 		a.log.Warn(sessionOnlyPasskeyNotice)
+		notices = append(notices, sessionOnlyPasskeyNotice)
 	}
+	services.SetFIDO2PasskeyNotice(a.fido2DeviceService, strings.Join(notices, ". "))
 }
 
 // recordConfiguredToken records the token of cfg when the start of the local

@@ -30,6 +30,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
+	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -256,6 +257,39 @@ func TestApp_ReportPasskeyLifetime_ConfigError(t *testing.T) {
 			assert.False(t, logs.Contains(unknown))
 			assert.True(t, logs.Contains(memoryEnginePasskeyNotice))
 			assert.False(t, logs.Contains(sessionOnlyPasskeyNotice))
+		})
+	}
+}
+
+// The FIDO2 device status carries what the app logs about the lifetime of
+// passkeys. Each case starts with another notice, which must not stay.
+func TestReportPasskeyLifetime_SetsTheNotice(t *testing.T) {
+	const unknown = "storage engine unknown: cannot tell whether passkeys outlast xKey"
+	for _, tc := range []struct {
+		name          string
+		engine        string // empty: the config cannot be loaded
+		behindBarrier bool
+		want          string
+	}{
+		{"no barrier", "file", false, sessionOnlyPasskeyNotice},
+		{"memory engine", string(memoryStorageEngine), true, memoryEnginePasskeyNotice},
+		{"memory engine, no barrier", string(memoryStorageEngine), false, memoryEnginePasskeyNotice},
+		{"unreadable engine", "", true, unknown},
+		{"unreadable engine, no barrier", "", false, unknown + ". " + sessionOnlyPasskeyNotice},
+		{"lasting store", "file", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateUnifiedConfig(t)
+			repair := danglingUnifiedConfig(t)
+			if tc.engine != "" {
+				repair(engineConfig(t, tc.engine))
+			}
+			app := newMinimalApp(t)
+			services.SetFIDO2PasskeyNotice(app.fido2DeviceService, "an earlier notice")
+
+			app.reportPasskeyLifetime(tc.behindBarrier)
+
+			assert.Equal(t, tc.want, app.fido2DeviceService.GetStatus().PasskeyNotice)
 		})
 	}
 }
