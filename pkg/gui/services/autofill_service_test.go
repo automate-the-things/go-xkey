@@ -1353,6 +1353,49 @@ func TestAutoFillService_UpdateCredential_Refused(t *testing.T) {
 	}
 }
 
+// TestAutoFillService_CredentialWrite_FollowsDomainPolicy checks that a save and
+// an update are refused for the domains that the search refuses.
+func TestAutoFillService_CredentialWrite_FollowsDomainPolicy(t *testing.T) {
+	userPolicy := func(change func(p *xkms.AutoFillPolicy)) func(*testing.T, *AutoFillService) {
+		return func(t *testing.T, svc *AutoFillService) {
+			policy := *svc.GetPolicy()
+			change(&policy)
+			require.NoError(t, svc.SetPolicy(&policy))
+		}
+	}
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, svc *AutoFillService)
+	}{
+		{"blocked by the user", userPolicy(func(p *xkms.AutoFillPolicy) { p.BlockedDomains = []string{"github.com"} })},
+		{"not allowed by the user", userPolicy(func(p *xkms.AutoFillPolicy) { p.AllowedDomains = []string{"corp.example"} })},
+		{"blocked by the enterprise", func(_ *testing.T, svc *AutoFillService) {
+			svc.SetEnterprisePolicy(&EnterpriseExtensionPolicy{Enabled: true, BlockedDomains: []string{"github.com"}})
+		}},
+		{"not allowed by the enterprise", func(_ *testing.T, svc *AutoFillService) {
+			svc.SetEnterprisePolicy(&EnterpriseExtensionPolicy{Enabled: true, AllowedDomains: []string{"corp.example"}})
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, _ := newTestAutoFillService(t)
+			before, err := svc.passwordSvc.ListPasswords()
+			require.NoError(t, err)
+			octocat := entriesOf(t, svc, "octocat")[0]
+			tt.prepare(t, svc)
+
+			_, err = svc.SaveCredential("github.com", "new-user", "pw", "")
+			assert.ErrorIs(t, err, ErrAutoFillDomainBlocked)
+			_, err = svc.UpdateCredential(octocat.ID, "github.com", "octocat", "new")
+			assert.ErrorIs(t, err, ErrAutoFillDomainBlocked)
+
+			after, err := svc.passwordSvc.ListPasswords()
+			require.NoError(t, err)
+			assert.ElementsMatch(t, before, after)
+		})
+	}
+}
+
 func TestAutoFillService_UpdateCredential_ReadOnly(t *testing.T) {
 	svc, _ := newTestAutoFillService(t)
 	entry := &staticpw.StaticPassword{Name: "Managed", Username: "alice", Password: "old", URL: "https://work.example", ReadOnly: true}
