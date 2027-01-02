@@ -1273,12 +1273,12 @@ func TestP3B_HashAndVerifyPassword(t *testing.T) {
 }
 
 // TestP3B_SealService_CanSeal_NoBackend tests CanSeal when the default
-// backend is not registered.
+// backend is not registered and there is no client.
 func TestP3B_SealService_CanSeal_NoBackend(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	svc.SetDefaultBackend("nonexistent")
 	canSeal, err := svc.CanSeal()
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrSealNoClient)
 	assert.False(t, canSeal)
 }
 

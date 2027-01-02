@@ -1,0 +1,1 @@
+**seal-no-client-reason**: the Seal page of the desktop app says why it could not check for sealing backends when no key store is connected, in place of "No Sealing Backends Available" ([#111](https://github.com/automate-the-things/go-xkey/issues/111)). It shows one reason once, also when more than one check failed for it.

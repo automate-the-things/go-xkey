@@ -478,10 +478,10 @@ func TestP6B_SealService_CanSeal_PanicRecovery(t *testing.T) {
 	svc := NewSealService(dir)
 	svc.SetContext(context.Background())
 
-	// No backend registered, should return false, nil
+	// No client, should return false and the reason
 	can, err := svc.CanSeal()
 	assert.False(t, can)
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrSealNoClient)
 }
 
 func TestP6B_SealService_SaveBlob_MarshalError(t *testing.T) {
