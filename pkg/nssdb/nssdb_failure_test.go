@@ -22,9 +22,12 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,6 +172,58 @@ func TestAddTrustedCA_CommitFailureLeavesNothing(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	assert.Zero(t, countRows(t, db, "nssPublic", "1"))
+}
+
+// TestAddTrustedCA_AfterCommitFailure verifies that a commit that fails, in
+// either database, leaves no transaction open: the same Writer, on the same
+// connection, then adds a certificate, and that one is the only one.
+func TestAddTrustedCA_AfterCommitFailure(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		db    func(w *Writer) *sql.DB
+		table string
+		want  error
+	}{
+		"cert9.db": {func(w *Writer) *sql.DB { return w.certDB }, "nssPublic", ErrCommitTx},
+		"key4.db":  {func(w *Writer) *sql.DB { return w.keyDB }, "metaData", ErrSignatureInsert},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w, err := NewWriter(t.TempDir())
+			require.NoError(t, err)
+			defer func() { require.NoError(t, w.Close()) }()
+
+			// One connection: a transaction that stays open would block or
+			// spoil every later call.
+			w.certDB.SetMaxOpenConns(1)
+			w.keyDB.SetMaxOpenConns(1)
+			for _, stmt := range []string{
+				"PRAGMA foreign_keys=ON",
+				"CREATE TABLE parent (id INTEGER PRIMARY KEY)",
+				"CREATE TABLE child (id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+				"CREATE TRIGGER orphan AFTER INSERT ON " + tc.table + " BEGIN INSERT INTO child VALUES (1); END",
+			} {
+				_, err = tc.db(w).Exec(stmt)
+				require.NoError(t, err, stmt)
+			}
+
+			err = w.AddTrustedCA(testCA(t), "xkey refused")
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorContains(t, err, "FOREIGN KEY")
+			assert.Zero(t, countRows(t, w.certDB, "nssPublic", "1"))
+			assert.Zero(t, countRows(t, w.keyDB, "metaData", "id LIKE 'sig%'"))
+
+			_, err = tc.db(w).Exec("DROP TRIGGER orphan")
+			require.NoError(t, err)
+			require.NoError(t, w.AddTrustedCA(testCA(t), "xkey added"))
+
+			assert.Equal(t, 1, countRows(t, w.certDB, "nssPublic", "hex(a0) = '00000001'"))
+			assert.Equal(t, 1, countRows(t, w.certDB, "nssPublic", "a3 = CAST('xkey added' AS BLOB)"))
+			assert.Equal(t, 2, countRows(t, w.certDB, "nssPublic", "1"), "a certificate and its trust object")
+		})
+	}
 }
 
 // TestRemoveByPrefix_DatabaseFailure verifies removal failures are surfaced,
@@ -582,6 +637,56 @@ func TestCheckPasswordEntry(t *testing.T) {
 	}
 }
 
+// TestPBES2Cipher_IterationCount verifies that an iteration count outside the
+// limits is refused before a key is derived: the highest count would take
+// minutes.
+func TestPBES2Cipher_IterationCount(t *testing.T) {
+	t.Parallel()
+
+	key := deriveIntermediateKey([]byte("global-salt"))
+	for _, tc := range []struct {
+		count int
+		want  error
+	}{
+		{-1, ErrPasswordInit},
+		{0, ErrPasswordInit},
+		{1, ErrPasswordNotEmpty},
+		{10000, ErrPasswordNotEmpty},
+		{maxPBKDF2Iterations, ErrPasswordNotEmpty},
+		{maxPBKDF2Iterations + 1, ErrPasswordInit},
+		{math.MaxInt32, ErrPasswordInit},
+	} {
+		t.Run(strconv.Itoa(tc.count), func(t *testing.T) {
+			t.Parallel()
+
+			params := pbes2InnerParams{
+				KDF: pbkdf2Params{OID: oidPBKDF2, Params: pbkdf2InnerParams{
+					Salt:       []byte("entry-salt"),
+					Iterations: tc.count,
+					KeyLength:  32,
+					PRF:        algorithmOID{OID: oidHMACWithSHA256},
+				}},
+				Encryption: encryptionParams{OID: oidAES256CBC, IV: make([]byte, aes.BlockSize)},
+			}
+			// The check value is zeros, so an accepted count ends at the
+			// comparison with ErrPasswordNotEmpty.
+			entry, err := asn1.Marshal(pbes2Params{
+				AlgorithmID: pbes2AlgorithmID{OID: oidPBES2, Params: params},
+				Encrypted:   make([]byte, aes.BlockSize),
+			})
+			require.NoError(t, err)
+
+			start := time.Now()
+			err = checkPasswordEntry(key, entry)
+			assert.ErrorIs(t, err, tc.want)
+			if errors.Is(tc.want, ErrPasswordInit) {
+				assert.ErrorContains(t, err, "iteration count")
+				assert.Less(t, time.Since(start), 5*time.Second)
+			}
+		})
+	}
+}
+
 // TestNewWriter_KeyDatabaseNotSQLite verifies that a key4.db that is no
 // database is reported and left as it is.
 func TestNewWriter_KeyDatabaseNotSQLite(t *testing.T) {
@@ -612,7 +717,51 @@ func TestInitDir_UnusableDatabase(t *testing.T) {
 	err := InitDir(dir)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrCreateSchema)
-	assert.FileExists(t, filepath.Join(dir, pkcs11TxtFile))
+	assert.NoFileExists(t, filepath.Join(dir, pkcs11TxtFile))
+}
+
+// TestInitDir_KeepsModuleList verifies that a pkcs11.txt with a module of the
+// user is the same file, byte for byte, after an InitDir that succeeds and
+// after one that fails.
+func TestInitDir_KeepsModuleList(t *testing.T) {
+	t.Parallel()
+
+	modules := []byte(pkcs11TxtContent + "\nlibrary=/usr/lib/opensc-pkcs11.so\nname=Card of the user\n")
+	for name, tc := range map[string]struct {
+		prepare func(t *testing.T, dir string)
+		want    error
+	}{
+		"new databases": {func(*testing.T, string) {}, nil},
+		"databases already there": {func(t *testing.T, dir string) {
+			w, err := NewWriter(dir)
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+		}, nil},
+		"cert9.db cannot be opened": {func(t *testing.T, dir string) {
+			require.NoError(t, os.Mkdir(filepath.Join(dir, cert9DBFile), 0700))
+		}, ErrCreateSchema},
+		"key4.db cannot be opened": {func(t *testing.T, dir string) {
+			require.NoError(t, os.Mkdir(filepath.Join(dir, key4DBFile), 0700))
+		}, ErrOpenDatabase},
+		"password entry is refused": {func(t *testing.T, dir string) {
+			seedPassword(t, dir, []byte("0123456789abcdefghij"), nil)
+		}, ErrPasswordInit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			path := filepath.Join(dir, pkcs11TxtFile)
+			require.NoError(t, os.WriteFile(path, modules, 0600))
+			tc.prepare(t, dir)
+
+			assert.ErrorIs(t, InitDir(dir), tc.want)
+
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, modules, got)
+		})
+	}
 }
 
 // TestAddTrustedCA_NilSerial verifies that a certificate without a serial
