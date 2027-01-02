@@ -721,6 +721,7 @@ const REFUSAL_MESSAGES = [
     [/too many/, 'Too many requests. Wait a minute, then try again.'],
     [/ignored list/, 'This site is on the ignored list in xKey.'],
     [/not found/, 'xKey has no such login for this site.'],
+    [/offer has ended/, 'The offer has ended. Log in again to get a new one.'],
     [/read-only/, 'This login is read-only and cannot be changed.'],
 ];
 /**
@@ -1107,6 +1108,14 @@ function escKeyHandler(e) {
 // ---------------------------------------------------------------------------
 /** Auto-dismiss timeout for the save prompt in milliseconds. */
 const SAVE_PROMPT_DISMISS_MS = 30000;
+/** Tell the background that its offer for this tab has its answer. */
+function dropOffer(offerID) {
+    if (!offerID)
+        return;
+    chrome.runtime.sendMessage({ type: 'drop_offer', offer_id: offerID }).catch((err) => {
+        console.error('[xKey] Failed to drop the offer:', err);
+    });
+}
 /** Send an accepted save or update, and tell the user when it is refused. */
 async function sendSave(request, refusedTitle) {
     let response;
@@ -1132,15 +1141,10 @@ async function sendSave(request, refusedTitle) {
  * Uses Shadow DOM for style isolation (same pattern as the other hint
  * banners in this file).
  *
- * @param domain - The hostname the credentials were submitted to.
- * @param username - The username captured from the form.
- * @param password - The password captured from the form.
- * @param pageTitle - The document title at submission time (used as the
- *   credential title suggestion).
- * @param existingID - The stored login whose password differs from the
- *   submitted one. The prompt then offers to update it.
+ * @param offer - What to ask the user about.
  */
-function showSavePrompt(domain, username, password, pageTitle, existingID) {
+function showSavePrompt(offer) {
+    const { domain, username, password, existingID, offerID } = offer;
     // Only one save prompt at a time.
     if (document.getElementById('xkey-save-prompt'))
         return;
@@ -1169,9 +1173,13 @@ function showSavePrompt(domain, username, password, pageTitle, existingID) {
         : `Save credentials for ${username} on ${domain}?`;
     const btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
-    function dismiss() {
+    function close() {
         clearTimeout(autoTimer);
         host.remove();
+    }
+    function dismiss() {
+        close();
+        dropOffer(offerID);
     }
     const saveBtn = document.createElement('button');
     saveBtn.style.cssText = [
@@ -1186,16 +1194,23 @@ function showSavePrompt(domain, username, password, pageTitle, existingID) {
     ].join(';');
     saveBtn.textContent = existingID ? 'Update password' : 'Save';
     saveBtn.addEventListener('click', async () => {
-        dismiss();
-        if (existingID) {
-            await sendSave({ type: 'update_credential', id: existingID, domain, username, password }, 'xKey: Password not updated');
-            return;
+        close();
+        const refusedTitle = existingID ? 'xKey: Password not updated' : 'xKey: Password not saved';
+        let request;
+        if (password === undefined) {
+            request = { type: 'accept_offer', offer_id: offerID ?? '' };
         }
-        const saved = await sendSave({ type: 'save_credential', domain, username, password, title: pageTitle || domain }, 'xKey: Password not saved');
+        else {
+            dropOffer(offerID);
+            request = existingID
+                ? { type: 'update_credential', id: existingID, domain, username, password }
+                : { type: 'save_credential', domain, username, password, title: offer.pageTitle || domain };
+        }
+        const saved = await sendSave(request, refusedTitle);
         // The login was stored since the check, or under another spelling of the
         // username. A save never changes it, so ask.
-        if (saved?.password_differs && saved.existing_id) {
-            showSavePrompt(domain, username, password, pageTitle, saved.existing_id);
+        if (!existingID && saved?.password_differs && saved.existing_id) {
+            showSavePrompt({ ...offer, existingID: saved.existing_id });
         }
     });
     const neverBtn = document.createElement('button');
@@ -1232,7 +1247,29 @@ function showSavePrompt(domain, username, password, pageTitle, existingID) {
     card.append(title, body, btnRow);
     shadow.appendChild(card);
     document.body.appendChild(host);
-    const autoTimer = setTimeout(dismiss, SAVE_PROMPT_DISMISS_MS);
+    const autoTimer = setTimeout(dismiss, Math.min(SAVE_PROMPT_DISMISS_MS, offer.expiresInMs ?? SAVE_PROMPT_DISMISS_MS));
+}
+/**
+ * Show the offer for a login that an earlier page of this site submitted in
+ * this tab. A form post loads a new page, often before the check is done.
+ */
+async function showPendingOffer() {
+    let response;
+    try {
+        response = await chrome.runtime.sendMessage({ type: 'pending_offer' });
+    }
+    catch {
+        return; // Background not reachable; the user did not ask for anything.
+    }
+    if (response?.type !== 'pending_offer' || !response.offer)
+        return;
+    showSavePrompt({
+        domain: response.offer.domain,
+        username: response.offer.username,
+        existingID: response.offer.existing_id,
+        offerID: response.offer.id,
+        expiresInMs: response.offer.expires_in_ms,
+    });
 }
 /**
  * Try to find the username and password field values in a submitted form.
@@ -1306,11 +1343,12 @@ async function maybeOfferSave(domain, username, password, pageTitle) {
     }
     if (!response || response.type !== 'check_result')
         return;
+    const offer = { domain, username, password, pageTitle, offerID: response.offer_id };
     if (!response.exists) {
-        showSavePrompt(domain, username, password, pageTitle);
+        showSavePrompt(offer);
     }
     else if (response.password_differs && response.existing_id) {
-        showSavePrompt(domain, username, password, pageTitle, response.existing_id);
+        showSavePrompt({ ...offer, existingID: response.existing_id });
     }
 }
 /**
@@ -1414,6 +1452,8 @@ function initialize() {
     }
     // Monitor form submissions to offer saving new credentials.
     monitorFormSubmissions();
+    // Offer to save what the page before this one submitted.
+    void showPendingOffer();
 }
 // Run on DOM ready.
 if (document.readyState === 'loading') {
