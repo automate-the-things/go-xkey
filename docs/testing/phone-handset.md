@@ -92,7 +92,9 @@ Run the cases in this order, with one pairing.
 attestation share a fixed 60 seconds, so accept at once.
 
 `xkey device status` is not evidence of a connection: it prints the stored
-record and does not contact the phone.
+record and does not contact the phone. `xkey device status --check` is: it
+connects to the phone, runs the identity check and the live attestation, and
+prints what the phone reports. It is no evidence of a login or a signature.
 
 **Limit of H5.** The first login after an app restart may fail, and the next
 one should pass. A login that still fails until you restart `xkey fido2` is a
