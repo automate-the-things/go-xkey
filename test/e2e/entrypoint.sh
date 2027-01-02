@@ -161,11 +161,14 @@ cd /workspace
 go mod download
 echo "[entrypoint] Go modules downloaded."
 
-# Warm the build cache with the package and the tags `wails dev` compiles
-# below, so a compile error shows here and the wait for the server is short.
+# Warm the build cache with the package `wails dev` compiles below, so a
+# compile error shows here and the wait for the server is short. The compiler
+# flags and the tags dev and devtools are the ones `wails dev` adds to its own
+# build. The cache is keyed by them, so they must match: with any other set the
+# app is compiled a second time.
 WAILS_TAGS="ble,codec_json,pkcs11,webkit2_41"
 echo "[entrypoint] Warming Go build cache for wails dev..."
-go build -o /dev/null -tags "dev,${WAILS_TAGS}" .
+go build -o /dev/null -gcflags "all=-N -l" -tags "dev,${WAILS_TAGS},devtools" .
 echo "[entrypoint] Build cache warmed."
 
 # ---------------------------------------------------------------------------
