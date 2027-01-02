@@ -546,10 +546,14 @@ func openLinkKeyInTPM(tpm LinkKeyTPM, spec linkKeySpec, record *LinkKeyRecord) (
 }
 
 // linkKeyLoadSentinel says whether err, from loading a link key, is about the
-// key or about the state of the TPM. Only an integrity error and a parent that
-// is not the parent of the key are about the key.
+// key or about the state of the TPM. About the key are an integrity error, blobs
+// the TPM cannot read because a length in them is wrong, and a parent that is
+// not the parent of the key.
 func linkKeyLoadSentinel(err error) error {
-	for _, code := range []gotpm2.TPMRC{gotpm2.TPMRCIntegrity, gotpm2.TPMRCParent, gotpm2.TPMRCType} {
+	for _, code := range []gotpm2.TPMRC{
+		gotpm2.TPMRCIntegrity, gotpm2.TPMRCSize, gotpm2.TPMRCInsufficient,
+		gotpm2.TPMRCParent, gotpm2.TPMRCType,
+	} {
 		if errors.Is(err, code) {
 			return ErrLinkKeyTPMLoadFailed
 		}

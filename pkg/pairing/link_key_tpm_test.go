@@ -130,6 +130,26 @@ func TestLinkKey_OpenRefusesADamagedPrivateBlob(t *testing.T) {
 	assert.Equal(t, before, loadedTPMKeys(t, tpm))
 }
 
+func TestLinkKey_OpenRefusesAPrivateBlobOfTheWrongLength(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	store := &LinkKeyStore{TPM: tpm}
+	record, err := store.Create("")
+	require.NoError(t, err)
+	private, err := base64.StdEncoding.DecodeString(record.TPMPrivateBlob)
+	require.NoError(t, err)
+	wrongLength := append([]byte{private[0] ^ 0x01}, private[1:]...)
+
+	for name, blob := range map[string][]byte{"wrong length": wrongLength, "cut to one byte": private[:1]} {
+		t.Run(name, func(t *testing.T) {
+			damaged := *record
+			damaged.TPMPrivateBlob = base64.StdEncoding.EncodeToString(blob)
+			key, err := store.Open(&damaged)
+			require.ErrorIs(t, err, ErrLinkKeyTPMLoadFailed)
+			assert.Nil(t, key)
+		})
+	}
+}
+
 func TestLinkKey_OpenRefusesAKeyOfAnotherTPM(t *testing.T) {
 	// Only one simulator can be open, so each TPM has its own subtest.
 	var record *LinkKeyRecord
@@ -169,6 +189,8 @@ func TestLinkKey_OpenSaysWhyTheTPMDidNotLoad(t *testing.T) {
 	const firstHandle, firstParameter = gotpm2.TPMRC(0x100), gotpm2.TPMRC(0x140)
 	for name, tc := range map[string]struct{ cause, want, not error }{
 		"damaged":             {gotpm2.TPMRCIntegrity + firstParameter, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
+		"wrong length":        {gotpm2.TPMRCSize + firstParameter, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
+		"blob too short":      {gotpm2.TPMRCInsufficient + firstParameter, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
 		"wrong parent":        {gotpm2.TPMRCType + firstHandle, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
 		"invalid parent":      {gotpm2.TPMRCParent, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
 		"missing parent":      {gotpm2.TPMRCHandle + firstHandle, ErrLinkKeyTPMLoadUnavailable, ErrLinkKeyTPMLoadFailed},
