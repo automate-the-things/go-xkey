@@ -94,6 +94,13 @@ resync happens automatically the next time you run `xkey browser launch`
 after the trust store has changed — there is no
 separate "resync now" verb.
 
+When the automatic resync in the GUI ends with an error, the window shows a
+warning. Your change to the trust store is saved, but the browsers may not
+trust a new certificate yet, or may still trust a removed one. The window also
+warns when the GUI opens a link with the trust bundle turned on and the resync
+before it ends with an error; the browser still opens. The warnings name no
+file and no cause: those are in the log.
+
 ## Troubleshooting
 
 - **A launched "trusted" browser still shows a certificate warning.** Confirm
