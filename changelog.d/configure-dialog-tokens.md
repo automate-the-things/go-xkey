@@ -1,0 +1,1 @@
+**pkcs11**: the **Configure** dialog of a PKCS#11 backend in the Admin view lists the tokens of its module with label, manufacturer, model, serial number and slot, and shows which PIV slots of a connected token are in use. When the tokens or PIV slots cannot be read, the dialog shows the error. ([#118](https://github.com/automate-the-things/go-xkey/issues/118))
