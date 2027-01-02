@@ -240,6 +240,29 @@
   let configureBackendMetadata: Record<string, string> = {};
   let configurePKCS11Slots: PKCS11SlotInfo[] = [];
   let configureLoading = false;
+  // Counts the times the dialog was opened or closed, so that an answer to an
+  // earlier one is recognized and dropped.
+  let configureRequest = 0;
+  // null until ListTokens has answered.
+  let configureTokens: PKCS11TokenInfo[] | null = null;
+  let configureTokensError = '';
+  let configurePIVSlots: ConfigurePIVSlots[] = [];
+
+  interface SlotOccupancyInfo {
+    slot: string;
+    name: string;
+    description: string;
+    occupied: boolean;
+    key_algorithm?: string;
+    has_cert: boolean;
+  }
+
+  // The PIV slots of the token in one PKCS#11 slot, or why they are not known.
+  interface ConfigurePIVSlots {
+    slot_id: number;
+    slots: SlotOccupancyInfo[];
+    error?: string;
+  }
 
   // PKCS11SlotInfo from backend.ts (hardware details)
   interface PKCS11SlotInfo {
@@ -908,7 +931,48 @@
     }
   }
 
+  async function loadConfigureTokens(moduleId: string, slotId: number | null, isCurrent: () => boolean): Promise<void> {
+    const { result, error } = await callBackendWithError<PKCS11TokenInfo[]>('PKCS11Service', 'ListTokens');
+    if (!isCurrent()) return;
+    if (error !== undefined || !result) {
+      configureTokensError = `Failed to list the tokens: ${error || 'no answer from the PKCS#11 service'}`;
+      return;
+    }
+    configureTokens = result.filter(t => t.module_id === moduleId && (slotId === null || t.slot_id === slotId));
+  }
+
+  // HasSlotModel is false for a slot that is not connected.
+  async function loadConfigurePIVSlots(moduleId: string, slotIds: number[], isCurrent: () => boolean): Promise<void> {
+    for (const slotId of slotIds) {
+      const model = await callBackendWithError<boolean>('PKCS11Service', 'HasSlotModel', moduleId, slotId);
+      if (!isCurrent()) return;
+      let error = model.error;
+      let slots: SlotOccupancyInfo[] = [];
+      if (error === undefined) {
+        if (!model.result) continue;
+        const occupancy = await callBackendWithError<SlotOccupancyInfo[]>('PKCS11Service', 'GetSlotOccupancy', moduleId, slotId);
+        if (!isCurrent()) return;
+        slots = occupancy.result ?? [];
+        // No list at all means that the slot was disconnected in between.
+        error = occupancy.error ?? (occupancy.result ? undefined : 'the token gave no PIV slots');
+      }
+      configurePIVSlots = [...configurePIVSlots, {
+        slot_id: slotId,
+        slots,
+        error: error === undefined ? undefined : `Failed to read the PIV slots: ${error || 'unknown error'}`,
+      }];
+    }
+  }
+
+  function pivSlotUse(slot: SlotOccupancyInfo): string {
+    if (!slot.occupied && !slot.has_cert) return 'Empty';
+    const details = [slot.key_algorithm, slot.has_cert ? 'certificate' : ''].filter(Boolean).join(', ');
+    return details ? `In use (${details})` : 'In use';
+  }
+
   async function handleConfigureBackend(backendId: string, backendType: string): Promise<void> {
+    const request = ++configureRequest;
+    const isCurrent = () => showConfigureDialog && request === configureRequest;
     configureBackendId = backendId;
     configureBackendType = backendType;
     configureLoading = true;
@@ -916,6 +980,9 @@
     configurePKCS11Slots = [];
     configureBackendCapabilities = null;
     configureBackendMetadata = {};
+    configureTokens = null;
+    configureTokensError = '';
+    configurePIVSlots = [];
 
     try {
       // Get backend info from the list we already have
@@ -928,6 +995,7 @@
 
       // Get detailed backend info from the service
       const info = await callBackend<BackendBackendInfo>('AdminService', 'GetBackendInfo', backendId);
+      if (!isCurrent()) return;
       if (info) {
         configureBackendName = info.display_name || info.device_name || info.id;
         configureBackendKeyCount = info.key_count;
@@ -940,7 +1008,8 @@
         // Try to get module slots for hardware details. A slot entry shows
         // its own slot only.
         const { moduleId, slotId, isSlot } = pkcs11Target(backendId);
-        const module = await callBackend<PKCS11ModuleInfo>('PKCS11Service', 'GetModule', moduleId);
+        const { result: module, error } = await callBackendWithError<PKCS11ModuleInfo>('PKCS11Service', 'GetModule', moduleId);
+        if (!isCurrent()) return;
         if (module?.slots) {
           configurePKCS11Slots = module.slots.filter(s => !isSlot || s.slot_id === slotId).map(s => ({
             slot_id: s.slot_id,
@@ -954,17 +1023,32 @@
             firmware_version: s.firmware_version,
           }));
         }
+        // PKCS11Service knows the modules of this machine only. The entry can
+        // have a configured ID; the tokens have the ID that GetModule returns.
+        if (backends.find(b => b.id === backendId)?.metadata?.source === 'local') {
+          if (module) {
+            void loadConfigureTokens(module.id, isSlot ? slotId : null, isCurrent);
+            void loadConfigurePIVSlots(module.id, configurePKCS11Slots.map(s => s.slot_id), isCurrent);
+          } else {
+            configureTokensError = `Failed to read the module: ${error || 'no answer from the PKCS#11 service'}`;
+          }
+        }
       }
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('Failed to load backend details:', err);
       addNotification('error', 'Failed to load backend details');
     } finally {
-      configureLoading = false;
+      if (isCurrent()) configureLoading = false;
     }
   }
 
   function closeConfigureDialog(): void {
     showConfigureDialog = false;
+    configureRequest++;
+    configureTokens = null;
+    configureTokensError = '';
+    configurePIVSlots = [];
     configureBackendId = '';
     configureBackendType = '';
     configureBackendName = '';
@@ -1621,6 +1705,64 @@
         </div>
       {/if}
 
+      <!-- PKCS#11 Tokens -->
+      {#if configureTokensError || configureTokens}
+        <div class="config-section" data-testid="configure-tokens">
+          <h4 class="text-label-large">Tokens</h4>
+          {#if configureTokensError}
+            <p class="config-error" role="alert">{configureTokensError}</p>
+          {:else}
+            {#each configureTokens ?? [] as token}
+              <div class="config-grid" data-testid={`configure-token-${token.slot_id}`}>
+                <div class="config-item">
+                  <span class="config-label">Slot ID</span>
+                  <span class="config-value">{token.slot_id}</span>
+                </div>
+                <div class="config-item">
+                  <span class="config-label">Token Label</span>
+                  <span class="config-value">{token.label || 'Not set'}</span>
+                </div>
+                <div class="config-item">
+                  <span class="config-label">Manufacturer</span>
+                  <span class="config-value">{token.manufacturer || 'Unknown'}</span>
+                </div>
+                <div class="config-item">
+                  <span class="config-label">Model</span>
+                  <span class="config-value">{token.model || 'Unknown'}</span>
+                </div>
+                <div class="config-item">
+                  <span class="config-label">Serial</span>
+                  <span class="config-value font-mono">{token.serial || 'N/A'}</span>
+                </div>
+              </div>
+            {:else}
+              <p class="text-body-medium">No token present</p>
+            {/each}
+          {/if}
+        </div>
+      {/if}
+
+      <!-- PIV slots of the connected tokens -->
+      {#each configurePIVSlots as piv}
+        <div class="config-section" data-testid={`configure-piv-${piv.slot_id}`}>
+          <h4 class="text-label-large">PIV Slots of Slot {piv.slot_id}</h4>
+          {#if piv.error}
+            <p class="config-error" role="alert">{piv.error}</p>
+          {:else}
+            <div class="config-grid">
+              {#each piv.slots as slot}
+                <div class="config-item" title={slot.description}>
+                  <span class="config-label">{slot.slot} {slot.name}</span>
+                  <span class="config-value">{pivSlotUse(slot)}</span>
+                </div>
+              {:else}
+                <p class="text-body-medium">The token reports no PIV slots</p>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/each}
+
       <!-- Capabilities -->
       {#if configureBackendCapabilities}
         <div class="config-section">
@@ -1923,6 +2065,12 @@
   .config-value {
     font-size: 14px;
     color: var(--color-on-surface);
+  }
+
+  .config-error {
+    margin: 0;
+    font-size: 14px;
+    color: var(--color-error);
   }
 
   .font-mono {
