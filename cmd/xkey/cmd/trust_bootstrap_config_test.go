@@ -586,6 +586,41 @@ func TestTrustBootstrap_BundleWithoutCertificates(t *testing.T) {
 	}
 }
 
+// TestTrustBootstrap_DirectRefusesBundleWithoutCertificates: the direct method
+// refuses such a bundle while it fetches, and no store is created.
+func TestTrustBootstrap_DirectRefusesBundleWithoutCertificates(t *testing.T) {
+	for name, bundle := range map[string][]byte{
+		"empty":                nil,
+		"no certificate block": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("no certificate")}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			serverURL := startBundleServer(t, bundle)
+			storeDir := filepath.Join(t.TempDir(), "trust")
+			_, err := executeTrustBootstrap(t, fmt.Sprintf("trust:\n  store_path: %q\n  bootstrap:\n    method_order: [direct]\n    server_url: %q\n    direct: {server_url: %q}\n",
+				storeDir, serverURL, serverURL))
+			require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+			var failed *truststrap.AggregateError
+			require.ErrorAs(t, err, &failed)
+			require.Len(t, failed.Attempts, 1)
+			require.ErrorIs(t, failed.Attempts[0].Err, truststrap.ErrDirectFetchFailed)
+			assert.NoDirExists(t, storeDir)
+		})
+	}
+}
+
+// TestTrustBootstrap_CertificateThatDoesNotParse: the import refuses a
+// certificate block that does not parse; the bundle is not reported as one
+// without certificates.
+func TestTrustBootstrap_CertificateThatDoesNotParse(t *testing.T) {
+	serverURL, pin := startPinnedBundleServer(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")}))
+	storeDir := filepath.Join(t.TempDir(), "trust")
+	_, err := executeTrustBootstrap(t, fmt.Sprintf("trust:\n  store_path: %q\n  bootstrap:\n    method_order: [spki]\n    server_url: %q\n    spki: {server_url: %q, pin_sha256: %q}\n",
+		storeDir, serverURL, serverURL, pin))
+	require.ErrorIs(t, err, ErrTrustAddFailed)
+	require.ErrorIs(t, err, truststore.ErrInvalidCertificate)
+	require.NotErrorIs(t, err, ErrTrustNoCertificates)
+}
+
 // TestTrustBootstrap_SecondRunSkips: a bundle whose certificates are all
 // present succeeds and reports how many were skipped.
 func TestTrustBootstrap_SecondRunSkips(t *testing.T) {
