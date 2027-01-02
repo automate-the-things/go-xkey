@@ -329,6 +329,11 @@ export async function setupEventListeners(): Promise<void> {
     addNotification('error', `Policy tamper detected: ${fieldList}`);
   });
 
+  on('browser:trust_not_updated', (data) => {
+    const payload = eventPayload<{ message: string }>(data);
+    addNotification('warning', payload.message || 'A browser may not trust the certificates in your trust store.');
+  });
+
   on('setup:so_provisioned', (_data) => {
     addNotification('success', 'SO provisioning completed');
   });
