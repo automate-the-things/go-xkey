@@ -1,6 +1,6 @@
 # xKey Desktop GUI — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface — `*App` itself
@@ -43,27 +43,27 @@ call — it blocks until the application exits.
 | `TPMPolicyService` | `tpmPolicyService` | Named TPM policies: the connected server's, else in-process over xKey's own TPM (`LocalTPMPolicies`, opened by `ensureLocalTPMPolicies`); follows the server connection through `applyConnectionEvent` |
 | `AuditService` | `auditService` | Audit log operations |
 | `AdminService` | `adminService` | Server administration; its view is shown in personal mode and always hidden in enterprise mode (`frontend/src/App.svelte`) |
-| `ConnectionService` | `connectionService` | — |
-| `KeyService` | `keyService` | — |
+| `ConnectionService` | `connectionService` | SDK client lifecycle |
+| `KeyService` | `keyService` | Remote key management |
 | `SSHService` | `sshService` | SSH key/backend operations across software/tpm2/pkcs11/cloud/remote backends |
 | `SSHProfileService` | `sshProfileService` | Folder-organized SSH connection profiles referencing xkey-managed keys |
 | `SSHConnectService` | `sshConnectService` | Launches `ssh` in the system terminal over an in-process agent |
 | `SSHConsoleService` | `sshConsoleService` | Loopback WebSocket bridge for an xterm.js console to SSH |
 | `SSHLocalService` | `sshLocalService` | Read-only discovery of local `ssh_config`/agent identities |
-| `StorageService` | `storageService` | — |
-| `NotificationService` | `notificationService` | — |
+| `StorageService` | `storageService` | LUKS encrypted volume operations |
+| `NotificationService` | `notificationService` | Desktop notification delivery, wraps `notify.Notifier` |
 | `SealService` | `sealService` | Barrier-backed encrypted storage, auto-selected backend |
-| `SealProtectionService` | `sealProtectionSvc` | UI-level access gating for seal operations |
+| `SealProtectionService` | `sealProtectionSvc` | Sealed data status |
 | `AutoUnsealService` | `autoUnsealService` | Orchestrates sealed auto-unseal, coordinating `SealService` + `StorageService` |
 | `BarrierAutoUnsealService` | `barrierAutoUnsealService` | Barrier auto-unseal through a named TPM policy the TPM enforces |
 | `OIDCService` | `oidcService` | xKey's local OIDC providers, browser logins and refresh loops; unaffected by a server connection |
 | `OIDCServerService` | `oidcServerService` | The connected xkmsd's server-side OIDC credentials; follows the server connection through `applyConnectionEvent` and copies access tokens through `ClipboardService` |
-| `ClipboardService` | `clipboardService` | — |
+| `ClipboardService` | `clipboardService` | Clipboard with automatic clearing of sensitive data |
 | `TrustService` | `trustService` | Trust store operations |
 | `SetupWizardService` | `setupWizardService` | First-run setup, composing `StorageService`/`TPMService`/`PINService`/etc. |
-| `PINService` | `pinService` | — |
+| `PINService` | `pinService` | Thin wrapper over the unified `qrdbsdk.PINService`, adding the Wails context and audit logging |
 | `BarrierService` | `barrierService` | Cross-platform encrypted storage, automatic strategy selection |
-| `AuthService` | `authService` | App-lock / SO-PIN gate |
+| `AuthService` | `authService` | Authentication state: a User PIN or SO PIN gate in enterprise mode, no gate in personal mode |
 | `BrowserService` | `browserService` | Optional; appended only if non-nil |
 | `SecureBrowserService` | `secureBrowserService` | Optional; browser profile configuration |
 | `APIExplorerService` | `apiExplorerService` | Optional; authenticated HTTP client via ServerRegistry/TrustStore |
@@ -71,24 +71,23 @@ call — it blocks until the application exits.
 | `AgentService` | `agentService` | Concurrent-safe agent operations |
 | `AutoFillService` | `autofillService` | AutoFill extension policy |
 | `PairingService` | `pairingService` | Browser-extension pairing (distinct from phone pairing) |
-| `AppLockService` | `appLockService` | App-lock for installations with no barrier at all |
+| `AppLockService` | `appLockService` | Global app lock: locking seals the barrier, unlocking unseals it; the PIN path is for installations with no barrier |
 | `PKCS11Service` | `pkcs11Service` | — |
-| `PasswordProtectionService` | `passwordProtectionSvc` | UI-level access gating (same pattern as `SealProtectionService`) |
+| `PasswordProtectionService` | `passwordProtectionSvc` | Password store status and export |
 | `TeamService` | `teamService` | Team management |
-| `CertificateService` | `certificateService` | — |
+| `CertificateService` | `certificateService` | Certificate listing |
 | `SecurityFactorService` | `securityFactorService` | Proxies to the connected platform server's REST API |
 
 (Descriptions are each service's own doc comment, condensed; see the cited
-file for the full comment. "—" means the doc comment did not add detail
-beyond the type name.)
+file for the full comment. "—" means the type has no doc comment.)
 
 ## Invariants
 
 - **Every service in the `Bind` slice must be non-nil**, or Wails panics at
   startup — which is why `browserService`, `secureBrowserService`, and
   `apiExplorerService` are only appended when non-nil rather than always
-  included (`Run()` in `app.go`): those three can fail to initialize on some
-  platforms.
+  included (`Run()` in `app.go`): `NewApp` leaves `apiExplorerService` nil,
+  with a logged warning, when `NewAPIExplorerService` fails.
 - **Local and server OIDC never mix.** `OIDCService` keeps xKey's local
   providers exactly as without a server; `OIDCServerService` reaches only the
   connected xkmsd (`SetClient` on `server:connected`, `SetClient(nil)` on
@@ -238,7 +237,7 @@ This design system ensures visual parity between the xKey Desktop GUI and the An
 - Surfaces carry warm ivory undertones for refined legibility
 - Security indicators use intentional, curated status colors
 - Dark theme uses navy-charcoal, never pure black
-- All colors tested for WCAG AA+ contrast compliance
+- Color pairs are checked against WCAG AA; see [Color Contrast](#color-contrast)
 
 ---
 
@@ -501,6 +500,9 @@ This design system ensures visual parity between the xKey Desktop GUI and the An
   /* Gradients */
   --gradient-primary: linear-gradient(135deg, #0D1442 0%, #1A237E 100%);
   --gradient-secondary: linear-gradient(135deg, #C68400 0%, #FFB300 100%);
+  --gradient-tertiary: linear-gradient(135deg, #00695C 0%, #00897B 100%);
+  --gradient-premium: linear-gradient(135deg, #0D1442 0%, #1A237E 50%, #C68400 100%);
+  --gradient-security: linear-gradient(135deg, #00695C 0%, #0D1442 100%);
 
   /* Outline */
   --color-outline: #938F99;
@@ -512,6 +514,11 @@ This design system ensures visual parity between the xKey Desktop GUI and the An
   --color-inverse-primary: #1A237E;
 
   --color-surface-tint: #C5CAE9;
+
+  /* Scrim */
+  --color-scrim-light: rgba(0, 0, 0, 0.2);
+  --color-scrim-medium: rgba(0, 0, 0, 0.4);
+  --color-scrim-heavy: rgba(0, 0, 0, 0.6);
 }
 ```
 
@@ -521,7 +528,7 @@ This design system ensures visual parity between the xKey Desktop GUI and the An
 
 ```javascript
 // tailwind.config.js
-module.exports = {
+export default {
   content: ['./src/**/*.{html,js,svelte,ts}'],
   darkMode: ['class', '[data-theme="dark"]'],
   theme: {
@@ -629,11 +636,13 @@ module.exports = {
         'xkey-sm': '8px',
         'xkey-md': '12px',
         'xkey-lg': '16px',
+        'xkey-xl': '24px',
       },
       boxShadow: {
         'xkey-sm': '0 1px 2px 0 rgba(0, 0, 0, 0.05)',
         'xkey-md': '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
         'xkey-lg': '0 10px 15px -3px rgba(0, 0, 0, 0.1)',
+        'xkey-xl': '0 20px 25px -5px rgba(0, 0, 0, 0.1)',
       },
       fontFamily: {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
@@ -696,256 +705,55 @@ module.exports = {
 
 ### Components
 
+The components are in `frontend/src/lib/components`.
+
 #### Card
 
 ```svelte
 <!-- Card.svelte -->
-<script lang="ts">
-  export let variant: 'elevated' | 'outlined' | 'security' = 'elevated';
-</script>
-
-<div
-  class="rounded-xkey-lg p-4 {variant === 'elevated'
-    ? 'bg-surface-container-low shadow-xkey-md'
-    : variant === 'outlined'
-    ? 'border border-outline-variant bg-surface'
-    : 'border-2 border-tertiary bg-surface'}"
->
-  <slot />
-</div>
-
-<style>
-  /* Elevated card */
-  .card-elevated {
-    background: var(--color-surface-container-low);
-    border-radius: 16px;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-    padding: 16px;
-  }
-
-  /* Outlined card */
-  .card-outlined {
-    background: var(--color-surface);
-    border: 1px solid var(--color-outline-variant);
-    border-radius: 16px;
-    padding: 16px;
-  }
-
-  /* Security card (teal accent) */
-  .card-security {
-    background: var(--color-surface);
-    border: 2px solid var(--color-tertiary);
-    border-radius: 16px;
-    padding: 16px;
-  }
-</style>
+<Card variant="outlined" padding="md" hoverable>...</Card>
 ```
+
+- `variant`: `elevated` (default), `outlined`, `security` or `gradient`. `padding`: `sm`, `md` or `lg` (12, 16 or 24px). `hoverable`: off by default.
+- Radius: `--radius-lg`.
+- Elevated: `--color-surface-container-low` with `--shadow-sm`.
+- Outlined: 1px `--color-outline-variant` border. Security: 2px `--color-tertiary` border.
+- Gradient: `--gradient-primary` with `--color-on-primary` text.
 
 #### Button
 
 ```svelte
 <!-- Button.svelte -->
-<script lang="ts">
-  export let variant: 'primary' | 'secondary' | 'tertiary' | 'outline' | 'text' | 'danger' = 'primary';
-  export let size: 'sm' | 'md' | 'lg' = 'md';
-  export let disabled = false;
-</script>
-
-<button
-  class="btn btn-{variant} btn-{size}"
-  {disabled}
-  on:click
->
-  <slot />
-</button>
-
-<style>
-  .btn {
-    font-family: var(--font-sans);
-    font-weight: 500;
-    border-radius: 12px;
-    cursor: pointer;
-    transition: all 0.2s ease;
-  }
-
-  .btn-sm { padding: 8px 16px; font-size: 14px; }
-  .btn-md { padding: 12px 24px; font-size: 14px; min-height: 48px; }
-  .btn-lg { padding: 16px 32px; font-size: 16px; }
-
-  .btn-primary {
-    background: var(--color-primary);
-    color: var(--color-on-primary);
-    border: none;
-  }
-  .btn-primary:hover { background: var(--color-primary-40); }
-
-  .btn-secondary {
-    background: var(--color-secondary);
-    color: var(--color-on-secondary);
-    border: none;
-  }
-  .btn-secondary:hover { background: var(--color-secondary-80); }
-
-  .btn-tertiary {
-    background: var(--color-tertiary);
-    color: var(--color-on-tertiary);
-    border: none;
-  }
-  .btn-tertiary:hover { background: var(--color-tertiary-50); }
-
-  .btn-outline {
-    background: transparent;
-    color: var(--color-primary);
-    border: 1px solid var(--color-outline);
-  }
-  .btn-outline:hover { background: var(--color-primary-95); }
-
-  .btn-text {
-    background: transparent;
-    color: var(--color-primary);
-    border: none;
-  }
-  .btn-text:hover { background: var(--color-primary-95); }
-
-  .btn-danger {
-    background: var(--color-error);
-    color: var(--color-on-error);
-    border: none;
-  }
-  .btn-danger:hover { background: #9A0007; }
-
-  .btn:disabled {
-    opacity: 0.38;
-    cursor: not-allowed;
-  }
-</style>
+<Button variant="primary" size="md" loading={saving} on:click={save}>Save</Button>
 ```
+
+- `variant`: `primary` (default), `secondary`, `tertiary`, `outline`, `text` or `danger`.
+- `size`: `sm`, `md` (default) or `lg`: height 32, 40 or 48px, horizontal padding 16, 24 or 32px, font 12, 14 or 16px. The `text` variant always has 12px horizontal padding.
+- `disabled`, `loading` (shows a spinner), `icon`, `type` and `fullWidth`.
+- Radius: `--radius-xl`. Font weight: 500. Disabled opacity: 0.38.
 
 #### Status Badge
 
 ```svelte
 <!-- StatusBadge.svelte -->
-<script lang="ts">
-  export let status: 'connected' | 'disconnected' | 'advertising' | 'error' | 'pairing' | 'verified' | 'warning';
-</script>
-
-<span class="badge badge-{status}">
-  <span class="indicator"></span>
-  <slot />
-</span>
-
-<style>
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-weight: 500;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .indicator {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-  }
-
-  .badge-connected {
-    background: var(--color-security-verified-container);
-    color: var(--color-on-security-verified-container);
-  }
-  .badge-connected .indicator { background: var(--color-security-verified); }
-
-  .badge-disconnected {
-    background: var(--color-security-neutral-container);
-    color: var(--color-on-security-neutral-container);
-  }
-  .badge-disconnected .indicator { background: var(--color-security-neutral); }
-
-  .badge-advertising {
-    background: var(--color-security-warning-container);
-    color: var(--color-on-security-warning-container);
-  }
-  .badge-advertising .indicator {
-    background: var(--color-security-warning);
-    animation: pulse 2s infinite;
-  }
-
-  .badge-error {
-    background: var(--color-security-danger-container);
-    color: var(--color-on-security-danger-container);
-  }
-  .badge-error .indicator { background: var(--color-security-danger); }
-
-  .badge-pairing {
-    background: var(--color-primary-container);
-    color: var(--color-on-primary-container);
-  }
-  .badge-pairing .indicator {
-    background: var(--color-primary-60);
-    animation: pulse 1.5s infinite;
-  }
-
-  .badge-verified {
-    background: var(--color-security-verified-container);
-    color: var(--color-on-security-verified-container);
-  }
-  .badge-verified .indicator { background: var(--color-security-verified); }
-
-  .badge-warning {
-    background: var(--color-security-warning-container);
-    color: var(--color-on-security-warning-container);
-  }
-  .badge-warning .indicator { background: var(--color-security-warning); }
-
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
-  }
-</style>
+<StatusBadge status="connected" label="Connected" />
 ```
+
+- `status`: `connected`, `paired`, `disconnected` (default), `advertising`, `error`, `pairing`, `verified`, `unverified`, `warning`, `neutral`, `success` or `inactive`.
+- `success` looks like `verified`, and `inactive` looks like `disconnected`.
+- Radius: `--radius-full`. Padding: 4px 12px. The dot is 8px wide.
+- The dot pulses for `connected` (2s), `advertising` (1.5s) and `pairing` (1s).
 
 #### Header with Gradient
 
 ```svelte
 <!-- GradientHeader.svelte -->
-<script lang="ts">
-  export let title: string;
-  export let subtitle: string = '';
-</script>
-
-<header class="gradient-header">
-  <h1>{title}</h1>
-  {#if subtitle}
-    <p>{subtitle}</p>
-  {/if}
-  <slot />
-</header>
-
-<style>
-  .gradient-header {
-    background: var(--gradient-primary);
-    color: var(--color-on-primary);
-    padding: 24px 32px;
-    border-radius: 0 0 24px 24px;
-  }
-
-  h1 {
-    font-size: 28px;
-    font-weight: 500;
-    margin: 0;
-  }
-
-  p {
-    font-size: 14px;
-    opacity: 0.9;
-    margin: 4px 0 0;
-  }
-</style>
+<GradientHeader title="Settings" subtitle="Configure xKey">...</GradientHeader>
 ```
+
+- The slot is placed on the right.
+- Background: `--gradient-primary`. Padding: 24px 32px. Bottom radius: `--radius-xl`.
+- Title: `text-headline-medium`, weight 600, white. Subtitle: `text-body-large`, white at 80%.
 
 ---
 
@@ -954,7 +762,7 @@ module.exports = {
 Use Material Design Icons for consistency with Android. Install via:
 
 ```bash
-npm install @mdi/js @mdi/svelte
+npm install @mdi/js
 ```
 
 #### Common Icons
@@ -963,10 +771,11 @@ npm install @mdi/js @mdi/svelte
 |------|----------|-------|
 | 🔑 | `mdiKey` | Keys, credentials |
 | 📱 | `mdiCellphone` | Phone backend |
-| 🛡️ | `mdiShield` | FIDO2, security |
+| 🛡️ | `mdiShieldCheckOutline` | FIDO2, security |
 | 🔢 | `mdiNumeric` | OATH TOTP |
-| 💳 | `mdiCreditCard` | PIV certificates |
-| 🔒 | `mdiLock` | TPM, locked |
+| 💳 | `mdiCreditCardOutline` | PIV certificates |
+| 🔲 | `mdiChip` | TPM |
+| 🔒 | `mdiLock` | Locked |
 | ⚙️ | `mdiCog` | Settings |
 | 📋 | `mdiClipboardTextOutline` | Audit log |
 | ✓ | `mdiCheck` | Success, verified |
@@ -1024,6 +833,7 @@ breakpoints (`sm:` … `2xl:` prefixes):
 :focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
+  border-radius: 4px;
 }
 
 /* High contrast focus for dark theme */
@@ -1038,11 +848,11 @@ The light theme's color pairs against WCAG AA (4.5:1 for normal text, 3:1 for la
 
 | Foreground | Background | Ratio | Pass |
 |------------|------------|-------|------|
-| on-primary | primary | 12.6:1 | AAA |
-| on-secondary | secondary | 7.2:1 | AAA |
+| on-primary | primary | 13.2:1 | AAA |
+| on-secondary | secondary | 7.8:1 | AAA |
 | on-tertiary | tertiary | 4.3:1 | AA large text only |
-| on-surface | surface | 14.1:1 | AAA |
-| on-background | background | 14.1:1 | AAA |
+| on-surface | surface | 16.7:1 | AAA |
+| on-background | background | 16.7:1 | AAA |
 
 ---
 

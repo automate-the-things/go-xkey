@@ -721,6 +721,18 @@ func TestSSHConsole_AliasOnlyProfileUsesTheSSHConfiguration(t *testing.T) {
 		require.NoError(t, cmd.Flags().Set("port", "2200"))
 		assert.Equal(t, 2200, mustResolveSSHConsole(t, cmd, "by-alias").port)
 	})
+	t.Run("stored host equal to the alias", func(t *testing.T) {
+		store, closeStore, err := xkeyProfileStore(nil)
+		require.NoError(t, err)
+		err = store.Add(&sshsdk.Profile{
+			Name: "same", Host: "bastion", Port: 22, KeySource: "local", KeyOwner: "local", SSHConfigAlias: "bastion",
+		})
+		closeStore()
+		require.NoError(t, err)
+
+		require.NoError(t, runSSHConsole(sshConsoleTestCmd(), []string{"same"}))
+		assert.Equal(t, "deploy", <-server.users)
+	})
 	t.Run("connect leaves the alias to ssh", func(t *testing.T) {
 		runs := recordSSHClientRuns(t)
 		require.NoError(t, runSSHConnect(newSSHConnectCmd(t), []string{"by-alias"}))

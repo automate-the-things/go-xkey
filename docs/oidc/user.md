@@ -21,7 +21,8 @@ stores the resulting session. `xkey oidc token` shows what was stored;
 If you'll use the same provider repeatedly, save it once and log in by name:
 
 ```bash
-xkey oidc providers add --name google --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID
+xkey oidc providers add --name google --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID \
+  --scopes "openid,profile,email"
 xkey oidc login --provider google
 ```
 
@@ -103,7 +104,10 @@ environment variables (`OIDC_ACCESS_TOKEN`, `OIDC_REFRESH_TOKEN`,
 it keeps its own session store (`--session-store`) holding the refresh token
 and the DPoP private key. When the TPM holds the key, the session still holds
 the refresh token. In place of the private key it holds the kind of the key, the
-reference that finds it and the thumbprint of its public key.
+reference that finds it and the thumbprint of its public key. Every session also
+holds the region, the profile, the access key ID and the expiry time of the
+credentials from the login. It does not hold the secret access key or the session
+token.
 The store follows the identical barrier-or-fallback
 behavior described above: barrier-encrypted when `xkey barrier init` has
 been run, an unencrypted file with one warning otherwise, and an explicit
@@ -139,12 +143,18 @@ setup and the steps after such a change, see
 ## Using a specific directory instead of the barrier
 
 ```bash
-xkey oidc login --provider google --token-store /tmp/scratch-tokens
+xkey oidc login --issuer https://accounts.google.com --client-id YOUR_CLIENT_ID \
+  --token-store /tmp/scratch/tokens
 ```
 
 An explicit `--token-store <dir>` always writes an unencrypted store in that exact directory,
 whether or not a barrier is initialized — useful for a throwaway or
 scripted session you don't want mixed in with your normal one.
+
+Give the same `--token-store` to `token`, `refresh`, `logout`, `status` and
+`stop`. The saved providers (`oidc-providers.json`), `pids/` and `logs/` are
+then in the parent directory (here `/tmp/scratch`), so `--provider` finds only a
+provider that was added with the same `--token-store`.
 
 ## Server credentials in the GUI
 
@@ -194,7 +204,8 @@ All authorization flows use PKCE (Proof Key for Code Exchange) for secure public
 # Add a provider (saves configuration for reuse)
 xkey oidc providers add --name google \
   --issuer https://accounts.google.com \
-  --client-id YOUR_CLIENT_ID
+  --client-id YOUR_CLIENT_ID \
+  --scopes "openid,profile,email"
 
 # Login using saved provider (simplest!)
 xkey oidc login --provider google
@@ -266,7 +277,8 @@ xkey oidc login \
 ```bash
 xkey oidc providers add --name google \
   --issuer https://accounts.google.com \
-  --client-id YOUR_CLIENT_ID.apps.googleusercontent.com
+  --client-id YOUR_CLIENT_ID.apps.googleusercontent.com \
+  --scopes "openid,profile,email"
 
 xkey oidc login --provider google
 ```
@@ -394,7 +406,7 @@ xkey oidc login --provider okta --auto-refresh 1800 --background
 
 ```bash
 # Add standard OIDC
-xkey oidc providers add --name google --issuer URL --client-id ID
+xkey oidc providers add --name google --issuer URL --client-id ID --scopes "openid,profile,email"
 
 # Add AWS
 xkey oidc providers add --name aws-prod --type aws --region us-east-1
@@ -421,7 +433,7 @@ xkey oidc stop NAME
 # Stop all
 xkey oidc stop --all
 
-# View logs
+# View logs (AWS logins write to ~/.xkey/logs/aws-REGION.log)
 tail -f ~/.xkey/logs/NAME.log
 ```
 

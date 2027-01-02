@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — User Guide
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Set up the barrier
@@ -69,7 +69,8 @@ TPM under the platform PCR policy, so every later unseal logs in to the
 token unattended.
 
 Once initialized, every barrier-aware command (`xkey oath`, `xkey backup`,
-`xkey fido2 --storage barrier`, the OIDC token store, `xkey extension
+`xkey fido2 --storage barrier`, `xkey ssh`, the OIDC token store, AWS
+sessions, software PIV keys, password vault key factors, `xkey extension
 serve`) encrypts its data at rest automatically. Of those, only `xkey
 extension serve` opens a cloud KMS or `pkcs11` barrier: the others do not set
 up those strategies, so their unseal fails with "strategy unavailable". A
@@ -116,7 +117,9 @@ From then on:
 # An agent runs this instead of ever touching a password:
 xkey barrier unseal --auto
 
-# On a `tpm2` barrier, this headless daemon tries the same thing automatically:
+# On a `tpm2` barrier, this headless daemon tries the same thing automatically.
+# It refuses to start until local app access is on, which is off by default:
+xkey app-access enable
 xkey extension serve --socket /run/xkey/xkey.sock
 ```
 
@@ -130,6 +133,10 @@ value will do; it is not the barrier password:
 XKEY_BARRIER_PASSWORD=unused xkey fido2 --storage barrier
 ```
 
+The other commands in the list above, except `xkey extension serve`, also need
+a password before they open a `tpm2` barrier and do not use its value. In a
+terminal they prompt; without one, set `XKEY_BARRIER_PASSWORD`.
+
 On a `software` barrier `fido2` never tries the policy and needs the real
 barrier password.
 
@@ -140,7 +147,7 @@ degrading: on a `tpm2` barrier, `xkey extension serve` and `xkey fido2` log a
 warning naming the refusal, then retry a direct TPM unseal with an empty
 password, which a barrier made by `xkey barrier init` refuses, so the command
 stops with an error. They do not fall back to the barrier password; only
-`xkey barrier unseal` accepts it. This is something an operator will notice,
+`xkey barrier unseal` and the GUI accept it. This is something an operator will notice,
 not something that quietly stops protecting the barrier. The check is the
 TPM's: xKey never compares PCRs itself.
 
@@ -197,11 +204,28 @@ One line is printed per policy branch, and the command exits with an error
 when the policy is not satisfied.
 
 If the new boot state is trusted (you made the update deliberately), unseal
-once with the password and re-approve the policy — nothing is re-sealed:
+once with the password and seal it again under a new policy. A PCR policy
+cannot be re-approved from the current PCR values:
 
 ```bash
-xkey tpm policy update boot-policy
+xkey barrier unseal                                    # asks for the barrier password
 ```
+
+```bash
+xkey tpm policy create boot-policy-2 --pcrs 0,2,4,7    # captures the new values
+```
+
+```bash
+xkey tpm policy auto-unseal boot-policy-2              # asks for the password and seals it again
+```
+
+```bash
+xkey tpm policy delete boot-policy                     # when nothing else is bound to it
+```
+
+On an xkmsd with a reference signer, a planned update can be approved before
+it happens, from the update's signed CoRIM; then nothing is sealed again. See
+[cli.md](cli.md#examples).
 
 If it isn't trusted, leave the policy as-is: auto-unseal keeps refusing
 until someone investigates, which is the intended fail-safe behavior. To

@@ -150,6 +150,25 @@ func TestKeys_SecondRequestForANameIsRefused(t *testing.T) {
 	}
 }
 
+// TestKeys_NameOfInvalidUTF8IsRefused verifies that no key is made for a name
+// that a stored record cannot hold.
+func TestKeys_NameOfInvalidUTF8IsRefused(t *testing.T) {
+	ctx := context.Background()
+	storage := xkms.NewStorageMemory()
+	store := newTestKeyStore(t, KeyStoreConfig{Storage: storage})
+	var field *HoldingFieldError
+	if _, err := store.Make(ctx, "ops\xff", KeyBackendSoftware, ""); !errors.As(err, &field) || field.Field != "name" {
+		t.Fatalf("Make = %v, want an error about the name", err)
+	}
+	stored, err := storage.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(stored) != 0 {
+		t.Fatalf("a refused request left %d entries", len(stored))
+	}
+}
+
 // caselessStorage takes keys that differ only in case for the same key, as a
 // file system can do.
 type caselessStorage struct{ xkms.StorageBackend }

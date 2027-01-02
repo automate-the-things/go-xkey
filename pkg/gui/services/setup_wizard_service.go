@@ -1040,6 +1040,11 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			}
 		}
 
+		// After the fallback, which drops what the hardware attempt reported.
+		if barrierInitialized {
+			s.recordBarrierBinding(barrierPW == choices.UserPin, result)
+		}
+
 		// Detect a silent hardware->passphrase downgrade. This happens when the
 		// user requested hardware-backed sealing (tpm2 / pkcs11 / tpm_sealed) but
 		// the hardware strategy was unavailable or failed (e.g. TPM_RC_BAD_AUTH,
@@ -1455,6 +1460,32 @@ func (s *SetupWizardService) initBarrier(
 	}
 }
 
+// recordBarrierBinding records, in the barrier that setup has just opened,
+// whether the value that opened it is the user PIN. It replaces any record
+// there. A barrier sealed by hardware has no password to bind and gets no
+// record, so the barrier's own strategy decides, not the requested one. A
+// record that cannot be written fails the setup; the next run opens the
+// barrier again and writes it.
+func (s *SetupWizardService) recordBarrierBinding(userPIN bool, result *SetupResult) {
+	var err error
+	switch s.barrierSvc.persistedStrategy() {
+	case string(xkms.StrategyPassphrase):
+		binding := BarrierPINBindingOwnPassword
+		if userPIN {
+			binding = BarrierPINBindingUserPIN
+		}
+		err = s.barrierSvc.writePINBinding(binding)
+	case "":
+		err = &ErrBarrierStrategyUnavailable{Strategy: ""}
+	}
+	if err != nil {
+		slog.Error("wizard: barrier password record not written", "error", err)
+		result.Errors = append(result.Errors,
+			fmt.Sprintf("barrier password record could not be written: %v", err))
+		result.Success = false
+	}
+}
+
 // checkBarrierStorage refuses a data directory that prepareBarrierStorage would
 // refuse, and changes nothing.
 func (s *SetupWizardService) checkBarrierStorage() error {
@@ -1786,6 +1817,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if s.barrierSvc != nil {
 		barrierPW := choices.BarrierPassword
 		barrierInitialized, _, _ = s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
+		if barrierInitialized {
+			// There is no user PIN yet: onboarding sets it.
+			s.recordBarrierBinding(false, result)
+		}
 	} else {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	}
@@ -2020,6 +2055,9 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 			}
 		} else {
 			barrierInitialized = true
+		}
+		if barrierInitialized {
+			s.recordBarrierBinding(barrierPW == choices.UserPIN, result)
 		}
 	}
 

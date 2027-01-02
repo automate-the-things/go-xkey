@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,15 +141,21 @@ func TestAWSSessionStore_LockFile(t *testing.T) {
 	})
 
 	t.Run("cannot be locked", func(t *testing.T) {
-		if !platformLocksFiles(runtime.GOOS) {
-			t.Skip("no file lock on this platform")
-		}
 		store, _ := newAWSTestSessionStore(t, "first")
 		errNoLock := errors.New("no locks available")
 		previous := awsSessionFileLock
 		awsSessionFileLock = func(*os.File) error { return errNoLock }
 		t.Cleanup(func() { awsSessionFileLock = previous })
-		refused(t, store, errNoLock)
+		if platformLocksFiles(runtime.GOOS) {
+			refused(t, store, errNoLock)
+			return
+		}
+
+		// Without a file lock on the platform, the save goes on.
+		require.NoError(t, awsRefreshTokenSaver(store, "first")("second"))
+		stored, err := store.Load()
+		require.NoError(t, err)
+		assert.Equal(t, "second", stored.RefreshToken)
 	})
 }
 
@@ -310,8 +315,7 @@ func TestRunAWSAutoRefresh_FailedSaveIsTheStatusUntilASaveSucceeds(t *testing.T)
 			store, sessionStore := newAWSTestSessionStore(t, "seed-refresh")
 			credentialsFile := filepath.Join(t.TempDir(), "credentials")
 			pidFile := getAWSPIDFile(sessionStore, "us-east-1", "")
-			require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0o700))
-			require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600))
+			startWorkerProcess(t, withShellAsWorker(t), pidFile, "", "oidc", "aws", "--background-worker", "--region", "us-east-1")
 
 			var failed *OIDCRefreshStatus
 			var shown, credentials string

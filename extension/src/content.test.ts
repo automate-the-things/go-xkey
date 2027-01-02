@@ -167,7 +167,8 @@ function openPage(content: El[], background: Background = {}, path = '/') {
       runtime: {
         onMessage: { addListener() {} },
         sendMessage: async (message: Message) => {
-          sent.push(JSON.parse(JSON.stringify(message)));
+          // Every page asks this once when it opens; `sent` has the rest.
+          if (message.type !== 'pending_offer') sent.push(JSON.parse(JSON.stringify(message)));
           return background[message.type]?.(message);
         },
       },
@@ -322,6 +323,53 @@ test('dismissing the update changes nothing', async () => {
   const page = await submit({ check_credential: otherPassword });
   await page.press('Dismiss');
   assert.deepEqual(page.sentTypes(), ['check_credential']);
+});
+
+test('every answer to the prompt ends the offer for the next page', async () => {
+  const background = {
+    check_credential: () => ({ type: 'check_result', exists: false, offer_id: 'offer-1' }),
+    save_credential: () => ({ type: 'save_result', success: true }),
+  };
+  for (const label of ['Save', 'Never for this site', 'Dismiss']) {
+    const page = await submit(background);
+    await page.press(label);
+    assert.deepEqual(page.sent.filter((m) => m.type === 'drop_offer'), [{ type: 'drop_offer', offer_id: 'offer-1' }]);
+  }
+});
+
+/** Open the page that a form post loads, with an offer that waits for it. */
+async function nextPage(offer: Record<string, unknown> | undefined, background: Background = {}) {
+  const page = openPage([], { pending_offer: () => ({ type: 'pending_offer', offer }), ...background }, '/welcome');
+  await settle();
+  return page;
+}
+const waiting = { id: 'offer-1', domain: 'example.com', username: 'alice', expires_in_ms: 50_000 };
+
+test('shows the offer that an earlier page left, and accepts it', async () => {
+  const page = await nextPage(waiting, { accept_offer: () => ({ type: 'save_result', success: true }) });
+  assert.match(page.text('xkey-save-prompt') ?? '', /Save credentials for alice on example\.com/);
+  await page.press('Save');
+  assert.deepEqual(page.sent, [{ type: 'accept_offer', offer_id: 'offer-1' }]);
+  assert.equal(page.text('xkey-save-prompt'), null);
+  assert.equal(page.text('xkey-message-hint'), null);
+});
+
+test('shows the update that an earlier page left, and dismisses it', async () => {
+  const page = await nextPage({ ...waiting, existing_id: 'id-1' });
+  assert.deepEqual(page.buttons(), ['Update password', 'Never for this site', 'Dismiss']);
+  await page.press('Dismiss');
+  assert.deepEqual(page.sent, [{ type: 'drop_offer', offer_id: 'offer-1' }]);
+});
+
+test('says so when the offer of an earlier page has ended', async () => {
+  const page = await nextPage(waiting, { accept_offer: () => ({ type: 'error', message: 'The offer has ended' }) });
+  await page.press('Save');
+  assert.match(page.text('xkey-message-hint') ?? '', /The offer has ended/);
+});
+
+test('shows no prompt on a page without an offer', async () => {
+  const page = await nextPage(undefined);
+  assert.equal(page.text('xkey-save-prompt'), null);
 });
 
 test('offers the update when a save finds the login with another password', async () => {

@@ -1,6 +1,6 @@
 # Platform Trust — User Guide
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What this is for
@@ -24,7 +24,7 @@ the pin does not verify, nothing is stored, and that is the feature working:
 
 ```
 $ xkey trust import-platform kms.example.com:8443
-Error: trust: invalid fetch arguments: --spki-pin is required (no trust-on-first-use path)
+Error: trust: import-platform failed: trust: invalid fetch arguments: --spki-pin is required (no trust-on-first-use path)
 ```
 
 `import-platform` is a shorthand for `xkey trust fetch` against the canonical
@@ -89,6 +89,8 @@ xkey trust classify <fingerprint> --purpose bootstrap-ca
 | `user-ca` | user and client certificates |
 | `bootstrap-ca` | the trust-bootstrap path |
 | `idevid-issuer` | IDevID issuance |
+| `image-signer` | anchoring the signer chains of platform images |
+| `vm-vendor` | anchoring confidential-VM evidence (AMD SEV-SNP, Intel TDX) |
 | `synced` | nothing — received from a paired device by sync, quarantined until reclassified |
 
 A certificate a paired phone sent during sync shows up as `synced`. It is
@@ -121,15 +123,17 @@ certificate classified `general`, `user-ca` or `bootstrap-ca`.
 
 ```
 sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>
-sudo xkey trust uninstall <fingerprint>
+sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust uninstall <fingerprint>
 ```
 
 Both need root. Under `sudo`, xkey would look for its trust store in root's
-home, so `install` is given your data directory (`~/.xkey/data` unless you set
-`XKEY_HOME` or `XKEY_DATA_DIR`). `install` writes into your **operating system and browser (NSS) trust stores**.
-After it, every application on the machine trusts that certificate — not just
+home, so both are given your data directory (`~/.xkey/data` unless you set
+`XKEY_HOME` or `XKEY_DATA_DIR`). When your configuration sets `trust.store_path`,
+give that file with `--config` instead. `install` writes into your **operating system trust store**.
+After it, every application that uses that store trusts the certificate — not just
 xkey. That is usually what you want, and it is worth knowing you did it:
-removing xkey later does not undo it. `uninstall` does.
+removing xkey later does not undo it. `uninstall` does. `install` does not
+write to the NSS database of a browser.
 
 `xkey trust import-platform --install-system` runs the fetch and this install
 step together, for any self-signed root certificate the bundle contains. It
@@ -178,8 +182,8 @@ import — is already filed as `bootstrap-ca`. Classify only to give it another 
 | `trust bootstrap` fails with `trust: bootstrap method server URL differs from trust.bootstrap.server_url` | a method has another URL than the shared one | give both the same URL |
 | `trust bootstrap` fails with `trust: invalid bootstrap settings` | a value in `trust.bootstrap` has the wrong type, for example a list or a number where a text belongs | correct the value the error names; put quotes around keys, pins and times |
 | a TPM attestation is rejected | the manufacturer anchor is missing or misclassified | add the right anchor; do not reclassify an unrelated one |
-| the browser still does not trust it | classified but not installed | `sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>` |
-| a certificate is still trusted after removing xkey | `install` wrote to the system store | `sudo xkey trust uninstall <fingerprint>` before removing |
+| the browser still does not trust it | classified but not installed, or the browser does not use the operating system store | `sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust install <fingerprint>`; for the second case see [`../browser-trust-injection/user.md`](../browser-trust-injection/user.md) |
+| a certificate is still trusted after removing xkey | `install` wrote to the system store | `sudo env XKEY_DATA_DIR="$HOME/.xkey/data" xkey trust uninstall <fingerprint>` before removing |
 | `classify` refuses to run | `--purpose` is required | pass it deliberately |
 
 ## Where to go next

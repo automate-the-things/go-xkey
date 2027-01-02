@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -40,7 +41,7 @@ func TestLinkKey_HeldByTheTPM(t *testing.T) {
 	// The barrier is there to show that the TPM comes first.
 	store := &LinkKeyStore{TPM: enrollmentTPM(t), Barrier: xorTestBarrier{key: 0x5A}}
 
-	for _, keyType := range []LinkKeyType{LinkKeyECDSAP256, LinkKeyECDSAP384} {
+	for _, keyType := range []LinkKeyType{"", LinkKeyECDSAP256} {
 		t.Run(string(keyType), func(t *testing.T) {
 			record, err := store.Create(keyType)
 			require.NoError(t, err)
@@ -85,6 +86,168 @@ func TestLinkKey_HeldByTheTPM(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, LinkKeyHeldByBarrier, record.HeldBy)
 	})
+}
+
+// loadedTPMKeys returns the handles of the keys in the TPM's memory.
+func loadedTPMKeys(t *testing.T, tpm xkms.TrustedPlatformModule) []gotpm2.TPMHandle {
+	t.Helper()
+	response, err := gotpm2.GetCapability{
+		Capability:    gotpm2.TPMCapHandles,
+		Property:      uint32(gotpm2.TPMHTTransient) << 24,
+		PropertyCount: 64,
+	}.Execute(tpm.Transport())
+	require.NoError(t, err)
+	handles, err := response.CapabilityData.Data.Handles()
+	require.NoError(t, err)
+	return handles.Handle
+}
+
+func TestLinkKey_OpenLeavesNoKeyLoaded(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	store := &LinkKeyStore{TPM: tpm}
+	record, err := store.Create("")
+	require.NoError(t, err)
+
+	before := loadedTPMKeys(t, tpm)
+	openTestLinkKey(t, store, record)
+	assert.Equal(t, before, loadedTPMKeys(t, tpm))
+}
+
+func TestLinkKey_OpenRefusesADamagedPrivateBlob(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	store := &LinkKeyStore{TPM: tpm}
+	record, err := store.Create("")
+	require.NoError(t, err)
+	private, err := base64.StdEncoding.DecodeString(record.TPMPrivateBlob)
+	require.NoError(t, err)
+	private[len(private)-1] ^= 0x01
+	record.TPMPrivateBlob = base64.StdEncoding.EncodeToString(private)
+
+	before := loadedTPMKeys(t, tpm)
+	key, err := store.Open(record)
+	require.ErrorIs(t, err, ErrLinkKeyTPMLoadFailed)
+	assert.Nil(t, key)
+	assert.Equal(t, before, loadedTPMKeys(t, tpm))
+}
+
+func TestLinkKey_OpenRefusesAPrivateBlobOfTheWrongLength(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	store := &LinkKeyStore{TPM: tpm}
+	record, err := store.Create("")
+	require.NoError(t, err)
+	private, err := base64.StdEncoding.DecodeString(record.TPMPrivateBlob)
+	require.NoError(t, err)
+	wrongLength := append([]byte{private[0] ^ 0x01}, private[1:]...)
+
+	for name, blob := range map[string][]byte{"wrong length": wrongLength, "cut to one byte": private[:1]} {
+		t.Run(name, func(t *testing.T) {
+			damaged := *record
+			damaged.TPMPrivateBlob = base64.StdEncoding.EncodeToString(blob)
+			key, err := store.Open(&damaged)
+			require.ErrorIs(t, err, ErrLinkKeyTPMLoadFailed)
+			assert.Nil(t, key)
+		})
+	}
+}
+
+func TestLinkKey_OpenRefusesAKeyOfAnotherTPM(t *testing.T) {
+	// Only one simulator can be open, so each TPM has its own subtest.
+	var record *LinkKeyRecord
+	t.Run("the TPM that makes the key", func(t *testing.T) {
+		var err error
+		record, err = (&LinkKeyStore{TPM: enrollmentTPM(t)}).Create("")
+		require.NoError(t, err)
+		require.Equal(t, LinkKeyHeldByTPM, record.HeldBy)
+	})
+	t.Run("another TPM", func(t *testing.T) {
+		require.NotNil(t, record)
+		tpm := enrollmentTPM(t)
+		before := loadedTPMKeys(t, tpm)
+		key, err := (&LinkKeyStore{TPM: tpm}).Open(record)
+		require.ErrorIs(t, err, ErrLinkKeyTPMLoadFailed)
+		assert.Nil(t, key)
+		assert.Equal(t, before, loadedTPMKeys(t, tpm))
+	})
+}
+
+// refusingLoadTPM is a TPM that answers every load with err.
+type refusingLoadTPM struct {
+	LinkKeyTPM
+	err error
+}
+
+func (r refusingLoadTPM) LoadKeyPair(*xkms.KeyAttributes, *gotpm2.Session, xkms.TPMKeyBackend) (*gotpm2.LoadResponse, error) {
+	return nil, r.err
+}
+
+func TestLinkKey_OpenSaysWhyTheTPMDidNotLoad(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	record, err := (&LinkKeyStore{TPM: tpm}).Create("")
+	require.NoError(t, err)
+
+	// The TPM adds to some codes which handle or parameter they are about.
+	const firstHandle, firstParameter = gotpm2.TPMRC(0x100), gotpm2.TPMRC(0x140)
+	for name, tc := range map[string]struct{ cause, want, not error }{
+		"damaged":             {gotpm2.TPMRCIntegrity + firstParameter, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
+		"wrong length":        {gotpm2.TPMRCSize + firstParameter, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
+		"blob too short":      {gotpm2.TPMRCInsufficient + firstParameter, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
+		"wrong parent":        {gotpm2.TPMRCType + firstHandle, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
+		"invalid parent":      {gotpm2.TPMRCParent, ErrLinkKeyTPMLoadFailed, ErrLinkKeyTPMLoadUnavailable},
+		"missing parent":      {gotpm2.TPMRCHandle + firstHandle, ErrLinkKeyTPMLoadUnavailable, ErrLinkKeyTPMLoadFailed},
+		"lockout":             {gotpm2.TPMRCLockout, ErrLinkKeyTPMLoadUnavailable, ErrLinkKeyTPMLoadFailed},
+		"retry":               {gotpm2.TPMRCRetry, ErrLinkKeyTPMLoadUnavailable, ErrLinkKeyTPMLoadFailed},
+		"full object memory":  {gotpm2.TPMRCObjectMemory, ErrLinkKeyTPMLoadUnavailable, ErrLinkKeyTPMLoadFailed},
+		"full session memory": {gotpm2.TPMRCSessionMemory, ErrLinkKeyTPMLoadUnavailable, ErrLinkKeyTPMLoadFailed},
+		"no answer":           {io.ErrUnexpectedEOF, ErrLinkKeyTPMLoadUnavailable, ErrLinkKeyTPMLoadFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A barrier is open, and is no way around the TPM.
+			store := &LinkKeyStore{TPM: refusingLoadTPM{LinkKeyTPM: tpm, err: tc.cause}, Barrier: xorTestBarrier{key: 0x5A}}
+			key, err := store.Open(record)
+			require.ErrorIs(t, err, tc.want)
+			require.NotErrorIs(t, err, tc.not)
+			require.ErrorIs(t, err, tc.cause, "the cause is kept")
+			assert.Nil(t, key)
+		})
+	}
+}
+
+func TestLinkKey_OpenOnATPMWithoutRoom(t *testing.T) {
+	tpm := enrollmentTPM(t)
+	store := &LinkKeyStore{TPM: tpm}
+	record, err := store.Create("")
+	require.NoError(t, err)
+
+	spec, err := linkKeySpecOf(record.Type)
+	require.NoError(t, err)
+	parent, err := tpm.SSRKAttributes()
+	require.NoError(t, err)
+	private, err := base64.StdEncoding.DecodeString(record.TPMPrivateBlob)
+	require.NoError(t, err)
+	public, err := base64.StdEncoding.DecodeString(record.TPMPublicBlob)
+	require.NoError(t, err)
+	blobs := linkKeyBlobs{linkKeyPrivateBlob: private, linkKeyPublicBlob: public}
+
+	var loaded []gotpm2.TPMHandle
+	var full error
+	for len(loaded) < 64 && full == nil {
+		var response *gotpm2.LoadResponse
+		if response, full = tpm.LoadKeyPair(spec.tpmAttributes(parent, spec.hash), nil, blobs); full == nil {
+			loaded = append(loaded, response.ObjectHandle)
+		}
+	}
+	require.ErrorIs(t, full, gotpm2.TPMRCObjectMemory)
+
+	key, err := store.Open(record)
+	require.ErrorIs(t, err, ErrLinkKeyTPMLoadUnavailable)
+	require.NotErrorIs(t, err, ErrLinkKeyTPMLoadFailed)
+	require.ErrorIs(t, err, gotpm2.TPMRCObjectMemory)
+	assert.Nil(t, key)
+
+	for _, handle := range loaded {
+		tpm.Flush(handle)
+	}
+	openTestLinkKey(t, store, record)
 }
 
 // timedSigner measures the signatures of a handshake.

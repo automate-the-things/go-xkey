@@ -222,6 +222,36 @@ async function handleTOTP(totpId) {
         showError(String(err));
     }
 }
+function stopTOTPTimer() {
+    if (totpInterval) {
+        clearInterval(totpInterval);
+        totpInterval = null;
+    }
+}
+/**
+ * Replace an expired code with the next one. When that fails, remove the
+ * expired code, unless the popup shows another code by then.
+ */
+async function refreshTOTP(expired) {
+    try {
+        const resp = await chrome.runtime.sendMessage({
+            type: 'totp_by_id',
+            id: expired.account_id,
+        });
+        if (resp.type === 'totp_result' && resp.data) {
+            showTOTP(resp.data);
+            return;
+        }
+    }
+    catch {
+        // Handled below, like an error response.
+    }
+    if (currentTOTP !== expired)
+        return;
+    currentTOTP = null;
+    getEl('totp-code').textContent = '';
+    getEl('totp-timer').textContent = 'Could not refresh the code';
+}
 function showTOTP(totp) {
     currentTOTP = totp;
     const section = getEl('totp-section');
@@ -233,27 +263,14 @@ function showTOTP(totp) {
     timerEl.textContent = `${totp.time_left}s remaining`;
     issuerEl.textContent = totp.issuer || '';
     // Update countdown timer.
-    if (totpInterval) {
-        clearInterval(totpInterval);
-        totpInterval = null;
-    }
+    stopTOTPTimer();
     let timeLeft = totp.time_left;
-    totpInterval = setInterval(async () => {
+    totpInterval = setInterval(() => {
         timeLeft--;
         if (timeLeft <= 0) {
-            // Refresh the TOTP code.
-            try {
-                const resp = await chrome.runtime.sendMessage({
-                    type: 'totp_by_id',
-                    id: totp.account_id,
-                });
-                if (resp.type === 'totp_result' && resp.data) {
-                    showTOTP(resp.data);
-                }
-            }
-            catch {
-                // Refresh failed; leave stale display.
-            }
+            // One refresh per code: the timer starts again with the next code.
+            stopTOTPTimer();
+            void refreshTOTP(totp);
         }
         else {
             timerEl.textContent = `${timeLeft}s remaining`;
@@ -344,9 +361,12 @@ function showPairingSection() {
     const text = getEl('status-text');
     dot.className = 'status-dot locked';
     text.textContent = 'Pairing required';
-    // Focus the code input.
+    // Empty, enable and focus the code input: an earlier pairing in this popup
+    // leaves it disabled, with its code in it.
     const codeInput = document.getElementById('pairing-code');
     if (codeInput) {
+        codeInput.value = '';
+        codeInput.disabled = false;
         setTimeout(() => codeInput.focus(), 100);
     }
 }

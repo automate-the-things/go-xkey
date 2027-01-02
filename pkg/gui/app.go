@@ -1225,6 +1225,14 @@ func (a *App) initializeDataDir() error {
 			return &SentinelCauseError{Sentinel: ErrDataDirInit, Cause: err}
 		}
 	}
+	if a.autofillService != nil {
+		// A file that cannot be read is left as it is; it must not keep the
+		// stores from opening.
+		path := filepath.Join(dir, "extension", "autofill", "ignored.json")
+		if err := services.OpenIgnoredDomains(a.autofillService, path); err != nil {
+			a.log.Error("ignored sites not loaded", "path", path, "error", err)
+		}
+	}
 
 	// Audit store, before any store or service is wired: with the barrier
 	// unsealed, move from the start-up ring to a sink that persists each
@@ -2724,7 +2732,7 @@ func NewApp(cfg *GUIConfig) *App {
 		log.Warn("failed to enable autofill service", "error", setErr)
 	}
 	if cfg.AutoFillPolicy != nil {
-		if setErr := autofillSvc.SetPolicy(cfg.AutoFillPolicy); setErr != nil {
+		if setErr := services.ApplyAutoFillPolicy(autofillSvc, cfg.AutoFillPolicy); setErr != nil {
 			log.Warn("failed to apply configured autofill policy", "error", setErr)
 		}
 	}
@@ -3306,7 +3314,7 @@ func NewApp(cfg *GUIConfig) *App {
 			a.log.Warn("enterprise policy prevents enabling extension", "error", setErr)
 		}
 		if guiCfg.AutoFillPolicy != nil {
-			if setErr := autofillSvc.SetPolicy(guiCfg.AutoFillPolicy); setErr != nil {
+			if setErr := services.ApplyAutoFillPolicy(autofillSvc, guiCfg.AutoFillPolicy); setErr != nil {
 				a.log.Warn("failed to apply updated autofill policy", "error", setErr)
 			}
 		}
@@ -3328,8 +3336,14 @@ func NewApp(cfg *GUIConfig) *App {
 	})
 	// Wire autofill policy persist callback so GUI toggle changes are saved to config.
 	autofillSvc.SetPolicyPersistFunc(func(policy *xkmssdk.AutoFillPolicy) error {
+		previous := a.config.AutoFillPolicy
 		a.config.AutoFillPolicy = policy
-		return SaveGUIConfig(a.config)
+		if err := SaveGUIConfig(a.config); err != nil {
+			// Keep a policy that was not saved out of the next save.
+			a.config.AutoFillPolicy = previous
+			return err
+		}
+		return nil
 	})
 
 	appSvc.SetThemeValidator(ValidateTheme)

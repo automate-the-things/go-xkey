@@ -1,6 +1,6 @@
 # Agent Automation — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -26,10 +26,10 @@ the presence handler an authenticator is constructed with.
 | `--default-password` | `""` | password typed on a bare touch |
 | `--storage` | `memory` | credential storage: `memory`, `file` (unencrypted) or `barrier` (encrypted) |
 | `--storage-path` | `""` | directory for `file` storage and the authenticator profile (empty: `fido2` in the xkey data directory); `barrier` storage is always in the xkey data directory |
-| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password for `--storage barrier`, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt |
+| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password for `--storage barrier`: standard input, or else `XKEY_BARRIER_PASSWORD`, then the first line of the file. There is no terminal prompt: with none of them the daemon refuses with `ErrFIDO2BarrierPasswordRequired` |
 | `--backend` | `software` | key backend: `software`, `tpm2` or `phone` (`tpm2` binds credentials to the machine) |
 | `--tpm-device` | `/dev/tpmrm0` | TPM device for `--backend tpm2` |
-| `--pin-stdin` / `--pin-file` | `false` / `""` | Platform SRK user PIN for `--backend tpm2` (`resolveFIDO2PlatformSRKPIN`), then `XKEY_PIN`; `--pin-stdin` and `--set-pin-stdin` cannot both read stdin |
+| `--pin-stdin` / `--pin-file` | `false` / `""` | Platform SRK user PIN for `--backend tpm2` (`resolveFIDO2PlatformSRKPIN`), then `XKEY_PIN`, then a prompt when standard input is a terminal; `--pin-stdin` and `--set-pin-stdin` cannot both read stdin |
 | `--attestation` | `none` in `--help`; `packed` in effect when nothing sets it | attestation format: `none`, `packed` or `tpm` |
 | `--phone-device` | `""` | phone name or address for `--backend phone` (empty: the default paired phone) |
 | `--name` / `--serial` | `xKey (go-xkms)` / `""` | device name visible to the OS; serial (auto-generated when empty) |
@@ -104,10 +104,11 @@ stays sealed.
 Every credential check `Unlock` performs — `PINService.VerifyUserPIN` or
 `BarrierService.Unseal` — routes through `AppLockService.evaluateCredential`,
 which checks the budget before evaluating anything and classifies the
-result afterward: `ErrAppLockUnsealUnavailable`, `ErrAppLockStorageCorrupt`
-and `qrdbsdk.ErrPINNotSet` (fault classifications) never spend an
-attempt, because the credential itself was never evaluated; anything else
-does. Once the budget reaches zero, `Unlock` returns the typed
+result afterward: `ErrAppLockUnsealUnavailable`, `ErrAppLockStorageCorrupt`,
+`ErrAppLockPostUnsealFailed`, `ErrAppLockBarrierUnknown`,
+`qrdbsdk.ErrPINNotSet` and `ErrPINServiceNotConfigured` (fault
+classifications) never spend an attempt, because the credential was not
+rejected; anything else does. Once the budget reaches zero, `Unlock` returns the typed
 `ErrAppLockPINBlocked` without calling either verifier again. Every
 rejection or refusal is wrapped in `*AppLockAttemptsError{Cause,
 Remaining}`, which implements `Unwrap` so `errors.Is` against the
@@ -163,8 +164,9 @@ itself.
 stated at that line: a native virtual device is driven programmatically and
 has no prompt channel. The CDP bridge (`pkg/cdp`) registers a Chrome
 virtual authenticator with automatic presence simulation and user
-verification simulated by Chrome. Both are test devices; neither is the
-daemon a browser or `xkey auth` talks to.
+verification simulated by Chrome. It copies xkey's stored credentials into
+Chrome and saves the ones Chrome creates; with `--cdp`, `xkey fido2` creates no
+UHID device. Both are test devices.
 
 ### SDK integration
 
@@ -187,7 +189,7 @@ secrets. It is not a parallel implementation of any of those ceremonies.
 | `--force` | `false` | provision an already-initialized home |
 | `--pin-stdin` | `false` | user PIN, via `addPINFlags`/`resolvePINInput`, same as everywhere else in this feature |
 | `--so-pin-stdin` | `false` | SO PIN, via `addSOPINFlags`/`resolveSOPINInput`, same as `extension serve` |
-| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve` and fido2's `--storage barrier` mode |
+| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve`. Both prompt on a terminal; `xkey fido2 --storage barrier` has the same flag names but no prompt |
 | `--chrome-profile-dir` | `""` | also calls `nativemsg.InstallProfileManifest` |
 | `--json` | `false` | machine-readable report |
 
@@ -206,7 +208,8 @@ already share the name "SO PIN" without sharing a store (see `pin_set.go`
 and `fido2_init_token.go`), so reusing one input for both is not the bug the
 user/SO PIN collapse would be. The barrier password comes from
 `resolveBarrierPassword` alone (`provisionBarrier`'s `barrierPassword`
-parameter) and is used for nothing else. `addBarrierPasswordFlags`
+parameter); `runProvision` also hands it to the FIDO2 step, which needs it
+when `fido2.storage` is `barrier`. `addBarrierPasswordFlags`
 (`barrier_store.go`) and `resolveBarrierPassword` (`extension_serve.go`) are
 the same functions `extension serve` and `resolveSecretStoreBackend` (behind
 `xkey oath`, `xkey backup` and `xkey oath sync`) use, so those commands
@@ -244,9 +247,10 @@ FIDO2 token initialization normally waits on an interactive user-presence
 prompt (`requestUserPresence`, `go-xkms/pkg/fido2/authenticator/token.go`).
 `provisionFIDO2` substitutes `authenticator.NewAutoGrantHandler()` — the same
 handler `extension_serve.go` installs for headless operation — for the
-interactive handler `fido2 init-token` installs. It also forces
-`fido2.storage` away from its process-wide default of `memory`
-(`ensureFIDO2PersistentStorage`, restored via `defer` after the step): a
+interactive handler `fido2 init-token` installs. `runProvision` also changes
+the storage type of the FIDO2 configuration it resolved from empty or `memory`
+to `file` (`ensureFIDO2PersistentStorage`; `file` and `barrier` stay as they
+are): a
 Security Officer PIN established in memory storage vanishes the moment this
 process exits, which `fido2 init-token` already refuses outright
 (`ErrTokenVolatileStorage`); provisioning makes the same choice an operator
@@ -343,8 +347,8 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
   required and each refusing by its own typed error when missing. The SO PIN
   alone is shared across two credentials that already share its name without
   sharing a store (the host PIN service's SO PIN and the FIDO2
-  authenticator's own); the user PIN and the barrier password are each used
-  for exactly one thing. Do not collapse the SO PIN and the user PIN into one
+  authenticator's own). The user PIN is used for exactly one thing; the
+  barrier password opens the barrier, also for a FIDO2 store kept in it. Do not collapse the SO PIN and the user PIN into one
   input again — that erases the SO/user separation the host PIN service
   exists to enforce (the SO can reset or unblock the user; the user cannot
   reset the SO), which is a security-policy change this command must never
@@ -358,7 +362,7 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
 | ceremony with no PIN, `--require-touch=false` | presence is still requested; `xkey touch` answers it or it times out |
 | ceremony with no PIN against a policy requiring UV | refused by the authenticator or the relying party; nothing fabricates UV |
 | unlock with a wrong PIN | refused; the app lock's own budget decrements and the attempts left are reported; `unlock` exits non-zero carrying the daemon's reason |
-| unlock's attempt budget reaches zero | refused without evaluating the PIN; `ErrAppLockPINBlocked`; needs `xkey pin reset-lockout` / `xkey pin set-user` against the daemon's data directory |
+| unlock's attempt budget reaches zero | refused without evaluating the PIN; `ErrAppLockPINBlocked`; needs `xkey pin reset-lockout` against the daemon's data directory (`xkey pin set-user` also resets it, but a software PIN store refuses that command when a user PIN exists) |
 | unlock granted but the daemon is still locked | `ErrUnlockStillLocked`, non-zero; no success line is printed |
 | unlock released the app lock but not the barrier | `ErrUnlockIncomplete`, non-zero, naming what stayed locked |
 | unlock against a daemon with no app lock | success, plus an explicit note that the state could not be confirmed |
@@ -366,7 +370,7 @@ state, the PIV slots set up, and the SSH key's public half and fingerprint.
 | ceremony times out with `--require-touch` still on | a touch was required and nobody supplied it |
 | authenticator constructed without a handler | `ErrUserPresenceHandlerRequired` |
 | SDK cannot reach the socket | `ErrXKeyAuthFailed` |
-| CDP port unreachable | the bridge is off, or bound elsewhere |
+| CDP port unreachable | Chrome is not listening at `--cdp-host`/`--cdp-port`; the daemon logs a warning and runs without the bridge |
 | `xkey provision` with no `--home`/`XKEY_HOME` | `ErrProvisionHomeRequired`, non-zero; nothing is written |
 | `xkey provision` against an already-initialized home, no `--force` | `ErrProvisionAlreadyInitialized`, non-zero; nothing is written |
 | `xkey provision` with no user PIN | `ErrProvisionUserPINRequired` (or the underlying `resolvePINInput` error), non-zero; nothing is written |
@@ -418,7 +422,9 @@ Nothing new. Credentials are the authenticator's; sessions are
 - **Presence and verification flags** — `go-xkms/pkg/fido2/authenticator` suites prove
   that a missing handler is refused, that auto-grant sets UP and not UV, and
   that UV follows a verified PIN or a verifying backend only.
-- **Browser automation** — Playwright specs through the CDP bridge.
+- **Browser automation** — Playwright specs in
+  `test/integration/webauthn/tests`. They drive Chrome's own virtual
+  authenticator over CDP, not the `--cdp` bridge.
 - **IPC** — `pkg/ipc` suites; `cmd/xkey/cmd/{unlock,touch}` paths.
 - **Agent lifecycle** — `cmd/xkey/cmd/agent_lifecycle_test.go`.
 - **Unlock-attempt budget** — `pkg/gui/services/app_lock_attempts_test.go`

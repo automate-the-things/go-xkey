@@ -11,7 +11,7 @@ Generated from the xkey cobra command tree by `make skill-reference`; do not edi
 | `--log-file` | string |  | log output file path (default: stderr) |
 | `--log-level` | string | info | log level (debug, info, warn, error) |
 | `--socket` | string |  | IPC socket path of the xkey instance to talk to (default: derived from XKEY_HOME, or $XDG_RUNTIME_DIR/xkey/xkey.sock, or a per-user fallback: $TMPDIR or ~/Library/Caches on macOS, ~/.xkey/run elsewhere; the directory must be mode 0700 and owned by you) |
-| `--xkmsd-url` | string |  | xkmsd server URL (unix:// or grpc://) - enables server mode for all commands |
+| `--xkmsd-url` | string |  | xkmsd server URL (unix:// or grpc://) - enables server mode for all commands; the platform-store and password commands do not reach a phone over USB (usb://) yet, and all other commands refuse that URL |
 
 ## xkey acme
 
@@ -2097,10 +2097,10 @@ Usage: `xkey piv generate <slot> [flags]`
 |---|---|---|---|
 | `--algorithm`, `-a` | string | ECCP256 | Key algorithm (ECCP256, ECCP384, Ed25519, RSA2048, RSA4096) |
 | `--country` | string |  | X.509 Country (2-letter ISO code) for certificate subject |
-| `--force`, `-f` | bool | false | Overwrite existing key without confirmation |
+| `--force`, `-f` | bool | false | Replace the key and certificate in the slot without confirmation |
 | `--organization` | string |  | X.509 Organization for certificate subject |
 | `--output`, `-o` | string |  | Output file for CSR or public key (default: stdout) |
-| `--output-format` | string | self-signed | Output format: self-signed, public-key, csr, ca-signed |
+| `--output-format` | string | self-signed | Output format: self-signed, public-key, csr |
 | `--pin-policy` | string | once | PIN policy (never, once, always) |
 | `--subject` | string |  | Certificate subject CN (default: slot name) |
 | `--touch-policy` | string | never | Touch policy (never, cached, always) |
@@ -2604,7 +2604,7 @@ Usage: `xkey ssh profile add [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--folder` | string |  | Folder path (e.g. work/prod) |
-| `--host` | string |  | Target host (required) |
+| `--host` | string |  | Target host (required without --ssh-config-alias, and must differ from it) |
 | `--identity` | string |  | Local identity pin: an identity file path or agent:<SHA256-fingerprint> (implies --key-source=local) |
 | `--key` | string |  | SSH key name |
 | `--key-owner` | string |  | Key owner (default: none for a server profile, which uses the caller; local with --key-source=local) |
@@ -2614,7 +2614,7 @@ Usage: `xkey ssh profile add [flags]`
 | `--notes` | string |  | Free-form notes |
 | `--persist-session` | bool | false | Record embedded-console sessions from this profile in the persistent session store (GUI tabs restored after reload/restart; default memory-only) |
 | `--port` | int | 22 | Target port |
-| `--ssh-config-alias` | string |  | ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local) |
+| `--ssh-config-alias` | string |  | ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local); leave --host out to take the host from the ssh configuration |
 | `--user` | string |  | Remote user |
 
 ## xkey ssh profile get

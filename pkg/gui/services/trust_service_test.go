@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -709,12 +711,13 @@ func TestTrustService_IsSystemInstalled_WithStore(t *testing.T) {
 func TestIsSystemInstalled_ShortFingerprint(t *testing.T) {
 	store := newTestFileStore(t)
 	defer store.Close()
-	svc := NewTrustService(store)
 
-	for _, fingerprint := range []string{"", "abc", strings.Repeat("a", osLabelFingerprintLen-1)} {
-		installed, err := svc.IsSystemInstalled(fingerprint)
-		require.ErrorIs(t, err, ErrFingerprintTooShort, "fingerprint %q", fingerprint)
-		assert.False(t, installed)
+	for name, svc := range map[string]*TrustService{"store": NewTrustService(store), "no store": NewTrustService(nil)} {
+		for _, fingerprint := range []string{"", "abc", strings.Repeat("a", osLabelFingerprintLen-1)} {
+			installed, err := svc.IsSystemInstalled(fingerprint)
+			require.ErrorIs(t, err, ErrFingerprintTooShort, "%s, fingerprint %q", name, fingerprint)
+			assert.False(t, installed)
+		}
 	}
 }
 
@@ -1143,6 +1146,139 @@ func TestBundleCertificates_OneStateOfTheStore(t *testing.T) {
 		})
 		wg.Wait()
 	})
+}
+
+// TestBundleCertificates_WhileCertificatesAreRemovedAndImported imports all
+// certificates at once and removes them in order, so the store only ever holds
+// the last ones of the list.
+func TestBundleCertificates_WhileCertificatesAreRemovedAndImported(t *testing.T) {
+	const held = 8
+	var bundle []byte
+	position := make(map[string]int, held)
+	fingerprints := make([]string, 0, held)
+	for i := range held {
+		cert, certPEM := truststrapTestBundle(t, fmt.Sprintf("Bundle CA %d", i))
+		bundle = append(bundle, certPEM...)
+		fingerprints = append(fingerprints, truststore.Fingerprint(cert))
+		position[fingerprints[i]] = i
+	}
+	srv := httptest.NewServer(truststrapBundleHandler(t, bundle))
+	defer srv.Close()
+	store := newTestFileStore(t)
+	defer store.Close()
+	svc := NewTrustService(store)
+
+	const rounds = 25
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	wg.Go(func() {
+		defer close(done)
+		for range rounds {
+			added, err := svc.ImportFromTrustStrap(TrustStrapImportRequest{Method: "direct", Server: srv.URL})
+			assert.NoError(t, err)
+			assert.Equal(t, held, added)
+			for _, fingerprint := range fingerprints {
+				assert.NoError(t, svc.RemoveCertificate(fingerprint))
+			}
+		}
+	})
+	wg.Go(func() {
+		for {
+			certs, err := svc.bundleCertificates()
+			if !assert.NoError(t, err) {
+				return
+			}
+			first := held
+			for _, cert := range certs {
+				first = min(first, position[truststore.Fingerprint(cert)])
+			}
+			if !assert.Len(t, certs, held-first, "the store never held this set") {
+				return
+			}
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	})
+	wg.Wait()
+}
+
+// viewLockStore reports each write that runs without the view lock of svc.
+type viewLockStore struct {
+	truststore.TrustStore
+	t      *testing.T
+	svc    *TrustService
+	writes int
+}
+
+func (s *viewLockStore) written() {
+	s.writes++
+	if !assert.False(s.t, s.svc.viewMu.TryLock(), "the write does not hold the view lock") {
+		s.svc.viewMu.Unlock()
+	}
+}
+
+func (s *viewLockStore) AddCertificate(cert *x509.Certificate) error {
+	s.written()
+	return s.TrustStore.AddCertificate(cert)
+}
+
+func (s *viewLockStore) AddPEM(pemData []byte) (int, error) {
+	s.written()
+	return s.TrustStore.AddPEM(pemData)
+}
+
+func (s *viewLockStore) ImportPEM(pemData []byte, opts *truststore.AddCertificateOptions) (truststore.ImportResult, error) {
+	s.written()
+	return s.TrustStore.ImportPEM(pemData, opts)
+}
+
+func (s *viewLockStore) RemoveCertificate(fingerprint string) error {
+	s.written()
+	return s.TrustStore.RemoveCertificate(fingerprint)
+}
+
+// TestTrustService_WritesHoldTheViewLock covers every method that adds or
+// removes a certificate.
+func TestTrustService_WritesHoldTheViewLock(t *testing.T) {
+	cert, certPEM := truststrapTestBundle(t, "View Lock CA")
+	srv := httptest.NewServer(truststrapBundleHandler(t, certPEM))
+	defer srv.Close()
+	importFile := func(name string, data []byte) func(svc *TrustService) (int, error) {
+		return func(svc *TrustService) (int, error) {
+			path := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				return 0, err
+			}
+			return svc.importCertificatePath(path)
+		}
+	}
+
+	for name, add := range map[string]func(svc *TrustService) (int, error){
+		"PEM text": func(svc *TrustService) (int, error) { return svc.AddCertificatesPEM(string(certPEM)) },
+		"PEM file": importFile("ca.pem", certPEM),
+		"DER file": importFile("ca.der", cert.Raw),
+		"server": func(svc *TrustService) (int, error) {
+			return svc.ImportFromTrustStrap(TrustStrapImportRequest{Method: "direct", Server: srv.URL})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: t.TempDir()})
+			require.NoError(t, err)
+			defer files.Close()
+			store := &viewLockStore{TrustStore: files, t: t}
+			svc := NewTrustService(store)
+			store.svc = svc
+
+			added, err := add(svc)
+			require.NoError(t, err)
+			assert.Equal(t, 1, added)
+			require.NoError(t, svc.RemoveCertificate(truststore.Fingerprint(cert)))
+			assert.Equal(t, 2, store.writes)
+		})
+	}
 }
 
 // TestBundleCertificates_DoesNotWaitForAnotherProcess reads while the lock of

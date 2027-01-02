@@ -1,0 +1,1 @@
+**seal**: the help of `xkey tpm pcrs` and the TPM page say what each register holds as the TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52, defines it. What Linux does with registers 9 to 12 stands apart from that list, marked as the operating system's choice. ([#646](https://github.com/automate-the-things/go-xkey/issues/646))

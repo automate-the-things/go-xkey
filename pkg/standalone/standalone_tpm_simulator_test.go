@@ -16,7 +16,11 @@
 package standalone
 
 import (
+	"context"
+	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,4 +43,82 @@ func TestOpen_OffersEveryConfiguredBackend(t *testing.T) {
 		require.NoError(t, err, name)
 		requireVerifies(t, store.Client(), name, signature)
 	}
+}
+
+// unstartable is a backend that never starts. The SDK starts the backends in
+// the order of their names, so the TPM backend has started before it.
+const unstartable = "unstartable"
+
+var errUnstartable = errors.New("this backend never starts")
+
+// registerUnstartable adds the backend to the SDK, which keeps it until the
+// process ends. Its setting "on_start" is called when it is asked to start.
+var registerUnstartable = sync.OnceValue(func() error {
+	return xkms.RegisterExternalBackend(xkms.ExternalBackend{
+		Type: unstartable,
+		Factory: func(config map[string]interface{}) (xkms.KeyProvider, error) {
+			if onStart, ok := config["on_start"].(func()); ok {
+				onStart()
+			}
+			return nil, errUnstartable
+		},
+	})
+})
+
+func TestOpen_FailureAfterTheTPMStartedGivesTheTPMBack(t *testing.T) {
+	require.NoError(t, registerUnstartable())
+	datastore := xkms.NewStorageMemory()
+
+	// One simulator runs at a time: a second one waits until the first is
+	// closed. So this one starts only when Open has given its TPM back.
+	given := make(chan error, 1)
+	waitForTPM := func() {
+		sim, err := xkms.OpenSimulator()
+		if err == nil {
+			err = sim.Close()
+		}
+		given <- err
+	}
+
+	var started, free bool
+	bad := testParams(t, datastore)
+	bad.DefaultBackend = unstartable
+	bad.BackendConfigs["tpm2"] = map[string]interface{}{"use_simulator": true}
+	bad.BackendConfigs[unstartable] = map[string]interface{}{"on_start": func() {
+		// The TPM backend writes its storage keys when it starts.
+		keys, err := datastore.List(context.Background(), "tpm2/")
+		started = err == nil && len(keys) > 0
+
+		go waitForTPM()
+		select {
+		case err := <-given:
+			free = true
+			given <- err
+		case <-time.After(time.Second):
+		}
+	}}
+
+	store, err := Open(bad)
+	require.ErrorIs(t, err, ErrOpenFailed)
+	require.ErrorIs(t, err, errUnstartable)
+	assert.Nil(t, store)
+	require.True(t, started, "the TPM backend started before the failure")
+	require.False(t, free, "the TPM was in use at the failure")
+
+	// Without this wait, a TPM that is not given back stops the next Open for
+	// ever.
+	select {
+	case err := <-given:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "the failed Open did not give the TPM back")
+	}
+
+	good := testParams(t, datastore)
+	good.BackendConfigs["tpm2"] = map[string]interface{}{"use_simulator": true}
+	next := mustOpen(t, good)
+	generateKey(t, next.Client(), "tpm2")
+	signature, err := sign(next.Client(), "tpm2")
+	require.NoError(t, err)
+	requireVerifies(t, next.Client(), "tpm2", signature)
 }

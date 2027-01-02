@@ -131,6 +131,12 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
   `Issuer` is empty, returns `ErrOIDCNoTokensFound`**, not a parse error —
   this is what makes "no migration" safe: a leftover file in an older format (or an
   empty `{}`) reads as "log in again," never a crash.
+- **A refresh of the CLI's OIDC session saves its tokens only over the session
+  that it loaded.** When the stored session changed meanwhile, or the save
+  fails, the refreshed tokens are not saved. `xkey oidc refresh` then fails. The
+  auto-refresh loop then ends only when the store holds the session of another
+  login, or none. See
+  [architecture.md](architecture.md#the-auto-refresh-loop-and-the-background-worker).
 
 - **A callback page never renders request input as markup.** Every page a
   local callback listener shows the browser (the CLI's
@@ -192,9 +198,9 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
   kinds, the session is stored after the login, and only when
   `--session-store` is not empty and AWS returned a refresh token. Otherwise
   no session is stored, and the login does not fail for that reason. There is
-  one exception: a login with `--background` and `--auto-refresh` and an empty
-  `--session-store` is refused before the browser opens, with
-  `ErrAWSBackgroundNeedsSessionStore`.
+  one exception: a login with `--background`, a positive interval for
+  `--auto-refresh` and an empty `--session-store` is refused before the browser
+  opens, with `ErrAWSBackgroundNeedsSessionStore`.
 - **An AWS login tries to store its session before it hands out credentials.**
   A login that is refused because its session cannot be stored hands out
   nothing. When
@@ -204,8 +210,8 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
   stays as it was.
 - **A failed save with a software key does not always fail the AWS login.**
   When the store cannot be opened or the session cannot be saved, a login with
-  `--background` and `--auto-refresh` fails with `ErrAWSSessionNotStored`. That
-  error keeps its cause: for a barrier that does not open, `errors.Is` matches
+  `--background` and a positive interval for `--auto-refresh` fails with
+  `ErrAWSSessionNotStored`. That error keeps its cause: for a barrier that does not open, `errors.Is` matches
   both `ErrAWSSessionNotStored` and `ErrBarrierStoreOpenFailed`. In
   any other login, a barrier that does not open is a refusal
   (`ErrBarrierStoreOpenFailed`), and any other fault only prints a warning.
@@ -341,6 +347,7 @@ from a barrier backend) is the only `TokenStore` implementation.
 | `ErrOIDCProtectedMemory` | The mlocked allocation for a token field failed (`secure.NewBufferFromBytes` error) |
 | `ErrBarrierStoreOpenFailed` | (`barrier_store.go`) An initialized barrier exists but could not be unsealed |
 | `ErrOIDCInvalidRefreshToken` | `refresh` (or the auto-refresh loop) has no refresh token to use; the loop stops |
+| `ErrOIDCSessionChanged` | The stored session is not, or no longer, the one that the refresh began with, so the refreshed tokens are not saved. `refresh` returns it as the cause of `ErrOIDCTokenStoreFailed`. The auto-refresh loop returns it only when the store holds the session of another login, or none |
 
 The AWS credentials writer (`pkg/oidc/handlers/errors.go`):
 
@@ -364,8 +371,8 @@ The DPoP key of the AWS login (`pkg/oidc/aws/errors.go`, `tpm_key.go`, and
 | `ErrAWSKeyHolderNotSupported` | No holder exists for this kind (`phone`) |
 | `ErrAWSSessionKeyMismatch` | The key that was found has another thumbprint than the session |
 | `ErrAWSHardwareSessionNotStored` | The session store of a login with a hardware key cannot be opened, or its session cannot be stored, so the login fails. It is not returned when `--session-store` is empty. When AWS returned no refresh token, no session is stored, so only the opening of the store can return it |
-| `ErrAWSSessionNotStored` | The session of a login with a software key, `--background` and `--auto-refresh` cannot be stored, or its store cannot be opened, so the login fails and no background worker starts; wraps the cause |
-| `ErrAWSBackgroundNeedsSessionStore` | A login with `--background` and `--auto-refresh` has an empty `--session-store`, so it is refused before the browser opens |
+| `ErrAWSSessionNotStored` | The session of a login with a software key, `--background` and a positive interval for `--auto-refresh` cannot be stored, or its store cannot be opened, so the login fails and no background worker starts; wraps the cause |
+| `ErrAWSBackgroundNeedsSessionStore` | A login with `--background` and a positive interval for `--auto-refresh` has an empty `--session-store`, so it is refused before the browser opens |
 | `ErrAWSTPMNoPlatformSRK` | The TPM has no Platform SRK |
 | `ErrAWSTPMBootStateChanged` | The boot state changed since the Platform SRK was enrolled |
 | `ErrAWSTPMKeyRefused` | The TPM works but did not use the session's key |
@@ -456,8 +463,16 @@ their own, so run them with the same base tags:
 
 ```
 make test-oidc
-GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run 'OIDC|AWS|PlatformPCRChange'
+GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run 'OIDC|AWS|PlatformPCRChange|Background|Refresh|Token|StopProcess'
 ```
+
+The filter also runs some tests of other features. It leaves out these tests of
+the `oidc*_test.go` files in `cmd/xkey/cmd`: `TestBuildAuthorizationURL`,
+`TestExpandPath`, `TestFormatDuration`, `TestGenerateCode*`,
+`TestGenerateState*`, `TestGetConfigPath`, `TestIsProcessRunning_*`,
+`TestLoadProvider`, `TestOpenLaunchURL_RejectsInvalidURL`,
+`TestPlatformLocksFiles`, `TestReadSecretFlag_*` and `TestSameOrigin`. To run
+them too, run the package without `-run`.
 
 `oidc_barrier_test.go`'s tests drive a real passphrase barrier
 (`services.NewBarrierService`), so they cost real key-derivation time

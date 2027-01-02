@@ -133,6 +133,7 @@ func TestHolding_Validate(t *testing.T) {
 		{"no name", func(h *Holding) { h.Name = "" }, "name"},
 		{"space before the name", func(h *Holding) { h.Name = " ops" }, "name"},
 		{"line break in the name", func(h *Holding) { h.Name = "a\nb" }, "name"},
+		{"name of invalid UTF-8", func(h *Holding) { h.Name = "ops\xff" }, "name"},
 		{"long name", func(h *Holding) { h.Name = strings.Repeat("a", maxNameLength+1) }, "name"},
 		{"no server", func(h *Holding) { h.Server = "" }, "server"},
 		{"server that is no address", func(h *Holding) { h.Server = "https://%zz" }, "server"},
