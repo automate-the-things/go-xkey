@@ -82,7 +82,8 @@ When the session expires, run `xkey auth login` again: a WebAuthn session has
 no refresh token, so `xkey auth refresh --server URL` works only for `--piv`
 sessions. `xkey auth logout --server URL` ends a session. For a `--piv`
 session, both refuse to send its tokens to a server with another key, or when
-the session does not record its server.
+the session does not record its server. They need no registration of the server.
+A server whose CA is not in a trust store needs `--tls-ca` here as well.
 
 ## The PIV alternative
 
