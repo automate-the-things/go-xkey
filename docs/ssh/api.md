@@ -4,8 +4,9 @@
 > Conflicts with this document are defects. Fix them here first.
 
 No REST/gRPC/QUIC/MCP transport surface belongs to xkey itself — the
-network transports for keys/host-keys/authorized-keys/`Session.Dial` are
-served by xkmsd and documented at
+network transports for keys, host keys and authorized keys are
+served by xkmsd, which signs a login and opens no SSH connection (`Session.Dial`
+runs in the calling process), and documented at
 [`go-xkms/docs/ssh-keys/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/api.md). This
 document covers what is reachable only through xkey: the GUI's Wails
 bindings, and the loopback WebSocket bridge the embedded console uses.
@@ -126,6 +127,6 @@ functions; there is no separate "API" for them beyond that Go surface.
   key-source paths these services build on
 - [Engineering](engineering.md) — exported surface, invariants, tests
 - [CLI](cli.md) — the CLI's equivalent surface
-- Root SSH transports (REST/gRPC/QUIC/MCP/unix, `Session.Dial`, the
-  console wire protocol): [`go-xkms/docs/ssh-keys/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/api.md),
+- go-xkms's SSH transports for keys (REST/gRPC/QUIC/MCP/unix), and the client
+  side that runs in the calling process (`Session.Dial`, the console wire protocol): [`go-xkms/docs/ssh-keys/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/api.md),
   [`go-xkms/docs/ssh-sessions/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-sessions/api.md)
