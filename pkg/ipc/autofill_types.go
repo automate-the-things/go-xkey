@@ -42,6 +42,7 @@ const (
 	ActionAutofillStatus       = "status"        // Check app lock state + policy
 	ActionAutofillPolicy       = "policy"        // Get current policy
 	ActionAutofillSave         = "save"          // Save new credential from form submission
+	ActionAutofillCheck        = "check"         // Report whether a credential exists and its password differs
 	ActionAutofillUpdate       = "update"        // Change the password of an existing credential
 	ActionAutofillIgnoreDomain = "ignore_domain" // Ignore domain (never prompt to save)
 	ActionAutofillFocus        = "focus"         // Bring the GUI window to the foreground
@@ -56,6 +57,7 @@ var validAutofillActions = map[string]bool{
 	ActionAutofillStatus:       true,
 	ActionAutofillPolicy:       true,
 	ActionAutofillSave:         true,
+	ActionAutofillCheck:        true,
 	ActionAutofillUpdate:       true,
 	ActionAutofillIgnoreDomain: true,
 	ActionAutofillFocus:        true,
@@ -63,13 +65,13 @@ var validAutofillActions = map[string]bool{
 
 // AutofillPayload carries autofill-specific request data in an IPC Message.
 type AutofillPayload struct {
-	Action    string `json:"action"`              // "search", "get", "totp", "totp_by_id", "status", "policy", "save", "update", "ignore_domain", "focus"
-	Domain    string `json:"domain,omitempty"`    // domain for search/totp/save/update/ignore_domain actions
+	Action    string `json:"action"`              // "search", "get", "totp", "totp_by_id", "status", "policy", "save", "check", "update", "ignore_domain", "focus"
+	Domain    string `json:"domain,omitempty"`    // domain for search/totp/save/check/update/ignore_domain actions
 	ID        string `json:"id,omitempty"`        // credential or OATH account ID for get/totp_by_id/update
 	Challenge string `json:"challenge,omitempty"` // base64-encoded 32-byte random challenge for CTAP2 auth
 	Version   string `json:"version,omitempty"`   // existing_version of the offer, for update
-	Username  string `json:"username,omitempty"`  // username for save/update actions
-	Password  string `json:"password,omitempty"`  // password for save/update actions
+	Username  string `json:"username,omitempty"`  // username for save/check/update actions
+	Password  string `json:"password,omitempty"`  // password for save/check/update actions
 	Title     string `json:"title,omitempty"`     // title for save action
 }
 
@@ -133,8 +135,9 @@ type AutofillResult struct {
 	// PasswordDiffers is set with Exists when the stored password is not the
 	// submitted one. ExistingID then names the credential an update request
 	// can change, and ExistingVersion the state it was in: the update carries
-	// both, and is refused when the credential has changed since. The stored
-	// password itself is never part of the result.
+	// both, and is refused when the credential has changed since. A check sets
+	// them for every credential that exists. The stored password itself is
+	// never part of the result.
 	PasswordDiffers bool   `json:"password_differs,omitempty"`
 	ExistingID      string `json:"existing_id,omitempty"`
 	ExistingVersion string `json:"existing_version,omitempty"`
@@ -173,7 +176,7 @@ func (p *AutofillPayload) Validate() error {
 		if p.ID == "" {
 			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": id is required for %s action", p.Action)}
 		}
-	case ActionAutofillSave, ActionAutofillUpdate:
+	case ActionAutofillSave, ActionAutofillCheck, ActionAutofillUpdate:
 		if p.Action == ActionAutofillUpdate && p.ID == "" {
 			return &DetailError{Err: ErrInvalidMessage, Detail: fmt.Sprintf(": id is required for %s action", p.Action)}
 		}

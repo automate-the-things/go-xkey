@@ -76,6 +76,7 @@ const (
 	opAutoFillAuthentication   audit.OperationType = "autofill_authentication"
 	opAutoFillSave             audit.OperationType = "autofill_save"
 	opAutoFillUpdate           audit.OperationType = "autofill_update"
+	opAutoFillCheck            audit.OperationType = "autofill_check"
 	opAutoFillIgnoreDomain     audit.OperationType = "autofill_ignore_domain"
 )
 
@@ -527,8 +528,10 @@ func (s *AutoFillService) SaveCredential(domain, username, password, title strin
 	if err != nil {
 		return nil, err
 	}
-	if existing := existingCredentialResult(entries, domain, username, password); existing != nil {
-		return existing, nil
+	if login, differs := findLogin(entries, domain, username, password); differs {
+		return &ipc.AutofillResult{Exists: true, PasswordDiffers: true, ExistingID: login.ID, ExistingVersion: login.UpdatedAt}, nil
+	} else if login != nil {
+		return &ipc.AutofillResult{Exists: true}, nil
 	}
 
 	// Determine the title: use provided title, fall back to domain.
@@ -623,6 +626,28 @@ func (s *AutoFillService) UpdateCredential(id, version, domain, username, passwo
 		"username", username)
 
 	return &ipc.AutofillResult{Updated: true}, nil
+}
+
+// CheckCredential reports whether the login of username on domain is stored and
+// whether its password differs from the submitted one, with the ID and the
+// version an update request needs. It changes nothing and never returns the
+// stored password. It is refused where a save is refused.
+func (s *AutoFillService) CheckCredential(domain, username, password string) (*ipc.AutofillResult, error) {
+	if err := s.checkCredentialWrite(opAutoFillCheck, domain, username, password); err != nil {
+		return nil, err
+	}
+	entries, err := s.passwordSvc.ListPasswords()
+	if err != nil {
+		return nil, err
+	}
+	result := &ipc.AutofillResult{}
+	if login, differs := findLogin(entries, domain, username, password); login != nil {
+		result = &ipc.AutofillResult{Exists: true, PasswordDiffers: differs, ExistingID: login.ID, ExistingVersion: login.UpdatedAt}
+	}
+	if err := s.auditCredentialWrite(opAutoFillCheck, domain, username); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // checkCredentialWrite runs the checks that a save and an update share: the
@@ -725,28 +750,23 @@ func urlHost(rawURL string) string {
 	return host
 }
 
-// existingCredentialResult returns the save result for a login that is already
-// stored, or nil when there is none. It tells whether the stored password is
-// the submitted one and never contains it. When several entries match and none
-// has the submitted password, the first one is named.
-func existingCredentialResult(entries []StaticPasswordEntry, domain, username, password string) *ipc.AutofillResult {
-	var existing *StaticPasswordEntry
+// findLogin returns the stored login of username on domain, or nil when there is
+// none, and whether its password differs from the submitted one. When several
+// entries match, it is one with the submitted password, or else the first one.
+func findLogin(entries []StaticPasswordEntry, domain, username, password string) (login *StaticPasswordEntry, differs bool) {
 	for i := range entries {
 		entry := &entries[i]
 		if !isLoginOf(entry, domain, username) {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(entry.Password), []byte(password)) == 1 {
-			return &ipc.AutofillResult{Exists: true}
+			return entry, false
 		}
-		if existing == nil {
-			existing = entry
+		if login == nil {
+			login = entry
 		}
 	}
-	if existing == nil {
-		return nil
-	}
-	return &ipc.AutofillResult{Exists: true, PasswordDiffers: true, ExistingID: existing.ID, ExistingVersion: existing.UpdatedAt}
+	return login, login != nil
 }
 
 // IgnoreDomain adds a domain to the ignored list so the extension will not
@@ -923,6 +943,15 @@ func (s *AutoFillService) HandleAutofillPolicy() (*ipc.AutofillResult, error) {
 // HandleAutofillSave implements ipc.AutofillHandler.
 func (s *AutoFillService) HandleAutofillSave(domain, username, password, title string) (*ipc.AutofillResult, error) {
 	result, err := s.SaveCredential(domain, username, password, title)
+	if err != nil {
+		return nil, autofillRefusal(err)
+	}
+	return result, nil
+}
+
+// HandleAutofillCheck implements ipc.AutofillHandler.
+func (s *AutoFillService) HandleAutofillCheck(domain, username, password string) (*ipc.AutofillResult, error) {
+	result, err := s.CheckCredential(domain, username, password)
 	if err != nil {
 		return nil, autofillRefusal(err)
 	}
