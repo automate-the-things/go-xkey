@@ -34,6 +34,10 @@ Available in personal mode. In enterprise mode the Admin view is hidden.
 Once the module is registered, every slot with a token in it appears in
 the backend list. A slot with no token inserted gets no entry.
 
+You can list the slots and test the connection of a library that is added
+already; its module and connections stay as they are. To test the PIN of a
+slot that is connected, disconnect the slot first.
+
 ## Keeping the list current
 
 The per-token entries are brought up to date whenever xkey re-reads the
