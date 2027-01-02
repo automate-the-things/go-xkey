@@ -165,6 +165,22 @@ describe('event payloads', () => {
     ]);
   });
 
+  it('a browser without the certificates gives one warning', () => {
+    emit('browser:trust_not_updated', { message: 'This browser may not trust your certificates.' });
+    const items = get(notificationsState).items;
+    expect(items.map((n) => [n.type, n.message])).toEqual([
+      ['warning', 'This browser may not trust your certificates.'],
+    ]);
+  });
+
+  it.each([null, undefined, { type: 'x', payload: null }])('a browser warning without a message still warns (%o)', (data) => {
+    handlers['browser:trust_not_updated'](data);
+    const items = get(notificationsState).items;
+    expect(items.map((n) => [n.type, n.message])).toEqual([
+      ['warning', 'A browser may not trust the certificates in your trust store.'],
+    ]);
+  });
+
   it('FIDO2 device events carry their fields at the top level', async () => {
     const shown = { operation: 'login', rp_id: 'example.com', rp_name: 'Example', user_name: 'u' };
     const request = { ...shown, request: 'request-a', order: ++order };
