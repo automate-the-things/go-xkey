@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -246,8 +247,16 @@ var deviceStatusCmd = &cobra.Command{
 	Long: `Show the stored pairing record of paired devices.
 
 Displays the name, address and pairing date saved when each device was
-paired. This command does not check the connection: it does not contact the
-device, so a device that is off or out of range is shown in the same way.
+paired. Without --check, this command does not check the connection: it does
+not contact the device, so a device that is off or out of range is shown in
+the same way.
+
+With --check, each device is connected to, one after the other. The connection
+checks the identity of the phone as every other device command does. The output
+says that the phone answered and what it reports about itself, that it did not
+answer, or that it failed the identity check. The wait for each phone is
+limited, and the command fails when a phone did not pass. --check needs a
+build with Bluetooth.
 
 With --device, only the device with that name is shown. If no paired device
 has that name, the command fails.
@@ -257,7 +266,10 @@ Examples:
   xkey device status
 
   # Show the stored record of a specific device
-  xkey device status --device "John's Pixel"`,
+  xkey device status --device "John's Pixel"
+
+  # Ask a specific phone whether it answers
+  xkey device status --check --device "John's Pixel"`,
 	RunE: runDeviceStatus,
 }
 
@@ -282,6 +294,7 @@ func init() {
 	// Status flags. --device filters this one invocation's output and has no
 	// config-file meaning; read directly off the flag (go-xkms#1071).
 	deviceStatusCmd.Flags().String("device", "", "Show only the paired device with this name")
+	deviceStatusCmd.Flags().Bool("check", false, "Connect to each shown phone and show whether it answers and what it reports")
 }
 
 // runDeviceList executes the device list command.
@@ -383,6 +396,10 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 	deviceFilter, _ := cmd.Flags().GetString("device")
 	// An explicit empty --device= is a lookup for an empty name, not "no filter".
 	filtered := cmd.Flags().Changed("device")
+	check, _ := cmd.Flags().GetBool("check")
+	if check && askPairedPhone == nil {
+		return ErrDeviceBLEUnavailable
+	}
 
 	cfg, err := loadDevicesConfig()
 	if errors.Is(err, os.ErrNotExist) {
@@ -406,13 +423,12 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintln(out, "Device Status:")
 	_, _ = fmt.Fprintln(out)
 
+	var failures []error
 	for _, device := range cfg.Devices {
 		// Filter by device name if specified
 		if filtered && device.Name != deviceFilter {
 			continue
 		}
-
-		status := checkDeviceStatus(device, logger)
 
 		defaultMarker := ""
 		if device.Name == cfg.DefaultDevice {
@@ -421,13 +437,47 @@ func runDeviceStatus(cmd *cobra.Command, args []string) error {
 
 		_, _ = fmt.Fprintf(out, "Device: %s%s\n", device.Name, defaultMarker)
 		_, _ = fmt.Fprintf(out, "  Address:    %s\n", device.Address)
-		_, _ = fmt.Fprintf(out, "  Status:     %s\n", status)
+
+		// The name and the address are printed first: a check can take a while.
+		result := phoneCheck{status: checkDeviceStatus(device, logger)}
+		if check {
+			result = askPairedPhone(cmd.Context(), &device, logger)
+		}
+
+		_, _ = fmt.Fprintf(out, "  Status:     %s\n", result.status)
 		_, _ = fmt.Fprintf(out, "  Paired:     %s\n", device.PairedAt.Format(time.RFC3339))
+		for _, line := range result.report {
+			_, _ = fmt.Fprintf(out, "  %s\n", line)
+		}
 		_, _ = fmt.Fprintln(out)
+
+		if result.err != nil {
+			failures = append(failures, result.err)
+		}
+		if result.stopped {
+			break
+		}
 	}
 
-	return nil
+	return errors.Join(failures...)
 }
+
+// phoneCheck is the outcome of asking one phone with device status --check.
+type phoneCheck struct {
+	// status is the text of the status line.
+	status string
+	// report holds the lines that show what the phone reported.
+	report []string
+	// err is nil only when the phone passed the check and reported.
+	err error
+	// stopped says that the user ended the command: no other phone is asked.
+	stopped bool
+}
+
+// askPairedPhone connects to one paired phone and asks it about itself. Only a
+// build with Bluetooth sets it (device_status_check.go); without it --check
+// fails with ErrDeviceBLEUnavailable.
+var askPairedPhone func(ctx context.Context, device *PairedDevice, logger *slog.Logger) phoneCheck
 
 // checkDeviceStatus returns the status line of a stored pairing record. It does
 // not contact the device, and the text says so.

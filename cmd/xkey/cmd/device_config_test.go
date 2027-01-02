@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -221,6 +222,23 @@ func TestPersistentDeviceFlag_NotBoundToViper(t *testing.T) {
 	require.NoError(t, setFlagForTest(t, deviceCmd.PersistentFlags(), "trust-new-devices", "true"))
 
 	assert.False(t, viper.IsSet("device.trust_new_devices"))
+}
+
+// TestDeviceStatusCheck_FailsWithoutBluetooth: a build without Bluetooth has
+// nothing that asks a phone, so --check fails as the other phone commands of
+// that build do and prints no status.
+func TestDeviceStatusCheck_FailsWithoutBluetooth(t *testing.T) {
+	previous := askPairedPhone
+	askPairedPhone = nil
+	t.Cleanup(func() { askPairedPhone = previous })
+
+	require.NoError(t, setFlagForTest(t, deviceStatusCmd.Flags(), "check", "true"))
+	var out bytes.Buffer
+	deviceStatusCmd.SetOut(&out)
+	t.Cleanup(func() { deviceStatusCmd.SetOut(nil) })
+
+	require.ErrorIs(t, runDeviceStatus(deviceStatusCmd, nil), ErrDeviceBLEUnavailable)
+	assert.Empty(t, out.String())
 }
 
 // TestDeviceStatusFilter_UnaffectedByStrayViperState proves runDeviceStatus's
