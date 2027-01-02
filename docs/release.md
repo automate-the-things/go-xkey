@@ -1,6 +1,6 @@
 # Releases
 
-> **Status: REFERENCE** · Last verified: 2026-12-25
+> **Status: REFERENCE** · Last verified: 2027-01-02
 > How `main` is released: `.github/workflows/release-on-push.yml` tags `main`'s head as an `-alpha` after a green CI run (a waiting run that a newer one replaces, and a commit older than the highest tag, get none), and `.github/workflows/release.yml` builds and publishes it. SPEC row `release`.
 
 ## Release on push
@@ -51,9 +51,9 @@ signature.
 
 ### When the dispatch failed
 
-If the tag was pushed but `release.yml` was not dispatched, or its run failed
-before it created the release, the tag has no release. Re-run the failed
-"Release on push" run, or the CI run of that commit: the workflow finds its own
+If the tag was pushed but `release.yml` was not dispatched, or its run made no
+release ([What a run publishes](#what-a-run-publishes)), the tag has no
+release. Re-run the "Release on push" run, or the CI run of that commit: the workflow finds its own
 tag on the commit, makes no new one, and dispatches `release.yml` on it again,
 unless a `release.yml` run for the tag has not completed. The same can be done
 by hand:
@@ -73,9 +73,9 @@ without its leading `v`):
 
 | Asset | Build |
 |---|---|
-| `xkey-<version>-linux-<arch>` | standard: desktop app and command line, linked against GTK 3 and WebKitGTK 4.1 |
+| `xkey-<version>-linux-<arch>` | standard: desktop app and command line, loads GTK 3, WebKitGTK 4.1 and libusb |
 | `xkey-<version>-linux-<arch>-fips` | standard, FIPS 140-3 capable (`GOFIPS140=latest`, `fips` tag) |
-| `xkey-cli-<version>-linux-<arch>` | CLI only: `make build-cli`, the `nogui` tag, static, links no Wails or WebKit |
+| `xkey-cli-<version>-linux-<arch>` | CLI only: `make build-cli`, the `nogui` tag, links no Wails or WebKit and loads only glibc |
 | `xkey-cli-<version>-linux-<arch>-fips` | CLI only, FIPS 140-3 capable |
 
 `scripts/release-build.sh` builds and checks each binary in the pinned Go
@@ -86,24 +86,60 @@ script on a pull request. All four are built with `XKEY_RELEASE_TAGS` in
 builds. The arm64 builds with the desktop app run on an arm64 runner; the CLI
 builds for arm64 are cross-compiled.
 
-The desktop app needs these packages at run time, and without them the binary
-does not start at all:
+Every binary loads the C library of your system, so it looks up names the way
+your system is set up to (`nsswitch.conf`). It needs **glibc 2.36 or newer**:
+Debian 12 or later, Ubuntu 24.04 or later, or a current Fedora. On a system
+with an older glibc, or without glibc (Alpine Linux, for example), build `xkey`
+from source (see [README.md](README.md#building)). The limit is `GLIBC_LIMIT`
+in the script. For each binary the build prints the glibc version and the
+libraries it asks for.
+
+The desktop binaries also need these packages at run time, and without them
+they do not start at all:
 
 | Distribution | Packages |
 |---|---|
-| Debian 12 or later, Ubuntu 24.04 or later | `libgtk-3-0`, `libwebkit2gtk-4.1-0` |
-| Fedora | `gtk3`, `webkit2gtk4.1` |
+| Debian 12 or later, Ubuntu 24.04 or later | `libgtk-3-0`, `libwebkit2gtk-4.1-0`, `libusb-1.0-0` |
+| Fedora | `gtk3`, `webkit2gtk4.1`, `libusb1` |
 
-A server without a desktop takes `xkey-cli`, which is static. The desktop
-binaries name only glibc, GTK, WebKitGTK, the libraries those two need, and
-`libudev`; the list is `DESKTOP_LIBRARIES` in the script, and everything else
-is linked statically.
+A server without a desktop takes `xkey-cli`, which needs no library but glibc.
+The desktop binaries name only glibc, libusb, GTK, WebKitGTK, the libraries
+those two need, and `libudev`. The lists are `GLIBC_LIBRARIES` and
+`DESKTOP_LIBRARIES` in the script, and everything else is linked statically.
 
-The release of a variant stops, and uploads nothing for it, when a desktop
-binary lacks a desktop tag, does not name the WebKitGTK library, names a
-library outside the list, or does not reach the desktop app when it is started
-with `--gui`; when a CLI binary links the desktop app or is not static; and
-when its SBOM cannot be written or does not agree with the binary.
+The build of a variant stops, and hands over nothing, when:
+
+- a binary has glibc or libusb built in, names a library outside its list, or
+  asks for a newer glibc than the limit;
+- a desktop binary lacks a desktop tag, does not name the WebKitGTK library, or
+  does not reach the desktop app when it is started with `--gui`;
+- a CLI binary links the desktop app;
+- its SBOM cannot be written or does not agree with the binary.
+
+### What a run publishes
+
+The eight builds (four variants for two architectures) write to no release:
+each hands its files to the run. The look-up test then runs every CLI binary,
+on its own architecture, in an image with another glibc
+(`test/release/nss/`). It passes when the binary finds a host name that only a
+name-service module of that image knows. The last job, the only one that may
+write to a release, publishes the desktop binaries that were handed over and
+the CLI binaries that also passed the look-up test.
+
+- **When a build or a test fails**, the other variants are still published. The
+  run is red, and the release notes name what is missing.
+- **When no variant passed**, there is no release. Start the run again as in
+  [When the dispatch failed](#when-the-dispatch-failed).
+- **"Re-run failed jobs"** on the run adds what the release lacks and brings its
+  notes up to date. It replaces no complete variant: one whose binary and
+  `.sha256` file are fully uploaded and agree. Of a variant whose upload
+  stopped, it adds the `.sha256` file when the binary is the one the run built,
+  and otherwise uploads the files again. The job stays red while a variant is
+  incomplete.
+
+`scripts/release-publish.sh` makes these decisions, and
+`make release-publish-selftest` (in `make lint-gates`) tests it, the publishing
+step and the order of the jobs on a pull request.
 
 Releases made before those checks, `v0.67.18-alpha` among them, have no
 desktop app in any asset: they were built without the `production` tag, and
@@ -131,7 +167,7 @@ binary, so it does not prove who made either.
 | Go modules (`pkg:golang/`), a replaced module as its replacement, and the standard library (`std`) | `go version -m` of the binary |
 | npm packages (`pkg:npm/`) and the vendored `@go-xkms/sdk`, in the standard and FIPS builds | `make licence-inventory` |
 | C libraries linked statically (`pkg:deb/`): one component per Debian package, with the files the linker took from it in `xkey:file` | the linker's map and `dpkg` in the build image |
-| Libraries the desktop binaries load from your system, such as GTK and WebKitGTK, with `"isExternal": true` and no version | the binary's dynamic section |
+| Libraries a binary loads from your system (glibc, and in the desktop binaries libusb, GTK and WebKitGTK), with `"isExternal": true` and no version | the binary's dynamic section |
 
 Every component has a licence; a component without one stops the release of that
 binary. The licences of Go modules and npm packages are those of
@@ -143,7 +179,7 @@ of the static C libraries is.
 `scripts/release-sbom.sh` writes the file in the build image.
 `scripts/release-sbom-check.sh`, which shares no code with it, then compares it
 with the binary, the linker's map and the frontend's notices, and nothing is
-uploaded unless they agree. `make release-sbom-selftest` (in `make lint-gates`)
+handed over unless they agree. `make release-sbom-selftest` (in `make lint-gates`)
 tests both on a pull request.
 
 To compare a downloaded SBOM with its binary, with `jq` and Go installed:
