@@ -159,7 +159,6 @@ type App struct {
 	secureBrowserService     *services.SecureBrowserService
 	apiExplorerService       *services.APIExplorerService
 	loginTokens              *loginStore
-	tenantService            *services.TenantService
 	agentService             *services.AgentService
 	autofillService          *services.AutoFillService
 	pairingService           *services.PairingService
@@ -2823,7 +2822,6 @@ func NewApp(cfg *GUIConfig) *App {
 		appLockService:           appLockSvc,
 		pkcs11Service:            pkcs11Svc,
 		tokenCerts:               tokenCerts,
-		tenantService:            services.NewTenantService(),
 		agentService:             services.NewAgentService(services.WithAgentTLSFiles(agentTLSFilesFromConfig)),
 		teamService:              services.NewTeamService(),
 		autofillService:          autofillSvc,
@@ -3176,11 +3174,6 @@ func NewApp(cfg *GUIConfig) *App {
 		a.applyConnectionEvent(evt.Type, connSvc.GetClient())
 	})
 
-	// Wire TenantService event emitter.
-	a.tenantService.SetEventEmitter(func(evt events.Event) {
-		a.EmitEvent(evt)
-	})
-
 	// Wire AgentService event emitter.
 	a.agentService.SetEventEmitter(func(evt events.Event) {
 		a.EmitEvent(evt)
@@ -3526,7 +3519,6 @@ func (a *App) applyConnectionEvent(eventType events.EventType, client xkmssdk.Cl
 	switch eventType {
 	case events.EventServerConnected:
 		a.pivService.SetClient(client)
-		a.tenantService.SetClient(client)
 		a.certificateService.SetClient(client)
 		a.tpmPolicyService.SetClient(client)
 		a.staticPWService.SetClient(client)
@@ -3682,7 +3674,6 @@ func (a *App) Run() error {
 		a.pinService,
 		a.barrierService,
 		a.authService,
-		a.tenantService,
 		a.agentService,
 		a.autofillService,
 		a.pairingService,
@@ -3811,7 +3802,6 @@ func (a *App) startup(ctx context.Context) {
 	a.trustService.SetContext(ctx)
 	a.barrierService.SetContext(ctx)
 	a.authService.SetContext(ctx)
-	a.tenantService.SetContext(ctx)
 	a.agentService.SetContext(ctx)
 	a.autofillService.SetContext(ctx)
 	a.pairingService.SetContext(ctx)

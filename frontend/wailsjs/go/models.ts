@@ -5409,24 +5409,6 @@ export namespace services {
 	        this.updated_at = source["updated_at"];
 	    }
 	}
-	export class TenantInfo {
-	    id: string;
-	    name: string;
-	    created_at: string;
-	    updated_at: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new TenantInfo(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.created_at = source["created_at"];
-	        this.updated_at = source["updated_at"];
-	    }
-	}
 	export class TrustCertInfo {
 	    fingerprint: string;
 	    subject: string;
