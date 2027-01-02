@@ -122,6 +122,27 @@ func TestBarrierStatus_OverLoginStore(t *testing.T) {
 	requireOnlyLoginStore(t, dir)
 }
 
+// The storage engine may leave its lock file in a directory that it refuses.
+// That file is no store: a second status answers as the first did, and the
+// barrier can still be initialized.
+func TestBarrierStatus_TwiceOverLoginStore(t *testing.T) {
+	dir := loggedInDataDir(t)
+	first, err := runBarrierCmd(t, runBarrierStatus)
+	require.NoError(t, err)
+	assert.Contains(t, first, "Barrier Status: Not Initialized")
+
+	second, err := runBarrierCmd(t, runBarrierStatus)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+	requireOnlyLoginStore(t, dir)
+
+	pipeBarrier(t, "correct-horse", "correct-horse")
+	_, err = runBarrierCmd(t, runBarrierInit)
+	require.NoError(t, err)
+	assert.True(t, barrierRootKeyExists(dir))
+	requireLoginKept(t, dir)
+}
+
 func TestRunBarrierSeal_OverLoginStore(t *testing.T) {
 	dir := loggedInDataDir(t)
 	_, err := runBarrierCmd(t, runBarrierSeal)
