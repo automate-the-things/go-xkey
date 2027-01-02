@@ -1474,12 +1474,102 @@ func TestAutoFillService_CredentialWrite_FollowsDomainPolicy(t *testing.T) {
 			assert.ErrorIs(t, err, ErrAutoFillDomainBlocked)
 			_, err = svc.UpdateCredential(octocat.ID, octocat.UpdatedAt, "github.com", "octocat", "new")
 			assert.ErrorIs(t, err, ErrAutoFillDomainBlocked)
+			_, err = svc.CheckCredential("github.com", "octocat", "new")
+			assert.ErrorIs(t, err, ErrAutoFillDomainBlocked)
 
 			after, err := svc.passwordSvc.ListPasswords()
 			require.NoError(t, err)
 			assert.ElementsMatch(t, before, after)
 		})
 	}
+}
+
+// writeCountingStore is a real store that counts the calls that change it.
+type writeCountingStore struct {
+	staticpw.Store
+	writes int
+}
+
+func (s *writeCountingStore) Add(pw *staticpw.StaticPassword) error {
+	s.writes++
+	return s.Store.Add(pw)
+}
+
+func (s *writeCountingStore) Update(pw *staticpw.StaticPassword) error {
+	s.writes++
+	return s.Store.Update(pw)
+}
+
+func (s *writeCountingStore) Delete(idOrName string) error {
+	s.writes++
+	return s.Store.Delete(idOrName)
+}
+
+func TestAutoFillService_CheckCredential_ReportsAndWritesNothing(t *testing.T) {
+	svc, auditStore := newTestAutoFillService(t)
+	store := &writeCountingStore{Store: svc.passwordSvc.store}
+	svc.passwordSvc.SetStore(store)
+	before, err := svc.passwordSvc.ListPasswords()
+	require.NoError(t, err)
+	octocat := entriesOf(t, svc, "octocat")[0]
+
+	tests := []struct {
+		name, domain, username, password string
+		want                             *ipc.AutofillResult
+	}{
+		{"same password", "github.com", "octocat", "gh-secret-123",
+			&ipc.AutofillResult{Exists: true, ExistingID: octocat.ID, ExistingVersion: octocat.UpdatedAt}},
+		{"other password", "github.com", "octocat", "changed",
+			&ipc.AutofillResult{Exists: true, PasswordDiffers: true, ExistingID: octocat.ID, ExistingVersion: octocat.UpdatedAt}},
+		{"unknown user name", "github.com", "nobody", "pw", &ipc.AutofillResult{}},
+		{"unknown site", "new.example", "octocat", "pw", &ipc.AutofillResult{}},
+		{"related site", "app.github.com", "octocat", "pw", &ipc.AutofillResult{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			audited := mustCount(t, auditStore)
+			result, err := svc.HandleAutofillCheck(tt.domain, tt.username, tt.password)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, result)
+			wire, err := json.Marshal(result)
+			require.NoError(t, err)
+			assert.NotContains(t, string(wire), "gh-secret-123")
+			assert.Equal(t, audited+1, mustCount(t, auditStore))
+		})
+	}
+	after, err := svc.passwordSvc.ListPasswords()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, before, after)
+	assert.Zero(t, store.writes)
+
+	// The result is what an update needs.
+	offer, err := svc.CheckCredential("github.com", "octocat", "changed")
+	require.NoError(t, err)
+	_, err = svc.UpdateCredential(offer.ExistingID, offer.ExistingVersion, "github.com", "octocat", "changed")
+	require.NoError(t, err)
+	assert.Equal(t, 1, store.writes)
+}
+
+func TestAutoFillService_CheckCredential_Refused(t *testing.T) {
+	svc, _ := newTestAutoFillService(t)
+	_, err := svc.HandleAutofillCheck("github.com", "octocat", "")
+	assert.ErrorIs(t, err, ErrAutoFillSaveInvalidInput)
+
+	svc.rateLimiter = xkms.NewAutoFillRateLimiter(1)
+	_, err = svc.HandleAutofillCheck("github.com", "octocat", "pw")
+	require.NoError(t, err)
+	_, err = svc.HandleAutofillCheck("github.com", "octocat", "pw")
+	assert.ErrorIs(t, err, ipc.ErrAutofillRateLimited)
+	svc.rateLimiter = xkms.NewAutoFillRateLimiter(10)
+
+	_, err = svc.IgnoreDomain("github.com")
+	require.NoError(t, err)
+	_, err = svc.HandleAutofillCheck("github.com", "octocat", "pw")
+	assert.ErrorIs(t, err, ipc.ErrAutofillDomainIgnored)
+
+	svc.appLockSvc.LockForStartup()
+	_, err = svc.HandleAutofillCheck("github.com", "octocat", "pw")
+	assert.ErrorIs(t, err, ipc.ErrAutofillLocked)
 }
 
 func TestAutoFillService_UpdateCredential_ReadOnly(t *testing.T) {

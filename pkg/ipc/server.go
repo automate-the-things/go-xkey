@@ -90,6 +90,7 @@ type AutofillHandler interface {
 	HandleAutofillStatus() (*AutofillResult, error)
 	HandleAutofillPolicy() (*AutofillResult, error)
 	HandleAutofillSave(domain, username, password, title string) (*AutofillResult, error)
+	HandleAutofillCheck(domain, username, password string) (*AutofillResult, error)
 	HandleAutofillUpdate(id, version, domain, username, password string) (*AutofillResult, error)
 	HandleAutofillIgnoreDomain(domain string) (*AutofillResult, error)
 	HandleAutofillFocus() (*AutofillResult, error)
@@ -495,6 +496,13 @@ var autofillHandlers = map[string]autofillDispatchFunc{
 	},
 	ActionAutofillSave: func(h AutofillHandler, p *AutofillPayload) (*Response, error) {
 		result, err := h.HandleAutofillSave(p.Domain, p.Username, p.Password, p.Title)
+		if err != nil {
+			return nil, err
+		}
+		return autofillOKResponse(result), nil
+	},
+	ActionAutofillCheck: func(h AutofillHandler, p *AutofillPayload) (*Response, error) {
+		result, err := h.HandleAutofillCheck(p.Domain, p.Username, p.Password)
 		if err != nil {
 			return nil, err
 		}
