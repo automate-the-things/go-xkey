@@ -917,14 +917,15 @@ func runPIVDelete(cmd *cobra.Command, args []string) (err error) {
 	slotName := xkms.PIVSlotName(slot)
 
 	if !force {
-		_, _ = fmt.Fprintf(out, "Delete certificate from slot %s (%s)?\n", slot, slotName)
-		_, _ = fmt.Fprintf(out, "  Subject: %s\n", cert.Subject.CommonName)
-		_, _ = fmt.Fprintf(out, "  Expires: %s\n", cert.NotAfter.Format(time.RFC3339))
-		_, _ = fmt.Fprint(out, "\nConfirm deletion [y/N]: ")
+		question := fmt.Sprintf("Delete certificate from slot %s (%s)?\n  Subject: %s\n  Expires: %s\n\nConfirm deletion [y/N]: ",
+			slot, slotName, cert.Subject.CommonName, cert.NotAfter.Format(time.RFC3339))
+		if _, err := io.WriteString(cmd.ErrOrStderr(), question); err != nil {
+			return errors.Join(ErrPIVDeleteNotConfirmed, err)
+		}
 
 		// An empty line is the default answer, No. Input that ends before an
 		// answer is not an answer: a script must not read it as a success.
-		confirm, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		confirm, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 		if err != nil && (confirm == "" || !errors.Is(err, io.EOF)) {
 			return errors.Join(ErrPIVDeleteNotConfirmed, err)
 		}
