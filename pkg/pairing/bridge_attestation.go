@@ -89,19 +89,28 @@ type TPMEnroller interface {
 
 	// ProvisionIDevIDCert stores the CA-issued IDevID certificate.
 	ProvisionIDevIDCert(_ []byte, cert *x509.Certificate) error
+}
 
-	// IAKCertificate returns the stored IAK certificate. Storing a new
-	// pair reads it first, to put it back if the IDevID write fails.
+// enrollmentCertSlots is what storing a pair needs of a TPM besides
+// TPMEnroller, to put the previous pair back when the second write fails. It
+// is asked for and not required of a TPMEnroller, so that an implementation
+// outside this package stays one. The SDK's TPM has it.
+type enrollmentCertSlots interface {
+	// IAKCertificate returns the stored IAK certificate.
 	IAKCertificate() (*x509.Certificate, error)
 
-	// IDevIDCertificate returns the stored IDevID certificate, read for the
-	// same rollback.
+	// IDevIDCertificate returns the stored IDevID certificate.
 	IDevIDCertificate() (*x509.Certificate, error)
 
 	// DeleteIAKCertificate removes the stored IAK certificate: the rollback
-	// when there was no readable IAK certificate before.
+	// when there was no IAK certificate before.
 	DeleteIAKCertificate(hierarchyAuth []byte) error
 }
+
+// errNoEnrollmentRollback is joined to a failed IDevID write on a TPM that
+// does not give access to its certificate slots.
+var errNoEnrollmentRollback = errors.New(
+	"pairing: this TPM cannot restore the previous enrollment certificates; the new IAK certificate stays stored")
 
 // Compile-time proof that the concrete TPM satisfies the narrow interface.
 var _ TPMEnroller = (*xkms.TPM2)(nil)
@@ -503,13 +512,25 @@ func (b *Bridge) handleStoreEnrollmentCerts(_ context.Context, params json.RawMe
 //
 // A slot that cannot be read is not an empty one: its error is returned
 // before the first write, because a rollback could not put back a
-// certificate nobody has read.
+// certificate nobody has read. A TPM that is no enrollmentCertSlots has no
+// rollback; the error of its failed IDevID write says so.
 func storeEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certificate) error {
-	prevIAK, err := storedCert(tpm.IAKCertificate)
+	slots, ok := tpm.(enrollmentCertSlots)
+	if !ok {
+		if err := tpm.ProvisionIAKCert(nil, iakCert); err != nil {
+			return fmt.Errorf("store the IAK certificate: %w", err)
+		}
+		if err := tpm.ProvisionIDevIDCert(nil, idevidCert); err != nil {
+			return errors.Join(fmt.Errorf("store the IDevID certificate: %w", err), errNoEnrollmentRollback)
+		}
+		return nil
+	}
+
+	prevIAK, err := storedCert(slots.IAKCertificate)
 	if err != nil {
 		return fmt.Errorf("read the stored IAK certificate: %w", err)
 	}
-	prevIDevID, err := storedCert(tpm.IDevIDCertificate)
+	prevIDevID, err := storedCert(slots.IDevIDCertificate)
 	if err != nil {
 		return fmt.Errorf("read the stored IDevID certificate: %w", err)
 	}
@@ -527,7 +548,7 @@ func storeEnrollmentCertPair(tpm TPMEnroller, iakCert, idevidCert *x509.Certific
 	if prevIAK != nil {
 		rollbackErr = tpm.ProvisionIAKCert(nil, prevIAK)
 	} else {
-		rollbackErr = tpm.DeleteIAKCertificate(nil)
+		rollbackErr = slots.DeleteIAKCertificate(nil)
 	}
 	if rollbackErr != nil {
 		err = errors.Join(err, fmt.Errorf("restore the previous IAK certificate: %w", rollbackErr))
