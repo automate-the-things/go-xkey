@@ -1,1 +1,2 @@
 **oidc**: on a system without `/proc`, such as macOS, `xkey oidc login --background`, `status` and `stop` identify a background worker by the command line and start time the system reports; a process that cannot be identified is still left alone ([#116](https://github.com/automate-the-things/go-xkey/issues/116)).
+**oidc**: the default token store and the same directory given with `--token-store` count as one store, so a login, `status` and `stop` find the background worker started under either name ([#116](https://github.com/automate-the-things/go-xkey/issues/116)).
