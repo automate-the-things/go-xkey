@@ -301,8 +301,8 @@ type fakeNearbyPhones struct {
 	stops  []string // the addresses at which the scans were to end
 }
 
-// ScanUntil finds the phones in their order, up to the one at address.
-func (f *fakeNearbyPhones) ScanUntil(ctx context.Context, address string) ([]ScanResult, error) {
+// scanUntil finds the phones in their order, up to the one at address.
+func (f *fakeNearbyPhones) scanUntil(ctx context.Context, address string) ([]ScanResult, error) {
 	f.mu.Lock()
 	f.stops = append(f.stops, address)
 	f.mu.Unlock()
