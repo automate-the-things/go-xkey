@@ -15,7 +15,9 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,6 +29,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -124,6 +127,14 @@ var (
 	// ErrBackupKeyListCertificatesOnly means that a list was made from
 	// certificates. The stores have no record of a key without one.
 	ErrBackupKeyListCertificatesOnly = errors.New("only certificates could be read, a key without a certificate is not named")
+
+	// ErrBackupKeyListNoCertificates is the same for stores without any
+	// certificate.
+	ErrBackupKeyListNoCertificates = errors.New("no PIV certificate was found, and a key without a certificate leaves no record")
+
+	// ErrBackupKeyStoreInUse means that another program holds a store of keys
+	// open, which one program at a time can do.
+	ErrBackupKeyStoreInUse = errors.New("the store is in use by another program, close it and make the backup again")
 
 	// ErrBackupCredentialUnread means that a list names credentials whose
 	// records did not load.
@@ -934,12 +945,68 @@ func writeSkippedSources(w io.Writer, skipped []backupSkippedSource) {
 	}
 }
 
+// listedKey is a key that a backup does not hold, with what tells it from
+// another key of the same kind, name and place.
+type listedKey struct {
+	backup.KeyNotIncluded
+
+	// id is what the key is: its credential ID, the fingerprint of its public
+	// key, or the store that holds it when the record gives neither.
+	id string
+
+	// mark is id as the list shows it beside the name, when the name alone
+	// stands for more than one key.
+	mark string
+}
+
+// inStore identifies each of keys that has no identity of its own by the store
+// that holds it.
+func inStore(keys []listedKey, store string) []listedKey {
+	for i := range keys {
+		if keys[i].id == "" {
+			keys[i].id = "in " + store
+			keys[i].mark = keys[i].id
+		}
+	}
+	return keys
+}
+
+// namedKeys returns each key of keys once, in their order. Different keys with
+// the same kind, name and place have their mark in the name.
+func namedKeys(keys []listedKey) []backup.KeyNotIncluded {
+	type identity struct {
+		label backup.KeyNotIncluded
+		id    string
+	}
+	known := make(map[identity]bool)
+	sharing := make(map[backup.KeyNotIncluded]int)
+	var distinct []listedKey
+	for _, key := range keys {
+		this := identity{label: key.KeyNotIncluded, id: key.id}
+		if known[this] {
+			continue
+		}
+		known[this] = true
+		sharing[key.KeyNotIncluded]++
+		distinct = append(distinct, key)
+	}
+	named := make([]backup.KeyNotIncluded, 0, len(distinct))
+	for _, key := range distinct {
+		label := key.KeyNotIncluded
+		if sharing[label] > 1 && key.mark != "" {
+			label.Name += " " + key.mark
+		}
+		named = append(named, label)
+	}
+	return named
+}
+
 // backupKeyList reads the keys of one kind that exist on this device. A backup
 // holds none of them. read can return keys and an error together: the keys it
 // could read, and why the list is not complete.
 type backupKeyList struct {
 	kind string
-	read func(cmd *cobra.Command, sources *backupSources) ([]backup.KeyNotIncluded, error)
+	read func(cmd *cobra.Command, sources *backupSources) ([]listedKey, error)
 }
 
 // backupKeyLists are the lists of keys that a new backup names as not included.
@@ -1020,10 +1087,23 @@ func openKeyStoreDir(dir string) (xkms.StorageBackend, error) {
 	pebble := slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
 		return strings.HasPrefix(entry.Name(), pebbleManifestPrefix)
 	})
-	if pebble {
-		return xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: pebbleStorageEngine, Path: dir})
+	if !pebble {
+		return xkms.NewFileStorageBackend(dir)
 	}
-	return xkms.NewFileStorageBackend(dir)
+	// The engine has no mode for reading beside the program that holds dir.
+	backend, err := xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: pebbleStorageEngine, Path: dir})
+	if storeInUse(err) {
+		slog.Default().Warn("backup: a store of keys is in use", "dir", dir, "error", err)
+		return nil, fmt.Errorf("%w: %s", ErrBackupKeyStoreInUse, dir)
+	}
+	return backend, err
+}
+
+// storeInUse reports whether err says that a store is locked. The system says
+// so for a lock of another process, and the engine, in words only, for one of
+// this process.
+func storeInUse(err error) bool {
+	return err != nil && (errors.Is(err, syscall.EAGAIN) || strings.Contains(err.Error(), "lock held by current process"))
 }
 
 // distinctDirs returns the directories that exist, each of them once whatever
@@ -1060,11 +1140,11 @@ type keyStoreDirs struct {
 // keys of all of them. It counts the stores that read could read at least in
 // part. A store that fails adds its error and hides no key of another one.
 func (s *backupSources) readKeyStores(cmd *cobra.Command, dirs keyStoreDirs,
-	read func(backend xkms.StorageBackend, inBarrier bool) ([]backup.KeyNotIncluded, error),
-) (found []backup.KeyNotIncluded, stores int, err error) {
-	add := func(backend xkms.StorageBackend, inBarrier bool) {
+	read func(backend xkms.StorageBackend, inBarrier bool) ([]listedKey, error),
+) (found []listedKey, stores int, err error) {
+	add := func(backend xkms.StorageBackend, dir string, inBarrier bool) {
 		keys, readErr := read(backend, inBarrier)
-		found = append(found, keys...)
+		found = append(found, inStore(keys, dir)...)
 		if readErr == nil || len(keys) > 0 {
 			stores++
 		}
@@ -1075,7 +1155,7 @@ func (s *backupSources) readKeyStores(cmd *cobra.Command, dirs keyStoreDirs,
 		if openErr != nil {
 			err = errors.Join(err, openErr)
 		} else if barrier != nil {
-			add(barrier, true)
+			add(barrier, dir, true)
 		}
 	}
 	for _, dir := range distinctDirs(dirs.files) {
@@ -1083,7 +1163,7 @@ func (s *backupSources) readKeyStores(cmd *cobra.Command, dirs keyStoreDirs,
 		if openErr != nil {
 			err = errors.Join(err, openErr)
 		} else if backend != nil {
-			add(backend, false)
+			add(backend, dir, false)
 			err = errors.Join(err, backend.Close())
 		}
 	}
@@ -1092,19 +1172,41 @@ func (s *backupSources) readKeyStores(cmd *cobra.Command, dirs keyStoreDirs,
 
 // readSSHKeysForBackup reads the SSH keys of this device, and those of the
 // server as well when "xkey ssh" uses one.
-func readSSHKeysForBackup(cmd *cobra.Command, sources *backupSources) ([]backup.KeyNotIncluded, error) {
-	found, err := readSSHKeysOf(cmd, func() (sshsdk.Client, func(), error) { return sshClientForBackup(cmd, sources) })
+func readSSHKeysForBackup(cmd *cobra.Command, sources *backupSources) ([]listedKey, error) {
+	dirs, err := sshDirsForBackup()
+	var found []listedKey
+	for _, dir := range distinctDirs(dirs) {
+		keys, readErr := readSSHKeysOf(cmd, func() (sshsdk.Client, func(), error) { return sshClientForBackup(cmd, sources, dir) })
+		found = append(found, inStore(keys, dir)...)
+		err = errors.Join(err, readErr)
+	}
 	remote, remoteErr := sshUseServer(cmd)
 	if remoteErr != nil || !remote {
 		return found, errors.Join(err, remoteErr)
 	}
 	served, servedErr := readSSHKeysOf(cmd, func() (sshsdk.Client, func(), error) { return sshClient(cmd) })
-	return append(found, served...), errors.Join(err, servedErr)
+	return append(found, inStore(served, "the server")...), errors.Join(err, servedErr)
+}
+
+// sshDirsForBackup returns the data directories whose SSH keys this device
+// uses: "xkey ssh" has that of the home directory, and the GUI that of
+// XKEY_DATA_DIR when it is set.
+func sshDirsForBackup() ([]string, error) {
+	var dirs []string
+	cliDir, cliErr := resolveXKeySSHDataDir()
+	if cliErr == nil {
+		dirs = append(dirs, cliDir)
+	}
+	guiDir, guiErr := backupDataDir()
+	if guiErr == nil {
+		dirs = append(dirs, guiDir)
+	}
+	return dirs, errors.Join(cliErr, guiErr)
 }
 
 // readSSHKeysOf lists the SSH keys of the client that open returns. A nil
 // client means that there is no store.
-func readSSHKeysOf(cmd *cobra.Command, open func() (sshsdk.Client, func(), error)) ([]backup.KeyNotIncluded, error) {
+func readSSHKeysOf(cmd *cobra.Command, open func() (sshsdk.Client, func(), error)) ([]listedKey, error) {
 	client, closeClient, err := open()
 	if err != nil || client == nil {
 		return nil, err
@@ -1117,39 +1219,39 @@ func readSSHKeysOf(cmd *cobra.Command, open func() (sshsdk.Client, func(), error
 	if err != nil {
 		return nil, err
 	}
-	found := make([]backup.KeyNotIncluded, 0, len(keys))
+	found := make([]listedKey, 0, len(keys))
 	for _, key := range keys {
-		found = append(found, backup.KeyNotIncluded{
-			Kind:  backup.KeyKindSSH,
-			Name:  key.Scope + "/" + key.Owner + "/" + key.Name,
-			Place: key.Backend,
+		found = append(found, listedKey{
+			KeyNotIncluded: backup.KeyNotIncluded{
+				Kind:  backup.KeyKindSSH,
+				Name:  key.Scope + "/" + key.Owner + "/" + key.Name,
+				Place: key.Backend,
+			},
+			id:   key.Fingerprint,
+			mark: key.Fingerprint,
 		})
 	}
 	return found, nil
 }
 
-// sshClientForBackup opens the SSH keys in the store of this device. The client
-// is nil when the device has no SSH store, which is then not created.
-func sshClientForBackup(cmd *cobra.Command, sources *backupSources) (sshsdk.Client, func(), error) {
-	dataDir, err := resolveXKeySSHDataDir()
-	if err != nil {
-		return nil, nil, err
-	}
+// sshClientForBackup opens the SSH keys below dataDir: those in its barrier, or
+// those in a store of their own when it has none. The client is nil when there
+// is no SSH store, which is then not created.
+func sshClientForBackup(cmd *cobra.Command, sources *backupSources, dataDir string) (sshsdk.Client, func(), error) {
 	barrier, err := sources.openBarrier(cmd, dataDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	if barrier == nil {
-		exists, err := pathExists(filepath.Join(dataDir, sshStoreFeature))
-		if err != nil || !exists {
-			return nil, nil, err
-		}
+	var storage xkms.StorageBackend
+	closeStorage := func() {}
+	if barrier != nil {
+		storage, err = sshstore.ResolveBackend(dataDir, xkeySSHStorageEngineKind(), barrier)
+	} else {
+		storage, err = openKeyStoreDir(filepath.Join(dataDir, sshStoreFeature))
 	}
-	storage, err := sshstore.ResolveBackend(dataDir, xkeySSHStorageEngineKind(), barrier)
-	if err != nil {
+	if err != nil || storage == nil {
 		return nil, nil, err
 	}
-	closeStorage := func() {}
 	if barrier == nil {
 		closeStorage = closeSSHQuiet(storage)
 	}
@@ -1183,7 +1285,7 @@ func embeddedSSHClient(storage xkms.StorageBackend) (sshsdk.Client, error) {
 // "xkey piv list". Certificates are all that these stores hold, so the list is
 // never complete when there is a store: a key that still waits for its
 // certificate has no record.
-func readPIVKeysForBackup(cmd *cobra.Command, sources *backupSources) ([]backup.KeyNotIncluded, error) {
+func readPIVKeysForBackup(cmd *cobra.Command, sources *backupSources) ([]listedKey, error) {
 	var dirs keyStoreDirs
 	dataDir, err := backupDataDir()
 	if err == nil {
@@ -1206,21 +1308,24 @@ func readPIVKeysForBackup(cmd *cobra.Command, sources *backupSources) ([]backup.
 	err = errors.Join(err, storesErr)
 	if cfgErr == nil && !inFiles {
 		keys, hardwareErr := readPIVHardwareForBackup(cfg)
-		found = append(found, keys...)
+		found = append(found, inStore(keys, string(cfg.StorageType))...)
 		if hardwareErr == nil {
 			stores++
 		}
 		err = errors.Join(err, hardwareErr)
 	}
-	if stores > 0 {
+	switch {
+	case len(found) > 0:
 		err = errors.Join(err, ErrBackupKeyListCertificatesOnly)
+	case stores > 0:
+		err = errors.Join(err, ErrBackupKeyListNoCertificates)
 	}
 	return found, err
 }
 
 // readPIVHardwareForBackup lists the certificates that "xkey piv" keeps in the
 // TPM or in a token.
-func readPIVHardwareForBackup(cfg *PIVConfig) (found []backup.KeyNotIncluded, err error) {
+func readPIVHardwareForBackup(cfg *PIVConfig) (found []listedKey, err error) {
 	if cfg.StorageType == PIVStorageTypePKCS11 && cfg.PKCS11PIN == "" {
 		return nil, ErrBackupKeyListNoPIN
 	}
@@ -1234,7 +1339,7 @@ func readPIVHardwareForBackup(cfg *PIVConfig) (found []backup.KeyNotIncluded, er
 
 // readPIVStoresForBackup lists the certificates in backend: those at its root,
 // and those that the GUI keeps apart for each other backend.
-func readPIVStoresForBackup(backend xkms.StorageBackend, _ bool) ([]backup.KeyNotIncluded, error) {
+func readPIVStoresForBackup(backend xkms.StorageBackend, _ bool) ([]listedKey, error) {
 	found, err := readPIVStoreForBackup(backend, "")
 	records, listErr := backend.List(context.Background(), pivNamespacePrefix)
 	err = errors.Join(err, listErr)
@@ -1262,7 +1367,7 @@ func readPIVStoresForBackup(backend xkms.StorageBackend, _ bool) ([]backup.KeyNo
 
 // readPIVStoreForBackup lists the certificates of one store in backend, which
 // stays open.
-func readPIVStoreForBackup(backend xkms.StorageBackend, place string) ([]backup.KeyNotIncluded, error) {
+func readPIVStoreForBackup(backend xkms.StorageBackend, place string) ([]listedKey, error) {
 	daos, err := xkms.NewBackendDAOFactory(backend)
 	if err != nil {
 		return nil, err
@@ -1277,32 +1382,41 @@ func readPIVStoreForBackup(backend xkms.StorageBackend, place string) ([]backup.
 // pivKeysIn names the slots of storage. The record of a slot does not say where
 // its key is, and the configured backend can be another one than the backend that
 // made it, so place is empty unless the store is that of one backend.
-func pivKeysIn(storage xkms.PIVCertificateStorage, place string) ([]backup.KeyNotIncluded, error) {
+func pivKeysIn(storage xkms.PIVCertificateStorage, place string) ([]listedKey, error) {
 	slots, err := storage.List()
 	if err != nil {
 		return nil, err
 	}
-	found := make([]backup.KeyNotIncluded, 0, len(slots))
+	found := make([]listedKey, 0, len(slots))
 	for _, slot := range slots {
-		found = append(found, backup.KeyNotIncluded{
+		key := listedKey{KeyNotIncluded: backup.KeyNotIncluded{
 			Kind:  backup.KeyKindPIV,
 			Name:  fmt.Sprintf("%s (%s)", slot.Slot, xkms.PIVSlotName(slot.Slot)),
 			Place: place,
-		})
+		}}
+		// A slot whose certificate does not load is still named.
+		if certificate, err := storage.Retrieve(slot.Slot); err != nil {
+			slog.Default().Warn("backup: failed to read a PIV certificate", "slot", slot.Slot, "error", err)
+		} else {
+			digest := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
+			key.id = "public key SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:])
+			key.mark = key.id
+		}
+		found = append(found, key)
 	}
 	return found, nil
 }
 
 // readFIDO2KeysForBackup reads the credentials that "xkey fido2" and the GUI
 // keep. A record that names no key backend gives no place.
-func readFIDO2KeysForBackup(cmd *cobra.Command, sources *backupSources) ([]backup.KeyNotIncluded, error) {
+func readFIDO2KeysForBackup(cmd *cobra.Command, sources *backupSources) ([]listedKey, error) {
 	dirs, err := fido2DirsForBackup()
 	found, _, storesErr := sources.readKeyStores(cmd, dirs, readFIDO2StoreForBackup)
 	return found, errors.Join(err, storesErr)
 }
 
 // readFIDO2StoreForBackup lists the credentials in backend, which stays open.
-func readFIDO2StoreForBackup(backend xkms.StorageBackend, inBarrier bool) (found []backup.KeyNotIncluded, err error) {
+func readFIDO2StoreForBackup(backend xkms.StorageBackend, inBarrier bool) (found []listedKey, err error) {
 	prefix := fido2FileKeyPrefix
 	if inBarrier {
 		prefix = fido2BarrierKeyPrefix
@@ -1325,10 +1439,14 @@ func readFIDO2StoreForBackup(backend xkms.StorageBackend, inBarrier bool) (found
 			unread++
 			continue
 		}
-		found = append(found, backup.KeyNotIncluded{
-			Kind:  backup.KeyKindFIDO2,
-			Name:  fido2CredentialName(credential),
-			Place: string(credential.BackendID),
+		found = append(found, listedKey{
+			KeyNotIncluded: backup.KeyNotIncluded{
+				Kind:  backup.KeyKindFIDO2,
+				Name:  fido2CredentialName(credential),
+				Place: string(credential.BackendID),
+			},
+			id:   hex.EncodeToString(credential.CredentialID),
+			mark: fido2CredentialMark(credential),
 		})
 		clear(credential.HMACSecretKey)
 		releaseStoredKey(credential)
@@ -1342,9 +1460,14 @@ func readFIDO2StoreForBackup(backend xkms.StorageBackend, inBarrier bool) (found
 // fido2CredentialName names a credential by its site and its user, or by the
 // start of its ID when the record names no user.
 func fido2CredentialName(credential *authenticator.StoredCredential) string {
-	id := credential.CredentialID
 	return fmt.Sprintf("%s (%s)", credential.RPID, firstNonEmpty(
-		credential.UserName, credential.UserDisplayName, "credential "+hex.EncodeToString(id[:min(len(id), 8)])))
+		credential.UserName, credential.UserDisplayName, fido2CredentialMark(credential)))
+}
+
+// fido2CredentialMark shows the start of the ID of a credential.
+func fido2CredentialMark(credential *authenticator.StoredCredential) string {
+	id := credential.CredentialID
+	return "credential " + hex.EncodeToString(id[:min(len(id), 8)])
 }
 
 // fido2CredentialList is the part of a FIDO2 storage that a list needs.
@@ -1415,22 +1538,18 @@ func fido2Setting(key, configured string) string {
 // keysNotIncluded reads lists for the manifest of a new backup. A list that
 // cannot be read is recorded as incomplete and does not fail the backup.
 func keysNotIncluded(cmd *cobra.Command, sources *backupSources, lists []backupKeyList) *backup.KeysNotIncluded {
-	found := &backup.KeysNotIncluded{Keys: []backup.KeyNotIncluded{}}
-	named := make(map[backup.KeyNotIncluded]bool)
+	found := &backup.KeysNotIncluded{}
+	var all []listedKey
 	for _, list := range lists {
 		keys, err := list.read(cmd, sources)
-		for _, key := range keys {
-			if !named[key] {
-				named[key] = true
-				found.Keys = append(found.Keys, key)
-			}
-		}
+		all = append(all, keys...)
 		if err != nil {
 			// Joined errors are on a line each, and a reason is one line.
 			reason := strings.ReplaceAll(err.Error(), "\n", "; ")
 			found.Incomplete = append(found.Incomplete, backup.IncompleteKeyList{Kind: list.kind, Reason: reason})
 		}
 	}
+	found.Keys = namedKeys(all)
 	return found
 }
 

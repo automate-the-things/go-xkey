@@ -16,14 +16,19 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/backup"
@@ -1105,8 +1110,12 @@ func useKeyLists(t *testing.T, lists ...backupKeyList) {
 
 // givenKeyList is a list of one kind with the given answer.
 func givenKeyList(kind string, err error, keys ...backup.KeyNotIncluded) backupKeyList {
-	return backupKeyList{kind: kind, read: func(*cobra.Command, *backupSources) ([]backup.KeyNotIncluded, error) {
-		return keys, err
+	return backupKeyList{kind: kind, read: func(*cobra.Command, *backupSources) ([]listedKey, error) {
+		listed := make([]listedKey, 0, len(keys))
+		for _, key := range keys {
+			listed = append(listed, listedKey{KeyNotIncluded: key})
+		}
+		return listed, err
 	}}
 }
 
@@ -1133,8 +1142,12 @@ func createBackupForOutput(t *testing.T, home string) (file, output string) {
 	return file, runBackupForOutput(t, backupCreateCmd, runBackupCreate, map[string]string{"output": file})
 }
 
-// pivCertificatesOnlyLine is printed for each backup of a device with a PIV store.
+// pivCertificatesOnlyLine is printed for each backup of a device with a PIV
+// certificate.
 var pivCertificatesOnlyLine = "  PIV: the list is incomplete: " + ErrBackupKeyListCertificatesOnly.Error()
+
+// pivNoCertificatesLine is printed instead when no PIV store has a certificate.
+var pivNoCertificatesLine = "  PIV: the list is incomplete: " + ErrBackupKeyListNoCertificates.Error()
 
 // incompleteLines returns the lines of output that say that a list is incomplete.
 func incompleteLines(output string) []string {
@@ -1421,7 +1434,7 @@ func TestBackupCreate_ListsKeysInTheBarrier(t *testing.T) {
 			created := runBackupForOutput(t, backupCreateCmd, runBackupCreate, flags)
 			assert.Contains(t, created, "  SSH: user/alice/in-tpm  place: tpm2\n")
 			assert.Contains(t, created, "  FIDO2: example.com (alice)  place: tpm2\n")
-			assert.Equal(t, []string{pivCertificatesOnlyLine}, incompleteLines(created))
+			assert.Equal(t, []string{pivNoCertificatesLine}, incompleteLines(created))
 			assert.Equal(t, 1, reads)
 		})
 	}
@@ -1555,9 +1568,9 @@ func TestBackupCreate_PIVKeyWithoutACertificateLeavesTheListIncomplete(t *testin
 	require.NoError(t, backend.Close())
 
 	file, created := createBackupForOutput(t, home)
-	assert.Equal(t, []string{pivCertificatesOnlyLine}, linesWith(created, "  PIV: "))
+	assert.Equal(t, []string{pivNoCertificatesLine}, linesWith(created, "  PIV: "))
 	for command, output := range restoreAndContents(t, file) {
-		assert.Equal(t, []string{pivCertificatesOnlyLine}, linesWith(output, "  PIV: "), command)
+		assert.Equal(t, []string{pivNoCertificatesLine}, linesWith(output, "  PIV: "), command)
 	}
 }
 
@@ -1582,7 +1595,14 @@ func TestBackupCreate_ListsPIVKeysOfEachStore(t *testing.T) {
 		require.NoError(t, backend.Close())
 
 		_, created := createBackupForOutput(t, home)
-		assert.Equal(t, []string{slot + "unknown", slot + "tpm2", pivCertificatesOnlyLine}, linesWith(created, "  PIV: "))
+		lines := linesWith(created, "  PIV: ")
+		require.Len(t, lines, 4)
+		// The certificate of "xkey piv" is for another key than that of the GUI.
+		for _, line := range []string{lines[0], lines[2]} {
+			assert.Regexp(t, `^  PIV: 9a \(PIV Authentication\) public key SHA256:[A-Za-z0-9+/]{43}  place: unknown$`, line)
+		}
+		assert.NotEqual(t, lines[0], lines[2])
+		assert.Equal(t, []string{slot + "tpm2", pivCertificatesOnlyLine}, []string{lines[1], lines[3]})
 	})
 
 	t.Run("in the barrier, beside a token without a PIN", func(t *testing.T) {
@@ -1660,6 +1680,179 @@ func TestKeysNotIncluded_SameKeyIsNamedOnce(t *testing.T) {
 	assert.Equal(t, []backup.IncompleteKeyList{{
 		Kind: backup.KeyKindPIV, Reason: ErrBackupKeyListSealed.Error() + "; " + ErrBackupKeyListNoPIN.Error(),
 	}}, found.Incomplete)
+}
+
+// storePIVCertificate puts certificate in the authentication slot of the store
+// in dir.
+func storePIVCertificate(t *testing.T, dir string, certificate *x509.Certificate) {
+	t.Helper()
+	backend, err := xkms.NewFileStorageBackend(dir)
+	require.NoError(t, err)
+	daos, err := xkms.NewBackendDAOFactory(backend)
+	require.NoError(t, err)
+	storage, err := xkms.NewPIVFileBackend(&xkms.PIVFileStorageConfig{DAOs: daos})
+	require.NoError(t, err)
+	require.NoError(t, storage.Store(xkms.PIVSlotAuthentication, certificate))
+	require.NoError(t, backend.Close())
+}
+
+func TestBackupCreate_ListsTwoPIVKeysOfOneSlot(t *testing.T) {
+	const slot = "  PIV: 9a (PIV Authentication)"
+	publicKey := func(certificate *x509.Certificate) string {
+		digest := sha256.Sum256(certificate.RawSubjectPublicKeyInfo)
+		return " public key SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:])
+	}
+	first, second := pivTestCert(t, "one-name"), pivTestCert(t, "one-name")
+	for name, test := range map[string]struct {
+		inGUI, inCLI *x509.Certificate
+		want         []string
+	}{
+		"two keys": {inGUI: first, inCLI: second, want: []string{
+			slot + publicKey(first) + "  place: unknown", slot + publicKey(second) + "  place: unknown",
+		}},
+		"one key in both stores": {inGUI: first, inCLI: first, want: []string{slot + "  place: unknown"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := backupKeyListHome(t)
+			cfg := useKeyListConfig(t, PIVStorageTypeFile)
+			storePIVCertificate(t, filepath.Join(backupTestDataDir(home), pivStorageFeature), test.inGUI)
+			storePIVCertificate(t, cfg.PIV.StoragePath, test.inCLI)
+
+			file, created := createBackupForOutput(t, home)
+			want := append(test.want, pivCertificatesOnlyLine)
+			assert.Equal(t, want, linesWith(created, "  PIV: "))
+			for command, output := range restoreAndContents(t, file) {
+				assert.Equal(t, want, linesWith(output, "  PIV: "), command)
+			}
+		})
+	}
+}
+
+func TestBackupCreate_ListsTwoFIDO2CredentialsOfOneUser(t *testing.T) {
+	home := backupKeyListHome(t)
+	cfg := useKeyListConfig(t, PIVStorageTypeFile)
+	backend, err := xkms.NewFileStorageBackend(cfg.FIDO2.StoragePath)
+	require.NoError(t, err)
+	storage, closeStorage, err := openFIDO2StorageForBackup(backend, fido2FileKeyPrefix, backend.Close)
+	require.NoError(t, err)
+	for _, id := range []string{"first-id", "secondid"} {
+		require.NoError(t, storage.Store(&authenticator.StoredCredential{
+			CredentialID:  []byte(id),
+			RPID:          "example.com",
+			UserName:      "alice",
+			Algorithm:     keybackend.COSEAlgES256,
+			HMACSecretKey: bytes.Repeat([]byte{7}, 32),
+			BackendID:     "tpm2",
+		}))
+	}
+	require.NoError(t, closeStorage())
+
+	_, created := createBackupForOutput(t, home)
+	assert.ElementsMatch(t, []string{
+		"  FIDO2: example.com (alice) credential 66697273742d6964  place: tpm2",
+		"  FIDO2: example.com (alice) credential 7365636f6e646964  place: tpm2",
+	}, linesWith(created, "  FIDO2: "))
+}
+
+// TestBackupCreate_ListsSSHKeysOfBothDataDirs: the GUI keeps its keys below
+// XKEY_DATA_DIR, and "xkey ssh" below the home directory.
+func TestBackupCreate_ListsSSHKeysOfBothDataDirs(t *testing.T) {
+	// seedGUI stores the SSH key user/alice/name as the GUI does.
+	seedGUI := func(t *testing.T, guiHome, name string) {
+		t.Helper()
+		previous := resolvedHome
+		resolvedHome = &xhome.Home{Root: filepath.Join(guiHome, ".xkey")}
+		defer func() { resolvedHome = previous }()
+		seedSSHKeyRecord(t, name, "tpm2")
+	}
+	sshLines := func(t *testing.T, dataDir string) []string {
+		t.Helper()
+		flags := explicitBackupStores(t)
+		t.Setenv("XKEY_DATA_DIR", dataDir)
+		return linesWith(runBackupForOutput(t, backupCreateCmd, runBackupCreate, flags), "  SSH: ")
+	}
+	twoKeys := func(t *testing.T, lines []string) {
+		t.Helper()
+		require.Len(t, lines, 2)
+		for _, line := range lines {
+			assert.Regexp(t, `^  SSH: user/alice/laptop SHA256:[A-Za-z0-9+/]{43}  place: tpm2$`, line)
+		}
+		assert.NotEqual(t, lines[0], lines[1])
+	}
+
+	t.Run("one name in two stores", func(t *testing.T) {
+		backupKeyListHome(t)
+		useKeyListConfig(t, PIVStorageTypeFile)
+		seedSSHKeyRecord(t, "laptop", "tpm2")
+		guiHome := t.TempDir()
+		seedGUI(t, guiHome, "laptop")
+		twoKeys(t, sshLines(t, backupTestDataDir(guiHome)))
+	})
+
+	t.Run("one name in a store and in a barrier", func(t *testing.T) {
+		backupKeyListHome(t)
+		useKeyListConfig(t, PIVStorageTypeFile)
+		seedSSHKeyRecord(t, "laptop", "tpm2")
+		guiHome := t.TempDir()
+		initTestOATHBarrier(t, guiHome, testSSHBarrierPassword)
+		t.Setenv(barrierPasswordSource.envVar, testSSHBarrierPassword)
+		seedGUI(t, guiHome, "laptop")
+		twoKeys(t, sshLines(t, backupTestDataDir(guiHome)))
+	})
+
+	t.Run("one store with two paths", func(t *testing.T) {
+		home := backupKeyListHome(t)
+		useKeyListConfig(t, PIVStorageTypeFile)
+		seedSSHKeyRecord(t, "laptop", "tpm2")
+		link := filepath.Join(t.TempDir(), "link")
+		require.NoError(t, os.Symlink(backupTestDataDir(home), link))
+		assert.Equal(t, []string{"  SSH: user/alice/laptop  place: tpm2"}, sshLines(t, link))
+	})
+}
+
+// TestBackupCreate_StoreInUseHidesNoOtherKey: a store that the desktop app holds
+// open is named with the reason, and the other stores are listed.
+func TestBackupCreate_StoreInUseHidesNoOtherKey(t *testing.T) {
+	home := backupKeyListHome(t)
+	cfg := useKeyListConfig(t, PIVStorageTypeFile)
+	seedPIVCertificate(t)
+	seedFIDO2Dir(t, cfg.FIDO2.StoragePath, "pkcs11")
+	inUse := make(map[string]string)
+	for kind, feature := range map[string]string{"PIV": pivStorageFeature, "FIDO2": "fido2", "SSH": sshStoreFeature} {
+		dir := filepath.Join(backupTestDataDir(home), feature)
+		held, err := xkms.StorageOpenEngine(xkms.StorageEngineConfig{Kind: pebbleStorageEngine, Path: dir})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, held.Close()) })
+		inUse[kind] = "  " + kind + ": the list is incomplete: " + ErrBackupKeyStoreInUse.Error() + ": " + dir
+	}
+
+	_, created := createBackupForOutput(t, home)
+	assert.Equal(t, []string{
+		"  PIV: 9a (PIV Authentication)  place: unknown",
+		inUse["PIV"] + "; " + ErrBackupKeyListCertificatesOnly.Error(),
+	}, linesWith(created, "  PIV: "))
+	assert.Equal(t, []string{
+		"  FIDO2: example.com (credential cafe00)  place: pkcs11", inUse["FIDO2"],
+	}, linesWith(created, "  FIDO2: "))
+	assert.Equal(t, []string{inUse["SSH"]}, linesWith(created, "  SSH: "))
+}
+
+func TestStoreInUse(t *testing.T) {
+	// The lock of another process gives the error of the system.
+	assert.True(t, storeInUse(fmt.Errorf("storage open: %w", syscall.EAGAIN)))
+	assert.False(t, storeInUse(syscall.EACCES))
+	assert.False(t, storeInUse(nil))
+}
+
+func TestNamedKeys_KeysWithoutAnIdentity(t *testing.T) {
+	label := backup.KeyNotIncluded{Kind: backup.KeyKindPIV, Name: "9a"}
+	unread := func(store string) listedKey { return inStore([]listedKey{{KeyNotIncluded: label}}, store)[0] }
+
+	assert.Equal(t, []backup.KeyNotIncluded{label}, namedKeys([]listedKey{unread("/a"), unread("/a")}))
+	assert.Equal(t, []backup.KeyNotIncluded{
+		{Kind: backup.KeyKindPIV, Name: "9a in /a"}, {Kind: backup.KeyKindPIV, Name: "9a in /b"},
+	}, namedKeys([]listedKey{unread("/a"), unread("/b")}))
+	assert.Equal(t, []backup.KeyNotIncluded{}, namedKeys(nil))
 }
 
 func TestBackupRestore_RepeatsTheList(t *testing.T) {
