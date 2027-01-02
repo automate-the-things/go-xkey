@@ -90,7 +90,7 @@ Every binary loads the C library of your system, so it looks up names the way
 your system is set up to (`nsswitch.conf`). It needs **glibc 2.36 or newer**:
 Debian 12 or later, Ubuntu 24.04 or later, or a current Fedora. On a system
 with an older glibc, or without glibc (Alpine Linux, for example), build `xkey`
-from source (see [README.md](README.md#building)). The limit is `GLIBC_LIMIT`
+from source (see [README.md](../README.md#building)). The limit is `GLIBC_LIMIT`
 in the script. For each binary the build prints the glibc version and the
 libraries it asks for.
 
@@ -150,7 +150,7 @@ have no BLE either: the phone and BLE commands under `xkey device` are stubs,
 and `attest-device` and `enroll-phone` are missing (they have no stub).
 `go version -m <binary>` prints the `-tags` a binary was built with. With such
 a release, take a newer one or build from source (`make build` or
-`make build-local`, see [README.md](README.md#building)). Downloading and
+`make build-local`, see [README.md](../README.md#building)). Downloading and
 verifying a release is in
 [configuration/upgrade.md](configuration/upgrade.md#2-download-and-verify-the-release).
 
