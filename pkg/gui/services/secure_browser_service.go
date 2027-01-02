@@ -348,7 +348,8 @@ func (s *SecureBrowserService) withTargetLock(fn func() error) (err error) {
 
 // Rebuild forces a rebuild of all browser certificate stores regardless
 // of the trust hash, and renews the trust bundle file. This is called by
-// TrustService when certificates are mutated.
+// TrustService when certificates are mutated. A profile whose database was
+// refused for its password entry is named in the error.
 func (s *SecureBrowserService) Rebuild() error {
 	return s.withTargetLock(func() error {
 		return errors.Join(s.renewTrustBundle(), s.rebuildStores())
@@ -374,8 +375,10 @@ func (s *SecureBrowserService) renewTrustBundle() error {
 	return errors.Join(err, removeIfExists(path))
 }
 
-// rebuildStores writes the TLS anchors to the stores of both families. The
-// caller holds the target lock.
+// rebuildStores writes the TLS anchors to the stores of both families. A
+// database refused for its password entry stays without the anchors until the
+// user acts, so the error names its family; the other family is still written.
+// The caller holds the target lock.
 func (s *SecureBrowserService) rebuildStores() error {
 	certs, err := s.trustService.tlsAnchors()
 	if err != nil {
@@ -386,15 +389,24 @@ func (s *SecureBrowserService) rebuildStores() error {
 	// store (family + current mode) only when that family's sync wrote
 	// every certificate, so a failed or partial sync does not falsely mark
 	// its store as up to date.
+	var refused []error
 	for _, family := range []nativemsg.Browser{nativemsg.BrowserChrome, nativemsg.BrowserFirefox} {
-		if err := s.syncTarget(family, certs); errors.Is(err, ErrSecureBrowserHashWrite) {
-			return err
-		} else if err != nil {
+		err := s.syncTarget(family, certs)
+		if err == nil {
+			continue
+		}
+		named := &WrappedError{Msg: string(family), Err: err}
+		switch {
+		case errors.Is(err, ErrSecureBrowserHashWrite):
+			return errors.Join(append(refused, named)...)
+		case errors.Is(err, nssdb.ErrPasswordInit), errors.Is(err, nssdb.ErrPasswordNotEmpty):
+			refused = append(refused, named)
+		default:
 			s.log.Warn("cert sync failed during rebuild", "family", string(family), "error", err)
 		}
 	}
 
-	return nil
+	return errors.Join(refused...)
 }
 
 // syncForLaunch brings the resolved target store of family in line with certs,
@@ -506,7 +518,7 @@ func (s *SecureBrowserService) syncChrome(certs []*x509.Certificate) error {
 // *partialSyncError. Any error means that the database may hold another set
 // than certs.
 func (s *SecureBrowserService) replaceNSSCerts(dir string, certs []*x509.Certificate) error {
-	// InitDir writes pkcs11.txt anew, which emptying a database does not need.
+	// Emptying a database that is there needs no InitDir.
 	_, statErr := os.Stat(filepath.Join(dir, "cert9.db"))
 	if len(certs) > 0 || statErr != nil {
 		if err := nssdb.InitDir(dir); err != nil {

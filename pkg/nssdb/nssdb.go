@@ -28,6 +28,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -459,7 +460,9 @@ func (w *Writer) Close() error {
 
 // InitDir creates the NSS database directory (if needed) and initializes
 // cert9.db, key4.db, and pkcs11.txt. It is safe to call on an existing
-// directory; the schema uses IF NOT EXISTS.
+// directory: the schema uses IF NOT EXISTS, and a pkcs11.txt that is there is
+// kept, because it can list the modules of the user's own tokens. After an
+// error of the databases no pkcs11.txt is written.
 func InitDir(nssdbDir string) error {
 	if fips140.Enforced() {
 		return ErrFIPSUnsupported
@@ -470,22 +473,40 @@ func InitDir(nssdbDir string) error {
 	}
 
 	// Open and close a Writer to create the schema and password entry. This
-	// comes first: a database refused for its password entry keeps its
-	// pkcs11.txt.
-	w, dbErr := NewWriter(nssdbDir)
-	if dbErr == nil {
-		dbErr = w.Close()
+	// comes first: a directory whose databases are refused stays as it is.
+	w, err := NewWriter(nssdbDir)
+	if err != nil {
+		return err
 	}
-	if errors.Is(dbErr, ErrPasswordInit) || errors.Is(dbErr, ErrPasswordNotEmpty) {
-		return dbErr
+	if err := w.Close(); err != nil {
+		return err
 	}
 
-	// Write pkcs11.txt.
-	p11Path := filepath.Join(nssdbDir, pkcs11TxtFile)
-	if err := os.WriteFile(p11Path, []byte(pkcs11TxtContent), filePerm); err != nil {
+	if err := createPKCS11Txt(filepath.Join(nssdbDir, pkcs11TxtFile)); err != nil {
 		return &DetailError{Err: ErrWritePKCS11Txt, Detail: fmt.Sprintf(": %s", err)}
 	}
-	return dbErr
+	return nil
+}
+
+// createPKCS11Txt writes the standard module list to path, unless a file is
+// there already.
+func createPKCS11Txt(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePerm)
+	if errors.Is(err, fs.ErrExist) {
+		if info, statErr := os.Stat(path); statErr == nil && info.Mode().IsRegular() {
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	_, err = f.WriteString(pkcs11TxtContent)
+	if err := errors.Join(err, f.Close()); err != nil {
+		// Every later call would keep an incomplete file.
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }
 
 // ---- internal helpers ----
@@ -786,7 +807,13 @@ func checkPasswordEntry(intermediateKey, entry []byte) error {
 	return nil
 }
 
-// pbes2Cipher returns the AES-256 cipher and IV for PBES2 parameters.
+// maxPBKDF2Iterations is the highest iteration count accepted from a password
+// entry. NSS writes 1 for an empty password and 10000 for any other; the count
+// comes from a file, and the time to derive the key grows with it.
+const maxPBKDF2Iterations = 1_000_000
+
+// pbes2Cipher returns the AES-256 cipher and IV for PBES2 parameters. An
+// iteration count outside 1 to maxPBKDF2Iterations is an error.
 func pbes2Cipher(intermediateKey, params []byte) (cipher.Block, []byte, error) {
 	var p pbes2InnerParams
 	if _, err := asn1.Unmarshal(params, &p); err != nil {
@@ -803,6 +830,9 @@ func pbes2Cipher(intermediateKey, params []byte) (cipher.Block, []byte, error) {
 	if !p.KDF.OID.Equal(oidPBKDF2) || !kdf.PRF.OID.Equal(oidHMACWithSHA256) || kdf.KeyLength != 32 ||
 		!p.Encryption.OID.Equal(oidAES256CBC) || len(iv) != aes.BlockSize {
 		return nil, nil, &MessageError{Msg: "unknown PBES2 parameters"}
+	}
+	if kdf.Iterations < 1 || kdf.Iterations > maxPBKDF2Iterations {
+		return nil, nil, &MessageError{Msg: fmt.Sprintf("PBKDF2 iteration count %d is not between 1 and %d", kdf.Iterations, maxPBKDF2Iterations)}
 	}
 
 	block, err := aes.NewCipher(pbkdf2.Key(intermediateKey, kdf.Salt, kdf.Iterations, kdf.KeyLength, sha256.New))
