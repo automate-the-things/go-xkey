@@ -5,7 +5,7 @@ import { get } from 'svelte/store';
 import { clearAllNotifications, notifications } from '$lib/stores/notifications';
 import { fido2State } from '$lib/stores/fido2';
 import { applyBridgeStatus, setupEventListeners } from '$lib/stores/events';
-import type { BackendBridgeStatus } from '$lib/api/backend';
+import type { BackendBridgeStatus, FIDO2DeviceStatus } from '$lib/api/backend';
 import FIDO2 from './FIDO2.svelte';
 
 /**
@@ -92,6 +92,47 @@ describe('FIDO2 view phone bridge', () => {
     expect(await toggleBridge()).toEqual([
       { type: 'error', message: 'Bridge error: fido2_service: bridge is not running' },
     ]);
+  });
+});
+
+describe('FIDO2 view passkey notice', () => {
+  const tabNames = ['Credentials', 'Bridge', 'Relying Parties'];
+
+  /** Opens the view with a device status and waits for its banner. */
+  async function openWith(extra: Partial<FIDO2DeviceStatus>) {
+    installMock();
+    const status: FIDO2DeviceStatus = {
+      running: true,
+      device_name: 'xKey',
+      vendor_id: '0x0001',
+      product_id: '0x0002',
+      has_pending_touch: false,
+      authenticator_available: true,
+      ...extra,
+    };
+    (window as any).go.services.FIDO2DeviceService.GetStatus.mockResolvedValue(status);
+    const view = render(FIDO2);
+    await view.findByTestId('fido2-status-banner');
+    return view;
+  }
+
+  it('shows how long passkeys last', async () => {
+    const text = 'Software and TPM passkeys last for this session only';
+    const view = await openWith({ passkey_notice: text });
+    for (const name of tabNames) {
+      await fireEvent.click(view.getByRole('tab', { name }));
+      const notice = view.getByTestId('fido2-passkey-notice');
+      expect(notice).toHaveTextContent(text);
+      expect(notice.querySelector('button')).toBeNull();
+    }
+  });
+
+  it('shows no notice when passkeys are kept', async () => {
+    const view = await openWith({});
+    for (const name of tabNames) {
+      await fireEvent.click(view.getByRole('tab', { name }));
+      expect(view.queryByTestId('fido2-passkey-notice')).toBeNull();
+    }
   });
 });
 
