@@ -67,6 +67,7 @@ func TestParseUSBURL_Serial(t *testing.T) {
 		{"one character", "usb://serial/A", usbTarget{serial: "A"}},
 		{"126 characters", "usb://serial/" + longest, usbTarget{serial: longest}},
 		{"126 characters of two bytes", "usb://serial/" + strings.Repeat("%C3%A9", 126), usbTarget{serial: strings.Repeat("é", 126)}},
+		{"63 characters of two UTF-16 units", "usb://serial/" + strings.Repeat("%F0%9F%98%80", 63), usbTarget{serial: strings.Repeat("\U0001F600", 63)}},
 		{"encoded space", "usb://serial/AB%20CD", usbTarget{serial: "AB CD"}},
 		{"encoded slash", "usb://serial/AB%2FCD", usbTarget{serial: "AB/CD"}},
 		{"encoded query and fragment signs", "usb://serial/A%3FB%23C", usbTarget{serial: "A?B#C"}},
@@ -152,6 +153,14 @@ func TestParseUSBURL_Malformed(t *testing.T) {
 		{"cut escape", "usb://serial/A%2", "", encoding},
 		{"not UTF-8", "usb://serial/A%FF", "", encoding},
 		{"127 characters", "usb://serial/" + strings.Repeat("a", 127), "", tooLong},
+		{"64 characters of two UTF-16 units", "usb://serial/" + strings.Repeat("%F0%9F%98%80", 64), "", tooLong},
+		{"long s in the word serial", "usb://\u017Ferial/A", "", path},
+		{"escape sequence in the host", "usb://\x1b[2J", `"usb://\x1b[2J"`, form},
+		{"line feed in the serial", "usb://serial/A\nB", `"usb://serial/A\nB"`, control},
+		{"C1 control in the host", "usb://\u009b2J", `"usb://\u009b2J"`, form},
+		{"single C1 byte in the host", "usb://\x9b2J", `"usb://\x9b2J"`, form},
+		{"text direction override in the host", "usb://\u202e1:4", `"usb://\u202e1:4"`, bus},
+		{"escape sequence after user information", "usb://me:hunter2@\x1b[2J", `"usb://xxxxx@\x1b[2J"`, userInfo},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

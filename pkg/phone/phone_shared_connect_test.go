@@ -262,9 +262,7 @@ func TestPhoneKeyBackend_Connect_CancelEndsTheWaitForTheLink(t *testing.T) {
 			require.NoError(t, backend.Connect(ctx))
 			waitFor(t, paired, "the phone's side of the handshake")
 			link := &announcedReceive{mockPipeTransport: desktopSide, entered: make(chan struct{}, 1)}
-			backend.mu.Lock()
-			backend.transport = link
-			backend.mu.Unlock()
+			beginTestSession(t, backend, link)
 			// Registered after Close, so it runs before it: Close waits for a
 			// router that still sits in its receive.
 			wake := sync.OnceFunc(func() { phoneSide.sendCh <- []byte("wakes the receive") })

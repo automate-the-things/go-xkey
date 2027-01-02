@@ -98,8 +98,13 @@ the xKey icon on that field to fill the code. The extension does not read the
 
 When you submit a login form with a user name xKey has not stored for that
 site, the extension can offer to save it. When the user name is stored with
-another password, it can offer to update the password. It saves nothing from a
-form without a user name; change those entries in the app.
+another password, it offers to update the password. It saves nothing from a
+form without a user name; add or change that entry in the app.
+
+If the form loads a new page of the same site, the offer appears there too. It
+ends when you answer it, one minute after you submitted the form, when you close
+the tab, or when the tab goes to another site. Until then the extension keeps
+the password in memory only.
 
 - The site must be exactly the host of the stored entry, and the user name must
   be equal, with the same upper and lower case. A login of `example.com` is

@@ -250,9 +250,7 @@ func TestPhoneKeyBackend_RouterReceiveFailure_EndsTheSession(t *testing.T) {
 			t.Parallel()
 			backend, link, phoneSide, phoneKey := newDroppableBackend(t, 5*time.Second, nil)
 			failing := &failingReceive{droppableTransport: link, fail: make(chan error, 1)}
-			backend.mu.Lock()
-			backend.transport = failing
-			backend.mu.Unlock()
+			beginTestSession(t, backend, failing)
 			require.NoError(t, backend.EnableBidirectional(nopRequestHandler{}))
 
 			done := make(chan error, 1)
@@ -312,14 +310,14 @@ func TestRoutedTransport_EndOfTheSessionIsNotAFailure(t *testing.T) {
 // newFailingRoutedTransport returns the router's view of a transport for a
 // session that lives as long as ctx, the channel that fails its reads, and
 // the failures it reports.
-func newFailingRoutedTransport(ctx context.Context) (*routedTransport, chan<- error, <-chan error) {
+func newFailingRoutedTransport(ctx context.Context) (*sessionTransport, chan<- error, <-chan error) {
 	desktop, _ := newPipeTransports()
 	failing := &failingReceive{
 		droppableTransport: &droppableTransport{ctxPipeTransport: &ctxPipeTransport{desktop}},
 		fail:               make(chan error, 2),
 	}
 	reported := make(chan error, 2)
-	return &routedTransport{
+	return &sessionTransport{
 		Transport: failing, ctx: ctx, failed: func(cause error) { reported <- cause },
 	}, failing.fail, reported
 }

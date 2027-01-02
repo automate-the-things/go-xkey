@@ -187,7 +187,10 @@ Examples:
 		// Skip LUKS check for exempt commands (they manage LUKS, barrier,
 		// or PIN state themselves and must run before the barrier is unsealed).
 		if isLUKSExempt(cmd) {
-			return initConfig()
+			if err := initConfig(); err != nil {
+				return err
+			}
+			return refuseSharedUSBURL(cmd)
 		}
 
 		// Check for LUKS volume and prompt for unlock if needed
@@ -195,7 +198,10 @@ Examples:
 			return err
 		}
 
-		return initConfig()
+		if err := initConfig(); err != nil {
+			return err
+		}
+		return refuseSharedUSBURL(cmd)
 	},
 }
 
@@ -230,7 +236,7 @@ func init() {
 
 	// Global xkmsd flags - apply to ALL subcommands
 	RootCmd.PersistentFlags().StringVar(&xkmsdURL, "xkmsd-url", "",
-		"xkmsd server URL (unix:// or grpc://) - enables server mode for all commands")
+		"xkmsd server URL (unix:// or grpc://) - enables server mode for all commands; the platform-store and password commands do not reach a phone over USB (usb://) yet, and all other commands refuse that URL")
 	RootCmd.PersistentFlags().StringVar(&xkmsBackend, "backend", "",
 		"xkmsd backend to use (software, tpm2, pkcs11)")
 

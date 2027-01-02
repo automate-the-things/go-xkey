@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -28,7 +29,7 @@ const (
 	usbMaxBus           = 255
 	usbMaxAddress       = 127
 	usbMaxNumberDigits  = 3
-	usbMaxSerialLength  = 126
+	usbMaxSerialLength  = 126 // UTF-16 units, as in a USB string descriptor
 	usbRedactedUserInfo = "xxxxx"
 )
 
@@ -56,7 +57,7 @@ func parseUSBURL(raw string) (usbTarget, error) {
 	if reason != "" {
 		return usbTarget{}, &DetailError{
 			Err:    ErrXKMSdURLInvalid,
-			Detail: ": " + redactUSBURL(raw) + ": " + reason,
+			Detail: ": " + printableUSBURL(redactUSBURL(raw)) + ": " + reason,
 		}
 	}
 	return target, nil
@@ -80,7 +81,9 @@ func parseUSBURLTarget(opaque string) (target usbTarget, reason string) {
 	if strings.Contains(host, "@") {
 		return usbTarget{}, "user information is not allowed"
 	}
-	if strings.EqualFold(host, usbURLSerialHost) {
+	// EqualFold also matches letters outside ASCII, such as U+017F for s. They
+	// take more bytes, so the length keeps them out.
+	if len(host) == len(usbURLSerialHost) && strings.EqualFold(host, usbURLSerialHost) {
 		return parseUSBSerial(path)
 	}
 	if hasPath {
@@ -108,7 +111,7 @@ func parseUSBSerial(path string) (target usbTarget, reason string) {
 	if strings.ContainsFunc(serial, unicode.IsControl) {
 		return usbTarget{}, "the serial number has a control character"
 	}
-	if utf8.RuneCountInString(serial) > usbMaxSerialLength {
+	if len(utf16.Encode([]rune(serial))) > usbMaxSerialLength {
 		return usbTarget{}, "the serial number is longer than " + strconv.Itoa(usbMaxSerialLength) + " characters"
 	}
 	return usbTarget{serial: serial}, ""
@@ -160,4 +163,14 @@ func redactUSBURL(raw string) string {
 		prefix += "//"
 	}
 	return prefix + usbRedactedUserInfo + raw[at:]
+}
+
+// printableUSBURL returns shown as it is when a terminal can print all of it,
+// and as a quoted string with escapes when it cannot.
+func printableUSBURL(shown string) string {
+	notPrintable := func(r rune) bool { return !unicode.IsPrint(r) }
+	if utf8.ValidString(shown) && !strings.ContainsFunc(shown, notPrintable) {
+		return shown
+	}
+	return strconv.Quote(shown)
 }
