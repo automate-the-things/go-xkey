@@ -94,3 +94,19 @@ func TestBarrierStatus_HealthyRootKeyHasNoError(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, out, "Root key error")
 }
+
+// TestBarrierStatus_FailedRootKeyCheck requires a check for the root key that
+// fails to be an error of the command, never a barrier that was not initialized.
+func TestBarrierStatus_FailedRootKeyCheck(t *testing.T) {
+	for name, asJSON := range map[string]bool{"text": false, "json": true} {
+		t.Run(name, func(t *testing.T) {
+			isolateBarrier(t)
+			setBarrierFlagForTest(t, &barrierStatusJSON, asJSON)
+			cause := failRootKeyCheck(t)
+
+			out, err := runBarrierCmd(t, runBarrierStatus)
+			requireFailedRootKeyCheck(t, out, err, cause)
+			assert.Empty(t, out)
+		})
+	}
+}

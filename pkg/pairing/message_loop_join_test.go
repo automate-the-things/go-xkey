@@ -99,7 +99,7 @@ func TestJoinWaitsForInFlightSendRequest(t *testing.T) {
 	session, _ := setupHandshakedNoiseSessions(t)
 
 	transport := newGatedSendTransport()
-	router := NewMessageRouter(transport, session, nil, slog.Default())
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, slog.Default())
 	router.Start()
 
 	sendDone := make(chan struct{})
@@ -162,7 +162,7 @@ func TestSendRequestRefusedAfterStop(t *testing.T) {
 	transport := newGatedSendTransport()
 	close(transport.gate)
 
-	router := NewMessageRouter(transport, session, nil, slog.Default())
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, slog.Default())
 	router.Start()
 	router.Stop()
 	_ = transport.Close()
@@ -197,7 +197,7 @@ func TestJoinBeforeStopDoesNotLatchADrain(t *testing.T) {
 	session, _ := setupHandshakedNoiseSessions(t)
 
 	transport := newGatedSendTransport()
-	router := NewMessageRouter(transport, session, nil, slog.Default())
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, slog.Default())
 
 	// Before Start, and before Stop: the group is genuinely empty, and that
 	// is exactly the state a latch would freeze.
@@ -245,7 +245,7 @@ func TestStopAndJoin_DrainsIdleRouter(t *testing.T) {
 	}
 	session, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(immediateErrorTransport{}, session, nil, slog.Default())
+	router := NewMessageRouter(NewNoiseChannel(immediateErrorTransport{}, session), nil, slog.Default())
 	router.Start()
 
 	if !router.StopAndJoin(joinTestWait) {
@@ -264,7 +264,7 @@ func TestStartAfterStopDoesNotRegister(t *testing.T) {
 
 	transport := newGatedSendTransport()
 	close(transport.gate)
-	router := NewMessageRouter(transport, session, nil, slog.Default())
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, slog.Default())
 
 	router.Stop()
 	router.Start() // must not launch a receive loop

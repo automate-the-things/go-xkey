@@ -107,9 +107,12 @@ On success the command names the subsystems it released — for example
 daemon's own status query rather than trusting the unlock response alone.
 It exits non-zero when:
 
-- no PIN was supplied (`ErrUnlockMissingPIN`);
+- no PIN was supplied (`ErrUnlockMissingPIN`), or `--pin-stdin` was given and
+  standard input is empty (`ErrPINInputStdinEmpty`) or cannot be read
+  (`ErrPINInputStdinRead`);
 - no daemon is listening (`ErrUnlockDaemonNotRunning`);
-- the daemon rejects the PIN (`ErrUnlockFailed`);
+- the daemon rejects the PIN, or the unlock or the status query after it fails
+  for another reason (`ErrUnlockFailed`);
 - the unlock opened some subsystems but left others locked
   (`ErrUnlockIncomplete`, naming both sets);
 - the daemon still reports itself locked after a reported-successful unlock
@@ -195,8 +198,9 @@ only the request is sent to the xkms enterprise CA, and the issued chain is
 installed back onto the device — the private key never leaves it. The
 daemon owns the device state while it runs, so `provision-attestation`
 refuses while `xkey fido2 status` reports one listening
-(`ErrFIDO2DaemonRunning`), and refuses on
-`--storage memory` (`ErrAttestProvisionVolatileStorage`), where a
+(`ErrFIDO2DaemonRunning`) or when that check fails
+(`ErrFIDO2DaemonCheckFailed`), and refuses on
+`memory` storage (`ErrAttestProvisionVolatileStorage`), where a
 provisioned identity cannot survive the process exiting. The daemon
 presents the installed identity only when its attestation format is
 `packed`. That is the format in effect when nothing sets one, although

@@ -17,6 +17,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -40,8 +41,10 @@ type SSHHostKeyInfo struct {
 // has no server mode.
 //
 // The service is not bound to the window yet: it has no caller outside its
-// tests. A removed pin is recorded with the audit logger, if one is set.
+// tests. A removed pin is recorded with the audit logger, if one is set. Its
+// methods are safe for concurrent use.
 type SSHHostKeyService struct {
+	mu          sync.RWMutex // protects the fields below
 	ctx         context.Context
 	embedded    sshclient.Client
 	auditLogger audit.Logger
@@ -55,21 +58,39 @@ func NewSSHHostKeyService(embedded sshclient.Client) *SSHHostKeyService {
 }
 
 // SetContext is invoked by the Wails startup lifecycle hook.
-func (s *SSHHostKeyService) SetContext(ctx context.Context) { s.ctx = ctx }
+func (s *SSHHostKeyService) SetContext(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ctx = ctx
+}
 
 // SetEmbeddedClient sets/replaces the embedded SSH client.
-func (s *SSHHostKeyService) SetEmbeddedClient(c sshclient.Client) { s.embedded = c }
+func (s *SSHHostKeyService) SetEmbeddedClient(c sshclient.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.embedded = c
+}
 
 // SetAuditLogger sets the audit logger that records removed pins.
-func (s *SSHHostKeyService) SetAuditLogger(l audit.Logger) { s.auditLogger = l }
+func (s *SSHHostKeyService) SetAuditLogger(l audit.Logger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.auditLogger = l
+}
 
 // ListHostKeys returns the host keys the app has pinned, sorted by host. The
 // list is empty, not nil, when there are none.
 func (s *SSHHostKeyService) ListHostKeys() ([]*SSHHostKeyInfo, error) {
-	if s.embedded == nil {
+	ctx, embedded, _ := s.state()
+	if embedded == nil {
 		return nil, ErrSSHUnavailable
 	}
-	pins, err := s.embedded.KnownHosts().List(s.bg(), sshclient.ListKnownHostsRequest{
+	return listSSHHostKeys(ctx, embedded)
+}
+
+// listSSHHostKeys is ListHostKeys on the client c.
+func listSSHHostKeys(ctx context.Context, c sshclient.Client) ([]*SSHHostKeyInfo, error) {
+	pins, err := c.KnownHosts().List(ctx, sshclient.ListKnownHostsRequest{
 		Scope: sshConnectScope, Owner: sshConnectOwner,
 	})
 	if err != nil {
@@ -112,27 +133,28 @@ func (s *SSHHostKeyService) ListHostKeys() ([]*SSHHostKeyInfo, error) {
 // after that is not undone by the session.
 func (s *SSHHostKeyService) RemoveHostKey(host string) error {
 	start := time.Now()
-	if s.embedded == nil {
+	ctx, embedded, auditLogger := s.state()
+	if embedded == nil {
 		return ErrSSHUnavailable
 	}
 	if host == "" {
 		return &SSHHostKeyMissingHostError{}
 	}
-	fingerprint := s.pinnedFingerprint(host)
-	err := s.embedded.KnownHosts().Remove(s.bg(), sshclient.RemoveKnownHostRequest{
+	// The fingerprint is only for the audit entry.
+	fingerprint := ""
+	if auditLogger != nil {
+		fingerprint = pinnedSSHFingerprint(ctx, embedded, host)
+	}
+	err := embedded.KnownHosts().Remove(ctx, sshclient.RemoveKnownHostRequest{
 		Scope: sshConnectScope, Owner: sshConnectOwner, Host: host,
 	})
-	return auditSSHEntryChange(s.auditLogger, audit.OpKeyDeleted, sshAuditHostKeys, host, fingerprint, err, start)
+	return auditSSHEntryChange(auditLogger, audit.OpKeyDeleted, sshAuditHostKeys, host, "", fingerprint, err, start)
 }
 
-// pinnedFingerprint returns the fingerprint that is pinned for host, for the
-// audit entry of its removal. It is "" without an audit logger, and when the
-// pin cannot be read: such a pin can still be removed.
-func (s *SSHHostKeyService) pinnedFingerprint(host string) string {
-	if s.auditLogger == nil {
-		return ""
-	}
-	pins, err := s.ListHostKeys()
+// pinnedSSHFingerprint returns the fingerprint that is pinned for host, or ""
+// when the pin cannot be read: such a pin can still be removed.
+func pinnedSSHFingerprint(ctx context.Context, c sshclient.Client, host string) string {
+	pins, err := listSSHHostKeys(ctx, c)
 	if err != nil {
 		return ""
 	}
@@ -144,10 +166,14 @@ func (s *SSHHostKeyService) pinnedFingerprint(host string) string {
 	return ""
 }
 
-// bg returns the service context, falling back to background before startup.
-func (s *SSHHostKeyService) bg() context.Context {
-	if s.ctx != nil {
-		return s.ctx
+// state returns the context, which is the background context before startup, the
+// client and the audit logger. An operation reads them once, at its start, and
+// does not hold the lock while it uses them.
+func (s *SSHHostKeyService) state() (context.Context, sshclient.Client, audit.Logger) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ctx == nil {
+		return context.Background(), s.embedded, s.auditLogger
 	}
-	return context.Background()
+	return s.ctx, s.embedded, s.auditLogger
 }

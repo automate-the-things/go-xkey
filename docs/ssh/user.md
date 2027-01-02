@@ -1,6 +1,6 @@
 # SSH — User Guide
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 > **Before you start:** once `xkey barrier init` has run, the local SSH
@@ -17,7 +17,7 @@ xkey ssh keys export --name laptop --owner local | ssh deploy@web1 'cat >> ~/.ss
 ```
 
 `connect` and `console` look a key up under owner `local` when you work
-against the local store, while the `keys` verbs default `--owner` to
+against the local store and give no `--key-owner`, while the `keys` verbs default `--owner` to
 `$USER`. Pass `--owner local` to `generate`, `import`, `get`, `export` and
 `delete` so that `connect --key laptop` finds the key.
 
@@ -110,8 +110,8 @@ xkey ssh host-keys list
 xkey ssh host-keys remove --host bastion.example.com --owner local
 ```
 
-`connect` and `console` read pins under owner `local`, while `host-keys add`
-and `remove` default `--owner` to `$USER`, so pass `--owner local`.
+`connect` and `console` read pins under owner `local`, unless `--key-owner`
+or a profile names another, while `host-keys add` and `remove` default `--owner` to `$USER`, so pass `--owner local`.
 `connect` and `console` always read the pins on this machine, but with an
 xkmsd configured `host-keys add` and `remove` act on the server: pass
 `--local` as well to change the pins that `connect` and `console` use.

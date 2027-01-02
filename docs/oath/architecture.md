@@ -1,6 +1,6 @@
 # OATH TOTP/HOTP — Architecture
 
-> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `oath` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -35,12 +35,15 @@ secret. `MarshalJSON`/`UnmarshalJSON` round-trip the secret through the
 `"secret"` JSON key without ever materializing it as a
 long-lived string.
 
-Under FIPS 140 enforcement (`fipsMode`, `pkg/oath/fips.go`) a new credential
-defaults to `SHA256`, and `Validate`, `NewGenerator` and code generation refuse
+Under FIPS 140 enforcement (`fipsMode`, `pkg/oath/fips.go`) `NewCredential`
+defaults to `SHA256`; the other two construction paths below keep the `SHA1`
+default. `Validate`, `NewGenerator` and code generation refuse
 `SHA1` (`ErrAlgorithmNotFIPSApproved`) and a secret shorter than 14 bytes
 (`ErrSecretTooShortForFIPS`).
 
-Three construction paths converge on the same validated `Credential`:
+Three construction paths build a `Credential`. They check their own input;
+`Credential.Validate` runs later, in `NewGenerator` and when a store adds or
+updates the credential. The paths are
 `ParseURI` (an `otpauth://` URI, from a QR code or manual paste),
 `NewCredentialFromManualEntry` (name/issuer/secret typed by hand), and
 `NewCredential` (programmatic; it generates a random 160-bit secret). `GenerateSecret`
@@ -51,7 +54,8 @@ produces a random Base32 secret for a new enrollment.
 `Generator` wraps a `Credential` and implements the RFC 4226/6238 HMAC
 computation: `Generate`/`GenerateAt` (TOTP, current or given time),
 `GenerateCounter` (HOTP, explicit counter), `Validate`/`ValidateWithSkew`
-(TOTP with an allowed clock-skew window), `TimeRemaining`, `Counter`, and
+(TOTP with an allowed clock-skew window, HOTP with a counter look-ahead),
+`TimeRemaining`, `Counter`, and
 `IncrementCounter`.
 
 ### Stores (`pkg/oath/store.go`, `backend_store.go`, `composite_store.go`)
@@ -64,7 +68,7 @@ Three implementations of the `Store` interface (`Add`, `Get`, `List`,
 - `BackendStore` — wraps any `xkms.StorageBackend` (the barrier, when one is
   unsealed) with the `oath/` key prefix; every credential is opaque
   ciphertext on disk once the barrier wraps it.
-- `CompositeStore` — routes `Add`/`Get`/`Update`/`Delete` to one of several
+- `CompositeStore` — routes `Add`/`Update`/`UseCounter` to one of several
   registered per-backend `Store`s by `Credential.BackendID`, and merges
   `List` across all of them. `Add` refuses an unregistered backend with a
   `*BackendError` naming it (`ErrStoreNotFound`) and refuses an ID or name
@@ -133,7 +137,7 @@ which supplies the configured backend list. `--backend <id>` of
 already-constructed `oath.Store` (via `NewOATHService`/`SetStore`); the GUI
 builds the same composite at startup (`initializeDataDir`, `pkg/gui/app.go:1243`), and
 `xkey extension serve` does too (`initPlainStores`/`initBarrierStores`,
-`cmd/xkey/cmd/extension_serve.go:793`), so the browser extension sees every
+`cmd/xkey/cmd/extension_serve.go:796`), so the browser extension sees every
 partition.
 
 `xkey backup` reads every partition (`resolveOATHBackupStore`,

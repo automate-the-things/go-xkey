@@ -1604,6 +1604,7 @@ func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 	}
 	autoFill, _ := newTestAutoFillService(t)
 	autoFill.passwordSvc = svc
+	autoFill.rateLimiter.SetLimit(rounds)
 	wg.Go(func() {
 		for round := range rounds {
 			result, err := autoFill.SaveCredential(fmt.Sprintf("site-%02d.example", round), "user", "saved", "")
@@ -1629,7 +1630,7 @@ func TestStaticPasswordService_ConcurrentRenamesAndEdits(t *testing.T) {
 		require.Equal(t, fmt.Sprintf("%s-%d", names[i], rounds-1), pw.Password)
 	}
 	for round, pw := range all[editors:] {
-		require.Equal(t, fmt.Sprintf("site-%02d.example", round), pw.Name)
+		require.Equal(t, fmt.Sprintf("site-%02d.example (user)", round), pw.Name)
 		require.Equal(t, "saved", pw.Password)
 	}
 }

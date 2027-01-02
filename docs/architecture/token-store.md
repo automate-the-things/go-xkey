@@ -9,7 +9,7 @@ Unified JWT token storage for xkey. All tokens obtained from OIDC, FIDO2, PIV an
 
 ## Overview
 
-The token store decouples token acquisition (OIDC, FIDO2, bootstrap) from token consumption (API Explorer, CLI commands). Tokens are stored as JSON entries keyed by normalized server URL (lowercase, trailing slash stripped), so `https://KMS.Example.Com/` and `https://kms.example.com` resolve to the same entry (`pkg/tokenstore/dao_store.go:26`).
+The token store decouples token acquisition (OIDC, FIDO2, PIV, bootstrap) from token consumption (API Explorer, CLI commands). Tokens are stored as JSON entries keyed by normalized server URL (lowercase, trailing slash stripped), so `https://KMS.Example.Com/` and `https://kms.example.com` resolve to the same entry (`pkg/tokenstore/dao_store.go:26`).
 
 ## API
 

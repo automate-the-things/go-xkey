@@ -11,7 +11,7 @@
 # MPL-2.0 and its source is offered, but linking it does not put the rest of
 # xKey under the MPL.
 #
-# Exceptions. A dependency whose licence is not on this list ships only
+# Exceptions. A dependency from outside whose licence is not on this list ships only
 # under an exception the owner has approved. Each exception is recorded
 # below, under "Exceptions", as a comment that names:
 #   - the dependency (module or package path and version or, where the owner
@@ -31,7 +31,71 @@ Apache-2.0
 ISC
 MPL-2.0
 
+# Our own modules
+#
+# A module of one of the company's own repositories is not a dependency from
+# outside: the company holds its copyright and licenses it. It is named here,
+# under its licence, and needs no exception. That is decided by the plan under
+# company ruling 2306, on the owner's decisions about the licences: products are
+# under AGPL-3.0 with a commercial licence beside it, libraries under a licence
+# of the list above (company rulings 2195 and 2441). A module of our own whose
+# licence is on that list is not repeated here. go-qrdb is our own too; its
+# entry is under "Exceptions".
+#
+# Every dependency from outside needs a licence on the list or an exception the
+# owner has approved by name.
+#
+# go-objstore
+#   - Module: github.com/jeremyhahn/go-objstore.
+#   - Licence: AGPL-3.0, or the commercial licence (company ruling 2441).
+#   - Linked: in all four release variants (standard, fips, cli and cli-fips),
+#     on amd64 and arm64.
+#   - Use: it stores the objects of go-qrdb, on which xKey's stores are built.
+#     xKey itself does not import it.
+#
+# go-xkms
+#   - Modules: github.com/jeremyhahn/go-xkms, its Go SDK
+#     github.com/jeremyhahn/go-xkms/sdk/go, and its TypeScript SDK @go-xkms/sdk.
+#   - Licence: AGPL-3.0, or the commercial licence.
+#   - Linked: the Go modules in all four release variants, on amd64 and arm64;
+#     the TypeScript SDK in the frontend of standard and fips.
+#   - Use: xKey's keys, certificates and hardware, and its client of an xkms
+#     server.
+#
 # Exceptions
+#
+# glibc
+#   - Dependency: the GNU C library of the build image.
+#   - Licence: LGPL-2.1-or-later.
+#   - Linked: loaded when the program starts, in all four release variants, on
+#     amd64 and arm64, with the start files that a linker adds to every
+#     program (cli and cli-fips from #543 on).
+#   - Reason: the C library of the system the program runs on.
+#   - Condition: only while it is loaded at start and not built in. A binary
+#     that has it built in is not covered.
+#   - Approval: owner ruling 2446 (2026-12-31).
+#
+# GCC runtime
+#   - Dependency: libgcc, the compiler's runtime.
+#   - Licence: GPL-3.0-or-later WITH GCC-exception-3.1.
+#   - Linked: in all four release variants, on amd64 and arm64.
+#   - Reason: a compiler links it into the programs it makes.
+#   - Condition: that of the exception itself: the program is made by GCC, or
+#     by another compiler, in the usual way.
+#   - Approval: owner ruling 2446 (2026-12-31).
+#
+# libusb
+#   - Dependency: libusb-1.0 of the build image.
+#   - Licence: LGPL-2.1-or-later.
+#   - Linked: loaded when the program starts, in standard and fips, on amd64
+#     and arm64 (from #543 on).
+#   - Reason: xKey's USB devices.
+#   - Condition: only while it is loaded at start and not built in, so that a
+#     user can put another libusb in its place.
+#   - Approval: owner ruling 2446 (2026-12-31).
+#
+#   Each of the three is named in the parts list (SBOM) of every binary that
+#   has it, with its licence and the address of its source.
 #
 # go-qrdb
 #   - Dependency: github.com/jeremyhahn/go-qrdb and its SDK module
@@ -47,3 +111,19 @@ MPL-2.0
 #   - Approval: owner ruling 2160 (2026-12-23).
 #   This exception covers go-qrdb only. It does not allow AGPL-3.0 in general:
 #   any other AGPL-3.0 dependency needs its own approved exception.
+#
+# modernc.org/sqlite
+#   - Dependency: modernc.org/sqlite. The owner approved the module by name,
+#     so no version is named here. (go.mod has v1.64.0 when this is recorded.)
+#   - Licence: blessing (SPDX): SQLite's dedication to the public domain,
+#     which the module carries beside its own licence. A dedication is no
+#     licence, so it cannot be on the list above.
+#   - Linked: pkg/nssdb, in all four release variants (standard, fips, cli
+#     and cli-fips), on amd64 and arm64.
+#   - Reason: a browser keeps its certificates in SQLite databases (NSS
+#     cert9.db and key4.db), and xKey writes its trusted CA certificates
+#     there.
+#   - Approval: owner ruling 2394 (2026-12-30).
+#   This exception covers modernc.org/sqlite only. It does not allow
+#   public-domain dedications in general: any other such dependency needs its
+#   own approved exception.

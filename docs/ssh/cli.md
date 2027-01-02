@@ -1,6 +1,6 @@
 # SSH — CLI
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. Parent command: `xkey ssh` (`SSHCmd`, `cmd/xkey/cmd/ssh.go`).
@@ -119,7 +119,8 @@ from stdin otherwise (see `sshPassphraseProvider`, `ssh.go`).
 Shared flags: `--scope` (default `user`), `--owner` (default `$USER`, then
 `$LOGNAME`, then `default`). `list` has no default for either: it lists
 every scope and owner unless you set them. `connect` and `console` read
-pins under owner `local`, so pass `--owner local` to `add` and `remove`.
+pins under owner `local`, unless `--key-owner` or a profile names another,
+so pass `--owner local` to `add` and `remove`.
 They also always read this machine's pin store, while `add` and `remove`,
 like every `host-keys` verb, act on the xkmsd when one is configured: pass
 `--local` to change the pins that `connect` and `console` use.
@@ -213,12 +214,12 @@ binary.
 | `--key` | *(from profile)* | xkey-managed key name to authenticate with |
 | `--key-scope` | `user` | Key scope |
 | `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local` (pass `--key-owner local` per call to reach that owner); `local` for the local store (no server configured), `--local`, `--identity` or `--ssh-config-alias`)* | Key owner |
-| `--port` | `0` (→ `22`) | Target port |
-| `--user` | *(empty)* | Remote user (for `user@host` targets without an inline user) |
+| `--port` | `0` (→ the profile's port, else `22` with an xkey key; without a profile, plain passthrough leaves it to `ssh`) | Target port |
+| `--user` | *(empty)* | Remote user; wins over the user in `user@host` and over the profile's user |
 | `--known-hosts-policy` | `barrier` | Where a managed-key `connect` records new pins: `barrier` (xkey's store), `system` (only `~/.ssh/known_hosts`), `both`. Any other value is refused (`ErrSSHKnownHostsPolicy`) |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities — plain passthrough `ssh` |
 | `--ssh-config-alias` | *(empty)* | `ssh_config(5)` `Host` alias (implies `--local`) |
-| `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`) |
+| `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`). A file is passed to `ssh` as `-i`; `agent:` adds no option, so the agent offers its keys as usual |
 
 ```bash
 xkey ssh connect prod-web
@@ -251,7 +252,7 @@ works against OpenSSH 8.8 and later and FIPS targets that refuse `ssh-rsa`
 | `--key` | *(from profile)* | xkey-managed key name |
 | `--key-scope` | `user` | Key scope |
 | `--key-owner` | *(empty — none sent to an xkmsd server, which resolves it to the caller, also for a profile saved with owner `local` but no `--key-source local` (pass `--key-owner local` per call to reach that owner); `local` for the local store (no server configured), `--local`, `--identity` or no key)* | Key owner |
-| `--port` | `0` (→ `22`) | Target port |
+| `--port` | `0` (→ the port of the profile or its alias, else `22`) | Target port |
 | `--user` | *(empty)* | Remote user |
 | `--local` | `false` | Authenticate via the operator's own ssh-agent/`~/.ssh` identities |
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--local`) |

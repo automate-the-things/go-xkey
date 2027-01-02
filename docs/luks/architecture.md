@@ -1,6 +1,6 @@
 # LUKS2 Encrypted Storage — Architecture
 
-> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `luks` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 > `luks.Volume`'s `Create`, `Unlock` and `Lock` delegate to the `Executor` of
@@ -90,9 +90,9 @@ that already encodes fail-closed semantics" rather than re-deriving an
 xKey's CLI and GUI are independent OS processes that can legitimately share
 one on-disk container: an elevated `xkey luks2 unseal` child process the GUI
 itself spawned when not running as root, or a separate CLI session run
-alongside a long-lived GUI session. A `Backend.Unlock` call always performs a
-real `cryptsetup`-level open; calling it twice against an
-already-mounted container fails (the container is busy) — so a second
+alongside a long-lived GUI session. A `Backend.Unlock` call on a closed volume
+performs a real `cryptsetup`-level open. When the mount point is already
+mounted, `luks.Volume.Unlock` returns an error before any open — so a second
 process cannot simply retry `Unlock` to "catch up" to state another process
 already established.
 
@@ -112,7 +112,8 @@ of guessing.
 
 - **GUI** (`pkg/gui/app.go`, `App.initializeDataDir`): right after the
   already-initialized guard (`ErrDataDirAlreadyInit`), and whenever a
-  `storageService` is wired, it calls `a.storageService.RequireUnlocked()`. A
+  `storageService` is wired, it calls `a.storageService.RequireUnlocked()`
+  through `App.resolveDataDir`. A
   non-nil error — `xkms.ErrLUKSVolumeLocked` for a locked volume, another error
   when the home or the state of the volume cannot be found out — aborts before
   any store is opened. `dataDirInit` stays `false`, so nothing downstream (the

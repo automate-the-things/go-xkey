@@ -1,6 +1,6 @@
 # PIV Implementation Roadmap
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: open plan for PIV-I; each phase is marked done or open against the code. For PIV as built, the [piv feature folder](../piv/architecture.md) is normative.
 
 xkey targets PIV-I (PIV-Interoperable, FIPS 201-3 / NIST SP 800-73-4) to enable physical access control and mTLS authentication from both desktop and mobile devices. The goal is for every PIV key to live on FIPS 140-2/3 validated hardware (PKCS#11 HSMs, TPM2, AWS/Azure/GCP cloud KMS).
@@ -65,7 +65,7 @@ Target: CA private keys, PIV slot keys, and content signing keys all reside in v
 
 **mTLS via PKCS#11** (`go-xkms/pkg/auth/pkcs11_tls.go`):
 - `NewPKCS11TLSConfig()` (`pkcs11_tls.go:237`) creates a `tls.Config` for PKCS#11-backed client auth
-- The `libxkms_pkcs11.so` shared library is built by the root `Makefile`
+- The `Makefile` of this repository does not build the `libxkms_pkcs11.so` shared library
 
 **PIV Certificate Storage** (`go-xkms/pkg/pivcert/`):
 - Slots 9A, 9C, 9D, 9E, F9 and retired slots 82-95 (`pivcert.go`)
@@ -419,7 +419,7 @@ Implement key archival and recovery for Key Management certificates (the only PI
 
 ### Phase 5: PIV APDU Engine (`pkg/piv/`) — Open (partial engine in `pkg/ccid/`)
 
-Core ISO 7816-4 / SP 800-73-4 command processor. There is no `pkg/piv/`. `pkg/ccid/bridge.go` has a PKCS#11-backed engine that selects the PIV AID (`AIDPIV`, `bridge.go:65`) and handles SELECT, VERIFY, PSO, READ BINARY, GENERATE ASYMMETRIC and GET DATA (`bridge.go:162`). GENERAL AUTHENTICATE, PUT DATA and GET RESPONSE are not handled, and the data objects of Phase 3 are not served.
+Core ISO 7816-4 / SP 800-73-4 command processor. There is no `pkg/piv/`. `pkg/ccid/bridge.go` has a PKCS#11-backed engine that selects the PIV AID (`AIDPIV`, `bridge.go:65`) and handles SELECT, VERIFY, PSO, READ BINARY, GENERATE ASYMMETRIC and GET DATA (`bridge.go:162`). Its GET DATA is instruction `CA`, not the `CB` of the table below. GENERAL AUTHENTICATE, PUT DATA and GET RESPONSE are not handled, and the data objects of Phase 3 are not served.
 
 **Files**:
 - `pkg/piv/apdu.go` — APDU command/response types
@@ -439,7 +439,7 @@ Core ISO 7816-4 / SP 800-73-4 command processor. There is no `pkg/piv/`. `pkg/cc
 | `20` | VERIFY | PIN verification |
 | `DB` | PUT DATA | Store data objects |
 | `47` | GENERATE ASYMMETRIC KEY PAIR | Generate key in slot |
-| `FD` | GET RESPONSE | Continue multi-part response |
+| `C0` | GET RESPONSE | Continue multi-part response |
 
 **Key Backend Interface**:
 
@@ -535,7 +535,7 @@ services:
       dockerfile: test/docker/Dockerfile.piv-test
     depends_on:
       vpcd:
-        condition: service_healthy
+        condition: service_started
     environment:
       - VPCD_HOST=vpcd
       - VPCD_PORT=35963
@@ -548,7 +548,7 @@ services:
         sleep 5 &&
         pkcs15-tool --list-certificates &&
         pkcs11-tool --list-objects --type cert &&
-        opensc-tool --send-apdu 00A4040007A000000308000010000100 &&
+        opensc-tool --send-apdu 00A404000BA000000308000010000100 &&
         echo 'PIV validation passed'
       "
     depends_on:
@@ -565,7 +565,7 @@ APDUs are transport-agnostic — if the APDU engine passes validation via vpcd, 
 
 ### Makefile Targets
 
-Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`); the targets below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
+Planned, not yet present. Today's PIV integration target is `make integration-test-piv` in the `Makefile` (`./test/integration/piv/...`); the recipes below, aimed at the planned `pkg/piv/` and vpcd harness, do not exist.
 
 ```makefile
 test-piv:

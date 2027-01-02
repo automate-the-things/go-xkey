@@ -131,7 +131,11 @@ func runBarrierInit(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Check if barrier already initialized, before any setting is saved.
-	if barrierRootKeyExists(dataDir) {
+	initialized, err := checkBarrierInitialized(dataDir)
+	if err != nil {
+		return err
+	}
+	if initialized {
 		return &BarrierError{
 			Operation: "check_initialized",
 			Message:   "barrier already initialized (root key exists)",

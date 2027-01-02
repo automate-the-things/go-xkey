@@ -324,7 +324,7 @@ func runDeviceAttestDevice(cmd *cobra.Command, args []string) (err error) {
 	fmt.Println("Verifying attestation chain...")
 
 	verified, err := attestation.AttestOverSession(
-		connectCtx, transport, session, trust, pairingproto.AttestPurposeReattest, logger)
+		connectCtx, pairing.NewNoiseChannel(transport, session), trust, pairingproto.AttestPurposeReattest, logger)
 	if err != nil {
 		return err
 	}

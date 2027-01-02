@@ -1,6 +1,6 @@
 # Headless WebAuthn — API
 
-> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `headless-webauthn` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
@@ -38,9 +38,10 @@ The ceremony routes, `/auth/login/piv` and `/auth/refresh` are `RouteAuthPublic`
 **they are the authentication**, and sit behind the login rate limiter.
 `/auth/me`, `/auth/validate` and `/auth/logout` are `RouteAuthSession` and need a
 live session. The `auth/*` routes are
-gated on `hasIssuer`: without a token issuer configured they are not registered
-at all, which is why `xkey auth login` against such a server fails with a 404
-rather than an authentication error.
+gated on `hasIssuer`: without a token issuer configured `xkmsd` does not
+register them, so `login --piv`, `auth refresh` and `auth logout` cannot work
+against such a server. The ceremony routes, which `xkey auth register` and a
+WebAuthn `xkey auth login` use, are gated on `hasWebAuthn` instead.
 
 Full detail: [`go-xkms/docs/webauthn/api.md`](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
 
@@ -60,23 +61,31 @@ through a running xkey rather than through a key file.
 
 ## Token shape
 
-A finish response carries either a single token or an access/refresh pair,
-depending on whether the server has a `TokenPairGenerator` injected. The
-handlers select by type assertion, so **the same route returns different shapes
-on different deployments** — a client must handle what its server produces.
+The `/sdk/...` finish responses, which the headless client reads, carry a single
+`token` and no refresh token.
+
+A finish response of the browser routes carries either a single token or an
+access/refresh pair, depending on whether the server has a `TokenPairGenerator`
+injected. The server selects by type assertion, so **the same browser route
+returns different shapes on different deployments** — a client of those routes
+must handle what its server produces.
 
 ## Status mapping
 
 | Condition | REST |
 |---|---|
 | ceremony succeeded | 200 with token(s) |
-| any ceremony failure | **401, uniformly** |
-| public registration disabled | 403 |
+| login finish: missing or already used session | 400, code `invalid_session` |
+| login finish: expired session | 400, code `session_expired` |
+| login finish: any other failure | **401, uniformly**, code `verification_failed` |
+| registration finish failed | 400 on the `/sdk/...` route |
+| registration refused: the account already exists, or public registration is off | 403, code `registration_refused` |
+| session store full | 503, code `session_limit` |
 | rate limited | 429 |
-| no token issuer configured | route absent (404) |
+| WebAuthn not configured (ceremony routes), or no token issuer configured (`auth/*` routes) | `xkmsd` does not register the route |
 
 The uniform 401 is deliberate — the server does not tell a client which part
-failed. When debugging a headless enrolment, the client's own typed error and
+of a login failed. When debugging a headless enrolment, the client's own typed error and
 the server's log are where the reason is.
 
 ## Versioning

@@ -81,7 +81,8 @@ see [enterprise-mode.md](../configuration/enterprise-mode.md#phone-pairing-and-s
 The built-in default binds loopback only, `127.0.0.1:8444`; a bare `:port`
 binds every interface, so reaching it from the network needs an explicit
 non-loopback address. `--allow-sync` gates `remote.syncPasswords`,
-`remote.syncOATH` and `remote.syncAll`; every other bridge method is
+`remote.syncOATH`, `remote.syncAll`, and a `remote.createBackup` that
+includes the OATH or password store; every other bridge method is
 unaffected. See [phone-hsm/cli.md](../phone-hsm/cli.md#connectivity) for
 the full flag reference.
 
@@ -119,27 +120,30 @@ master was reached, and the master offers no service to call yet;
 needed.
 
 No CLI verb corresponds to the master's side of this exchange — that is
-`xkey agent start`/`status`/`code`/`pending`/`approve`/`reject`/`remove`,
+`xkey agent start`/`stop`/`status`/`code`/`pending`/`approve`/`reject`/`remove`,
 documented in [agent/cli.md](../agent/cli.md).
 
 ## Exit codes
 
-`0` on success. Non-zero for: no device found, a scan timeout, a Noise
+`0` on success, `1` for any error. Examples of an error: `device pair` finds
+no device before the scan timeout, a Noise
 handshake or attestation mismatch (phone path — see phone-hsm), an invalid
 `--server` address, an xkmsd certificate authority error, or the master
 refusing the newly issued agent certificate
-(`ErrDeviceEnrollMasterUnreachable`).
+(`ErrDeviceEnrollMasterUnreachable`). `device scan` that finds no device
+prints `No xKey devices found.` and exits `0`.
 
 ## Build-tag note
 
-`--help` output for `pair`, `scan`, `listen`, `attest`, `device-info`,
+The `--help` flag list for `pair`, `scan`, `listen`, `attest`, `device-info`,
 `share`, `import`, `sync*`, `xkey oath sync`/`push`/`pull`, and `xkey
 piv phone-list`/`phone-push-cert`/`phone-pull-cert`/`phone-generate` looks
 the same whether or not the binary was built with `-tags ble` — the flags
 are registered either way (the latter two groups live under `oath`/`piv`,
 not `device`, but share this same build-tag gate). Running one of them
 without the tag returns `ErrDeviceBLEUnavailable` ("device: bluetooth
-unavailable"); the `--help` text itself says so. `attest-device` and
+unavailable"); the `--help` text of a build without the tag says that it has
+no BLE support. `attest-device` and
 `enroll-phone` have no stub: a binary built without `-tags ble` has neither
 verb. `share-policy` carries no build tag and runs in either build. See
 [architecture.md](architecture.md#build-tag-boundary).
