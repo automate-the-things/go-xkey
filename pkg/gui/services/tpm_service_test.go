@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -131,6 +132,7 @@ type mockTPM struct {
 	nvWriteErr          error
 	nvReadResult        []byte
 	nvReadErr           error
+	nvReadHook          func(size uint16)
 	nvDefineCounterErr  error
 	nvDefineExtendErr   error
 	nvIncrementResult   uint64
@@ -351,7 +353,10 @@ func (m *mockTPM) MakeCredentialWithExternalEK(_ *x509.Certificate, _, _ []byte)
 func (m *mockTPM) NonceSession(_ xkms.Password) (tpm2.Session, func() error, error) {
 	panic("mockTPM: NonceSession not expected")
 }
-func (m *mockTPM) NVRead(_ *xkms.KeyAttributes, _ uint16) ([]byte, error) {
+func (m *mockTPM) NVRead(_ *xkms.KeyAttributes, size uint16) ([]byte, error) {
+	if m.nvReadHook != nil {
+		m.nvReadHook(size)
+	}
 	return m.nvReadResult, m.nvReadErr
 }
 func (m *mockTPM) NVWrite(_ *xkms.KeyAttributes) error {
@@ -2930,6 +2935,139 @@ func TestTPMService_LoadHandleDescriptions_InvalidJSON(t *testing.T) {
 	assert.Empty(t, descs)
 }
 
+func TestTPMService_SetHandleDescription_DamagedFileIsKept(t *testing.T) {
+	for name, content := range map[string]string{
+		"truncated":     `{"0x81000001": "secret-text", "0x8100`,
+		"not JSON":      "secret-text",
+		"empty":         "",
+		"another type":  `["secret-text"]`,
+		"a wrong value": `{"0x81000001": "secret-text", "0x81000002": 7}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, dataDir := createTestTPMService(t, defaultMockTPM())
+			path := filepath.Join(dataDir, handleDescriptionsFile)
+			require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+
+			for _, description := range []string{"new", ""} {
+				err := svc.SetHandleDescription("0x81000003", description)
+				require.ErrorIs(t, err, ErrTPMHandleDescriptionFailed)
+				assert.Contains(t, err.Error(), path)
+				assert.NotContains(t, err.Error(), "secret-text")
+			}
+
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(after))
+		})
+	}
+}
+
+func TestTPMService_SetHandleDescription_UnreadableFile(t *testing.T) {
+	svc, dataDir := createTestTPMService(t, defaultMockTPM())
+	path := filepath.Join(dataDir, handleDescriptionsFile)
+	// A directory cannot be read as a file, also by root.
+	require.NoError(t, os.Mkdir(path, 0700))
+
+	err := svc.SetHandleDescription("0x81000001", "new")
+	var pathErr *os.PathError
+	require.ErrorAs(t, err, &pathErr)
+	assert.Equal(t, path, pathErr.Path)
+	assert.DirExists(t, path)
+}
+
+func TestTPMService_SetHandleDescription_Concurrent(t *testing.T) {
+	svc, _ := createTestTPMService(t, defaultMockTPM())
+
+	const calls = 32
+	errs := make([]error, calls)
+	want := make(map[string]string, calls)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range calls {
+		handle := fmt.Sprintf("0x%08X", 0x81000000+i)
+		description := fmt.Sprintf("key %d", i)
+		want[handle] = description
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = svc.SetHandleDescription(handle, description)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	assert.Equal(t, want, svc.loadHandleDescriptions())
+}
+
+func TestTPMService_SetHandleDescription_OneNamePerHandle(t *testing.T) {
+	mock := defaultMockTPM()
+	mock.persistentHandles = []tpm2.TPMHandle{0x8100ABCD}
+	svc, _ := createTestTPMService(t, mock)
+
+	for _, handle := range []string{"0x8100abcd", "0X8100ABCD", "0x08100abcd", "0x8100ABCD"} {
+		require.NoError(t, svc.SetHandleDescription(handle, "set as "+handle))
+		assert.Equal(t, map[string]string{"0x8100ABCD": "set as " + handle}, svc.loadHandleDescriptions())
+
+		handles, err := svc.ListPersistentHandles()
+		require.NoError(t, err)
+		require.Len(t, handles, 1)
+		assert.Equal(t, "set as "+handle, handles[0].Description)
+	}
+
+	require.NoError(t, svc.SetHandleDescription("0x8100abcd", ""))
+	assert.Empty(t, svc.loadHandleDescriptions())
+}
+
+func TestTPMService_LoadHandleDescriptions_OtherNames(t *testing.T) {
+	svc, dataDir := createTestTPMService(t, defaultMockTPM())
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, handleDescriptionsFile), []byte(`{
+		"0x8100abcd": "lower case",
+		"0x8100ABCE": "canonical",
+		"0X8100ABCE": "upper prefix",
+		"0x8100abce": "lower case",
+		"0x8100ABCF": "",
+		"0x8100abcf": "not empty",
+		"0xzz": "no handle",
+		"other": "no prefix"
+	}`), 0600))
+
+	assert.Equal(t, map[string]string{
+		"0x8100ABCD": "lower case",
+		"0x8100ABCE": "canonical",
+		"0x8100ABCF": "not empty",
+		"0xzz":       "no handle",
+		"other":      "no prefix",
+	}, svc.loadHandleDescriptions())
+}
+
+func TestTPMService_DamagedHandleDescriptions_ListsStillWork(t *testing.T) {
+	mock := defaultMockTPM()
+	mock.persistentHandles = []tpm2.TPMHandle{0x8100ABCD}
+	svc, dataDir := createTestTPMService(t, mock)
+	var logged strings.Builder
+	svc.log = slog.New(slog.NewTextHandler(&logged, nil))
+	// The first entry can be parsed, but a damaged file shows none.
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, handleDescriptionsFile),
+		[]byte(`{"0x8100ABCD": "secret-text", "0x8100ABCE": 7}`), 0600))
+
+	handles, err := svc.ListPersistentHandles()
+	require.NoError(t, err)
+	require.Len(t, handles, 1)
+	assert.Empty(t, handles[0].Description)
+	assert.Equal(t, 1, strings.Count(logged.String(), "level=WARN"))
+
+	keys, err := svc.ListKeys()
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	assert.NotEqual(t, "secret-text", keys[0].Purpose)
+	assert.Equal(t, 2, strings.Count(logged.String(), "level=WARN"))
+	assert.NotContains(t, logged.String(), "secret-text")
+}
+
 func TestTPMService_SaveHandleDescriptions_NoDataDir(t *testing.T) {
 	svc := NewTPMService()
 	err := svc.saveHandleDescriptions(map[string]string{"a": "b"})
@@ -3387,6 +3525,25 @@ func TestTPMService_ReadNVData_Success(t *testing.T) {
 	hexStr, err := svc.ReadNVData(0x01800001, 3, "ownerpass")
 	require.NoError(t, err)
 	assert.Equal(t, "aabbcc", hexStr)
+}
+
+func TestTPMService_ReadNVData_SizeLimit(t *testing.T) {
+	mock := defaultMockTPM()
+	mock.nvReadResult = []byte{0xAA}
+	var sizes []uint16
+	mock.nvReadHook = func(size uint16) { sizes = append(sizes, size) }
+	svc := newServiceWithMock(mock)
+
+	for _, size := range []int{65536, 65537} {
+		hexStr, err := svc.ReadNVData(0x01800001, size, "ownerpass")
+		require.ErrorIs(t, err, ErrTPMInvalidNVSize)
+		assert.Empty(t, hexStr)
+	}
+	assert.Empty(t, sizes, "no read is sent for a refused size")
+
+	_, err := svc.ReadNVData(0x01800001, 65535, "ownerpass")
+	require.NoError(t, err)
+	assert.Equal(t, []uint16{65535}, sizes)
 }
 
 func TestTPMService_ReadNVData_AutoDetectSize(t *testing.T) {

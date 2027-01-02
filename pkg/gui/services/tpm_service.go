@@ -30,10 +30,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -479,6 +481,10 @@ type TPMService struct {
 	// mfgCAStored holds the fingerprints of the mfgCACerts that the trust
 	// store has taken: only the store says whether these are still trusted.
 	mfgCAStored map[string]struct{}
+
+	// handleDescriptionsMu is held from the read of the handle descriptions to
+	// their write, so that two changes at the same time are both kept.
+	handleDescriptionsMu sync.Mutex
 
 	trustStore truststore.TrustStore
 }
@@ -1951,13 +1957,22 @@ func (s *TPMService) ListTransientHandles() (retVal []HandleInfo, retErr error) 
 }
 
 // SetHandleDescription sets or removes a user description for a persistent handle.
-// Pass an empty description to remove the entry.
+// Pass an empty description to remove the entry. When the stored descriptions
+// cannot be read, it returns an error and leaves their file as it is.
 func (s *TPMService) SetHandleDescription(handle string, description string) error {
 	if s.dataDir == "" {
 		return ErrTPMDataDirNotSet
 	}
 
-	descriptions := s.loadHandleDescriptions()
+	s.handleDescriptionsMu.Lock()
+	defer s.handleDescriptionsMu.Unlock()
+
+	descriptions, err := s.readHandleDescriptions()
+	if err != nil {
+		return err
+	}
+
+	handle = canonicalHandleName(handle)
 	if description == "" {
 		delete(descriptions, handle)
 	} else {
@@ -1967,24 +1982,81 @@ func (s *TPMService) SetHandleDescription(handle string, description string) err
 	return s.saveHandleDescriptions(descriptions)
 }
 
-// loadHandleDescriptions reads the persisted handle descriptions from disk.
+// loadHandleDescriptions returns the persisted handle descriptions for display.
+// When they cannot be read, it logs a warning and returns none.
 func (s *TPMService) loadHandleDescriptions() map[string]string {
-	descriptions := make(map[string]string)
 	if s.dataDir == "" {
-		return descriptions
+		return make(map[string]string)
 	}
 
-	filePath := filepath.Join(s.dataDir, handleDescriptionsFile)
-	data, err := os.ReadFile(filePath)
+	descriptions, err := s.readHandleDescriptions()
 	if err != nil {
-		return descriptions
-	}
-
-	if jsonErr := json.Unmarshal(data, &descriptions); jsonErr != nil {
-		s.log.Warn("failed to parse handle descriptions", "error", jsonErr)
+		s.log.Warn("handle descriptions are not shown", "error", err)
+		return make(map[string]string)
 	}
 
 	return descriptions
+}
+
+// readHandleDescriptions reads the persisted handle descriptions from disk,
+// keyed by canonicalHandleName. A missing file holds no descriptions; a file
+// that cannot be read or parsed is an error, which names the file and not its
+// content.
+func (s *TPMService) readHandleDescriptions() (map[string]string, error) {
+	filePath := filepath.Join(s.dataDir, handleDescriptionsFile)
+	data, err := os.ReadFile(filePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return make(map[string]string), nil
+	}
+	if err != nil {
+		return nil, &WrappedError{Msg: "tpm_service: read handle descriptions", Err: err}
+	}
+
+	var stored map[string]string
+	if json.Unmarshal(data, &stored) != nil {
+		return nil, &WrappedError{
+			Msg: "tpm_service: " + filePath + " is damaged",
+			Err: ErrTPMHandleDescriptionFailed,
+		}
+	}
+
+	return canonicalHandleDescriptions(stored), nil
+}
+
+// canonicalHandleDescriptions returns the stored descriptions keyed by
+// canonicalHandleName. When a handle is stored under several names, the
+// description under its canonical name is kept, else the first in name order.
+func canonicalHandleDescriptions(stored map[string]string) map[string]string {
+	names := make([]string, 0, len(stored))
+	for name := range stored {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	descriptions := make(map[string]string, len(stored))
+	for _, name := range names {
+		canonical := canonicalHandleName(name)
+		if name == canonical && stored[name] != "" || descriptions[canonical] == "" {
+			descriptions[canonical] = stored[name]
+		}
+	}
+
+	return descriptions
+}
+
+// canonicalHandleName returns the form of a handle name that formatTPMHandle
+// gives, which is the one the descriptions are looked up under. A name that is
+// not a hexadecimal handle with a 0x prefix is returned as it is.
+func canonicalHandleName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if len(trimmed) < 2 || !strings.EqualFold(trimmed[:2], "0x") {
+		return name
+	}
+	handle, err := strconv.ParseUint(trimmed[2:], 16, 32)
+	if err != nil {
+		return name
+	}
+	return formatTPMHandle(tpm2.TPMHandle(handle))
 }
 
 // saveHandleDescriptions writes the handle descriptions to disk.
@@ -2534,7 +2606,8 @@ func (s *TPMService) DefineNVExtend(handle uint32, ownerAuth string) (retErr err
 }
 
 // ReadNVData reads data from an ordinary NV index. When size is 0 or
-// negative, the size is auto-detected from the NV index public metadata.
+// negative, the size is auto-detected from the NV index public metadata. A size
+// that does not fit the 16 bits of a TPM read is refused.
 func (s *TPMService) ReadNVData(handle uint32, size int, ownerAuth string) (retVal string, retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -2542,6 +2615,10 @@ func (s *TPMService) ReadNVData(handle uint32, size int, ownerAuth string) (retV
 			retErr = &MessageError{Msg: fmt.Sprintf("tpm_service: panic in ReadNVData: %v", r)}
 		}
 	}()
+
+	if size > math.MaxUint16 {
+		return "", ErrTPMInvalidNVSize
+	}
 
 	tpm, err := s.getTPM()
 	if err != nil {
