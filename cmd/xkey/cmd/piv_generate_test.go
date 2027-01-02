@@ -279,15 +279,17 @@ func TestCheckPIVSlotKeyName(t *testing.T) {
 		listErr error
 		wantErr error
 	}{
-		"no key":                              {},
-		"no key has the name":                 {listed: []tokenKey{inSlot}, held: inSlot.signer.Public()},
-		"a tenant's key has the name":         {listed: []tokenKey{tenantKey, inSlot}, held: inSlot.signer.Public()},
-		"own key states the slot":             {listed: []tokenKey{named}, held: named.signer.Public()},
-		"own key states no slot":              {listed: []tokenKey{noSlot}, held: noSlot.signer.Public()},
-		"other key states no slot":            {listed: []tokenKey{noSlot, inSlot}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
-		"other key states another slot":       {listed: []tokenKey{misnamed, inSlot}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
-		"a key has the name of an empty slot": {listed: []tokenKey{misnamed}, wantErr: errPIVSlotKeyAmbiguous},
-		"keys cannot be listed":               {held: inSlot.signer.Public(), listErr: errTokenForTest, wantErr: errTokenForTest},
+		"no key":                                {},
+		"no key has the name":                   {listed: []tokenKey{inSlot}, held: inSlot.signer.Public()},
+		"a tenant's key has the name":           {listed: []tokenKey{tenantKey, inSlot}, held: inSlot.signer.Public()},
+		"own key states the slot":               {listed: []tokenKey{named}, held: named.signer.Public()},
+		"own key states no slot":                {listed: []tokenKey{noSlot}, held: noSlot.signer.Public()},
+		"other key states no slot":              {listed: []tokenKey{noSlot, inSlot}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"other key states another slot":         {listed: []tokenKey{misnamed, inSlot}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"a key has the name of an empty slot":   {listed: []tokenKey{misnamed}, wantErr: errPIVSlotKeyAmbiguous},
+		"other key states the slot":             {listed: []tokenKey{named}, held: inSlot.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"two keys with the name state the slot": {listed: []tokenKey{named, named}, held: named.signer.Public(), wantErr: errPIVSlotKeyAmbiguous},
+		"keys cannot be listed":                 {held: inSlot.signer.Public(), listErr: errTokenForTest, wantErr: errTokenForTest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withFilePIVStorage(t)

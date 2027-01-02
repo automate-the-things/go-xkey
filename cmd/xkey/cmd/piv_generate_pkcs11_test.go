@@ -83,3 +83,18 @@ func TestRunPivGenerate_NameOfAnotherKey(t *testing.T) {
 		}
 	}
 }
+
+// The slot's own key, which states the slot and has its key name, is deleted
+// for the new one.
+func TestRunPivGenerate_ReplacesTheStatedKeyOfTheSlot(t *testing.T) {
+	withFilePIVStorage(t)
+	loadedConfig.PIV.Backend = string(PIVBackendPKCS11)
+	token := &fakePIVToken{listed: []tokenKey{newTokenKeyForTest(t, "piv-9a", "9a")}, hasSlots: true}
+	useTokenForTest(t, token)
+	require.NoError(t, xkms.RegisterServiceBackend(string(PIVBackendPKCS11), deletingToken{token}))
+
+	_, stderr, err := regenerateForTest(t, strings.NewReader("y\n"))
+	require.ErrorIs(t, err, errTokenForTest, "the token generates no key")
+	require.Contains(t, stderr, "[y/N]")
+	require.Empty(t, token.listed)
+}
