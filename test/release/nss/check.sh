@@ -29,26 +29,29 @@ binary=$work/xkey-cli
 install -m 0755 -- "$1" "${work:?}/xkey-cli"
 image=$(docker build -q --build-arg XKEYTEST_NAME="$NAME" --build-arg XKEYTEST_ADDRESS="$ADDRESS" "$DIR" </dev/null)
 
-# look_up GODEBUG FILE writes what the binary says when it looks the name up.
+# look_up FILE [OPTION...] writes what the binary says when it looks the name
+# up in a container with these options.
 look_up() {
-	cid=$(docker create --network none -e GODEBUG="$1" "$image" \
+	local out=$1
+	shift
+	cid=$(docker create --network none "$@" "$image" \
 		timeout 60 /xkey-cli oidc login --issuer "https://$NAME:$PORT" --client-id lookup-test </dev/null)
 	docker cp "$binary" "$cid":/xkey-cli >/dev/null
-	docker start -a "$cid" </dev/null >"${work:?}/${2:?}" 2>&1 || true
+	docker start -a "$cid" </dev/null >"${work:?}/${out:?}" 2>&1 || true
 	docker rm -f "$cid" >/dev/null
 	cid=
 }
 
 # First the test itself: Go's own resolver has to look for the name and not
 # find it.
-look_up netdns=go go
+look_up go -e GODEBUG=netdns=go
 if ! grep -qF "lookup $NAME" "$work/go" || grep -qF "$ADDRESS" "$work/go"; then
 	echo "check.sh: without the module the name must be looked up and not found, so this shows nothing:" >&2
 	cat "$work/go" >&2
 	exit 1
 fi
 
-look_up '' system
+look_up system
 if ! grep -qF "dial tcp $ADDRESS:$PORT" "$work/system"; then
 	echo "check.sh: the binary does not find a name that a module of the system knows:" >&2
 	cat "$work/system" >&2
