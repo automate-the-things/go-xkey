@@ -362,5 +362,167 @@ lacks "check" "$out" "(keep)"
 all keep >"${CASE:?}/plan"
 if "$SCRIPT" check "$CASE/plan"; then ok; else bad "check refuses a whole release"; fi
 
+# --- the workflow: the order of the jobs, and who may write ---
+
+WORKFLOW=$ROOT/.github/workflows/release.yml
+
+# job FILE NAME prints the lines of one job, without the comments.
+job() {
+	awk -v job="$2" '
+		/^jobs:/ { jobs = 1; next }
+		jobs && /^  [a-z]/ { on = ($1 == job ":") }
+		jobs && on && $1 !~ /^#/' "$1"
+}
+# faults FILE prints what is not as the plan of #543 has it.
+faults() {
+	local file=$1 name text runs
+	[ "$(awk '/^jobs:/ { jobs = 1 } jobs && /^  [a-z]/ { printf "%s ", $1 }' "$file")" = "check-tag: licences: build-binaries: lookup-test: publish: " ] ||
+		echo "the jobs are others, or in another order"
+	runs="    if: \${{ !cancelled() && needs.check-tag.result == 'success' }}"
+	while read -r name text; do
+		[ "$(job "$file" "$name" | grep '^    needs:')" = "    needs: $text" ] || echo "$name does not wait for $text"
+	done <<-'END'
+		licences check-tag
+		build-binaries [check-tag, licences]
+		lookup-test [check-tag, build-binaries]
+		publish [check-tag, build-binaries, lookup-test]
+	END
+	for name in lookup-test publish; do
+		[ "$(job "$file" "$name" | grep '^    if:')" = "$runs" ] || echo "$name does not run after a failed leg"
+	done
+	[ "$(awk '/^permissions:/ { on = 1; next } /^[^ ]/ { on = 0 } on && NF' "$file")" = "  contents: read" ] ||
+		echo "a job without permissions of its own may do more than read"
+	for name in check-tag licences build-binaries lookup-test; do
+		text=$(job "$file" "$name")
+		if grep -qE '^    permissions:|write-all|: *write\>' <<<"$text"; then echo "$name has permissions of its own"; fi
+		if grep -qE 'gh release|-X|--method' <<<"$text"; then echo "$name writes to a release"; fi
+	done
+	text=$(job "$file" publish | awk '/^    permissions:/ { on = 1; next } /^    [^ ]/ { on = 0 } on { print $1, $2 }')
+	[ "$text" = "contents: write" ] || echo "publish may do something else than write the release"
+	for name in build-binaries lookup-test; do
+		job "$file" "$name" | grep -q '^      fail-fast: false$' || echo "a failed leg of $name ends the others"
+	done
+	[ "$(grep -c '^      matrix:' "$file")" = 2 ] || echo "there are not two matrices"
+}
+equal "the workflow" "$(faults "$WORKFLOW")" ""
+
+# changed FAULT JOB SED: with that change to the job, the fault is reported.
+changed() {
+	sed "/^  $2:/,/^  [a-z#]/{$3
+}" "$WORKFLOW" >"${WORK:?}/changed.yml"
+	if cmp -s "$WORKFLOW" "$WORK/changed.yml"; then bad "the change for [$1] changes nothing"; fi
+	contains "a workflow with a change" "$(faults "$WORK/changed.yml")" "$1"
+}
+changed "the jobs are others, or in another order" publish 's/^  publish:/  upload:/'
+changed "lookup-test does not wait for [check-tag, build-binaries]" lookup-test 's/, build-binaries\]/]/'
+changed "publish does not wait for [check-tag, build-binaries, lookup-test]" publish 's/, lookup-test\]/]/'
+changed "publish does not run after a failed leg" publish 's/!cancelled() && //'
+changed "publish does not run after a failed leg" publish 's/!cancelled()/always()/'
+changed "lookup-test does not run after a failed leg" lookup-test '/^    if:/d'
+changed "build-binaries has permissions of its own" build-binaries 's/^    strategy:/    permissions:\n      contents: write\n&/'
+changed "lookup-test has permissions of its own" lookup-test 's/^    strategy:/    permissions: write-all\n&/'
+changed "check-tag writes to a release" check-tag 's/^          set -euo pipefail/&\n          gh release create v1/'
+changed "publish may do something else than write the release" publish 's/^      contents: write.*/&\n      packages: write/'
+changed "a failed leg of build-binaries ends the others" build-binaries 's/fail-fast: false/fail-fast: true/'
+changed "a failed leg of lookup-test ends the others" lookup-test '/fail-fast/d'
+sed 's/^  contents: read/  contents: write/' "$WORKFLOW" >"${WORK:?}/changed.yml"
+contains "a workflow with a change" "$(faults "$WORK/changed.yml")" "a job without permissions of its own"
+
+# --- the publishing step of the workflow, run against the stand-in ---
+
+awk '
+	$0 == "      - name: Publish the variants that passed" { step = 1; next }
+	step && $0 == "        run: |" { on = 1; next }
+	on && /^ ? ? ? ? ? ? ? ? ?[^ ]/ { exit }
+	on { print substr($0, 11) }' "$WORKFLOW" >"${WORK:?}/step.sh"
+# The commits of the notes.
+cat >"${WORK:?}/bin/git" <<'EOF'
+#!/usr/bin/env bash
+case $1 in
+describe) echo v1.2.2 ;;
+log) echo "* the change of the release (abc1234)" ;;
+*) exit 1 ;;
+esac
+EOF
+chmod +x "${WORK:?}/bin/git"
+
+# attempt runs the publishing step once: 0 when it ends green.
+attempt() {
+	local checkout
+	checkout=$(mktemp -d "$CASE/checkout.XXXXXX")
+	mkdir "$checkout/scripts" "$checkout/publish"
+	cp -- "$SCRIPT" "$ROOT/scripts/release-build.sh" "${checkout:?}/scripts/"
+	cp -R -- "$CASE/handed" "$CASE/tested" "${checkout:?}/publish/"
+	(cd "$checkout" && VERSION=$VERSION GH_TOKEN=none bash -e "$WORK/step.sh") >"${CASE:?}/output" 2>&1 </dev/null
+}
+# complete WHAT ASSET...: the release has these variants whole, and no others.
+complete() {
+	local what=$1 name want=''
+	shift
+	for name; do
+		want+=$(printf '%s\n' "$name" "$name.cdx.json" "$name.sha256")$'\n'
+		if ! (cd "$GH_RELEASE/files" && sha256sum --status -c "$name.sha256"); then bad "$what: $name does not match its .sha256"; fi
+	done
+	equal "$what: the files of the release" "$(cd "$GH_RELEASE/files" && printf '%s\n' ./* | LC_ALL=C sort)" "$(printf '%s' "$want" | sed 's|^|./|' | LC_ALL=C sort)"
+	if grep -qv '^uploaded ' "$GH_RELEASE"/state/*; then bad "$what: a file is not fully uploaded"; else ok; fi
+}
+others() { # ASSET: every variant but this one
+	local name
+	for name in "${VARIANTS[@]}"; do [ "$name" = "$1" ] || echo "$name"; done
+}
+
+fresh
+if attempt; then ok; else bad "everything passed: $(cat "$CASE/output")"; fi
+complete "everything passed" "${VARIANTS[@]}"
+out=$(cat "$GH_RELEASE/notes")
+contains "the notes" "$out" "* the change of the release (abc1234)"
+contains "the notes" "$out" "libwebkit2gtk-4.1-0 libusb-1.0-0\`"
+contains "the notes" "$out" "webkit2gtk4.1 libusb1\`"
+contains "the notes" "$out" "- \`$CLI\`: "
+lacks "the notes" "$out" "Not in this release"
+if attempt; then ok; else bad "a second attempt on a whole release: $(cat "$CASE/output")"; fi
+equal "a second attempt writes no file" "$(grep -cv '^edit$\|^create$' "$GH_RELEASE/log")" "$((3 * ${#VARIANTS[@]}))"
+
+for name in "$DESKTOP" "$CLI"; do
+	fresh
+	case $name in "$CLI") no_test "$name" ;; *) no_build "$name" ;; esac
+	if attempt; then bad "without $name the job ends green"; else ok; fi
+	mapfile -t rest < <(others "$name")
+	complete "without $name" "${rest[@]}"
+	contains "the notes without $name" "$(sed '1,/Not in this release/d' "$GH_RELEASE/notes")" "- \`$name\`: "
+	: >"${GH_RELEASE:?}/log"
+	hand_over "$name" "the second build"
+	if attempt; then ok; else bad "the second attempt for $name: $(cat "$CASE/output")"; fi
+	complete "the second attempt for $name" "${VARIANTS[@]}"
+	lacks "the notes after the second attempt for $name" "$(cat "$GH_RELEASE/notes")" "Not in this release"
+	equal "the second attempt for $name writes only it" "$(cat "$GH_RELEASE/log")" "upload $name
+upload $name.sha256
+upload $name.cdx.json
+edit"
+done
+
+fresh
+for name in "${VARIANTS[@]}"; do no_build "$name"; done
+if attempt; then bad "nothing was handed over: the job ends green"; else ok; fi
+if [ -e "$GH_RELEASE/id" ]; then bad "nothing was handed over: there is a release"; else ok; fi
+
+# An upload that stops: the other variants are published, the job ends red,
+# and the next attempt puts the variant right.
+for file in "$DESKTOP" "$DESKTOP.sha256" "$DESKTOP.cdx.json"; do
+	fresh
+	echo "$file" >"${GH_RELEASE:?}/stop-at"
+	if attempt; then bad "the upload of $file stopped: the job ends green"; else ok; fi
+	contains "the upload of $file stopped" "$(cat "$CASE/output")" "could not upload $DESKTOP"
+	rm -f -- "${GH_RELEASE:?}/stop-at"
+	: >"${GH_RELEASE:?}/log"
+	if attempt; then ok; else bad "the attempt after $file stopped: $(cat "$CASE/output")"; fi
+	complete "the attempt after $file stopped" "${VARIANTS[@]}"
+	out=$(grep "^upload $DESKTOP\$" "$GH_RELEASE/log" || true)
+	case $file in
+	"$DESKTOP") equal "a partly uploaded binary is replaced" "$out" "upload $DESKTOP" ;;
+	*) equal "the binary is kept when $file stopped" "$out" "" ;;
+	esac
+done
+
 echo "release-publish: $passed passed, $failed failed"
 [ "$failed" = 0 ]
