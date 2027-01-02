@@ -72,6 +72,7 @@ func TestEventTypes_NotEmpty(t *testing.T) {
 		EventSettingsChanged,
 		EventAuditEntry,
 		EventError,
+		EventBrowserTrustNotUpdated,
 	}
 	for _, et := range types {
 		t.Run(string(et), func(t *testing.T) {
@@ -96,6 +97,7 @@ func TestEventTypes_Unique(t *testing.T) {
 		EventSettingsChanged,
 		EventAuditEntry,
 		EventError,
+		EventBrowserTrustNotUpdated,
 	}
 	seen := make(map[EventType]struct{})
 	for _, et := range types {
@@ -103,6 +105,19 @@ func TestEventTypes_Unique(t *testing.T) {
 		assert.False(t, exists, "duplicate event type: %s", et)
 		seen[et] = struct{}{}
 	}
+}
+
+func TestBrowserTrustNotUpdatedPayload_JSON(t *testing.T) {
+	data, err := json.Marshal(NewEvent(EventBrowserTrustNotUpdated, BrowserTrustNotUpdatedPayload{Message: "text"}))
+	require.NoError(t, err)
+
+	var decoded struct {
+		Type    string            `json:"type"`
+		Payload map[string]string `json:"payload"`
+	}
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	assert.Equal(t, "browser:trust_not_updated", decoded.Type)
+	assert.Equal(t, map[string]string{"message": "text"}, decoded.Payload)
 }
 
 func TestPhoneConnectedPayload_JSON(t *testing.T) {
