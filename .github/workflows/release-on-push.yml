@@ -38,8 +38,9 @@ permissions:
   contents: read
 
 # One at a time, never cancelled: two runs must not derive the same version.
-# GitHub keeps one pending run in the group and replaces it with a newer one;
-# the newer run's head contains the dropped run's commit.
+# GitHub keeps one waiting run in the group and replaces it with the next that
+# arrives. That can be the run of an older commit, whose CI ended later: the
+# release then does not have the dropped run's commit until a later push.
 concurrency:
   group: release-on-push
   cancel-in-progress: false
