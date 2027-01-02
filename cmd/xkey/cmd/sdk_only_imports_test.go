@@ -70,8 +70,8 @@ type xkmsImport struct {
 }
 
 // scanXKMSImports reads the imports of every Go file under root, whatever its
-// build tags, and returns those that start with a forbidden prefix and the
-// number of files it read. It skips testdata, vendor and dot-directories below
+// build tags, and returns those that match a forbidden entry and the number of
+// files it read. It skips testdata, vendor and dot-directories below
 // root, and reads _test.go files only when withTests is set.
 func scanXKMSImports(root string, forbidden []string, withTests bool) ([]xkmsImport, int, error) {
 	var found []xkmsImport
@@ -105,8 +105,8 @@ func scanXKMSImports(root string, forbidden []string, withTests bool) ([]xkmsImp
 			if uerr != nil {
 				return uerr
 			}
-			for _, prefix := range forbidden {
-				if strings.HasPrefix(p, prefix) {
+			for _, entry := range forbidden {
+				if matchesXKMSImport(p, entry) {
 					found = append(found, xkmsImport{File: filepath.ToSlash(rel), Import: p})
 				}
 			}
@@ -116,9 +116,19 @@ func scanXKMSImports(root string, forbidden []string, withTests bool) ([]xkmsImp
 	return found, walked, err
 }
 
-// forbiddenXKMSImports are the go-xkms import prefixes the guard refuses.
+// matchesXKMSImport reports whether entry names the import path. An entry that
+// ends in a slash names that package and every package below it; any other
+// entry names one package only.
+func matchesXKMSImport(path, entry string) bool {
+	tree, isTree := strings.CutSuffix(entry, "/")
+	return path == tree || (isTree && strings.HasPrefix(path, entry))
+}
+
+// forbiddenXKMSImports are the go-xkms imports the guard refuses, as entries
+// of matchesXKMSImport.
 func forbiddenXKMSImports() []string {
 	return []string{
+		"github.com/jeremyhahn/go-xkms",
 		"github.com/jeremyhahn/go-xkms/internal/",
 		"github.com/jeremyhahn/go-xkms/pkg/",
 	}
@@ -169,6 +179,13 @@ func TestScanXKMSImports_RefusesARawImport(t *testing.T) {
 		{name: "dot-directory is skipped", file: ".cache/raw.go", imp: pkgImport, walked: 1},
 		{name: "test file with tests", file: "a/raw_test.go", imp: pkgImport, withTests: true, refused: true, walked: 2},
 		{name: "test file without tests", file: "a/raw_test.go", imp: pkgImport, walked: 1},
+		{name: "module root itself", file: "a/raw.go", imp: "github.com/jeremyhahn/go-xkms", refused: true, walked: 2},
+		{name: "pkg itself", file: "a/raw.go", imp: "github.com/jeremyhahn/go-xkms/pkg", refused: true, walked: 2},
+		{name: "internal itself", file: "a/raw.go", imp: "github.com/jeremyhahn/go-xkms/internal", refused: true, walked: 2},
+		{name: "sdk/go itself", file: "a/raw.go", imp: "github.com/jeremyhahn/go-xkms/sdk/go", walked: 2},
+		{name: "module with the same first letters", file: "a/raw.go", imp: "github.com/jeremyhahn/go-xkms-tools/pkg/storage", walked: 2},
+		{name: "pkg with the same first letters", file: "a/raw.go", imp: "github.com/jeremyhahn/go-xkms/pkgs", walked: 2},
+		{name: "internal with the same first letters", file: "a/raw.go", imp: "github.com/jeremyhahn/go-xkms/internals", walked: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
