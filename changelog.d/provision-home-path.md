@@ -1,0 +1,1 @@
+**provision**: `xkey provision` resolves `..` after a symbolic link in `--home` and `XKEY_HOME` as the system does, and quotes the path in the `export XKEY_HOME=` line of its report when a shell needs that ([#112](https://github.com/automate-the-things/go-xkey/issues/112)).

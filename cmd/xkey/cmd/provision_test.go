@@ -349,8 +349,55 @@ func TestRunProvision_ForceReportsAWorkingSSHKeyCommand(t *testing.T) {
 	require.NoError(t, err)
 	out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", agent, "--force", "--json")
 	require.NoError(t, err, "output: %s", out)
+	runReportedSSHKeyCommand(t, out, agent)
+}
+
+// XKEY_DATA_DIR does not move the SSH store: provisioning and the command of
+// the report both use the one in the home, also from a shell that does not have
+// the variable.
+func TestRunProvision_ForceReportsTheSSHStoreOfTheHome(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		kept bool
+	}{
+		{name: "the shell has XKEY_DATA_DIR", kept: true},
+		{name: "the shell does not have XKEY_DATA_DIR"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolateProvisionEnv(t)
+			dataDir := filepath.Join(t.TempDir(), "data")
+			t.Setenv("XKEY_DATA_DIR", dataDir)
+			_, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "first-agent")
+			require.NoError(t, err)
+			require.True(t, barrierRootKeyExists(dataDir))
+			out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "second-agent", "--force", "--json")
+			require.NoError(t, err, "output: %s", out)
+
+			if !tt.kept {
+				t.Setenv("XKEY_DATA_DIR", "")
+			}
+			runReportedSSHKeyCommand(t, out, "second-agent")
+
+			resetCommandFlagsForTest(t, RootCmd)
+			restoreFlagSetForTest(t, sshKeysListCmd)
+			var buf bytes.Buffer
+			RootCmd.SetOut(&buf)
+			RootCmd.SetErr(&buf)
+			RootCmd.SetArgs([]string{"ssh", "keys", "list", "--local"})
+			require.NoError(t, RootCmd.Execute(), "output: %s", buf.String())
+			assert.Contains(t, buf.String(), "first-agent")
+			assert.Contains(t, buf.String(), "second-agent")
+			assert.NoDirExists(t, filepath.Join(dataDir, "ssh"))
+		})
+	}
+}
+
+// runReportedSSHKeyCommand runs the command that report, the --json output of
+// a provisioning with --force, gives for the SSH key of agent.
+func runReportedSSHKeyCommand(t *testing.T, report, agent string) {
+	t.Helper()
 	var result AgentProvisionResult
-	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	require.NoError(t, json.Unmarshal([]byte(report), &result))
 
 	start := strings.Index(result.SSHNote, xhome.EnvHome+"=")
 	require.GreaterOrEqual(t, start, 0, "got: %s", result.SSHNote)
@@ -542,6 +589,55 @@ func TestResolveProvisionHome_PrefersFlagOverEnv(t *testing.T) {
 	want, absErr := filepath.Abs(flagHome)
 	require.NoError(t, absErr)
 	assert.Equal(t, want, got)
+}
+
+// The ".." after a link is the parent of the directory the link leads to, as
+// for every other program that gets the path.
+func TestRunProvision_HomeBehindALink(t *testing.T) {
+	isolateProvisionEnv(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "real", "inner"), 0700))
+	require.NoError(t, os.Symlink(filepath.Join(root, "real", "inner"), filepath.Join(root, "link")))
+	home := root + "/link/../agent"
+	want := filepath.Join(root, "real", "agent")
+
+	t.Run("flag", func(t *testing.T) {
+		out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent", "--json")
+		require.NoError(t, err, "output: %s", out)
+		var result AgentProvisionResult
+		require.NoError(t, json.Unmarshal([]byte(out), &result))
+		assert.Equal(t, want, result.Home)
+		assert.True(t, barrierRootKeyExists(filepath.Join(want, "data")))
+		assert.NoDirExists(t, filepath.Join(root, "agent"))
+	})
+
+	t.Run("environment", func(t *testing.T) {
+		previous := provisionHome
+		provisionHome = ""
+		t.Cleanup(func() { provisionHome = previous })
+		t.Setenv(xhome.EnvHome, home)
+
+		got, err := resolveProvisionHome()
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+}
+
+// A shell that runs the export line of the report has the home, also when the
+// path has a space.
+func TestRunProvision_ExportLineOfAHomeWithASpace(t *testing.T) {
+	home := filepath.Join(isolateProvisionEnv(t), "agent home")
+
+	out, err := runProvisionCmd(t, happyPathSecrets(), "--home", home, "--agent", "test-agent", "--json")
+	require.NoError(t, err, "output: %s", out)
+	var result AgentProvisionResult
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+
+	script := result.HomeExport + "\n" + `printf '%s' "$XKEY_HOME"`
+	got, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
+	require.NoError(t, err, "export line: %s", result.HomeExport)
+	assert.Equal(t, home, string(got))
 }
 
 // TestResolveProvisionHome_RequiresOne proves neither --home nor XKEY_HOME
