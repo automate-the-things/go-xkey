@@ -15,8 +15,10 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -33,6 +36,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc"
+	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
 )
 
 // These tests cover the refusals that happen before a background refresh
@@ -990,6 +995,179 @@ func TestOIDCStop_AllNamesNoWorkerItStops(t *testing.T) {
 	assertEnds(t, secondExited)
 	assert.Contains(t, out.String(), "Stopped 2 background refresh process(es).")
 	assert.NotContains(t, out.String(), "still runs")
+}
+
+// refusingStore refuses the first saves of refreshed tokens.
+type refusingStore struct {
+	xkms.StorageBackend
+	refuse   int
+	refused  int
+	onRefuse func() // called for each refused save, when set
+}
+
+var errStoreFull = errors.New("no space left in the store")
+
+func (s *refusingStore) CompareAndSwap(ctx context.Context, key string, expected, data []byte) (bool, []byte, error) {
+	if s.refused < s.refuse {
+		s.refused++
+		if s.onRefuse != nil {
+			s.onRefuse()
+		}
+		return false, nil, errStoreFull
+	}
+	return s.StorageBackend.(storage.CompareAndSwapper).CompareAndSwap(ctx, key, expected, data)
+}
+
+// newRotatingIdP returns a provider that answers request n with access-n and
+// refresh-n, and with an error for the request failing.
+func newRotatingIdP(t *testing.T, failing int) *oidcTestIdP {
+	t.Helper()
+	idToken := signedTestIDToken(t, OIDCIDTokenClaims{Subject: "subject"})
+	var count atomic.Int64
+	return newOIDCTestIdP(t, func(w http.ResponseWriter) {
+		n := int(count.Add(1))
+		if n == failing {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		replyWithTokens(OIDCTokenResponse{
+			AccessToken:  xkms.SecretBytes("access-" + strconv.Itoa(n)),
+			RefreshToken: xkms.SecretBytes("refresh-" + strconv.Itoa(n)),
+			IDToken:      xkms.SecretBytes(idToken),
+			ExpiresIn:    600,
+		})(w)
+	})
+}
+
+// refreshRounds runs the refresh loop of session for a number of rounds and
+// returns its log, the status it left and its error.
+func refreshRounds(t *testing.T, idp *oidcTestIdP, session oidcSession, store *oidcCLITokenStore, execCmd string, rounds int) (log string, status *OIDCRefreshStatus, err error) {
+	t.Helper()
+	ticks, out := withRefreshTicks(t), &lockedBuffer{}
+	path := filepath.Join(t.TempDir(), "tokens")
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- runAutoRefresh(idp.URL+"/token", session.clientID, "", &session, store,
+			path, execCmd, "corp", time.Second, out, oidc.TokenEncodingForm, stop)
+	}()
+	for range rounds {
+		sendTick(t, ticks, done)
+	}
+	close(stop)
+	err = <-done
+	status, statusErr := loadStatusFile(loginWorkerAt(path, "corp").statusFile())
+	require.NoError(t, statusErr)
+	assert.NotContains(t, out.String(), "access-", "the log holds no token")
+	assert.NotContains(t, out.String(), "refresh-", "the log holds no token")
+	return out.String(), status, err
+}
+
+// sentRefreshTokens returns the refresh token of each request idp got.
+func sentRefreshTokens(idp *oidcTestIdP) (sent []string) {
+	for _, request := range idp.tokenRequests() {
+		sent = append(sent, request.Get("refresh_token"))
+	}
+	return sent
+}
+
+// assertStoredTokens checks the tokens store holds for session.
+func assertStoredTokens(t *testing.T, store *oidcCLITokenStore, session oidcSession, access, refresh string) {
+	t.Helper()
+	record, err := loadOIDCSession(store)
+	require.NoError(t, err)
+	defer record.destroy()
+	assert.Equal(t, session, record.session)
+	assert.Equal(t, access, string(record.token.AccessToken()))
+	assert.Equal(t, refresh, string(record.token.RefreshToken()))
+}
+
+// TestRunAutoRefresh_KeepsTokensTheStoreRefuses runs the loop on a store that
+// refuses saves. The provider has replaced the refresh token by then, so each
+// later round must send the new one and the store must get it in the end.
+func TestRunAutoRefresh_KeepsTokensTheStoreRefuses(t *testing.T) {
+	const failure = "Error storing token: no space left in the store"
+	for _, tt := range []struct {
+		name            string
+		refuse, failing int
+		rounds          int
+		sent            []string
+		stored          string
+		status          string
+	}{
+		{"the first save", 1, 0, 2, []string{"refresh", "refresh-1"}, "2", "success"},
+		// Each later round tries twice, and the end of the loop once more.
+		{"every save until the loop ends", 5, 0, 3, []string{"refresh", "refresh-1", "refresh-2"}, "3", "error"},
+		{"the first save, and the provider fails next", 1, 2, 2, []string{"refresh", "refresh-1"}, "1", "error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newRotatingIdP(t, tt.failing)
+			session := oidcSession{issuer: idp.URL, clientID: "client", id: "session"}
+			store := storeHolding(t, session)
+			backend := &refusingStore{StorageBackend: store.backend, refuse: tt.refuse}
+			store.backend = backend
+
+			log, status, err := refreshRounds(t, idp, session, store, "", tt.rounds)
+			require.NoError(t, err)
+			assert.Equal(t, tt.refuse, backend.refused)
+			assert.Equal(t, tt.sent, sentRefreshTokens(idp))
+			assertStoredTokens(t, store, session, "access-"+tt.stored, "refresh-"+tt.stored)
+			assert.Equal(t, 1, strings.Count(log, failure), log)
+			assert.Equal(t, 1, strings.Count(log, "The refreshed tokens are saved now."), log)
+			assert.Equal(t, tt.status, status.LastStatus, status.LastError)
+		})
+	}
+}
+
+// TestRunAutoRefresh_UnsavedTokensReachTheScript proves that the script gets
+// the new tokens in the round whose save failed.
+func TestRunAutoRefresh_UnsavedTokensReachTheScript(t *testing.T) {
+	idp := newRotatingIdP(t, 0)
+	session := oidcSession{issuer: idp.URL, clientID: "client", id: "session"}
+	store := storeHolding(t, session)
+	store.backend = &refusingStore{StorageBackend: store.backend, refuse: math.MaxInt}
+	payload := filepath.Join(t.TempDir(), "payload")
+
+	_, status, err := refreshRounds(t, idp, session, store, "cat > "+shellQuote(payload), 1)
+	require.NoError(t, err)
+	got, err := os.ReadFile(payload)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "access-1")
+	assert.Equal(t, "error", status.LastStatus)
+	assert.Contains(t, status.LastError, errStoreFull.Error())
+}
+
+// TestRunAutoRefresh_UnsavedTokensNeverReplaceOthers stores other tokens
+// while the loop holds unsaved ones: those of another login end the loop, and
+// those of the same session are the ones it goes on with.
+func TestRunAutoRefresh_UnsavedTokensNeverReplaceOthers(t *testing.T) {
+	for _, tt := range []struct {
+		name, id string
+		err      error
+		sent     []string
+		access   string
+		refresh  string
+	}{
+		{"another login", "other", ErrOIDCSessionChanged, []string{"refresh"}, "access-other", "refresh-other"},
+		{"the same session", "session", nil, []string{"refresh", "refresh-other"}, "access-2", "refresh-2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			idp := newRotatingIdP(t, 0)
+			session := oidcSession{issuer: idp.URL, clientID: "client", id: "session"}
+			store := storeHolding(t, session)
+			other := mustOIDCStoredToken(t, "", idp.URL, "client", "access-other", "refresh-other", "", time.Now().Add(time.Hour), nil)
+			defer other.Destroy()
+			other.SessionID = tt.id
+			plain := &oidcCLITokenStore{backend: store.backend, key: store.key}
+			store.backend = &refusingStore{StorageBackend: store.backend, refuse: 1, onRefuse: func() {
+				assert.NoError(t, plain.Save(other))
+			}}
+
+			_, _, err := refreshRounds(t, idp, session, store, "", 2)
+			require.ErrorIs(t, err, tt.err)
+			assert.Equal(t, tt.sent, sentRefreshTokens(idp))
+			assertStoredTokens(t, store, oidcSession{issuer: idp.URL, clientID: "client", id: tt.id}, tt.access, tt.refresh)
+		})
+	}
 }
 
 // withoutProcReader makes the arguments of every process unreadable in /proc,

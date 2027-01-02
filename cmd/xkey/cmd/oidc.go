@@ -2106,7 +2106,7 @@ func (r *oidcSessionRecord) destroy() {
 }
 
 // replace stores the record's token in place of the session it was loaded
-// from. When the store no longer holds that session it is left as it is, and
+// from, and the record then counts as loaded from what it stored. When the store no longer holds that session it is left as it is, and
 // the error is ErrOIDCSessionChanged.
 func (r *oidcSessionRecord) replace(store *oidcCLITokenStore) error {
 	swapper, ok := store.backend.(storage.CompareAndSwapper)
@@ -2117,15 +2117,18 @@ func (r *oidcSessionRecord) replace(store *oidcCLITokenStore) error {
 	if err != nil {
 		return err
 	}
-	defer secure.Wipe(data)
 	swapped, current, err := swapper.CompareAndSwap(context.Background(), store.key, r.stored, data)
 	defer secure.Wipe(current)
 	if err != nil {
+		secure.Wipe(data)
 		return err
 	}
 	if !swapped {
+		secure.Wipe(data)
 		return ErrOIDCSessionChanged
 	}
+	r.stored.Wipe()
+	r.stored = data
 	return nil
 }
 
@@ -2154,6 +2157,11 @@ func runAutoRefresh(tokenEndpoint, clientID, clientSecret string, session *oidcS
 // change while the loop runs: currentSecret is called before each request to
 // the token endpoint. ErrOIDCProviderChanged from it ends the loop; after any
 // other error the loop sends nothing and tries again at the next tick.
+//
+// The refresh token of a round may be spent once the provider has answered.
+// Tokens the store refuses are therefore kept in memory: the next round saves
+// them again and refreshes from them, and the end of the loop tries a last
+// time.
 func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func() (string, error), session *oidcSession, store *oidcCLITokenStore, worker oidcLoginWorker, execCmd string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	if logWriter == nil {
 		logWriter = os.Stdout
@@ -2172,8 +2180,52 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 	refreshCount := 0
 	intervalSecs := int(interval.Seconds())
 
-	// Helper to save status
+	// unsaved holds the tokens of an earlier round that the store refused,
+	// and saveErr says why. Both are nil when the store has the newest ones.
+	var unsaved *oidcSessionRecord
+	var saveErr error
+
+	// save stores record. It logs the first failure only, not one for each
+	// round of a store that stays out of order.
+	save := func(record *oidcSessionRecord) error {
+		err := record.replace(store)
+		if err == nil || errors.Is(err, ErrOIDCSessionChanged) {
+			if err == nil && saveErr != nil {
+				log("  The refreshed tokens are saved now.\n")
+			}
+			unsaved, saveErr = nil, nil
+			return err
+		}
+		if saveErr == nil {
+			log("  Error storing token: %v. The new tokens are kept in memory and saved again at the next refresh.\n", err)
+		}
+		unsaved, saveErr = record, err
+		return err
+	}
+	// forget drops the unsaved tokens, when the store holds others.
+	forget := func() {
+		if unsaved != nil {
+			unsaved.destroy()
+		}
+		unsaved, saveErr = nil, nil
+	}
+	defer func() {
+		if last := unsaved; last != nil {
+			_ = save(last) // logged when it failed first
+			last.destroy()
+		}
+	}()
+
+	// Helper to save status. A store without the newest tokens is an error
+	// of the round, also when the refresh itself succeeded.
 	updateStatus := func(lastStatus, lastError string) {
+		if saveErr != nil {
+			lastStatus = "error"
+			if lastError != "" {
+				lastError += "; "
+			}
+			lastError += fmt.Sprintf("failed to store token: %v", saveErr)
+		}
 		status := &OIDCRefreshStatus{
 			LastRefresh:  time.Now(),
 			NextRefresh:  time.Now().Add(interval),
@@ -2197,9 +2249,26 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 		return record.session != *session
 	}
 	stopForSession := func() error {
+		forget()
 		log("  The stored session is another login's or gone. Stopping auto-refresh.\n")
 		updateStatus("error", ErrOIDCSessionChanged.Error())
 		return ErrOIDCSessionChanged
+	}
+
+	// sessionChanged handles a save the store refused with err because it no
+	// longer holds what the round loaded: the loop goes on with what is
+	// stored when that is still its session.
+	sessionChanged := func(err error) error {
+		latest, loadErr := loadOIDCSession(store)
+		if loadErr == nil {
+			defer latest.destroy()
+		}
+		if sessionEnded(latest, loadErr) {
+			return stopForSession()
+		}
+		log("  Error storing token: %v\n", err)
+		updateStatus("error", fmt.Sprintf("failed to store token: %v", err))
+		return nil
 	}
 
 	// stopBecause ends the loop for a stored session it cannot refresh at
@@ -2234,11 +2303,26 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 			updateStatus("error", fmt.Sprintf("failed to load token: %v", err))
 			return nil
 		}
-		defer record.destroy()
-		token := record.token
+		defer func() {
+			if record != unsaved {
+				record.destroy()
+			}
+		}()
 		if session == nil {
 			session = &record.session
 		}
+		if unsaved != nil && !bytes.Equal(unsaved.stored, record.stored) {
+			// Another process has refreshed this session and saved it.
+			forget()
+		}
+		if unsaved != nil {
+			record.destroy()
+			record = unsaved
+			if err := save(record); errors.Is(err, ErrOIDCSessionChanged) {
+				return sessionChanged(err)
+			}
+		}
+		token := record.token
 
 		if err := token.refreshKeyUnavailable(); err != nil {
 			return stopBecause(err)
@@ -2292,19 +2376,10 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 		}
 		token.ExpiresAt = time.Now().Add(time.Duration(newTokens.ExpiresIn) * time.Second)
 
-		if err := record.replace(store); err != nil {
-			if errors.Is(err, ErrOIDCSessionChanged) {
-				latest, loadErr := loadOIDCSession(store)
-				if loadErr == nil {
-					defer latest.destroy()
-				}
-				if sessionEnded(latest, loadErr) {
-					return stopForSession()
-				}
-			}
-			log("  Error storing token: %v\n", err)
-			updateStatus("error", fmt.Sprintf("failed to store token: %v", err))
-			return nil
+		// A store that refuses the tokens does not cost this round its use
+		// of them.
+		if err := save(record); errors.Is(err, ErrOIDCSessionChanged) {
+			return sessionChanged(err)
 		}
 
 		log("  Token refreshed. New expiration: %s\n", token.ExpiresAt.Format(time.RFC3339))
