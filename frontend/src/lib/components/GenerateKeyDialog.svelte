@@ -32,11 +32,10 @@
   const rsaSizes = [2048, 3072, 4096];
   const aesSizes = [128, 192, 256];
 
-  $: keyTypes = supportedTypes?.algorithms.map(a => a.toLowerCase()) || defaultKeyTypes;
+  $: keyTypes = supportedTypes?.algorithms ?? defaultKeyTypes;
   $: curves = supportedTypes?.curves || defaultCurves;
   $: showCurve = keyType === 'ecdsa';
   $: showKeySize = keyType === 'rsa' || keyType === 'aes';
-  $: showMlKemSizes = keyType === 'ml-kem';
 
   // Fetch supported key types when backend changes.
   $: if (backend && isWailsAvailable()) {
@@ -54,10 +53,14 @@
   }
 
   async function fetchSupportedTypes(backendId: string): Promise<void> {
-    supportedTypes = await callBackend<SupportedKeyTypes>('KeyService', 'GetSupportedKeyTypes', 'local', backendId);
+    const types = await callBackend<SupportedKeyTypes>('KeyService', 'GetSupportedKeyTypes', 'local', backendId);
+    // An answer for a backend that is no longer selected is dropped.
+    if (backendId !== backend) return;
+    supportedTypes = types;
     // Reset key type if current selection is not supported.
-    if (supportedTypes && !supportedTypes.algorithms.map(a => a.toLowerCase()).includes(keyType)) {
-      keyType = supportedTypes.algorithms[0]?.toLowerCase() || 'ecdsa';
+    const offered = types?.algorithms ?? defaultKeyTypes;
+    if (!offered.includes(keyType)) {
+      keyType = offered[0] ?? 'ecdsa';
     }
   }
 
@@ -140,17 +143,6 @@
           {#each (keyType === 'rsa' ? rsaSizes : aesSizes) as size}
             <option value={size}>{size} bits</option>
           {/each}
-        </select>
-      </div>
-    {/if}
-
-    {#if showMlKemSizes}
-      <div class="form-field">
-        <label class="text-label-large" for="gen-mlkem-size">Security Level</label>
-        <select class="form-select" id="gen-mlkem-size" bind:value={keySize}>
-          <option value={512}>ML-KEM-512 (128-bit security)</option>
-          <option value={768}>ML-KEM-768 (192-bit security)</option>
-          <option value={1024}>ML-KEM-1024 (256-bit security)</option>
         </select>
       </div>
     {/if}
