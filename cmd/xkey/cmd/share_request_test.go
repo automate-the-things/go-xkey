@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -749,6 +750,71 @@ func TestShareRequest_PIVSlotWithAKeyIsRefused(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, publicKeysEqual(signer.Public(), first.request(t).PublicKey))
 	})
+}
+
+// changingPIVToken is a token with PIV slots on which another program works:
+// beforeList runs before each list of the keys, with the number of the list.
+type changingPIVToken struct {
+	*fakePIVToken
+	lists      int
+	beforeList func(list int)
+}
+
+func (c *changingPIVToken) ListKeys(ctx context.Context) ([]*xkms.KeyAttributes, error) {
+	c.lists++
+	if c.beforeList != nil {
+		c.beforeList(c.lists)
+	}
+	return c.fakePIVToken.ListKeys(ctx)
+}
+
+func (c *changingPIVToken) DeleteKey(_ context.Context, attrs *xkms.KeyAttributes) error {
+	c.listed = slices.DeleteFunc(c.listed, func(key tokenKey) bool { return key.slot == attrs.PIVSlot })
+	return nil
+}
+
+// TestSharePIVKeys_DeleteKeyOnAToken verifies that only the key of the share is
+// deleted, and that a slot without it is not taken for the token of the key.
+func TestSharePIVKeys_DeleteKeyOnAToken(t *testing.T) {
+	ours, other := newTokenKeyForTest(t, "ours", "9a"), newTokenKeyForTest(t, "other", "9a")
+	for name, tc := range map[string]struct {
+		before, between, want []tokenKey
+		wantErr               error
+	}{
+		"the key of the share": {before: []tokenKey{ours}},
+		"an empty slot":        {wantErr: sharecustody.ErrTokenUnconfirmed},
+		"another key":          {before: []tokenKey{other}, want: []tokenKey{other}, wantErr: sharecustody.ErrTokenUnconfirmed},
+		"another key since the first look": {before: []tokenKey{ours}, between: []tokenKey{other},
+			want: []tokenKey{other}, wantErr: sharecustody.ErrTokenUnconfirmed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := &changingPIVToken{fakePIVToken: &fakePIVToken{listed: tc.before, hasSlots: true}}
+			token.beforeList = func(list int) {
+				if list == 2 && tc.between != nil {
+					token.listed = tc.between
+				}
+			}
+			t.Cleanup(newPIVProcess)
+			require.NoError(t, startLocalKeyStore(nil, nil, logKeyUse(discardLogger())))
+			require.NoError(t, xkms.RegisterServiceBackend(string(PIVBackendPKCS11), token))
+
+			keys := sharePIVKeys{backend: string(PIVBackendPKCS11), token: "test/token"}
+			ref := shareKeyRef{token: keys.token, key: "9a"}.String()
+			err := keys.DeleteKey(t.Context(), ref, ours.signer.Public())
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Len(t, token.listed, len(tc.want))
+			for i, key := range tc.want {
+				assert.True(t, publicKeysEqual(key.signer.Public(), token.listed[i].signer.Public()))
+			}
+			if tc.between != nil {
+				assert.GreaterOrEqual(t, token.lists, 2, "the key did not change during the deletion")
+			}
+		})
+	}
 }
 
 // TestShareRequest_CertificateAuthorityAcceptsTheRequest verifies that the

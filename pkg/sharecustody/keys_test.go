@@ -255,6 +255,48 @@ func TestKeys_NamedBackendThatIsNotThereIsRefused(t *testing.T) {
 	}
 }
 
+// oneKeyToken holds one certificate key, and answers a deletion with deleteErr.
+type oneKeyToken struct {
+	key       *ecdsa.PrivateKey
+	deleteErr error
+}
+
+func (o *oneKeyToken) MakeKey(ctx context.Context) (string, crypto.Signer, error) {
+	signer, err := o.Signer(ctx, "")
+	return "token/key", signer, err
+}
+
+func (o *oneKeyToken) Signer(context.Context, string) (crypto.Signer, error) { return o.key, nil }
+
+func (o *oneKeyToken) DeleteKey(context.Context, string, crypto.PublicKey) error { return o.deleteErr }
+
+// TestKeys_UnconfirmedTokenKeepsTheRecord verifies that the record of a key is
+// there until the token that holds the key has deleted it.
+func TestKeys_UnconfirmedTokenKeepsTheRecord(t *testing.T) {
+	ctx := context.Background()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	token := &oneKeyToken{key: key, deleteErr: ErrTokenUnconfirmed}
+	store := newTestKeyStore(t, KeyStoreConfig{Devices: map[KeyBackend]CertificateKeys{KeyBackendPKCS11: token}})
+	if _, err := store.Make(ctx, "ops", KeyBackendPKCS11, ""); err != nil {
+		t.Fatalf("Make: %v", err)
+	}
+	if err := store.Delete(ctx, "ops"); !errors.Is(err, ErrTokenUnconfirmed) {
+		t.Fatalf("Delete = %v, want ErrTokenUnconfirmed", err)
+	}
+	requireSigns(t, store, "ops")
+
+	token.deleteErr = nil
+	if err := store.Delete(ctx, "ops"); err != nil {
+		t.Fatalf("Delete on the token of the key: %v", err)
+	}
+	if _, err := store.Keys(ctx, "ops"); !errors.Is(err, ErrKeysNotFound) {
+		t.Fatalf("Keys after Delete = %v, want ErrKeysNotFound", err)
+	}
+}
+
 func TestKeys_DefaultSuiteIsHybrid(t *testing.T) {
 	keys, err := newTestKeyStore(t, KeyStoreConfig{}).Make(context.Background(), "ops", "", "")
 	if err != nil {
