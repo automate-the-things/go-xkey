@@ -500,22 +500,111 @@ func changeSavedProviders(t *testing.T, store string, change func(config *OIDCCo
 // refresh: its result is then still in done for the test.
 func waitForRefresh(t *testing.T, store string, done chan error, count int) *OIDCRefreshStatus {
 	t.Helper()
-	recorded := func() (*OIDCRefreshStatus, bool) {
-		status, err := loadRefreshStatus(store, "corp")
-		return status, err == nil && status.RefreshCount == count
-	}
-	err := waitUntil(t, done, func() bool {
-		_, ok := recorded()
-		return ok
+	status, err := refreshWithin(waitLimitOf(t), done, count, func() (*OIDCRefreshStatus, error) {
+		return loadRefreshStatus(store, "corp")
 	})
-	status, ok := recorded()
-	var ended *endedEarlyError
-	if errors.As(err, &ended) && ok {
-		done <- ended.err
-		return status
-	}
 	require.NoError(t, err, "the worker did not record refresh %d", count)
 	return status
+}
+
+// refreshWithin is waitForRefresh with its limit and the read of the status
+// given. It calls load only on other goroutines, so that a read that hangs does
+// not hang the wait.
+func refreshWithin(limit time.Duration, done chan error, count int, load func() (*OIDCRefreshStatus, error)) (*OIDCRefreshStatus, error) {
+	start := time.Now()
+	recorded := func() *OIDCRefreshStatus {
+		status, err := load()
+		if err != nil || status == nil || status.RefreshCount != count {
+			return nil
+		}
+		return status
+	}
+	seen := make(chan *OIDCRefreshStatus, 1)
+	err := waitUntilLimit(limit, done, func() bool {
+		status := recorded()
+		if status == nil {
+			return false
+		}
+		seen <- status // once at most: there is no look after this one
+		return true
+	})
+	if err == nil {
+		return <-seen, nil
+	}
+	var ended *endedEarlyError
+	if !errors.As(err, &ended) {
+		return nil, err
+	}
+
+	// The worker can have recorded the refresh after the last look.
+	last := make(chan *OIDCRefreshStatus, 1)
+	go func() { last <- recorded() }()
+	status, readErr := receiveWithin(limit-time.Since(start), last)
+	if readErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("reading the status after that: %w", readErr))
+	}
+	if status == nil {
+		return nil, err
+	}
+	done <- ended.err
+	return status, nil
+}
+
+func TestRefreshWithin_ReturnsTheStatusOfTheLookThatSawIt(t *testing.T) {
+	hang := make(chan struct{})
+	defer close(hang)
+	want := &OIDCRefreshStatus{RefreshCount: 2}
+	reads := 0
+	status, err := refreshWithin(waitWithoutDeadline, make(chan error, 1), 2, func() (*OIDCRefreshStatus, error) {
+		reads++
+		switch reads {
+		case 1:
+			return &OIDCRefreshStatus{RefreshCount: 1}, nil
+		case 2:
+			return want, nil
+		}
+		<-hang
+		return nil, nil
+	})
+	require.NoError(t, err)
+	assert.Same(t, want, status)
+}
+
+func TestRefreshWithin_AReadThatHangsEndsAtTheLimit(t *testing.T) {
+	hang := make(chan struct{})
+	defer close(hang)
+	read := func() (*OIDCRefreshStatus, error) { <-hang; return nil, os.ErrClosed }
+
+	_, err := refreshWithin(30*time.Millisecond, make(chan error, 1), 1, read)
+	require.ErrorIs(t, err, errWaitLimit)
+
+	errWorker := errors.New("made-up failure of the worker")
+	done := make(chan error, 1)
+	done <- errWorker
+	_, err = refreshWithin(time.Second, done, 1, read)
+	require.ErrorIs(t, err, errWorker)
+	require.ErrorIs(t, err, errWaitLimit, "the read after the end of the worker has a limit too")
+}
+
+func TestRefreshWithin_AWorkerThatEndsAfterItsRefresh(t *testing.T) {
+	errWorker := errors.New("made-up failure of the worker")
+	done := make(chan error, 1)
+	var ended atomic.Bool
+	read := func() (*OIDCRefreshStatus, error) {
+		if ended.CompareAndSwap(false, true) {
+			done <- errWorker
+			return nil, os.ErrNotExist
+		}
+		return &OIDCRefreshStatus{RefreshCount: 1}, nil
+	}
+	status, err := refreshWithin(waitWithoutDeadline, done, 1, read)
+	require.NoError(t, err)
+	assert.Equal(t, 1, status.RefreshCount)
+	assert.Equal(t, errWorker, <-done, "the result of the worker is still there for the test")
+
+	done <- errWorker
+	_, err = refreshWithin(waitWithoutDeadline, done, 2, read)
+	require.ErrorIs(t, err, errWorker, "a worker that ends without the refresh")
 }
 
 // TestBackgroundWorker_StopsWhenItsProviderIsReplacedWhileItRuns proves that

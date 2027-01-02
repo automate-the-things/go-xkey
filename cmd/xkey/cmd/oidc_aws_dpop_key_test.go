@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
@@ -76,10 +77,23 @@ func putRawAWSSession(t *testing.T, session AWSStoredSession) string {
 	return store
 }
 
+// errWorkerRefreshes is the error of a worker that took the session it should
+// refuse.
+var errWorkerRefreshes = errors.New("the worker went into its refresh loop instead of refusing the session, and was stopped")
+
 // runRefusedAWSWorker runs the background worker on the session in store and
 // returns the error it stops with. A worker that starts to refresh instead
 // fails the test.
 func runRefusedAWSWorker(t *testing.T, store string) error {
+	t.Helper()
+	refusal, err := refusedAWSWorker(t, store)
+	require.NoError(t, err, "waiting for the worker to refuse the session")
+	return refusal
+}
+
+// refusedAWSWorker is runRefusedAWSWorker, but returns as err why there is no
+// refusal.
+func refusedAWSWorker(t *testing.T, store string) (refusal, err error) {
 	t.Helper()
 	dir := t.TempDir()
 	cmd, _ := awsTestCmd(t)
@@ -103,8 +117,75 @@ func runRefusedAWSWorker(t *testing.T, store string) error {
 
 	done := make(chan error, 1)
 	go func() { done <- runAWSBackgroundWorker(cmd, nil) }()
-	defer close(stop) // ends a worker that refreshes instead
-	return requireReceive(t, done, "the worker to refuse the session instead of refreshing")
+	defer close(stop) // for a worker that reaches the loop after the limit
+	return refusalWithin(waitLimitOf(t), stop, done)
+}
+
+// refusalWithin waits for the result of a worker that should end before its
+// refresh loop. Only that loop receives from stop, so a send that succeeds
+// shows that the worker is in the loop, and stops it there. refusalWithin then
+// waits for the end of the worker before it returns errWorkerRefreshes.
+func refusalWithin(limit time.Duration, stop chan<- struct{}, done <-chan error) (refusal, err error) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case refusal = <-done:
+		return refusal, nil
+	case stop <- struct{}{}:
+		result, ended := receiveBefore(timer.C, done)
+		if !ended {
+			result = fmt.Errorf("the end of the stopped worker: %w (%s)", errWaitLimit, limit)
+		}
+		return nil, errors.Join(errWorkerRefreshes, result)
+	case <-timer.C:
+		// On a busy machine the result can be there as well.
+		select {
+		case refusal = <-done:
+			return refusal, nil
+		default:
+			return nil, fmt.Errorf("%w (%s)", errWaitLimit, limit)
+		}
+	}
+}
+
+func TestRefusalWithin_WaitsForTheEndOfAWorkerThatRefreshes(t *testing.T) {
+	errWorker := errors.New("made-up failure at the end of the worker")
+	stop, done := make(chan struct{}), make(chan error, 1)
+	ended := false // no lock: the race detector sees a return before the end
+	go func() {
+		<-stop
+		time.Sleep(30 * time.Millisecond)
+		ended = true
+		done <- errWorker
+	}()
+	_, err := refusalWithin(waitWithoutDeadline, stop, done)
+	assert.True(t, ended, "the worker has ended")
+	require.ErrorIs(t, err, errWorkerRefreshes)
+	require.ErrorIs(t, err, errWorker)
+}
+
+func TestRefusalWithin_FailsClearlyAtItsLimit(t *testing.T) {
+	_, err := refusalWithin(30*time.Millisecond, make(chan struct{}), make(chan error))
+	require.ErrorIs(t, err, errWaitLimit)
+	require.NotErrorIs(t, err, errWorkerRefreshes)
+
+	stop := make(chan struct{}, 1) // takes the stop, but no worker ends
+	_, err = refusalWithin(30*time.Millisecond, stop, make(chan error))
+	require.ErrorIs(t, err, errWorkerRefreshes)
+	require.ErrorIs(t, err, errWaitLimit)
+}
+
+// TestRefusedAWSWorker_StopsAWorkerThatRefreshes runs the real worker on a
+// session that it takes.
+func TestRefusedAWSWorker_StopsAWorkerThatRefreshes(t *testing.T) {
+	provider := awstest.NewProvider(t)
+	withAWSTokenEndpoint(t, provider.TokenEndpoint())
+
+	refusal, err := refusedAWSWorker(t, putRawAWSSession(t, newAWSProviderSession(t, provider)))
+
+	require.NoError(t, refusal)
+	require.ErrorIs(t, err, errWorkerRefreshes)
+	require.NotErrorIs(t, err, errWaitLimit)
 }
 
 // TestRunAWSBackgroundWorker_HardwareSessionWithoutItsHolderIsRefused also
