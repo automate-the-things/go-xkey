@@ -37,6 +37,14 @@ Available in personal mode. In enterprise mode the Admin view is hidden.
    certificate writes fail under the user PIN alone.
 5. The backend's **Connect** and **Disconnect** buttons in the Admin view
    reopen or close that session later.
+6. **Configure** shows the details of the backend. For a module on this
+   machine, **Tokens** lists the label, manufacturer, model and serial number
+   of each token of that module, with its slot; the entry of a single slot
+   shows the token of that slot only. For a connected token that uses the PIV
+   slots, such as a YubiKey, the dialog also shows which PIV slots are in
+   use, with the key algorithm and whether there is a certificate. If the
+   tokens or the PIV slots cannot be read, the dialog shows the error in
+   their place and the other details stay usable.
 
 ## Use a token on the command line
 
