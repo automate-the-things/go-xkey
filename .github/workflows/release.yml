@@ -10,23 +10,36 @@
 #   cli-fips      xkey-cli-<version>-linux-<arch>-fips  CLI only
 # scripts/release-build.sh holds the build and its checks, and
 # scripts/release-build.test.sh (make lint-gates) tests them on a pull request.
-# The desktop variants add the desktop tags (production among them, without
-# which Wails builds no app) and are linked dynamically: GTK 3 and WebKitGTK
-# 4.1 come from the user's distribution, and every library outside the
-# script's list is linked statically. The build stops when a desktop binary
-# lacks a tag, does not name WebKitGTK, names a library outside the list, or
-# does not start the app.
+# Every variant loads glibc when it starts, so a name is looked up the way the
+# user's system does it, and the desktop variants load libusb as well. They add
+# the desktop tags (production among them, without which Wails builds no app);
+# GTK 3 and WebKitGTK 4.1 come from the user's distribution. Every library
+# outside the script's list of a variant is linked statically. The build stops
+# when a binary has glibc or libusb built in, names a library outside its list
+# or needs a newer glibc than the script's limit, and when a desktop binary
+# lacks a tag, does not name WebKitGTK or does not start the app.
 # Each binary has its SBOM, <asset>.cdx.json (CycloneDX): the leg that builds
 # the binary writes it with scripts/release-sbom.sh and compares it with the
-# binary with scripts/release-sbom-check.sh before anything is uploaded. The
+# binary with scripts/release-sbom-check.sh before anything is handed over. The
 # licences come from one run of make licence-inventory, in the job licences; a
 # component without one fails the leg. docs/release.md describes the files. They
 # are not signed.
 # FIPS builds are FIPS-capable as handbook 04-security-model.md §1 and
 # conventions/configuration.md define (GOFIPS140=latest and the fips tag); Go's
 # FIPS 140-3 module works with CGO, so they keep the standard leg's CGO. The
-# CLI-only builds are `make build-cli` (the nogui tag), linked statically: no
-# desktop GUI, so no Wails, WebKit or embedded frontend.
+# CLI-only builds are `make build-cli` (the nogui tag): no desktop GUI, so no
+# Wails, WebKit or embedded frontend.
+#
+# The jobs, in order: check-tag, licences, build-binaries, lookup-test,
+# publish. A build leg hands its files to the run and writes to no release.
+# lookup-test runs each command-line binary in an image with another glibc and
+# hands over the SHA-256 of those that find a host name only a module of that
+# system knows. publish is the only job that may write to a release. It runs
+# after a failed leg too, and publishes the variants that passed; the notes name
+# the others, and the run ends red. "Re-run failed jobs" adds what was missing
+# and replaces no complete variant. scripts/release-publish.sh decides it, and
+# scripts/release-publish.test.sh (make lint-gates) tests the script, the
+# publishing step and the order of the jobs.
 #
 # Two triggers, one behaviour. A `v*` tag pushed by hand runs it, and so does a
 # dispatch naming the tag (`gh workflow run release.yml --ref <tag>
@@ -38,7 +51,7 @@
 # (HTTP 422) and needs `--ref main`. Either way the release tag is
 # RELEASE_TAG (the `tag` input, else the pushed tag), every job checks out
 # refs/tags/<tag>, so the binaries are built from the tagged commit's source,
-# and every variant is built and uploaded on both triggers. A dispatch's tag
+# and every variant is built and published on both triggers. A dispatch's tag
 # must be vX.Y.Z[-pre] and must exist as a tag, or nothing is built.
 name: Release
 run-name: Release ${{ inputs.tag || github.ref_name }}
@@ -73,13 +86,11 @@ env:
   XKEY_RELEASE_TAGS: pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,ble
 
 jobs:
-  create-release:
-    name: Create Release
+  check-tag:
+    name: Check the tag
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write   # the release and its notes
     outputs:
       version: ${{ steps.get_version.outputs.version }}
       commit: ${{ steps.get_version.outputs.commit }}
@@ -98,7 +109,6 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
-          fetch-depth: 0
 
       - name: Get version from tag
         id: get_version
@@ -108,47 +118,11 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Version: ${version} at $(git rev-parse HEAD)"
 
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.get_version.outputs.version }}
-        run: |
-          set -euo pipefail
-          # The previous tag is the nearest v* tag on the released commit's
-          # first-parent history, never the second-newest tag overall: a tag
-          # cut later (on a newer commit) must not change, or empty, the notes.
-          prev=$(git describe --tags --abbrev=0 --first-parent --match 'v*' "${RELEASE_TAG}^" 2>/dev/null || true)
-          if [ -n "$prev" ]; then
-            log=$(git log "${prev}..HEAD" --pretty=format:'* %s (%h)' --no-merges)
-          else
-            log=$(git log --pretty=format:'* %s (%h)' --no-merges)
-          fi
-          {
-            printf '%s\n\n' "$log"
-            q='`'
-            # Before the list of binaries: whoever takes the desktop binary
-            # needs these two libraries first.
-            printf '**Before you download:** the desktop binary (%sxkey-%s-linux-<arch>%s) does not start without GTK 3 and WebKitGTK 4.1. Install them first:\n\n' "$q" "$VERSION" "$q"
-            printf -- '- Debian and Ubuntu: %ssudo apt install libgtk-3-0 libwebkit2gtk-4.1-0%s\n' "$q" "$q"
-            printf -- '- Fedora: %ssudo dnf install gtk3 webkit2gtk4.1%s\n\n' "$q" "$q"
-            printf 'A server without a desktop takes %sxkey-cli%s, which needs neither.\n\n' "$q" "$q"
-            printf '**Binaries** (linux amd64 and arm64), each with its .sha256 and its SBOM (.cdx.json, CycloneDX; not signed):\n\n'
-            for arch in amd64 arm64; do
-              printf -- '- %sxkey-%s-linux-%s%s: desktop app and command line\n' "$q" "$VERSION" "$arch" "$q"
-              printf -- '- %sxkey-%s-linux-%s-fips%s: desktop app and command line, FIPS 140-3 capable (GOFIPS140=latest, fips tag; set GODEBUG=fips140=only for strict mode)\n' "$q" "$VERSION" "$arch" "$q"
-              printf -- '- %sxkey-cli-%s-linux-%s%s: command line only, for a server without a desktop\n' "$q" "$VERSION" "$arch" "$q"
-              printf -- '- %sxkey-cli-%s-linux-%s-fips%s: command line only, FIPS 140-3 capable\n' "$q" "$VERSION" "$arch" "$q"
-            done
-          } > notes.md
-          pre=
-          case $VERSION in *alpha* | *beta* | *rc*) pre=--prerelease ;; esac
-          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file notes.md ${pre:+"$pre"}
-
   # The licence of every Go module and frontend package, for the SBOMs: one run
   # for all legs, since the inventory covers every variant and architecture.
   licences:
     name: Licence inventory
-    needs: create-release
+    needs: check-tag
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -187,17 +161,16 @@ jobs:
 
   build-binaries:
     name: Build xkey ${{ matrix.variant }} (linux/${{ matrix.arch }})
-    needs: [create-release, licences]
+    needs: [check-tag, licences]
     if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
     # The arm64 desktop variants build on an arm64 runner: the build then has
     # the same steps as on amd64, against the arm64 packages of GTK and
     # WebKitGTK, and can start the app it built.
     runs-on: ${{ matrix.arch == 'arm64' && !startsWith(matrix.variant, 'cli') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 75
-    permissions:
-      contents: write   # upload the release assets
     strategy:
-      # Each leg uploads its own assets, so one leg's failure leaves the other.
+      # Each leg hands over its own files, so one leg's failure leaves the
+      # others.
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
@@ -236,7 +209,7 @@ jobs:
       - name: Name the asset
         id: asset
         env:
-          VERSION: ${{ needs.create-release.outputs.version }}
+          VERSION: ${{ needs.check-tag.outputs.version }}
           ARCH: ${{ matrix.arch }}
           VARIANT: ${{ matrix.variant }}
         run: |
@@ -259,8 +232,8 @@ jobs:
       # and their Debian packages are, and then compared with the binary.
       - name: Build xkey and its SBOM in the pinned Go image
         env:
-          VERSION: ${{ needs.create-release.outputs.version }}
-          COMMIT: ${{ needs.create-release.outputs.commit }}
+          VERSION: ${{ needs.check-tag.outputs.version }}
+          COMMIT: ${{ needs.check-tag.outputs.commit }}
           GOARCH: ${{ matrix.arch }}
           VARIANT: ${{ matrix.variant }}
           ASSET: ${{ steps.asset.outputs.name }}
@@ -287,17 +260,167 @@ jobs:
           mkdir -p dist
           docker cp "$cid":/src/dist/. ./dist/
 
-      - name: Prepare and upload the release assets
+      - name: Prepare the files of the binary
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           name: ${{ steps.asset.outputs.name }}
         run: |
           set -euo pipefail
-          cp dist/xkey "${name:?}"
-          cp dist/xkey.cdx.json "${name:?}.cdx.json"
+          mkdir handover
+          cp dist/xkey "handover/${name:?}"
+          cp dist/xkey.cdx.json "handover/${name:?}.cdx.json"
+          cd handover
           sha256sum "$name" > "${name:?}.sha256"
-          # The SBOM describes the file that is uploaded, not only the one the
+          # The SBOM describes the file that is published, not only the one the
           # container checked.
           sbom=$(jq -r '.metadata.component.hashes[0].content' "${name}.cdx.json")
           [ "$sbom  $name" = "$(cat "${name}.sha256")" ] || { echo "::error::the SBOM of $name names SHA-256 $sbom"; exit 1; }
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256" "${name}.cdx.json"
+
+      # The name is the same in every attempt of the run: a leg that runs again
+      # takes the place of its earlier files.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: binary-${{ matrix.variant }}-${{ matrix.arch }}
+          path: handover/
+          if-no-files-found: error
+          overwrite: true
+
+  # A command-line binary has to look names up with the C library of the system
+  # it runs on. Each one runs on its own architecture in an image with another
+  # glibc than the build image (test/release/nss). A leg whose binary was not
+  # handed over fails as well.
+  lookup-test:
+    name: Look-up test ${{ matrix.variant }} (linux/${{ matrix.arch }})
+    needs: [check-tag, build-binaries]
+    # Also after a failed build leg: the other binaries are still tested.
+    if: ${{ !cancelled() && needs.check-tag.result == 'success' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        variant: [cli, cli-fips]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: binary-${{ matrix.variant }}-${{ matrix.arch }}
+          path: handed
+
+      - name: Look a name up in an image with another glibc
+        env:
+          VERSION: ${{ needs.check-tag.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          name=xkey-cli-${VERSION}-linux-${ARCH}
+          case $VARIANT in cli-fips) name=$name-fips ;; esac
+          test/release/nss/check.sh "handed/$name"
+          mkdir tested
+          (cd handed && sha256sum "$name") > "tested/${name:?}.sha256"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: tested-${{ matrix.variant }}-${{ matrix.arch }}
+          path: tested/
+          if-no-files-found: error
+          overwrite: true
+
+  # The only job that may write to a release.
+  publish:
+    name: Publish the release
+    needs: [check-tag, build-binaries, lookup-test]
+    # Also after a failed leg: the variants that passed are published.
+    if: ${{ !cancelled() && needs.check-tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # the release, its notes and its files
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: binary-*
+          path: publish/handed
+          merge-multiple: true
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: tested-*
+          path: publish/tested
+          merge-multiple: true
+
+      # A file that cannot be written does not stop the others: what the release
+      # has is read again afterwards, and the notes and the result of the job
+      # follow from that.
+      - name: Publish the variants that passed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.check-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p publish/handed publish/tested
+          # The previous tag is the nearest v* tag on the released commit's
+          # first-parent history, never the second-newest tag overall: a tag
+          # cut later (on a newer commit) must not change, or empty, the notes.
+          prev=$(git describe --tags --abbrev=0 --first-parent --match 'v*' "${RELEASE_TAG}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            log=$(git log "${prev}..HEAD" --pretty=format:'* %s (%h)' --no-merges)
+          else
+            log=$(git log --pretty=format:'* %s (%h)' --no-merges)
+          fi
+          # write_notes planned|published PLAN
+          write_notes() {
+            local binaries q='`'
+            binaries=$(scripts/release-publish.sh notes "$1" "$VERSION" "$2")
+            {
+              printf '%s\n\n' "$log"
+              # Before the list of binaries: whoever takes the desktop binary
+              # needs these libraries first.
+              printf '**Before you download:** the desktop binary (%sxkey-%s-linux-<arch>%s) does not start without GTK 3, WebKitGTK 4.1 and libusb. Install them first:\n\n' "$q" "$VERSION" "$q"
+              printf -- '- Debian and Ubuntu: %ssudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libusb-1.0-0%s\n' "$q" "$q"
+              printf -- '- Fedora: %ssudo dnf install gtk3 webkit2gtk4.1 libusb1%s\n\n' "$q" "$q"
+              printf 'A server without a desktop takes %sxkey-cli%s, which needs none of them.\n\n' "$q" "$q"
+              printf '**Binaries** (linux amd64 and arm64), each with its .sha256 and its SBOM (.cdx.json, CycloneDX; not signed):\n\n'
+              printf '%s\n' "$binaries"
+            } > publish/notes.md
+          }
+
+          scripts/release-publish.sh release publish/before
+          scripts/release-publish.sh plan "$VERSION" publish/handed publish/tested publish/before > publish/plan
+          cat publish/plan
+          if [ ! -e publish/before/id ]; then
+            write_notes planned publish/plan
+            pre=
+            case $VERSION in *alpha* | *beta* | *rc*) pre=--prerelease ;; esac
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file publish/notes.md ${pre:+"$pre"}
+          fi
+          while read -r action name <&3; do
+            (
+              cd publish/handed
+              case $action in
+                replace | remove) ../../scripts/release-publish.sh remove ../before "$name" "${name}.sha256" "${name}.cdx.json" || exit 1 ;;
+              esac
+              case $action in
+                upload | replace) gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "$name" "${name}.sha256" "${name}.cdx.json" ;;
+                checksum) gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${name}.sha256" ;;
+                sbom) gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${name}.cdx.json" ;;
+              esac
+            ) </dev/null || echo "::error::could not $action $name"
+          done 3< publish/plan
+
+          scripts/release-publish.sh release publish/after
+          scripts/release-publish.sh plan "$VERSION" publish/handed publish/tested publish/after > publish/result
+          write_notes published publish/result
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file publish/notes.md
+          scripts/release-publish.sh check publish/result
