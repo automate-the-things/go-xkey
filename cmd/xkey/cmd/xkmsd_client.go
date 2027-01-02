@@ -201,6 +201,9 @@ func resolveXKMSdEndpointContext(ctx context.Context, cmd *cobra.Command) (XKMSd
 	if serverURL == "" {
 		return XKMSdEndpoint{}, ErrXKMSdURLRequired
 	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return XKMSdEndpoint{}, err
+	}
 
 	return withXKMSdToken(ctx, XKMSdEndpoint{
 		URL:         serverURL,

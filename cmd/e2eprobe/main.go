@@ -452,7 +452,8 @@ func probeWith(ctx context.Context, tr pairingproto.Transport, staticKey *bootst
 	}
 	c.printf("OK   noise handshake (identity exchange + XX)\n")
 
-	router = pairing.NewMessageRouter(pairing.NewNoiseChannel(tr, session), noopHandler{}, logger)
+	channel := pairing.NewNoiseChannel(tr, session)
+	router = pairing.NewMessageRouter(channel, noopHandler{}, logger)
 	router.Start()
 
 	p := &prober{}
@@ -489,7 +490,7 @@ func probeWith(ctx context.Context, tr pairingproto.Transport, staticKey *bootst
 	}
 
 	runID := fmt.Sprintf("%x", time.Now().UnixMilli())
-	conformance(p, runID, staticKey.PublicBytes())
+	conformance(p, runID, channel)
 	if usb {
 		usbStoreFamily(p)
 	}
@@ -497,12 +498,13 @@ func probeWith(ctx context.Context, tr pairingproto.Transport, staticKey *bootst
 }
 
 // conformance drives every method family against the paired phone, in the
-// order a real xkey session reaches them, recording one step per check.
-func conformance(p *prober, runID string, staticPublicKey []byte) {
+// order a real xkey session reaches them, recording one step per check. It
+// confirms the pairing with the key that channel proved to the phone.
+func conformance(p *prober, runID string, channel pairing.Channel) {
 	// --- Pairing ---
 	p.requiredCall("pairing.confirm", "pairing.confirm", map[string]interface{}{
 		"deviceName":   "e2eprobe",
-		"publicKeyHex": hex.EncodeToString(staticPublicKey),
+		"publicKeyHex": hex.EncodeToString(channel.LocalKey()),
 	})
 
 	// --- Base methods ---

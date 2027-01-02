@@ -85,6 +85,12 @@ func (f *fakeEnroller) ProvisionIAKCert(_ []byte, _ *x509.Certificate) error { r
 
 func (f *fakeEnroller) ProvisionIDevIDCert(_ []byte, _ *x509.Certificate) error { return nil }
 
+func (f *fakeEnroller) IAKCertificate() (*x509.Certificate, error) { return nil, nil }
+
+func (f *fakeEnroller) IDevIDCertificate() (*x509.Certificate, error) { return nil, nil }
+
+func (f *fakeEnroller) DeleteIAKCertificate([]byte) error { return nil }
+
 var _ TPMEnroller = (*fakeEnroller)(nil)
 
 // fakeKeyAttributes returns key attributes carrying a non-empty TPM2B_PUBLIC,

@@ -116,13 +116,13 @@ func TestOIDCPathHelpers_DeriveFromTokenStore(t *testing.T) {
 
 	assert.Equal(t, "/var/lib/xkey/pids", getPIDDir(store))
 	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/okta.pid", getPIDFile(store, "okta"))
-	assert.Equal(t, "/var/lib/xkey/pids/okta.status.json", getStatusFile(store, "okta"))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/okta.status.json", getStatusFile(store, "okta"))
 	assert.Equal(t, "/var/lib/xkey/logs/okta.log", getDefaultLogFile(store, "okta"))
 
 	// An unnamed provider falls back to "default" so the files never collide
 	// with the PID directory itself.
 	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/default.pid", getPIDFile(store, ""))
-	assert.Equal(t, "/var/lib/xkey/pids/default.status.json", getStatusFile(store, ""))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/default.status.json", getStatusFile(store, ""))
 	assert.Equal(t, "/var/lib/xkey/logs/default.log", getDefaultLogFile(store, ""))
 }
 
@@ -149,7 +149,7 @@ func TestSaveAndLoadRefreshStatus(t *testing.T) {
 		LastStatus:   "success",
 		IntervalSecs: 3600,
 	}
-	require.NoError(t, saveRefreshStatus(store, "okta", want))
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), want))
 
 	got, err := loadRefreshStatus(store, "okta")
 	require.NoError(t, err)
@@ -228,10 +228,9 @@ func TestRunOIDCStatus_ReportsLiveProcessWithStatus(t *testing.T) {
 	cmd, buf, store := oidcTestCmd(t)
 
 	pidFile := getPIDFile(store, "okta")
-	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
-	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600))
+	pid, _ := startOldWorker(t, pidFile, store, "okta", "")
 
-	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-5 * time.Minute),
 		NextRefresh:  time.Now().Add(10 * time.Minute),
 		RefreshCount: 4,
@@ -243,7 +242,7 @@ func TestRunOIDCStatus_ReportsLiveProcessWithStatus(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "Background Refresh Processes (1):")
 	assert.Contains(t, out, "Provider:     okta")
-	assert.Contains(t, out, "PID:          "+strconv.Itoa(os.Getpid()))
+	assert.Contains(t, out, "PID:          "+strconv.Itoa(pid))
 	assert.Contains(t, out, "Refreshes:    4 successful")
 	assert.Contains(t, out, "Next Refresh: in")
 	assert.Contains(t, out, "Log file:     "+getDefaultLogFile(store, "okta"))
@@ -253,10 +252,9 @@ func TestRunOIDCStatus_ShowsLastErrorFromStatusFile(t *testing.T) {
 	cmd, buf, store := oidcTestCmd(t)
 
 	pidFile := getPIDFile(store, "okta")
-	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
-	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600))
+	startOldWorker(t, pidFile, store, "okta", "")
 
-	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-time.Minute),
 		RefreshCount: 2,
 		LastStatus:   "error",
