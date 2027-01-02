@@ -304,6 +304,14 @@ type App struct {
 	oidcOnBarrier atomic.Bool
 	oidcStoreMu   sync.Mutex
 
+	// auditAuthorizerSource is the embedded service whose authorizer decides
+	// the audit reads, nil until the local key store has started and after
+	// shutdown. auditBehindBarrier is set when that key store lies behind the
+	// barrier. auditAuthorizerMu guards both and orders syncAuditAuthorizer.
+	auditAuthorizerSource auditAuthorizerSource
+	auditBehindBarrier    bool
+	auditAuthorizerMu     sync.Mutex
+
 	// configDirPath caches the resolved config directory (~/.config/xkey/).
 	configDirPath string
 
@@ -1999,16 +2007,9 @@ func (a *App) initLocalKeyStore(barrierBackend xkmssdk.StorageBackend) {
 		return
 	}
 
-	// Audit reads go through the embedded service's go-qrdb authorizer. The
-	// accessor is nil without RBAC, and then AdminService keeps refusing.
-	if authorizer := svc.EnabledAuthorizer(); authorizer != nil {
-		if a.adminService != nil {
-			a.adminService.SetAuthorizer(authorizer)
-		}
-		if a.auditService != nil {
-			a.auditService.SetAuthorizer(authorizer)
-		}
-	}
+	// Audit reads go through the embedded service's go-qrdb authorizer.
+	a.setAuditAuthorizerSource(svc, barrierBackend != nil)
+	a.syncAuditAuthorizer()
 
 	a.keyService.SetLocalClient(localClient)
 	a.sealService.SetLocalClient(localClient)
@@ -3288,11 +3289,14 @@ func NewApp(cfg *GUIConfig) *App {
 
 	// The IPC socket follows the effective local-app-access setting (the
 	// user's choice as enterprise policy allows it), the app lock and the
-	// barrier's seal state; every change to one of them re-evaluates it.
-	appLockSvc.SetLockStateHook(a.syncIPCServer)
+	// barrier's seal state; every change to one of them re-evaluates it. The
+	// audit authorizer follows the lock and the seal state too. The seal hook
+	// runs without the mutex that the barrier's state is read under.
+	appLockSvc.SetLockStateHook(a.onLockStateChanged)
 	barrierSvc.SetSealStateHook(func() {
 		a.syncOIDCTokenStore()
 		a.syncIPCServer()
+		a.syncAuditAuthorizer()
 	})
 
 	// Wire callbacks to break the gui -> services -> gui import cycle.
@@ -4213,6 +4217,7 @@ func (a *App) startupOnVolume(ctx context.Context) {
 		}
 		return nil
 	}); err != nil {
+		a.syncAuditAuthorizer()
 		a.log.Error("data directory start after auto-unseal failed; barrier sealed", "error", err)
 		a.EmitEvent(events.NewEvent(events.EventBarrierLocked, nil))
 		return
@@ -4659,6 +4664,66 @@ func (a *App) syncOIDCTokenStore() {
 	}
 }
 
+// auditAuthorizerSource is the part of the embedded xkms service that the
+// audit reads need. EnabledAuthorizer returns nil without RBAC.
+type auditAuthorizerSource interface {
+	EnabledAuthorizer() xkmssdk.QRDBAuthorizer
+}
+
+// setAuditAuthorizerSource records the embedded service that decides the audit
+// reads and whether its key store lies behind the barrier. A nil source stands
+// for no service. syncAuditAuthorizer applies the change.
+func (a *App) setAuditAuthorizerSource(source auditAuthorizerSource, behindBarrier bool) {
+	a.auditAuthorizerMu.Lock()
+	defer a.auditAuthorizerMu.Unlock()
+	a.auditAuthorizerSource = source
+	a.auditBehindBarrier = behindBarrier
+}
+
+// syncAuditAuthorizer gives the audit and admin services the authorizer of the
+// embedded service while the barrier is unsealed or the installation has none,
+// and takes it away while the barrier is sealed. Without an authorizer both
+// services refuse every audit read.
+//
+// The barrier's state is read under auditAuthorizerMu, so the last of several
+// concurrent calls leaves the services as the barrier is then.
+func (a *App) syncAuditAuthorizer() {
+	a.auditAuthorizerMu.Lock()
+	defer a.auditAuthorizerMu.Unlock()
+
+	var authorizer xkmssdk.QRDBAuthorizer
+	if a.auditAuthorizerSource != nil && !a.auditBarrierClosed() {
+		authorizer = a.auditAuthorizerSource.EnabledAuthorizer()
+	}
+	if a.adminService != nil {
+		a.adminService.SetAuthorizer(authorizer)
+	}
+	if a.auditService != nil {
+		a.auditService.SetAuthorizer(authorizer)
+	}
+}
+
+// auditBarrierClosed reports whether the barrier keeps the audit log closed. A
+// key store behind the barrier needs it open: a failed start drops the barrier,
+// and a dropped barrier is neither sealed nor unsealed. The caller must hold
+// auditAuthorizerMu.
+func (a *App) auditBarrierClosed() bool {
+	if a.barrierService == nil {
+		return false
+	}
+	if a.auditBehindBarrier {
+		return !a.barrierService.IsUnsealed()
+	}
+	return a.barrierService.IsSealed()
+}
+
+// onLockStateChanged runs after every transition of the app lock. What follows
+// the lock is set again from the present state.
+func (a *App) onLockStateChanged() {
+	a.syncIPCServer()
+	a.syncAuditAuthorizer()
+}
+
 // syncIPCServer starts or stops the IPC server so that it runs exactly when
 // ipcServerWanted holds. It is idempotent and is called on every change to
 // an input of ipcServerWanted: a settings save, the end of data-directory
@@ -4794,6 +4859,10 @@ func (a *App) shutdown(ctx context.Context) {
 			}
 			return nil
 		})
+
+		// No audit read is allowed from here on, with or without a barrier.
+		a.setAuditAuthorizerSource(nil, false)
+		a.syncAuditAuthorizer()
 
 		shutdownStep(a.log, "screen-lock-monitor", 1*time.Second, func() error {
 			if a.screenLockMonitor != nil {
