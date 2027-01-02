@@ -217,6 +217,9 @@ TEST_EXIT=0
 # E2E_SPEC (optional) narrows the run to specific spec files for fast iteration,
 # e.g. `docker compose run -e E2E_SPEC="trust-store.spec.ts" e2e`. Empty = all.
 #
+# E2E_SHARD (optional) runs one part of the suite, e.g. `1/3`; CI gives each
+# part a runner of its own. Empty = all.
+#
 # --workers=1: the real-backend harness drives ONE shared xkmsd backend (a
 # single-user desktop model — there is no per-session isolation, by design).
 # Parallel workers mutating that one backend race each other (e.g. one worker's
@@ -229,7 +232,11 @@ TEST_EXIT=0
 # past navigationTimeout while the dev server is busy. Retries absorb that
 # environmental flake without masking real failures (a genuine bug fails all
 # attempts). Matches the playwright.config CI default.
-npx playwright test --workers=1 --retries=2 ${E2E_SPEC:-} || TEST_EXIT=$?
+SHARD_ARGS=()
+if [ -n "${E2E_SHARD:-}" ]; then
+    SHARD_ARGS=("--shard=${E2E_SHARD}")
+fi
+npx playwright test --workers=1 --retries=2 "${SHARD_ARGS[@]}" ${E2E_SPEC:-} || TEST_EXIT=$?
 
 # ---------------------------------------------------------------------------
 # 9. Report results

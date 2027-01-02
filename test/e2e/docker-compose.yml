@@ -29,6 +29,8 @@ services:
       - BASE_URL=http://localhost:34115
       - CGO_ENABLED=1
       - GOFLAGS=-buildvcs=false
+      # One part of the suite, e.g. E2E_SHARD=1/3. Empty runs all tests.
+      - E2E_SHARD=${E2E_SHARD:-}
     devices:
       - /dev/uhid:/dev/uhid
     privileged: true
