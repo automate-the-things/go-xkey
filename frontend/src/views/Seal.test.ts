@@ -676,6 +676,37 @@ describe('Seal view load', () => {
     expect(view.queryByText('Try again')).toBeNull();
   });
 
+  it('shows one reason once when the check and the discovery both failed', async () => {
+    const seal = installMock();
+    const [tpm] = await seal.AvailableSealers();
+    const message = 'Failed to check whether sealing is available: no connection';
+    seal.CanSeal.mockRejectedValue(new Error('no connection'));
+
+    // Without a client the discovery gives an empty list and no reason.
+    seal.AvailableSealers.mockResolvedValue([]);
+    let view = render(Seal);
+    expect(await view.findByText(message)).toBeInTheDocument();
+    expect(view.getAllByRole('alert')).toHaveLength(1);
+    expect(view.queryByText('No Sealing Backends Available')).toBeNull();
+    cleanup();
+
+    seal.AvailableSealers.mockRejectedValue(new Error('no connection'));
+    view = render(Seal);
+    expect(await view.findByText(message)).toBeInTheDocument();
+    expect(view.getAllByRole('alert')).toHaveLength(1);
+    cleanup();
+
+    // A backend that failed for another reason keeps its own row.
+    seal.AvailableSealers.mockResolvedValue([
+      { ...tpm, available: false, error: 'no connection' },
+      { ...tpm, id: 'software', label: 'Software', available: false, is_default: false, error: 'key file damaged' },
+    ]);
+    view = render(Seal);
+    expect(await view.findByText(message)).toBeInTheDocument();
+    expect(view.getByText('Failed to check the sealing backend Software: key file damaged')).toBeInTheDocument();
+    expect(view.getAllByRole('alert')).toHaveLength(2);
+  });
+
   it('keeps the TPM choice when the check of the software backend failed', async () => {
     const seal = installMock();
     const [tpm] = await seal.AvailableSealers();

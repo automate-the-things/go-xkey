@@ -128,12 +128,13 @@
       blobs = blobResult.result ?? [];
     }
     canSealError = canSealResult.error ?? null;
-    sealersError = sealersResult.error ?? null;
+    // Both calls can fail for one reason: show it once.
+    sealersError = sealersResult.error === canSealResult.error ? null : sealersResult.error ?? null;
 
     canSeal = canSealResult.result ?? false;
     const sealers = sealersResult.result ?? [];
     availableSealers = sealers.filter(s => s.available);
-    failedSealers = sealers.filter(s => s.error);
+    failedSealers = sealers.filter(s => s.error && s.error !== canSealError);
     if (listError !== null) {
       // The rows are no longer on the screen: do not leave them selected.
       selectedBlobIds = new Set();
