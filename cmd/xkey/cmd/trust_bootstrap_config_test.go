@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io/fs"
 	"net"
@@ -534,6 +535,109 @@ func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
 	assert.Contains(t, out, "Certificates imported: 1")
 	requireStoredCertificates(t, storeDir, 1)
 	requireStoredSource(t, storeDir, addr)
+}
+
+// TestTrustBootstrap_BundleWithoutCertificates: a fetched bundle that is empty
+// or holds no certificate is an error for the local store and for a server; no
+// store is created and the server is not contacted.
+//
+// Only Noise hands over an empty bundle, so that case leaves
+// GODEBUG=fips140=only.
+func TestTrustBootstrap_BundleWithoutCertificates(t *testing.T) {
+	noCertificate := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("no certificate")})
+	spki := func(t *testing.T) string {
+		serverURL, pin := startPinnedBundleServer(t, noCertificate)
+		return fmt.Sprintf("method_order: [spki]\n    server_url: %q\n    spki: {server_url: %q, pin_sha256: %q}",
+			serverURL, serverURL, pin)
+	}
+	noise := func(t *testing.T) string {
+		addr, serverKey := startNoiseServer(t, nil)
+		return fmt.Sprintf("method_order: [noise]\n    server_url: https://kms.example.invalid\n    noise: {server_addr: %q, server_key: %q}",
+			addr, serverKey)
+	}
+	for _, tt := range []struct {
+		name    string
+		noise   bool
+		section func(t *testing.T) string
+	}{
+		{"empty", true, noise},
+		{"no certificate block", false, spki},
+	} {
+		for _, toServer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, server %t", tt.name, toServer), func(t *testing.T) {
+				if tt.noise && !noiseOutsideFIPS(t) {
+					return
+				}
+				storeDir := filepath.Join(t.TempDir(), "trust")
+				addr, connections := startCountingListener(t)
+				var args []string
+				if toServer {
+					args = []string{"--xkmsd-url", "https://" + addr}
+				}
+				out, err := executeTrustBootstrap(t, fmt.Sprintf("trust:\n  store_path: %q\n  bootstrap:\n    %s\n",
+					storeDir, tt.section(t)), args...)
+				require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+				require.ErrorIs(t, err, ErrTrustNoCertificates)
+				assert.NotContains(t, out, "Certificates imported")
+				assert.NoDirExists(t, storeDir)
+				assert.Zero(t, connections.Load())
+			})
+		}
+	}
+}
+
+// TestTrustBootstrap_DirectRefusesBundleWithoutCertificates: the direct method
+// refuses such a bundle while it fetches, and no store is created.
+func TestTrustBootstrap_DirectRefusesBundleWithoutCertificates(t *testing.T) {
+	for name, bundle := range map[string][]byte{
+		"empty":                nil,
+		"no certificate block": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("no certificate")}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			serverURL := startBundleServer(t, bundle)
+			storeDir := filepath.Join(t.TempDir(), "trust")
+			_, err := executeTrustBootstrap(t, fmt.Sprintf("trust:\n  store_path: %q\n  bootstrap:\n    method_order: [direct]\n    server_url: %q\n    direct: {server_url: %q}\n",
+				storeDir, serverURL, serverURL))
+			require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+			var failed *truststrap.AggregateError
+			require.ErrorAs(t, err, &failed)
+			require.Len(t, failed.Attempts, 1)
+			require.ErrorIs(t, failed.Attempts[0].Err, truststrap.ErrDirectFetchFailed)
+			assert.NoDirExists(t, storeDir)
+		})
+	}
+}
+
+// TestTrustBootstrap_CertificateThatDoesNotParse: the import refuses a
+// certificate block that does not parse; the bundle is not reported as one
+// without certificates.
+func TestTrustBootstrap_CertificateThatDoesNotParse(t *testing.T) {
+	serverURL, pin := startPinnedBundleServer(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")}))
+	storeDir := filepath.Join(t.TempDir(), "trust")
+	_, err := executeTrustBootstrap(t, fmt.Sprintf("trust:\n  store_path: %q\n  bootstrap:\n    method_order: [spki]\n    server_url: %q\n    spki: {server_url: %q, pin_sha256: %q}\n",
+		storeDir, serverURL, serverURL, pin))
+	require.ErrorIs(t, err, ErrTrustAddFailed)
+	require.ErrorIs(t, err, truststore.ErrInvalidCertificate)
+	require.NotErrorIs(t, err, ErrTrustNoCertificates)
+}
+
+// TestTrustBootstrap_SecondRunSkips: a bundle whose certificates are all
+// present succeeds and reports how many were skipped.
+func TestTrustBootstrap_SecondRunSkips(t *testing.T) {
+	serverURL := startBundleServer(t, newTestCertificatePEM(t, "Second Run CA"))
+	storeDir := filepath.Join(t.TempDir(), "trust")
+	config := fmt.Sprintf("trust:\n  store_path: %q\n  bootstrap:\n    method_order: [direct]\n    server_url: %q\n    direct: {server_url: %q}\n",
+		storeDir, serverURL, serverURL)
+
+	out, err := executeTrustBootstrap(t, config)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Certificates imported: 1")
+
+	out, err = executeTrustBootstrap(t, config)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Certificates imported: 0")
+	assert.Contains(t, out, "Certificates skipped (already present): 1")
+	requireStoredCertificates(t, storeDir, 1)
 }
 
 // TestTrustBootstrap_SourceOfTheMethodThatSucceeded: with two methods set up,

@@ -1,0 +1,1 @@
+**trust**: `xkey trust bootstrap` fails with `ErrTrustNoCertificates` when the fetched bundle is empty or holds no certificate, before it opens the local trust store or contacts the server; an empty bundle ended with exit status 0 ([#115](https://github.com/automate-the-things/go-xkey/issues/115)).
