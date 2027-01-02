@@ -90,7 +90,8 @@ type AutofillHandler interface {
 	HandleAutofillStatus() (*AutofillResult, error)
 	HandleAutofillPolicy() (*AutofillResult, error)
 	HandleAutofillSave(domain, username, password, title string) (*AutofillResult, error)
-	HandleAutofillUpdate(id, domain, username, password string) (*AutofillResult, error)
+	HandleAutofillCheck(domain, username, password string) (*AutofillResult, error)
+	HandleAutofillUpdate(id, version, domain, username, password string) (*AutofillResult, error)
 	HandleAutofillIgnoreDomain(domain string) (*AutofillResult, error)
 	HandleAutofillFocus() (*AutofillResult, error)
 }
@@ -500,8 +501,15 @@ var autofillHandlers = map[string]autofillDispatchFunc{
 		}
 		return autofillOKResponse(result), nil
 	},
+	ActionAutofillCheck: func(h AutofillHandler, p *AutofillPayload) (*Response, error) {
+		result, err := h.HandleAutofillCheck(p.Domain, p.Username, p.Password)
+		if err != nil {
+			return nil, err
+		}
+		return autofillOKResponse(result), nil
+	},
 	ActionAutofillUpdate: func(h AutofillHandler, p *AutofillPayload) (*Response, error) {
-		result, err := h.HandleAutofillUpdate(p.ID, p.Domain, p.Username, p.Password)
+		result, err := h.HandleAutofillUpdate(p.ID, p.Version, p.Domain, p.Username, p.Password)
 		if err != nil {
 			return nil, err
 		}
@@ -973,6 +981,7 @@ var publicErrors = []error{
 	ErrAutofillDomainIgnored,
 	ErrAutofillNotFound,
 	ErrAutofillReadOnly,
+	ErrAutofillChanged,
 	ErrPIVNoBackend,
 	ErrPIVKeyNotListed,
 	ErrPIVTokenNotChosen,

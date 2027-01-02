@@ -33,11 +33,12 @@ app access is on: in the GUI, only while xKey is also unlocked. With the
 setting off, the native host finds no socket. Two message types this
 feature owns:
 
-- `autofill` — `AutofillPayload{Action, Domain, ID, Challenge, Username,
-  Password, Title}`, actions `search`, `get`, `totp`, `totp_by_id`,
-  `status`, `policy`, `save`, `ignore_domain`, `focus`. Every action
-  answers with an `AutofillResult{Credentials, Fill, TOTP, Status, Policy,
-  Saved, Exists}`. Dispatched to whichever process implements
+- `autofill` — `AutofillPayload{Action, Domain, ID, Version, Challenge,
+  Username, Password, Title}`, actions `search`, `get`, `totp`, `totp_by_id`,
+  `status`, `policy`, `save`, `check`, `update`, `ignore_domain`, `focus`.
+  Every action answers with an `AutofillResult{Credentials, Fill, TOTP, Status,
+  Policy, Saved, Updated, Exists, PasswordDiffers, ExistingID,
+  ExistingVersion}`. Dispatched to whichever process implements
   `ipc.AutofillHandler` — `AutoFillService` in both the GUI and
   `xkey extension serve`.
 - `pairing` — `PairingPayload{Action, Code, IdentityKey, Origin}`, actions
@@ -47,6 +48,29 @@ feature owns:
 
 See [engineering.md](engineering.md) for the full payload/result type
 definitions and the handler interfaces.
+
+### `save`, `check` and `update`
+
+| Action | Required fields | Answer |
+|---|---|---|
+| `save` | `domain`, `username`, `password` (`title` is optional) | `saved`, or `exists` when the login is stored. With another password also `password_differs`, `existing_id` and `existing_version`. A stored login is not changed. |
+| `check` | `domain`, `username`, `password` | `exists`, `existing_id` and `existing_version` when the login is stored, and `password_differs` when it has another password. Changes nothing. A login that is not stored gives a result without these fields. |
+| `update` | `id`, `version`, `domain`, `username`, `password` | `updated` |
+
+- False and empty result fields are left out of the JSON. No answer contains the
+  stored password.
+- The login is the entry whose URL has exactly the host `domain` and whose user
+  name is equal to `username`.
+- `id` and `version` of an `update` are the `existing_id` and `existing_version`
+  of a `save` or `check`. The update is refused with `ipc: login was changed
+  since the update was offered` when the entry has changed since, and when `id`
+  is not the login of `username` on `domain`, it is refused as not found.
+- All three are refused while AutoFill is off or xKey is locked, for a domain on
+  the ignore list or excluded by the user's or the enterprise's domain lists,
+  and over the rate limit.
+- With audit logging on or forced, the events `autofill_save`, `autofill_check`
+  and `autofill_update` are recorded before the change or the answer. When the
+  event cannot be recorded, the request fails and the store is unchanged.
 
 ## GUI bindings (Wails)
 
@@ -61,7 +85,8 @@ host process (e.g. Firefox), not just one it initiated itself.
 
 `AutoFillService`: `SetEnabled`, `IsEnabled`, `SetPolicy`, `GetPolicy`,
 `GetRequireAuthentication`, `SetRequireAuthentication`, `SearchCredentials`,
-`GetCredential`, `SaveCredential`, `IgnoreDomain`, `IsIgnoredDomain`,
+`GetCredential`, `SaveCredential`, `CheckCredential`, `UpdateCredential`,
+`IgnoreDomain`, `IsIgnoredDomain`,
 `GetTOTPForDomain`, `GetTOTPByID`, `GetStatus`, `GetAutoFillPolicy`,
 `GetEnterprisePolicy`, and the `HandleAutofill*` IPC handlers.
 
@@ -81,7 +106,8 @@ what the background worker sends over the transport above.
 The `ExtensionMessage` union in `extension/src/types.ts`. Requests, from the
 content script or popup to the background worker: `search`, `fill`,
 `totp`, `totp_by_id`, `status`, `pairing_submit`, `reconnect`,
-`check_credential`, `save_credential`, `ignore_domain`. Answers, from the
+`check_credential`, `save_credential`, `update_credential`, `ignore_domain`.
+Answers, from the
 background worker: `credentials`, `fill_result`, `totp_result`,
 `status_result`, `pairing_status`, `reconnect_result`, `check_result`,
 `save_result`, `error`.

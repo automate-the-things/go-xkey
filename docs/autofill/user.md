@@ -94,17 +94,33 @@ account (added via `xkey oath add` or the GUI — see [oath/](../oath/)), click
 the xKey icon on that field to fill the code. The extension does not read the
 `totp_policy` setting.
 
-## Save a new credential from a form
+## Save or update a credential from a form
 
 When you submit a login form with a user name xKey has not stored for that
-site, the extension can offer to save it. When xKey has another password for
-that user name, the extension offers to update it. It saves nothing from a form
-without a user name; add that entry in the app. If the form loads a new page of
-the same site, the offer appears there too. It ends when you answer it, one
-minute after you submitted the form, when you close the tab, or when the tab
-goes to another site. Until then the extension keeps the password in memory
-only. Choosing "never for this site" adds the domain to an ignore list that the
-app saves in its data directory, so the choice is kept when you restart the app.
+site, the extension can offer to save it. When the user name is stored with
+another password, it offers to update the password. It saves nothing from a
+form without a user name; add or change that entry in the app.
+
+If the form loads a new page of the same site, the offer appears there too. It
+ends when you answer it, one minute after you submitted the form, when you close
+the tab, or when the tab goes to another site. Until then the extension keeps
+the password in memory only.
+
+- The site must be exactly the host of the stored entry, and the user name must
+  be equal, with the same upper and lower case. A login of `example.com` is
+  another login than one of `app.example.com`.
+- An update is refused when the entry has changed since the offer, so a newer
+  password is never overwritten. The extension does not send the version of the
+  entry yet, so xKey refuses its updates for now: change the password in the
+  app.
+- An entry that is read-only is not updated.
+- A domain that your policy or the enterprise policy blocks is neither saved
+  nor updated.
+- With audit logging on, xKey records the change first. If it cannot, it does
+  not make the change.
+
+Choosing "never for this site" adds the domain to an ignore list that the app
+saves in its data directory, so the choice is kept when you restart the app.
 
 ## Configure policy
 
@@ -119,6 +135,9 @@ is the one CLI-level override, and it is meant for development, not daily
 use. It does not override an enterprise policy: if the policy requires
 authentication the flag is ignored, and if the policy does not let users
 configure the extension, `serve` refuses to start with it.
+
+`xkey extension serve` writes its audit events to its log: the file of
+`--log-file`, or stderr. `--log-level` does not filter them.
 
 ## Run headless (server, SSH session, no desktop)
 

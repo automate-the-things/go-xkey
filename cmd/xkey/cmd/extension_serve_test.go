@@ -26,7 +26,10 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/config"
 	"github.com/automate-the-things/go-xkey/pkg/gui/services"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
@@ -296,7 +299,7 @@ func TestParseSlogLevel(t *testing.T) {
 func TestCreateServeLogger_Stderr(t *testing.T) {
 	cmd := newTestServeCmd()
 
-	logger, closer, err := createServeLogger(cmd)
+	logger, _, closer, err := createServeLogger(cmd)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -318,7 +321,7 @@ func TestCreateServeLogger_File(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	logger, closer, err := createServeLogger(cmd)
+	logger, _, closer, err := createServeLogger(cmd)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -348,13 +351,100 @@ func TestCreateServeLogger_BadPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := createServeLogger(cmd)
+	_, _, _, err := createServeLogger(cmd)
 	if err == nil {
 		t.Fatal("expected error for nonexistent log path")
 	}
 	if !errors.Is(err, ErrServeLogFileOpenFailed) {
 		t.Fatalf("expected ErrServeLogFileOpenFailed, got %v", err)
 	}
+}
+
+// TestServeAudit_IndependentOfLogLevel saves and updates a login with the log
+// level at warn and looks for the events in the log file.
+func TestServeAudit_IndependentOfLogLevel(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "serve.log")
+	cmd := newTestServeCmd()
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "log-file", logPath))
+	require.NoError(t, setFlagForTest(t, cmd.Flags(), "log-level", "warn"))
+	logger, auditLogger, closer, err := createServeLogger(cmd)
+	require.NoError(t, err)
+	defer func() { _ = closer.Close() }()
+	svc, _ := newServeAutofillService(t, auditLogger, logger)
+
+	saved, err := svc.SaveCredential("example.com", "alice", "old", "")
+	require.NoError(t, err)
+	assert.True(t, saved.Saved)
+	offer, err := svc.CheckCredential("example.com", "alice", "new")
+	require.NoError(t, err)
+	_, err = svc.UpdateCredential(offer.ExistingID, offer.ExistingVersion, "example.com", "alice", "new")
+	require.NoError(t, err)
+	logger.Info("diagnostic below the level")
+
+	log, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	for _, op := range []string{"autofill_save", "autofill_check", "autofill_update"} {
+		assert.Equal(t, 1, strings.Count(string(log), `"operation":"`+op+`"`), op)
+	}
+	assert.NotContains(t, string(log), "diagnostic below the level")
+}
+
+// TestServeAudit_WriteFailureLeavesStore lets the audit writer fail and checks
+// that neither a save nor an update changes the store.
+func TestServeAudit_WriteFailureLeavesStore(t *testing.T) {
+	out := &switchWriter{}
+	svc, passwordSvc := newServeAutofillService(t, newServeAuditLogger(out), slog.New(slog.DiscardHandler))
+	_, err := svc.SaveCredential("example.com", "alice", "old", "")
+	require.NoError(t, err)
+	before, err := passwordSvc.ListPasswords()
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	out.err = errors.New("disk full")
+	_, err = svc.SaveCredential("new.example", "bob", "pw", "")
+	assert.ErrorIs(t, err, out.err)
+	_, err = svc.UpdateCredential(before[0].ID, before[0].UpdatedAt, "example.com", "alice", "new")
+	assert.ErrorIs(t, err, out.err)
+	after, err := passwordSvc.ListPasswords()
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+
+	// The failure belongs to its event only.
+	out.err = nil
+	_, err = svc.UpdateCredential(before[0].ID, before[0].UpdatedAt, "example.com", "alice", "new")
+	assert.NoError(t, err)
+}
+
+// switchWriter drops what it is given, or fails with err when that is set.
+type switchWriter struct{ err error }
+
+func (w *switchWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+// unsealedBarrier is a barrier that is always open.
+type unsealedBarrier struct{ *services.BarrierService }
+
+func (unsealedBarrier) IsUnsealed() bool { return true }
+
+// newServeAutofillService returns an enabled autofill service with audit on, on
+// a real and empty password store.
+func newServeAutofillService(t *testing.T, auditLogger audit.Logger, logger *slog.Logger) (*services.AutoFillService, *services.StaticPasswordService) {
+	t.Helper()
+	store, err := openPasswordStore(filepath.Join(t.TempDir(), "staticpw"))
+	require.NoError(t, err)
+	passwordSvc := services.NewStaticPasswordService(store)
+	appLock := services.NewAppLockService(services.NewPINService(), unsealedBarrier{})
+	svc := services.NewAutoFillService(passwordSvc, nil, appLock, auditLogger, logger)
+	svc.SetContext(context.Background())
+	require.NoError(t, svc.SetEnabled(true))
+	policy := xkms.DefaultAutoFillPolicy()
+	policy.AuditEnabled = true
+	require.NoError(t, svc.SetPolicy(policy))
+	return svc, passwordSvc
 }
 
 func TestExtensionServeCmd_NoBarrier_IPCConnectivity(t *testing.T) {
@@ -597,7 +687,10 @@ func TestHeadlessHandler_AutofillDelegation(t *testing.T) {
 	if _, err := h.HandleAutofillSave("example.com", "user", "pw", "title"); !errors.Is(err, services.ErrAutoFillDisabled) {
 		t.Errorf("HandleAutofillSave error = %v, want %v", err, services.ErrAutoFillDisabled)
 	}
-	if _, err := h.HandleAutofillUpdate("id", "example.com", "user", "pw"); !errors.Is(err, services.ErrAutoFillDisabled) {
+	if _, err := h.HandleAutofillCheck("example.com", "user", "pw"); !errors.Is(err, services.ErrAutoFillDisabled) {
+		t.Errorf("HandleAutofillCheck error = %v, want %v", err, services.ErrAutoFillDisabled)
+	}
+	if _, err := h.HandleAutofillUpdate("id", "version", "example.com", "user", "pw"); !errors.Is(err, services.ErrAutoFillDisabled) {
 		t.Errorf("HandleAutofillUpdate error = %v, want %v", err, services.ErrAutoFillDisabled)
 	}
 	if _, err := h.HandleAutofillIgnoreDomain("example.com"); !errors.Is(err, services.ErrAutoFillDisabled) {
