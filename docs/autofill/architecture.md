@@ -114,11 +114,28 @@ The orchestrator. Beyond the search/get/TOTP flow, it also owns:
   hash supplied internally, so the extension never sees it; user presence,
   not verification, is the real signal — see the verifier note above) and
   checks it with an `AssertionVerifier`.
-- **`SaveCredential`/`IgnoreDomain`** — the extension can offer to save a
-  newly-typed credential, but not a changed password: a stored entry with the
-  same domain and user name is reported as `Exists` and nothing is offered; a
-  ignore list, which the app saves in `extension/autofill/ignored.json` under
-  its data directory, suppresses repeated prompts for a domain.
+- **`SaveCredential`/`CheckCredential`/`UpdateCredential`** — the extension can
+  offer to save a newly-typed credential, or to update a changed password. One
+  function (`isLoginOf`) decides which entry is the login: its URL has exactly
+  the host, and its user name is equal. Filling keeps its wider match.
+  - `SaveCredential` adds a login and never changes a stored one.
+  - `CheckCredential` only reports whether the login is stored and whether its
+    password differs.
+  - Both name the entry by its ID and version, which is the time of its last
+    change. `UpdateCredential` needs both, and compares the version under the
+    lock that every change of the store takes, so an entry edited since the
+    offer keeps its newer password.
+  - All three pass the same checks as a search: the lock state, the rate limit,
+    and the domain lists of the user and the enterprise; and the ignore list.
+  - `writeAudited` records the event before the store changes, so a change that
+    cannot be recorded is not made. A change that fails after that is recorded
+    again as not successful. In `serve`, `serveAuditLogger` writes the events
+    to the log of the server whatever `--log-level` is, and reports an event
+    that could not be written.
+  - The extension does not send the version yet, so its updates are refused.
+- **`IgnoreDomain`** — an ignore list, which the app saves in
+  `extension/autofill/ignored.json` under its data directory, suppresses
+  repeated prompts for a domain.
 - **Enterprise policy overrides** (`EnterpriseExtensionPolicy`): an SO can
   disable the extension, force `RequireAuthentication` or
   audit logging on, and set domain allow/block lists that layer on top of
@@ -181,9 +198,10 @@ disconnects an active session on its next message, without polling.
 Unix domain socket (mode `0600`, directory mode `0700`; ownership transferred
 to `SUDO_UID`/`SUDO_GID` when launched under `sudo`), JSON message framing,
 map-based O(1) dispatch by message `type` and, within `autofill`, by
-`AutofillPayload.Action`. `AutofillHandler` is the nine-method interface
+`AutofillPayload.Action`. `AutofillHandler` is the 11-method interface
 `AutoFillService` implements (`search`, `get`, `totp`, `totp_by_id`,
-`status`, `policy`, `save`, `ignore_domain`, `focus`); `PairingHandler` is
+`status`, `policy`, `save`, `check`, `update`, `ignore_domain`, `focus`);
+`PairingHandler` is
 the two-method interface (`HandlePairingNotifyCode`,
 `HandlePairingCompleted`) the native host uses to tell whichever server is
 running about a pairing ceremony in progress.
