@@ -524,5 +524,50 @@ for file in "$DESKTOP" "$DESKTOP.sha256" "$DESKTOP.cdx.json"; do
 	esac
 done
 
+# --- the look-up test, with a stand-in for docker ---
+
+# The stand-in answers for a binary that finds the name with Go's resolver
+# when its file holds "go", and with the C library when it holds "system".
+cat >"${WORK:?}/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+D=${DOCKER_DIR:?}
+case $1 in
+build) echo sha256:image ;;
+create)
+	[[ " $* " == *" --network none "* ]] || exit 1
+	if [[ " $* " == *" GODEBUG=netdns=go "* ]]; then echo go; else echo system; fi >"${D:?}/resolver"
+	echo container
+	;;
+cp) cat "$2" >"${D:?}/binary" ;;
+start)
+	if grep -qx silent "$D/binary"; then echo "Error: unknown command"; exit 1; fi
+	if grep -qxf "$D/resolver" "$D/binary"; then
+		echo "Error: dial tcp 127.87.69.84:9: connect: connection refused"
+	else
+		echo "Error: dial tcp: lookup release.xkey.test on 127.0.0.1:53: no such host"
+	fi
+	exit 1
+	;;
+rm) ;;
+*) exit 1 ;;
+esac
+EOF
+chmod +x "${WORK:?}/bin/docker"
+mkdir "$WORK/docker"
+export DOCKER_DIR=$WORK/docker
+# look_up CONTENT runs the look-up test on a binary with that content.
+look_up() {
+	printf '%s\n' "$1" >"${WORK:?}/xkey-cli-looked-up"
+	"$ROOT/test/release/nss/check.sh" "$WORK/xkey-cli-looked-up" 2>&1
+}
+if out=$(look_up system); then ok; else bad "a binary that uses the look-up of the system: $out"; fi
+if out=$(look_up none); then bad "a binary with a look-up of its own passes"; else ok; fi
+contains "a binary with a look-up of its own" "$out" "does not find a name"
+if out=$(look_up $'go\nsystem'); then bad "a name that Go's resolver finds passes"; else ok; fi
+contains "a name that Go's resolver finds" "$out" "this shows nothing"
+if out=$(look_up silent); then bad "a binary that looks nothing up passes"; else ok; fi
+contains "a binary that looks nothing up" "$out" "this shows nothing"
+
 echo "release-publish: $passed passed, $failed failed"
 [ "$failed" = 0 ]
