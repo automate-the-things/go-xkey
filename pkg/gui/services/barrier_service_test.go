@@ -1297,6 +1297,27 @@ func TestBarrierService_ChangePassword_UndoAuditedAsUndo(t *testing.T) {
 	}
 }
 
+// On a barrier bound to the user PIN, the same password again is refused
+// before the barrier or the record is written.
+func TestBarrierService_ChangePassword_BoundBarrier_Unchanged_Refused(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("oldpass", "passphrase"))
+	require.NoError(t, svc.writePINBinding(BarrierPINBindingUserPIN))
+	before, err := svc.barrier.ExportSealedBlob(t.Context())
+	require.NoError(t, err)
+	auditLog := &recordingAuditLogger{}
+	svc.SetAuditLogger(auditLog)
+
+	require.ErrorIs(t, svc.ChangePassword("oldpass", "oldpass"), ErrBarrierPasswordUnchanged)
+	after, err := svc.barrier.ExportSealedBlob(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	require.Len(t, auditLog.entries, 1)
+	require.False(t, auditLog.entries[0].Success)
+	requirePINBinding(t, svc, BarrierPINBindingUserPIN)
+	requireOnlyOpensWith(t, svc, "oldpass", "newpass")
+}
+
 // A barrier that no password wraps refuses the change and gets no record.
 func TestBarrierService_ChangePassword_HardwareBarrier_Refused(t *testing.T) {
 	sealer := &passwordSealer{mockSealer: mockSealer{canSeal: true}}

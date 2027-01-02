@@ -869,7 +869,8 @@ func (s *BarrierService) bindStores(barrier *xkms.Barrier, base xkms.StorageBack
 // A binding record that cannot be read stops the change with
 // ErrBarrierBindingUnreadable before currentPassword is tried. On a barrier
 // bound to the user PIN, a currentPassword that does not open it is
-// ErrBarrierCredentialNotVerified. When the record cannot be written, the
+// ErrBarrierCredentialNotVerified, and a newPassword equal to currentPassword
+// is ErrBarrierPasswordUnchanged. When the record cannot be written, the
 // re-wrap is undone and the change fails.
 func (s *BarrierService) ChangePassword(currentPassword, newPassword string) error {
 	// Seal waits until the root key and the record agree.
@@ -878,6 +879,10 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) err
 	binding, err := s.pinBinding()
 	if err != nil {
 		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
+	}
+	// The PIN would still open the barrier, which the new record would deny.
+	if binding == BarrierPINBindingUserPIN && currentPassword != "" && currentPassword == newPassword {
+		return s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, ErrBarrierPasswordUnchanged, nil)
 	}
 
 	committed, err := s.changePassword(currentPassword, newPassword)
@@ -898,6 +903,10 @@ func (s *BarrierService) ChangePassword(currentPassword, newPassword string) err
 	}
 	return err
 }
+
+// ErrBarrierPasswordUnchanged is returned when a password change on a barrier
+// bound to the user PIN names the current password as the new one.
+var ErrBarrierPasswordUnchanged = errors.New("barrier_service: the new password is the current password")
 
 // ErrBarrierRecordStale is returned when the barrier password and the record of
 // the user PIN may no longer agree, because the record could not be written.
