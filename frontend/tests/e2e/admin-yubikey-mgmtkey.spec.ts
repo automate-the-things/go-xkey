@@ -1,10 +1,9 @@
 import { test, expect } from '@playwright/test';
 import { navigateTo, waitForAppReady, ensureSidebarExpanded, isWailsMode } from './helpers';
 import * as fs from 'fs';
+import { REPO_ROOT } from './repo-root';
 
-const REPO_ROOT = process.cwd().replace(/\/xkey\/frontend$/, '');
-
-const ADMIN_PATH = `${REPO_ROOT}/xkey/frontend/src/views/Admin.svelte`;
+const ADMIN_PATH = `${REPO_ROOT}/frontend/src/views/Admin.svelte`;
 const DEFAULT_MGMT_KEY = '010203040506070801020304050607080102030405060708';
 
 // ── Static source analysis tests ──────────────────────────────────────────────

@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { navigateTo, waitForAppReady, ensureSidebarExpanded, isWailsMode } from './helpers';
-
-const REPO_ROOT = process.cwd().replace(/\/xkey\/frontend$/, '');
+import { REPO_ROOT } from './repo-root';
 
 test.describe('Admin YubiKey detection', () => {
   test.beforeEach(async ({ page }) => {
@@ -23,7 +22,7 @@ test.describe('Admin YubiKey detection', () => {
     // matching the Go struct JSON tags. We do this by checking the source
     // file content does NOT contain the wrong capitalized accessor pattern.
     const fs = await import('fs');
-    const path = `${REPO_ROOT}/xkey/frontend/src/views/Admin.svelte`;
+    const path = `${REPO_ROOT}/frontend/src/views/Admin.svelte`;
     const content = fs.readFileSync(path, 'utf8');
 
     // The fix: should read result?.found, result?.library_path, result?.error
@@ -83,7 +82,7 @@ test.describe('YubiKey FIDO2 capability suppression', () => {
   test('admin_service.go suppresses FIDO2 for YubiKey libykcs11 backends', async () => {
     const fs = await import('fs');
     const adminService = fs.readFileSync(
-      `${REPO_ROOT}/xkey/pkg/gui/services/admin_service.go`,
+      `${REPO_ROOT}/pkg/gui/services/admin_service.go`,
       'utf8'
     );
     // The fallback PKCS#11 builder must detect YubiKey by library path and
@@ -96,7 +95,7 @@ test.describe('YubiKey FIDO2 capability suppression', () => {
   test('PKCS11Service registerSlotBackends never sets CapFIDO2 for slot backends', async () => {
     const fs = await import('fs');
     const mgr = fs.readFileSync(
-      `${REPO_ROOT}/xkey/pkg/gui/services/pkcs11_service.go`,
+      `${REPO_ROOT}/pkg/gui/services/pkcs11_service.go`,
       'utf8'
     );
     // Extract the registerSlotBackends function body and assert CapFIDO2 is
