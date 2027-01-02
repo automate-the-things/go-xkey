@@ -2473,6 +2473,11 @@ func resolveBrowsersDir() (string, error) {
 	return filepath.Join(home, ".xkey", "browsers"), nil
 }
 
+// trustChangeBrowserWarning is what the window shows when the trust store was
+// changed and the browsers did not get the new certificates.
+const trustChangeBrowserWarning = "Your change to the trust store was saved, but the browsers could not be updated. " +
+	"They may not trust a new certificate yet, or may still trust a removed one."
+
 // openBrowserService creates the browser service on the browser.json that the
 // app shares with the CLI. A corrupt file is removed and the service starts
 // with the defaults. When the xKey home cannot be resolved, the file in cfgDir
@@ -2696,11 +2701,6 @@ func NewApp(cfg *GUIConfig) *App {
 	// browser reads: Chrome uses NSS and Firefox its profile cert9.db. The
 	// syncer is what actually makes a launched browser trust platform CAs.
 	browserSvc.SetTrustSyncer(secureBrowserSvc)
-	trustSvc.SetOnMutate(func() {
-		if err := secureBrowserSvc.Rebuild(); err != nil {
-			log.Warn("browser cert rebuild failed", "error", err)
-		}
-	})
 
 	// The login token store `xkey auth login` writes: every server call the
 	// GUI makes (a connection, the API explorer) presents the login stored
@@ -2986,6 +2986,16 @@ func NewApp(cfg *GUIConfig) *App {
 	staticPWSvc.SetAuditLogger(auditStore)
 	// Browser-extension vault requests are shown in the app for approval.
 	staticPWSvc.SetEventEmitter(a.EmitEvent)
+	// The window says when a browser did not get the certificates of the
+	// trust store. The change, or the launch, stands all the same.
+	browserSvc.SetEventEmitter(a.EmitEvent)
+	trustSvc.SetOnMutate(func() {
+		if err := secureBrowserSvc.Rebuild(); err != nil {
+			log.Warn("browser cert rebuild failed", "error", err)
+			a.EmitEvent(events.NewEvent(events.EventBrowserTrustNotUpdated,
+				events.BrowserTrustNotUpdatedPayload{Message: trustChangeBrowserWarning}))
+		}
+	})
 	trustSvc.SetAuditLogger(auditStore)
 	if apiExplorerSvc != nil {
 		apiExplorerSvc.SetAuditLogger(auditStore)
