@@ -341,10 +341,16 @@ func runPIVDevicePushCert(cmd *cobra.Command, args []string) (err error) {
 		return &DetailError{Err: ErrPIVDevicePushCertFailed, Detail: fmt.Sprintf(": failed to decode result: %v", err)}
 	}
 
-	if result.Success {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Subject: %s\n", cert.Subject.CommonName)
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Expires: %s\n", cert.NotAfter.Format(time.RFC3339))
+	if !result.Success {
+		reason := "the phone refused the certificate"
+		if result.Message != "" {
+			reason = escapeControl(result.Message)
+		}
+		return &DetailError{Err: ErrPIVDevicePushCertFailed, Detail: ": " + reason}
 	}
+
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Subject: %s\n", cert.Subject.CommonName)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Expires: %s\n", cert.NotAfter.Format(time.RFC3339))
 
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Certificate pushed successfully.")

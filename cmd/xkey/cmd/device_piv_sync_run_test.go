@@ -276,6 +276,33 @@ func TestRunPIVDevicePushCert_PhoneFailures(t *testing.T) {
 	}
 }
 
+func TestRunPIVDevicePushCert_RefusedByPhone(t *testing.T) {
+	isolatedBackupHome(t)
+	pairTestDevice(t, "Test Phone")
+	certPath, _ := writePIVTestCert(t, "piv-push")
+
+	for _, tt := range []struct {
+		name    string
+		message string
+		want    string
+	}{
+		{name: "with a message", message: "slot is\nread-only", want: ErrPIVDevicePushCertFailed.Error() + `: slot is\nread-only`},
+		{name: "without a message", want: ErrPIVDevicePushCertFailed.Error() + ": the phone refused the certificate"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			useFakeTransport(t, &fakeDeviceTransport{results: map[string]any{
+				pairingproto.MethodLocalPIVImportCert: &pairingproto.LocalPIVImportCertResult{Success: false, Message: tt.message},
+			}})
+
+			cmd := pivSyncTestCmd(nil)
+			err := runPIVDevicePushCert(cmd, []string{"9a", certPath})
+			require.ErrorIs(t, err, ErrPIVDevicePushCertFailed)
+			assert.EqualError(t, err, tt.want)
+			assert.NotContains(t, pivOutput(cmd), "pushed successfully")
+		})
+	}
+}
+
 // pivPullCmd builds a pull-cert command, optionally writing to outputPath.
 func pivPullCmd(outputPath string) *cobra.Command {
 	return pivSyncTestCmd(func(c *cobra.Command) {

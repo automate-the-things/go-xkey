@@ -41,6 +41,10 @@ var (
 	// ErrShareRequestFailed indicates the sharing request to the phone failed.
 	ErrShareRequestFailed = errors.New("device: share request failed")
 
+	// ErrShareRejected indicates the phone answered the sharing request and
+	// did not accept the key.
+	ErrShareRejected = errors.New("device: share rejected by phone")
+
 	// ErrShareImportFailed indicates the key import from the phone failed.
 	ErrShareImportFailed = errors.New("device: share import failed")
 
@@ -250,6 +254,7 @@ func runDeviceShare(cmd *cobra.Command, args []string) (err error) {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Public key accepted (import ID: %s)\n", result.ImportID)
 		} else {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Public key rejected by phone.")
+			return &DetailError{Err: ErrShareRejected, Detail: fmt.Sprintf(": public key of %s/%s", backend, keyID)}
 		}
 	}
 
@@ -291,6 +296,7 @@ func runDeviceShare(cmd *cobra.Command, args []string) (err error) {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Symmetric key accepted (import ID: %s)\n", result.ImportID)
 		} else {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Symmetric key rejected by phone.")
+			return &DetailError{Err: ErrShareRejected, Detail: fmt.Sprintf(": symmetric key of %s/%s", backend, keyID)}
 		}
 	}
 
