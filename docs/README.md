@@ -248,7 +248,7 @@ beside the bare `csr`, which emits TCG-CSR-IDEVID; `lak` takes `show`,
 | piv-i | [roadmap/piv.md](roadmap/piv.md) | Future: PIV-I profiles |
 | browser-mode | [roadmap/web.md](roadmap/web.md) | Future: the GUI as a browser web app |
 | continual-attestation | [phone-hsm/](phone-hsm/), [agent/](agent/) | Planned: xkey verifies a device at a connection or an operation that needs an attested one, with an accepted age, and runs no timer; requirements in its SPEC row |
-| tpm-auto-config | [setup-wizard/](setup-wizard/) | Planned: one TPM configuration from go-xkms with `auto: true`; requirements in its SPEC row |
+| tpm-auto-config | [setup-wizard/](setup-wizard/) | In progress: one TPM configuration from go-xkms with `auto: true`; requirements in its SPEC row |
 | tpm-simulator-tests-only | [configuration/](configuration/) | The TPM simulator is for tests only; a software TPM (swtpm) is named by socket path, address or device path; status in its SPEC row |
 | tls-no-fallback | [agent/](agent/) | The agent connection: neither side starts without its certificate, TLS 1.3 only, no early data |
 | tpm-honest-results | [phone-hsm/](phone-hsm/), [setup-wizard/](setup-wizard/) | The attestation answer to the phone, which claims no verified boot state, and what the wizard does when TPM provisioning fails |
