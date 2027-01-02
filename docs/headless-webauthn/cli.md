@@ -159,11 +159,13 @@ anchor, and reads the same CA sources `register` does. A recorded pin stays in
 force: with `--tls-ca`, the chain is verified as well as the pin. The same applies to
 `login --piv`, `auth refresh` and `auth logout`: a server registered without a
 pin is verified against the trust store rather than the system store alone.
-`login --piv` also accepts a server that was never registered. `auth refresh`
-and `auth logout` do not: for a session with a refresh token they need the
-exact URL of the registration, and fail with `ErrAuthServerLookupFailed`
-otherwise. When the registered URL differs only in a trailing slash, or is
-the lower-case form of the one given, the message names it. Both take `--tls-ca` too.
+`login --piv` also accepts a server that was never registered, and so do
+`auth refresh` and `auth logout` for the session of such a login: no
+registration is needed. The server is then verified by the trust store, the
+system store and `--tls-ca`, and it must hold the key the session records. When
+there is a registration, its pin and its URL are used. If its URL differs from
+the one given only in a trailing slash or in upper and lower case, both fail
+with `ErrAuthServerLookupFailed`, and the message names the registered URL.
 
 `--piv` is a different route, not a fallback: mTLS with a slot certificate
 rather than a WebAuthn assertion. Useful where the relying party already trusts
@@ -209,13 +211,14 @@ connection. In both cases no token is sent and the stored session stays.
   first login. A new login does not end the old session.
 - **Logout refused:** nothing was revoked. Have the session ended at the server
   that issued it before a new login replaces the local entry.
-- **The server's registry entry is missing or damaged:** check the server's key
-  with its operator, not over this connection. Then put back a known good copy
-  of the entry: the file in the `auth` directory of the xkey data directory
-  that holds `servers/` and the server's host name. Only without such a copy,
-  move a damaged file away and run `xkey auth register` with the options of the
-  first registration. That sends the account's email and can replace the stored
-  token without ending its session.
+- **The server's registry entry is damaged:** the command ends, because the
+  entry may hold a pin. Check the server's key with its operator, not over this
+  connection. Then put back a known good copy of the entry: the file in the
+  `auth` directory of the xkey data directory that holds `servers/` and the
+  server's host name. Only without such a copy, move the damaged file away and
+  run `xkey auth register` with the options of the first registration. That
+  sends the account's email and can replace the stored token without ending its
+  session.
 
 `auth status` prints one block per server:
 
