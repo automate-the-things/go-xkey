@@ -151,7 +151,11 @@ token; a WebAuthn session fails with `ErrAuthRefreshTokenMissing`),
 - **A PIV session belongs to the server that issued it.** `auth refresh` and
   `auth logout` compare the server's key with the one the session records
   (`connectSession`, `cmd/xkey/cmd/auth_session.go`) before they send a token.
-  A session with a refresh token and no recorded server is refused.
+  A session with a refresh token and no recorded server is refused. The server
+  needs no registry entry: without one it is verified as `auth login --piv`
+  verifies it. Only a missing entry leads there (`sessionServerEntry`). An entry
+  that cannot be read, or one under another spelling of the URL, ends the
+  command, because it may hold a pin.
 - **The login key is an email, and it has no default.** The server resolves
   both ceremonies with `GetUserByEmail`, so `--email` is the only identifier
   that reaches a principal; there is no `--username` flag. A guessed default
