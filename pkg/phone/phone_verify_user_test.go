@@ -65,7 +65,7 @@ func connectedVerifyUserBackend(t *testing.T, verify pairingproto.VerifyUserFunc
 		}},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 	return backend
 }
 
@@ -237,7 +237,7 @@ func TestVerifyUser_HostCancelIsKeptOverTheTransportError(t *testing.T) {
 				}},
 				log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			}
-			backend.connected.Store(true)
+			beginTestSession(t, backend, backend.transport)
 
 			err := backend.VerifyUser(hostCtx, "example.com")
 			require.ErrorIs(t, err, context.Canceled, "CTAP2_ERR_KEEPALIVE_CANCEL, not CTAP1_ERR_OTHER")
@@ -273,7 +273,7 @@ func refusingPhone(t *testing.T, verify pairingproto.VerifyUserFunc, code int) *
 		}},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 	return backend
 }
 
@@ -299,7 +299,7 @@ func TestVerifyUser_UnansweredExchangeIsUnavailable(t *testing.T) {
 		}},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
 	err := backend.VerifyUser(context.Background(), "example.com")
 	require.ErrorIs(t, err, keybackend.ErrUserVerificationUnavailable)
@@ -333,7 +333,7 @@ func TestVerifyUser_SilentPhoneIsBoundedByTheDeadline(t *testing.T) {
 		}},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
 	done := make(chan error, 1)
 	go func() { done <- backend.VerifyUser(context.Background(), "example.com") }()

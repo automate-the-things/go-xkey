@@ -10,6 +10,8 @@ import (
 	"crypto/x509"
 	"strings"
 	"testing"
+
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 )
 
 // conformantPhone is the fake phone with the base, key-lifecycle, sync,
@@ -93,11 +95,35 @@ func (ph *phone) hmac(params map[string]interface{}) (interface{}, error) {
 	return map[string]interface{}{"mac": b64(mac.Sum(nil))}, nil
 }
 
+// keyedChannel is a channel of which only the local key is used.
+type keyedChannel struct {
+	pairing.Channel
+	key []byte
+}
+
+func (c keyedChannel) LocalKey() []byte { return c.key }
+
+// The phone is told the key that the channel proved to it.
+func TestConformance_ConfirmsThePairingWithTheKeyOfTheChannel(t *testing.T) {
+	ph := conformantPhone(t)
+	var confirmed []string
+	ph.handlers["pairing.confirm"] = func(params map[string]interface{}) (interface{}, error) {
+		confirmed = append(confirmed, param(params, "publicKeyHex"))
+		return map[string]interface{}{"confirmed": true}, nil
+	}
+
+	conformance(ph.prober(), "run", keyedChannel{key: []byte{0xab, 0xcd}})
+
+	if len(confirmed) != 1 || confirmed[0] != "abcd" {
+		t.Fatalf("pairing.confirm carried the keys %q, want the channel's key once", confirmed)
+	}
+}
+
 func TestConformance_PassesAgainstAConformantPhone(t *testing.T) {
 	ph := conformantPhone(t)
 	p := ph.prober()
 
-	conformance(p, "run", []byte{0x01, 0x02})
+	conformance(p, "run", keyedChannel{key: []byte{0x01, 0x02}})
 
 	if failed := failedSteps(p); len(failed) > 0 {
 		t.Fatalf("steps failed against a conformant phone: %v", failed)
@@ -189,7 +215,7 @@ func TestConformance_RecordsDeviantPhones(t *testing.T) {
 			}
 			p := ph.prober()
 
-			conformance(p, "run", []byte{0x01})
+			conformance(p, "run", keyedChannel{key: []byte{0x01}})
 
 			requireFailedStep(t, p, tt.step, tt.wantDetail)
 			var out bytes.Buffer

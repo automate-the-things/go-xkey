@@ -27,8 +27,11 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 	"github.com/automate-the-things/go-xkey/pkg/ipc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -456,6 +459,65 @@ func TestHostRun_CancelWhileIdle(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		cancel()
 		requireStopped(t, errCh)
+	})
+}
+
+// TestHostRun_StopBeforeHandshake_NoFailedAuditEntry verifies that a stop
+// while the host waits for the handshake is not recorded as a failure.
+func TestHostRun_StopBeforeHandshake_NoFailedAuditEntry(t *testing.T) {
+	stdinR, _ := osPipe(t)
+	host := NewHostWithIO("", testLogger(), stdinR, io.Discard, nil)
+	auditLog := &mockHostAuditLogger{}
+	host.SetAuditLogger(auditLog)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- host.Run(ctx) }()
+	cancel()
+
+	select {
+	case err := <-errCh:
+		assert.Equal(t, context.Canceled, err, "the stop is not wrapped in a handshake failure")
+	case <-time.After(time.Second):
+		t.Fatal("host did not stop within one second of the cancellation")
+	}
+	assert.Empty(t, auditLog.entries)
+}
+
+// cancelAfterRead is a context that is cancelled once the pending read of the
+// host has ended, just before the host looks at the outcome.
+type cancelAfterRead struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (c *cancelAfterRead) Done() <-chan struct{} {
+	synctest.Wait()
+	c.cancel()
+	return c.Context.Done()
+}
+
+// TestHostRun_FailureJustBeforeStop_StaysFailure verifies that a failed read
+// is returned and recorded although the host is stopped right after it.
+func TestHostRun_FailureJustBeforeStop_StaysFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broken := errors.New("broken pipe")
+		// Repeated, because select chooses at random between the two.
+		for range 50 {
+			host := NewHostWithIO("", testLogger(), iotest.ErrReader(broken), io.Discard, nil)
+			auditLog := &mockHostAuditLogger{}
+			host.SetAuditLogger(auditLog)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			err := host.Run(&cancelAfterRead{Context: ctx, cancel: cancel})
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			require.ErrorIs(t, err, ErrHandshakeFailed)
+			require.ErrorIs(t, err, broken)
+			require.Len(t, auditLog.entries, 1)
+			require.Equal(t, audit.OpExtensionHandshake, auditLog.entries[0].Operation)
+			require.False(t, auditLog.entries[0].Success)
+		}
 	})
 }
 
@@ -1038,6 +1100,60 @@ func TestHost_Pairing_ExtensionDisconnectsDuringPairing(t *testing.T) {
 
 	// Verify the extension is NOT paired.
 	assert.False(t, pairing.IsPaired())
+}
+
+// TestHostRun_CancelDuringPairing verifies that a stop ends the host while it
+// waits for the pairing confirmation, with stdin still open.
+func TestHostRun_CancelDuringPairing(t *testing.T) {
+	if !x25519OutsideFIPS(t) {
+		return
+	}
+	tmpDir := privateTempDir(t)
+	socketPath := filepath.Join(tmpDir, "test.sock")
+
+	_, cleanup := startMockIPCServerWithPairing(t, socketPath)
+	defer cleanup()
+
+	pairing, err := NewPairingVerifier(filepath.Join(tmpDir, "pairing.json"))
+	require.NoError(t, err)
+
+	stdinR, stdinW := osPipe(t)
+	stdoutR, stdoutW := osPipe(t)
+	host := NewHostWithIO(socketPath, testLogger(), stdinR, stdoutW, pairing)
+	auditLog := &mockHostAuditLogger{}
+	host.SetAuditLogger(auditLog)
+
+	extIdentityPub, _, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	_, extEphemeralPub, err := NewSessionCrypto()
+	require.NoError(t, err)
+	require.NoError(t, WriteMessage(stdinW, &NativeMessage{
+		Type:        MsgTypeHandshake,
+		PubKey:      base64.StdEncoding.EncodeToString(extEphemeralPub),
+		IdentityKey: base64.StdEncoding.EncodeToString(extIdentityPub),
+		Origin:      "chrome-extension://test/",
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- host.Run(ctx) }()
+
+	resp, err := ReadMessage(stdoutR)
+	require.NoError(t, err)
+	require.Equal(t, MsgTypeHandshakePair, resp.Type)
+
+	// Let the host reach its blocking read before the cancellation.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-errCh:
+		assert.Equal(t, context.Canceled, err)
+	case <-time.After(time.Second):
+		t.Fatal("host did not stop within one second of the cancellation")
+	}
+	assert.False(t, pairing.IsPaired())
+	assert.Empty(t, auditLog.entries)
 }
 
 func TestHost_RelayLoop_RevokedPairing(t *testing.T) {

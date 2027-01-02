@@ -109,6 +109,17 @@ func newPipeTransports() (*mockPipeTransport, *mockPipeTransport) {
 	return initiator, responder
 }
 
+// beginTestSession makes the session of backend the current one over transport,
+// as a connect does once its handshake is done.
+func beginTestSession(t *testing.T, backend *PhoneKeyBackend, transport pairingproto.Transport) {
+	t.Helper()
+	backend.mu.Lock()
+	backend.transport = transport
+	session := backend.session
+	backend.mu.Unlock()
+	require.NoError(t, backend.beginSession(backend.establishSession(transport, session)))
+}
+
 // testPhoneKeyBackendConfig returns a test configuration for PhoneKeyBackend.
 func testPhoneKeyBackendConfig() *PhoneKeyBackendConfig {
 	return &PhoneKeyBackendConfig{

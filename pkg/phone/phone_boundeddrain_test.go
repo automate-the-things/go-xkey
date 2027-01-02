@@ -65,9 +65,9 @@ func TestClose_BoundsTheLeaseDrain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneKeyBackendWithTransport: %v", err)
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
-	_, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession(backend.currentSession())
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -120,9 +120,9 @@ func TestClose_ReportsIncompleteShutdownForABorrowedKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneKeyBackendWithTransport: %v", err)
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
-	_, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession(backend.currentSession())
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -171,9 +171,9 @@ func TestClose_ReportsSuccessWhenEveryLeaseDrains(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneKeyBackendWithTransport: %v", err)
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
-	_, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession(backend.currentSession())
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -328,9 +328,9 @@ func TestSecondCloseDoesNotReportSuccessAfterIncompleteShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneKeyBackendWithTransport: %v", err)
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
-	_, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession(backend.currentSession())
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -374,9 +374,9 @@ func TestConcurrentCloseObservesTheSameOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneKeyBackendWithTransport: %v", err)
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
-	_, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession(backend.currentSession())
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -504,11 +504,11 @@ func TestSendRequestHoldsALeaseForItsRoundTrip(t *testing.T) {
 		t.Fatalf("NewPhoneKeyBackendWithTransport: %v", err)
 	}
 	observer.backend = backend
-	backend.connected.Store(true)
 
 	backend.mu.Lock()
 	backend.session = handshakedResponder(t)
 	backend.mu.Unlock()
+	beginTestSession(t, backend, observer)
 
 	go func() {
 		_, _ = backend.SendRequest(context.Background(), pairingproto.NewRequest("probe", nil))

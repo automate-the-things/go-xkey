@@ -37,11 +37,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,7 +66,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/fipstest"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	sdktpm2 "github.com/jeremyhahn/go-xkms/sdk/go/tpm2"
-	"github.com/jeremyhahn/go-xkms/sdk/go/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -1434,16 +1435,163 @@ func assertFixtureBytesEqual(t *testing.T, fixture string, written []byte) {
 	assert.JSONEq(t, string(data), string(written), "the desktop's result must marshal to the phone's %s", fixture)
 }
 
-// tcgEnrollmentTPM is enrollmentTPM for the external test package: a
-// provisioned simulator-backed TPM that owns a complete device identity: an
-// EK with a certificate the CA can see, the IAK that Provision creates, and
-// an IDevID minted on top of both.
+// The phone's fixtures for a TPM with no EK certificate: the result it reads
+// when the desktop answers without ekCert, or the JSON-RPC error object it
+// reads when the desktop refuses. xkey-android pins one of the two.
+const (
+	tcgNoEKResultFixture = "remote.getTCGCSRIDevID.result.without-ekCert.json"
+	tcgNoEKErrorFixture  = "remote.getTCGCSRIDevID.error.without-ekCert.json"
+)
+
+var (
+	// errPhoneExpectsNoEKResult: the phone's fixture records a result where
+	// the desktop refuses.
+	errPhoneExpectsNoEKResult = errors.New("the phone expects a result without ekCert, the desktop answers with an error")
+	// errPhoneExpectsNoEKError: the phone's fixture records a refusal where
+	// the desktop answers with a result, or another refusal.
+	errPhoneExpectsNoEKError = errors.New("the phone expects a refusal the desktop does not answer with")
+	// errNoEKFixture: the fixtures do not say what the phone expects.
+	errNoEKFixture = errors.New("the phone's fixtures must record exactly one answer for a TPM with no EK certificate")
+)
+
+// compareNoEKAnswer compares the desktop's answer to remote.getTCGCSRIDevID
+// on a TPM with no EK certificate with the one the phone's fixtures in dir
+// record. It returns nil only when both are a result of the same members, or
+// both are the same refusal.
+func compareNoEKAnswer(dir string, resp *tcgWireResponse) error {
+	result, resultErr := os.ReadFile(filepath.Join(dir, tcgNoEKResultFixture))
+	refusal, refusalErr := os.ReadFile(filepath.Join(dir, tcgNoEKErrorFixture))
+	for _, err := range []error{resultErr, refusalErr} {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if (resultErr == nil) == (refusalErr == nil) {
+		return errNoEKFixture
+	}
+
+	if refusalErr == nil {
+		var want tcgwiretest.Error
+		if err := json.Unmarshal(refusal, &want); err != nil {
+			return fmt.Errorf("%w: %s: %w", errNoEKFixture, tcgNoEKErrorFixture, err)
+		}
+		if resp.Error == nil {
+			return fmt.Errorf("%w: it answers with a result", errPhoneExpectsNoEKError)
+		}
+		if resp.Error.Code != want.Code || resp.Error.Message != want.Message {
+			return fmt.Errorf("%w: got %d %q, want %d %q", errPhoneExpectsNoEKError,
+				resp.Error.Code, resp.Error.Message, want.Code, want.Message)
+		}
+		return nil
+	}
+
+	if resp.Error != nil {
+		return fmt.Errorf("%w: %d %q", errPhoneExpectsNoEKResult, resp.Error.Code, resp.Error.Message)
+	}
+	var want, got map[string]json.RawMessage
+	if err := json.Unmarshal(result, &want); err != nil {
+		return fmt.Errorf("%w: %s: %w", errNoEKFixture, tcgNoEKResultFixture, err)
+	}
+	if err := json.Unmarshal(resp.Result, &got); err != nil {
+		return err
+	}
+	wantMembers, gotMembers := slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(got))
+	if !slices.Equal(wantMembers, gotMembers) {
+		return fmt.Errorf("the desktop's result has the members %v, the phone's %v", gotMembers, wantMembers)
+	}
+	return nil
+}
+
+// TestCompareNoEKAnswer proves the comparison fails when one side expects a
+// result and the other a refusal, in both directions, and passes only when
+// they agree. The result is the phone's pinned fixture; the refusals are
+// inputs made up for this test, since xkey-android pins none.
+func TestCompareNoEKAnswer(t *testing.T) {
+	pinned, err := os.ReadFile(filepath.Join(tcgFixtureDir, tcgNoEKResultFixture))
+	require.NoError(t, err)
+	withEK, err := os.ReadFile(filepath.Join(tcgFixtureDir, "remote.getTCGCSRIDevID.result.json"))
+	require.NoError(t, err)
+	refusal := []byte(`{"code":-32010,"message":"no EK"}`)
+	answerResult := &tcgWireResponse{Result: pinned}
+	answerRefusal := &tcgWireResponse{Error: &tcgwiretest.Error{Code: -32010, Message: "no EK"}}
+
+	for _, tt := range []struct {
+		name            string
+		result, refusal []byte
+		resp            *tcgWireResponse
+		wantErr         error
+	}{
+		{"phone expects a result, desktop answers with one", pinned, nil, answerResult, nil},
+		{"phone expects a result, desktop refuses", pinned, nil, answerRefusal, errPhoneExpectsNoEKResult},
+		{"phone expects the refusal, desktop refuses", nil, refusal, answerRefusal, nil},
+		{"phone expects a refusal, desktop answers with a result", nil, refusal, answerResult, errPhoneExpectsNoEKError},
+		{"phone expects another code", nil, []byte(`{"code":-32009,"message":"no EK"}`), answerRefusal, errPhoneExpectsNoEKError},
+		{"phone expects another message", nil, []byte(`{"code":-32010,"message":"other"}`), answerRefusal, errPhoneExpectsNoEKError},
+		{"no fixture", nil, nil, answerRefusal, errNoEKFixture},
+		{"both fixtures", pinned, refusal, answerRefusal, errNoEKFixture},
+		{"refusal fixture is not JSON", nil, []byte("x"), answerRefusal, errNoEKFixture},
+		{"result fixture is not JSON", []byte("x"), nil, answerResult, errNoEKFixture},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.result != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tcgNoEKResultFixture), tt.result, 0o600))
+			}
+			if tt.refusal != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tcgNoEKErrorFixture), tt.refusal, 0o600))
+			}
+			err := compareNoEKAnswer(dir, tt.resp)
+			if tt.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+
+	t.Run("desktop's result has an ekCert the phone's has not", func(t *testing.T) {
+		require.Error(t, compareNoEKAnswer(tcgFixtureDir, &tcgWireResponse{Result: withEK}))
+	})
+}
+
+// assertNoEKRefusalMatchesPhone checks the desktop's refusal of
+// remote.getTCGCSRIDevID on a TPM with no EK certificate, and compares it
+// with the phone's fixture for that case.
 //
-// openAsRelay opens the same provisioned simulator a second time with the
-// parameters the relay opens the host TPM with, so with no certificate store
-// injected: its EK certificate lookup is the relay's own, over NV RAM in
-// which no EK certificate index has been defined.
-func tcgEnrollmentTPM(t *testing.T) (tpm sdktpm2.TrustedPlatformModule, publishEK func() *x509.Certificate, openAsRelay func(*xkms.TPMParams) sdktpm2.TrustedPlatformModule) {
+// The two sides do not agree today: the ruling of 2026-12-17 makes the
+// desktop refuse with -32010 ATTESTATION_UNSUPPORTED, and the pinned
+// xkey-android revision still records a result. The comparison therefore has
+// to report exactly that difference. It fails on any other one, and as soon
+// as xkey-android's refusal is pinned: then require no error here.
+func assertNoEKRefusalMatchesPhone(t *testing.T, resp *tcgWireResponse, codes map[string]int) {
+	t.Helper()
+	require.NotNil(t, resp.Error, "a TPM with no EK certificate must be refused")
+	assert.Empty(t, resp.Result, "a refusal carries no result")
+	assert.Equal(t, codes["ATTESTATION_UNSUPPORTED"], resp.Error.Code,
+		"the refusal must be the phone's ATTESTATION_UNSUPPORTED")
+	require.ErrorIs(t, compareNoEKAnswer(tcgFixtureDir, resp), errPhoneExpectsNoEKResult,
+		"the known difference between the phone's fixture and the desktop has changed")
+}
+
+// tcgEnrollmentTPM is enrollmentTPM for the external test package: a
+// provisioned simulator-backed TPM, opened by the production OpenTPMEnroller
+// over a persistent store, that owns a complete device identity once
+// publishEK runs: an EK with a certificate the CA can see, the IAK that
+// Provision creates, and an IDevID minted on top of both.
+//
+// closeTPM closes that TPM, and reopen opens it again through
+// OpenTPMEnroller over the same store, whose certificates it must read back.
+// openAsRelay opens the same provisioned simulator with the parameters of an
+// attestation path of the relay, over the persistent store under a
+// directory: a fresh one holds no EK certificate, so the EK certificate
+// lookup is NV RAM's, in which no EK certificate index has been defined.
+func tcgEnrollmentTPM(t *testing.T) (
+	tpm sdktpm2.TrustedPlatformModule,
+	closeTPM func(),
+	reopen func() sdktpm2.TrustedPlatformModule,
+	publishEK func() *x509.Certificate,
+	openAsRelay func(*xkms.TPMParams, string) sdktpm2.TrustedPlatformModule,
+) {
 	t.Helper()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -1456,46 +1604,74 @@ func tcgEnrollmentTPM(t *testing.T) (tpm sdktpm2.TrustedPlatformModule, publishE
 	// simulator lock until the test binary times out.
 	t.Cleanup(func() { assert.NoError(t, sim.Close(), "closing the TPM simulator") })
 
-	storageFactory, err := store.NewStorageFactory(logger, t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, storageFactory.Close(), "closing the storage factory") })
+	// The enrollment TPM is the relay's, opened by the production
+	// OpenTPMEnroller over the relay's persistent store, with only its TPM
+	// constructor pointed at the simulator, which it provisions the first
+	// time. lastParams is what the last open built, store included.
+	var lastParams *xkms.TPMParams
+	pairing.SetNewEnrollerTPM(t, func(params *xkms.TPMParams) (xkms.TrustedPlatformModule, error) {
+		require.NotNil(t, params.CertStore, "OpenTPMEnroller must open the TPM over a certificate store")
+		params.Transport = sim.Transport()
+		params.Logger = logger
+		lastParams = params
+		opened, err := sdktpm2.NewTPM2(params)
+		if errors.Is(err, sdktpm2.ErrNotInitialized) && opened != nil {
+			err = opened.Provision(nil)
+		}
+		return opened, err
+	})
+	// OpenTPMEnroller refuses a device node that does not exist; the
+	// simulator's transport is what is opened.
+	device := filepath.Join(t.TempDir(), "tpmrm0")
+	require.NoError(t, os.WriteFile(device, nil, 0o600))
+	storeDir := filepath.Join(t.TempDir(), "tpm")
+	openEnroller := func() (sdktpm2.TrustedPlatformModule, func()) {
+		t.Helper()
+		enroller, err := pairing.OpenTPMEnroller(&pairing.TPMEnrollerConfig{Device: device, StoreDir: storeDir, Logger: logger})
+		require.NoError(t, err, "OpenTPMEnroller must open the provisioned simulator")
+		opened, ok := enroller.(sdktpm2.TrustedPlatformModule)
+		require.True(t, ok, "OpenTPMEnroller must hand back the TPM")
+		closed := false
+		closeIt := func() {
+			if !closed {
+				closed = true
+				assert.NoError(t, enroller.Close(), "closing the enrollment TPM")
+			}
+		}
+		t.Cleanup(closeIt)
+		return opened, closeIt
+	}
+	tpm, closeTPM = openEnroller()
+	reopen = func() sdktpm2.TrustedPlatformModule {
+		t.Helper()
+		reopened, _ := openEnroller()
+		return reopened
+	}
+
+	// openAsRelay opens the simulator as initTPMForAttestation (cmd/xkey,
+	// out of reach of this package) opens the host TPM: with the parameters
+	// of one of its paths, over the persistent store under dir, whose
+	// certificate store keeps the IAK and IDevID certificates the pkg/tpm2
+	// defaults name no NV handle for.
+	openAsRelay = func(params *xkms.TPMParams, dir string) sdktpm2.TrustedPlatformModule {
+		t.Helper()
+		require.Nil(t, params.CertStore, "the relay's parameters carry no store of their own")
+		params.Transport = sim.Transport()
+		params.Logger = logger
+		relayTPM, err := tpmparams.OpenStored(params, dir, sdktpm2.NewTPM2)
+		if relayTPM != nil {
+			t.Cleanup(func() { assert.NoError(t, relayTPM.Close(), "closing the relay's TPM") })
+		}
+		require.NoError(t, err, "the provisioned simulator must open with the relay's parameters")
+		require.NotNil(t, params.CertStore, "the relay's TPM must open over a certificate store")
+		return relayTPM
+	}
 
 	// The simulator has no manufacturer EK certificate in NV RAM, so the
-	// certificate store stands in for the manufacturer. A CSR without an EK
-	// certificate is not a CSR a CA can act on, so this is required, not
-	// convenience.
-	certStore := store.NewMemoryCertStore(logger)
-
-	config := sdktpm2.DefaultConfig
-	config.UseSimulator = false // the transport is supplied explicitly
-	config.Device = ""
-	// DefaultConfig is shared by the whole test process and its IDevID is a
-	// pointer: changing the copy's fields in place would change every later
-	// test's defaults. The fixture's identity goes on a copy of its own.
-	require.NotNil(t, sdktpm2.DefaultConfig.IDevID)
-	idevid := *sdktpm2.DefaultConfig.IDevID
-	config.IDevID = &idevid
-	config.IDevID.CN = "enrollment-device-001"
-	config.IDevID.Model = "xkey-test-laptop"
-	config.IDevID.Serial = "SN-ENROLL-0001"
-
-	tpm, err = sdktpm2.NewTPM2(&sdktpm2.Params{
-		Config:    &config,
-		Logger:    logger,
-		Backend:   storageFactory.KeyBackend(),
-		CertStore: certStore,
-		Transport: sim.Transport(),
-		FQDN:      "laptop.example.com",
-	})
-	if tpm != nil {
-		t.Cleanup(func() { assert.NoError(t, tpm.Close(), "closing the TPM") })
-	}
-	if err == sdktpm2.ErrNotInitialized {
-		require.NotNil(t, tpm)
-		require.NoError(t, tpm.Provision(nil), "provisioning the simulator must succeed")
-	} else {
-		require.NoError(t, err)
-	}
+	// relay's certificate store, where the TPM looks after NV RAM, stands in
+	// for the manufacturer. A CSR without an EK certificate is not a CSR a CA
+	// can act on, so this is required, not convenience.
+	certStore := lastParams.CertStore
 
 	// publishEK plays the manufacturer: its CA issues an EK certificate over
 	// the TPM's real EK public key, the certificate store publishes it, and
@@ -1521,20 +1697,7 @@ func tcgEnrollmentTPM(t *testing.T) (tpm sdktpm2.TrustedPlatformModule, publishE
 		require.NoError(t, err, "the TPM must be able to mint an IDevID")
 		return root
 	}
-
-	openAsRelay = func(params *xkms.TPMParams) sdktpm2.TrustedPlatformModule {
-		t.Helper()
-		require.Nil(t, params.CertStore, "the relay injects no certificate store")
-		params.Transport = sim.Transport()
-		params.Logger = logger
-		relayTPM, err := sdktpm2.NewTPM2(params)
-		if relayTPM != nil {
-			t.Cleanup(func() { assert.NoError(t, relayTPM.Close(), "closing the relay's TPM") })
-		}
-		require.NoError(t, err, "the provisioned simulator must open with the relay's parameters")
-		return relayTPM
-	}
-	return tpm, publishEK, openAsRelay
+	return tpm, closeTPM, reopen, publishEK, openAsRelay
 }
 
 // tcgManufacturerEKCert issues, from a manufacturer CA, a certificate over
@@ -1671,7 +1834,7 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	// record. The handset dials it and pins the desktop key it stored at
 	// pairing; the relay pins the handset key and attested identity the
 	// record holds.
-	tpm, publishEK, openAsRelay := tcgEnrollmentTPM(t)
+	tpm, closeTPM, reopen, publishEK, openAsRelay := tcgEnrollmentTPM(t)
 	bridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: tpm})
 	require.NoError(t, err)
 	device := connectPaired(t, handset, startTCGRelay(t, desktop, handset, bridge))
@@ -1686,23 +1849,26 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	assert.Equal(t, -32010, resp.Error.Code, "the real SDK's empty certificate store must reach the phone as -32010")
 	assert.Equal(t, codes["ATTESTATION_UNSUPPORTED"], resp.Error.Code)
 	assert.Equal(t, "the TPM has no endorsement key certificate", resp.Error.Message)
+	assertNoEKRefusalMatchesPhone(t, resp, codes)
 
-	// The relay opens the host TPM with no certificate store, so its EK
-	// certificate lookup is NV RAM's. Opened that way, each with the
-	// parameters of a path the relay takes, the provisioned simulator, which
-	// has no EK certificate index defined, must be refused alike.
+	// The relay opens the host TPM over its persistent store, whose
+	// certificate store holds no EK certificate, so its EK certificate lookup
+	// is NV RAM's. Opened that way, each with the parameters of a path the
+	// relay takes, the provisioned simulator, which has no EK certificate
+	// index defined, must be refused alike.
 	for _, relayTPM := range []struct {
 		name   string
 		params *xkms.TPMParams
 	}{
-		{"enrollment TPM (OpenTPMEnroller)", pairing.TPMEnrollerParams("", pairing.DefaultTPMEnrollerHash, "", nil)},
+		// The enrollment TPM (OpenTPMEnroller) over an empty store is the
+		// TPM step 0 refused.
 		// --tpm-enrollment with attestation mode auto or tpm2: the bridge
 		// shares the TPM initTPMForAttestation opened, with the configured
 		// --tpm-pcr-bank.
 		{"attestation TPM (initTPMForAttestation), default PCR bank", tpmparams.Host("", pairing.DefaultTPMEnrollerHash, "", nil)},
 		{"attestation TPM (initTPMForAttestation), --tpm-pcr-bank sha256", tpmparams.Host("", pairing.DefaultTPMEnrollerHash, "sha256", nil)},
 	} {
-		relayBridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: openAsRelay(relayTPM.params)})
+		relayBridge, err := pairing.NewBridge(tcgNoXKMSClient{}, &pairing.BridgeConfig{Logger: interopLogger(), TPM: openAsRelay(relayTPM.params, t.TempDir())})
 		require.NoError(t, err)
 		relayPhone := connectPaired(t, handset, startTCGRelay(t, desktop, handset, relayBridge))
 		resp := relayPhone.call(getCSR, phoneRequest(t, request(getCSR), nil))
@@ -1710,6 +1876,7 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 		assert.Empty(t, resp.Result)
 		assert.Equal(t, -32010, resp.Error.Code, "%s: a missing NV EK certificate must reach the phone as -32010", relayTPM.name)
 		assert.Equal(t, "the TPM has no endorsement key certificate", resp.Error.Message, relayTPM.name)
+		assertNoEKRefusalMatchesPhone(t, resp, codes)
 	}
 	manufacturerRoot := publishEK()
 
@@ -1818,12 +1985,19 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	assert.Equal(t, hex.EncodeToString(iakSum[:]), phoneMember[string](t, resp, "iakCertFingerprint"), "iakCertFingerprint must be the IAK certificate's")
 	assert.Equal(t, hex.EncodeToString(idevidSum[:]), phoneMember[string](t, resp, "idevidCertFingerprint"), "idevidCertFingerprint must be the IDevID certificate's")
 
-	readIAK, err := tpm.IAKCertificate()
-	require.NoError(t, err, "the stored IAK certificate must read back")
-	assert.Equal(t, iakDER, readIAK.Raw, "the IAK certificate must read back as stored")
-	readIDevID, err := tpm.IDevIDCertificate()
-	require.NoError(t, err, "the stored IDevID certificate must read back")
-	assert.Equal(t, idevidDER, readIDevID.Raw, "the IDevID certificate must read back as stored")
+	// The relay's TPM keeps both certificates in its persistent store: the
+	// TPM the relay enrolled through reads them back (and, at the end of
+	// this test, so does the TPM OpenTPMEnroller reopens over that store).
+	readBackPair := func(name string, reader sdktpm2.TrustedPlatformModule) {
+		t.Helper()
+		readIAK, err := reader.IAKCertificate()
+		require.NoError(t, err, "%s: the stored IAK certificate must read back", name)
+		assert.Equal(t, iakDER, readIAK.Raw, "%s: the IAK certificate must read back as stored", name)
+		readIDevID, err := reader.IDevIDCertificate()
+		require.NoError(t, err, "%s: the stored IDevID certificate must read back", name)
+		assert.Equal(t, idevidDER, readIDevID.Raw, "%s: the IDevID certificate must read back as stored", name)
+	}
+	readBackPair("the relay's TPM", tpm)
 
 	// A desktop with no TPM answers every enrollment request with the phone's
 	// ATTESTATION_UNSUPPORTED; one whose TPM could not be opened answers with
@@ -1858,10 +2032,8 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	// desktop refuses remote.getTCGCSRIDevID with -32010
 	// ATTESTATION_UNSUPPORTED, whether the SDK reports the certificate as not
 	// found or returns none, since a CSR without an EK certificate is not one
-	// a CA can act on. xkey-android's pinned
-	// remote.getTCGCSRIDevID.result.without-ekCert.json, a result with ekCert
-	// left out, is superseded by that ruling; xkey-android is changing its
-	// fixture and handling the error, so it is not asserted here.
+	// a CA can act on. Each refusal is compared with the phone's fixture for
+	// the case (assertNoEKRefusalMatchesPhone).
 	// The SDK's not-found error is driven through the real TPM in step 0;
 	// a TPMEnroller that returns no certificate and no error is refused alike.
 	for _, noEKTPM := range []struct {
@@ -1880,6 +2052,7 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 			"%s: the desktop must refuse with ATTESTATION_UNSUPPORTED (-32010)", noEKTPM.name)
 		assert.Equal(t, -32010, resp.Error.Code, "%s: the ruled code is -32010", noEKTPM.name)
 		assert.Equal(t, "the TPM has no endorsement key certificate", resp.Error.Message, noEKTPM.name)
+		assertNoEKRefusalMatchesPhone(t, resp, codes)
 	}
 
 	// A relay under any other desktop key is not the desktop the handset
@@ -1898,4 +2071,20 @@ func TestBridge_TCGEnrollmentInterop_PairedOverTCP(t *testing.T) {
 	require.NoError(t, err)
 	resp = unpinned.call(getCSR, requests[getCSR])
 	require.Nil(t, resp.Error, "the impostor relay must serve a handset that does not pin it")
+
+	// 5. A second store whose IDevID write fails keeps the first pair: the
+	// TPM refuses an IDevID certificate over a key other than the IDevID's,
+	// after the new IAK certificate was written, and the IAK slot is put
+	// back. The TPM then reads back the first pair, and so does the TPM
+	// OpenTPMEnroller reopens over the same store once this one is closed.
+	resp = device.call(storeCerts, phoneRequest(t, request(storeCerts), map[string]interface{}{
+		"iakCert":    issueEnrollmentCert(t, "iak", iakPub, caCert, caKey),
+		"idevidCert": issueEnrollmentCert(t, "idevid", iakPub, caCert, caKey),
+		"chain":      [][]byte{caDER},
+	}))
+	require.NotNil(t, resp.Error, "an IDevID certificate over the wrong key must not be stored")
+	assert.Empty(t, resp.Result)
+	readBackPair("the relay's TPM after a failed second store", tpm)
+	closeTPM()
+	readBackPair("the enrollment TPM reopened over its store", reopen())
 }

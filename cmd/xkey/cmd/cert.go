@@ -225,6 +225,9 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 	if serverURL == "" {
 		return ErrCertServerRequired
 	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
+	}
 
 	cn, _ := cmd.Flags().GetString("cn")
 	if cn == "" {

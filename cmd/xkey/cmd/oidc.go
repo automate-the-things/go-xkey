@@ -32,6 +32,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -919,6 +920,10 @@ func runOIDCLogin(cmd *cobra.Command, args []string) error {
 		// tokenCLIStore is opened once, here, and reused for every refresh
 		// tick below -- not reopened (and, for a barrier-backed store, not
 		// re-unsealed) on every interval.
+		if cmd.Flags().Changed("token-store") {
+			// The user may give the path of the default store.
+			tokenStore = expandPath(tokenStore)
+		}
 		return runAutoRefresh(discovery.TokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, nil, tokenEncoding, refreshLoopStop)
 	}
 
@@ -1466,10 +1471,14 @@ func runOIDCProvidersRemove(cmd *cobra.Command, args []string) error {
 	}
 
 	found := false
+	startedBy := loginWorker
 	newProviders := make([]OIDCProvider, 0, len(config.Providers))
 	for _, p := range config.Providers {
 		if p.Name == name {
 			found = true
+			if p.Type == OIDCProviderTypeAWS {
+				startedBy = awsWorker
+			}
 			continue
 		}
 		newProviders = append(newProviders, p)
@@ -1480,9 +1489,11 @@ func runOIDCProvidersRemove(cmd *cobra.Command, args []string) error {
 	}
 
 	// Stop any running background refresh process for this provider
-	pidFile, ok := loginWorkerOf(cmd, name).findPIDFile()
-	if _, running := isProcessRunning(pidFile); ok && running {
-		if err := stopProcess(out, pidFile, name); err != nil {
+	worker := loginWorkerOf(cmd, name)
+	if slices.ContainsFunc(worker.records(), func(record workerRecord) bool {
+		return record.isWorker(startedBy) || record.state == processUnknown
+	}) {
+		if err := worker.stop(out, startedBy); err != nil {
 			// Log warning but don't fail the removal
 			fmt.Fprintf(os.Stderr, "Warning: failed to stop background refresh for '%s': %v\n", name, err)
 		} else {
@@ -1849,6 +1860,39 @@ func expandPath(path string) string {
 	return path
 }
 
+// maxStoreLinks bounds the symbolic links followed from one path of a token
+// store, so that links in a circle end.
+const maxStoreLinks = 40
+
+// canonicalStorePath returns the one path that stands for the token store at
+// path, however the user wrote it: absolute and without symbolic links. What
+// does not exist yet resolves through its directory.
+func canonicalStorePath(path string) string {
+	return resolveStorePath(filepath.Clean(expandPath(path)), maxStoreLinks)
+}
+
+// resolveStorePath resolves the absolute path, following at most links
+// symbolic links whose targets do not exist yet.
+func resolveStorePath(path string, links int) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path
+	}
+	dir = resolveStorePath(dir, links)
+	path = filepath.Join(dir, filepath.Base(path))
+	target, err := os.Readlink(path)
+	if err != nil || links == 0 {
+		return path
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(dir, target)
+	}
+	return resolveStorePath(target, links-1)
+}
+
 // getConfigPath returns the OIDC config path based on the token store path.
 func getConfigPath(tokenStore string) string {
 	path := expandPath(tokenStore)
@@ -2103,14 +2147,14 @@ func (r *oidcSessionRecord) replace(store *oidcCLITokenStore) error {
 // number of ticks instead of sending the process a real signal.
 func runAutoRefresh(tokenEndpoint, clientID, clientSecret string, session *oidcSession, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	secret := func() (string, error) { return clientSecret, nil }
-	return runAutoRefreshWithSecret(tokenEndpoint, clientID, secret, session, store, tokenStorePath, execCmd, providerName, interval, logWriter, encoding, stop)
+	return runAutoRefreshWithSecret(tokenEndpoint, clientID, secret, session, store, loginWorkerAt(tokenStorePath, providerName), execCmd, interval, logWriter, encoding, stop)
 }
 
 // runAutoRefreshWithSecret is runAutoRefresh with a client secret that can
 // change while the loop runs: currentSecret is called before each request to
 // the token endpoint. ErrOIDCProviderChanged from it ends the loop; after any
 // other error the loop sends nothing and tries again at the next tick.
-func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func() (string, error), session *oidcSession, store *oidcCLITokenStore, tokenStorePath, execCmd, providerName string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
+func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func() (string, error), session *oidcSession, store *oidcCLITokenStore, worker oidcLoginWorker, execCmd string, interval time.Duration, logWriter io.Writer, encoding oidc.TokenEncoding, stop <-chan struct{}) error {
 	if logWriter == nil {
 		logWriter = os.Stdout
 	}
@@ -2138,7 +2182,7 @@ func runAutoRefreshWithSecret(tokenEndpoint, clientID string, currentSecret func
 			LastError:    lastError,
 			IntervalSecs: intervalSecs,
 		}
-		if err := saveRefreshStatus(tokenStorePath, providerName, status); err != nil {
+		if err := saveStatusFile(worker.statusFile(), status); err != nil {
 			log("  Warning: failed to save status: %v\n", err)
 		}
 	}
@@ -2384,25 +2428,70 @@ func getPIDDir(tokenStore string) string {
 	return filepath.Join(dir, "pids")
 }
 
+// pidDir returns the directory of the PID files of w's token store. Every path
+// to a store the user gave leads to the same one.
+func (w oidcLoginWorker) pidDir() string {
+	if !w.tokenStoreSet {
+		return canonicalStorePath(getPIDDir(w.tokenStore))
+	}
+	return filepath.Join(filepath.Dir(canonicalStorePath(w.tokenStore)), "pids")
+}
+
 // pidFile returns the file that holds the PID of w's background worker.
 func (w oidcLoginWorker) pidFile() string {
+	return w.ownPIDFiles()[0]
+}
+
+// ownPIDDirs returns the directories for the PID files of w's token store
+// alone. Other stores in the same directory have their own, and the default
+// store uses the shared ones. The second directory, if any, is the one that
+// earlier versions used for a store given as a symbolic link.
+func (w oidcLoginWorker) ownPIDDirs() []string {
 	if !w.tokenStoreSet {
-		return w.sharedPIDFile()
+		return w.sharedPIDDirs()
 	}
-	return filepath.Join(w.ownPIDDir(), cmp.Or(w.name, "default")+".pid")
+	given := canonicalStorePath(getPIDDir(w.tokenStore))
+	return slices.Compact([]string{
+		filepath.Join(w.pidDir(), filepath.Base(canonicalStorePath(w.tokenStore))+".store"),
+		filepath.Join(given, filepath.Base(expandPath(w.tokenStore))+".store"),
+	})
 }
 
-// ownPIDDir returns the directory for the PID files of a store the user gave.
-// Other stores in the same directory have their own.
-func (w oidcLoginWorker) ownPIDDir() string {
-	return filepath.Join(getPIDDir(w.tokenStore), filepath.Base(expandPath(w.tokenStore))+".store")
+// sharedPIDDirs returns the directories whose PID files earlier versions used
+// for every token store beside them. The default store still uses them, and so
+// do the workers of `oidc aws`.
+func (w oidcLoginWorker) sharedPIDDirs() []string {
+	return slices.Compact([]string{w.pidDir(), canonicalStorePath(getPIDDir(w.tokenStore))})
 }
 
-// sharedPIDFile returns the PID file that earlier versions used for every
-// token store in a directory. The default store still uses it, and so do the
-// workers of `oidc aws`.
-func (w oidcLoginWorker) sharedPIDFile() string {
-	return filepath.Join(getPIDDir(w.tokenStore), cmp.Or(w.name, "default")+".pid")
+// ownPIDFiles returns the PID files of w's provider in ownPIDDirs.
+func (w oidcLoginWorker) ownPIDFiles() []string { return w.filesIn(w.ownPIDDirs()) }
+
+// sharedPIDFiles returns the PID files of w's provider in sharedPIDDirs.
+func (w oidcLoginWorker) sharedPIDFiles() []string { return w.filesIn(w.sharedPIDDirs()) }
+
+// pidFiles returns every PID file that can name w's worker, its own first.
+func (w oidcLoginWorker) pidFiles() []string {
+	if !w.tokenStoreSet {
+		return w.sharedPIDFiles()
+	}
+	return slices.Concat(w.ownPIDFiles(), w.sharedPIDFiles())
+}
+
+// sparePIDDir is the directory, beside a PID file, of the one a login uses
+// while the first names a process that the login must leave alone.
+const sparePIDDir = "login"
+
+// filesIn returns the PID file of w's provider in each of dirs, and then the
+// spare one in each.
+func (w oidcLoginWorker) filesIn(dirs []string) []string {
+	files := make([]string, 0, 2*len(dirs))
+	for _, spare := range []string{"", sparePIDDir} {
+		for _, dir := range dirs {
+			files = append(files, filepath.Join(dir, spare, cmp.Or(w.name, "default")+".pid"))
+		}
+	}
+	return files
 }
 
 // loginWorkerOf returns the worker of provider name in the token store that
@@ -2412,96 +2501,239 @@ func loginWorkerOf(cmd *cobra.Command, name string) oidcLoginWorker {
 	return oidcLoginWorker{name: name, tokenStore: tokenStore, tokenStoreSet: cmd.Flags().Changed("token-store")}
 }
 
-// ofAnotherStore reports whether pidFile names a running login worker that
-// uses another token store than w.
-func (w oidcLoginWorker) ofAnotherStore(pidFile string) bool {
-	pid, running := isProcessRunning(pidFile)
-	if !running {
-		return false
-	}
-	worker, ok := readLoginWorker(pid)
-	return ok && !worker.sameStore(w)
+// loginWorkerAt returns the worker of provider name in the token store at
+// tokenStore. The path of the default store, as the flag has it, stands for a
+// login without --token-store.
+func loginWorkerAt(tokenStore, name string) oidcLoginWorker {
+	return oidcLoginWorker{name: name, tokenStore: tokenStore, tokenStoreSet: tokenStore != defaultOIDCTokenStorePath}
 }
 
-// findPIDFile returns the PID file that names w's worker: its own one, or the
-// shared one when an earlier version started the worker. ok is false when the
-// file names a worker of another store instead.
-func (w oidcLoginWorker) findPIDFile() (pidFile string, ok bool) {
-	for _, file := range []string{w.pidFile(), w.sharedPIDFile()} {
-		if _, running := isProcessRunning(file); running && !w.ofAnotherStore(file) {
-			return file, true
+// storeFlag returns the flag, with a space before it, that makes a command in
+// a shell use w's token store. It is empty for the default store.
+func (w oidcLoginWorker) storeFlag() string {
+	if !w.tokenStoreSet {
+		return ""
+	}
+	path := w.tokenStore
+	if path != "" {
+		// The user can run the command in another directory.
+		if absolute, err := filepath.Abs(expandPath(path)); err == nil {
+			path = absolute
 		}
 	}
-	return w.pidFile(), !w.ofAnotherStore(w.pidFile())
+	return " --token-store " + shellQuote(path)
 }
 
-// listPIDFiles returns the PID files of every provider of w's token store,
-// without those of login workers that use another store.
-func (w oidcLoginWorker) listPIDFiles() ([]string, error) {
-	dirs := []string{getPIDDir(w.tokenStore)}
-	if w.tokenStoreSet {
-		dirs = append(dirs, w.ownPIDDir())
+// processState says what is known of the process a PID file names.
+type processState int
+
+const (
+	processEnded   processState = iota // or the file names none
+	processWorker                      // the worker the file is looked up for
+	processOther                       // a worker of another provider or token store
+	processUnknown                     // runs, but does not show that it is a worker
+)
+
+// workerRecord is a PID file and what is known of the process it names.
+type workerRecord struct {
+	file   string
+	name   string // the provider the file is for
+	pid    int
+	state  processState
+	worker backgroundWorker // set for processWorker and processOther
+}
+
+// unknownMessage says that nothing was done to the process of a record whose
+// state is processUnknown.
+func (r workerRecord) unknownMessage() string {
+	return fmt.Sprintf("process %d, which %s names, cannot be identified as the background worker of '%s' and was left alone; remove the file if it is not that worker",
+		r.pid, r.file, r.name)
+}
+
+// isWorker reports whether r names the worker it is looked up for and kind
+// started it. An empty kind stands for either command.
+func (r workerRecord) isWorker(kind string) bool {
+	return r.state == processWorker && (kind == "" || r.worker.kind == kind)
+}
+
+// readRecord reads pidFile and finds out whether the process it names is a
+// worker of w's provider, in w's token store if it is one of `oidc login`.
+func (w oidcLoginWorker) readRecord(pidFile string) workerRecord {
+	record := workerRecord{file: pidFile, name: cmp.Or(w.name, "default")}
+	pid, running := isProcessRunning(pidFile)
+	record.pid = pid
+	if !running {
+		return record
 	}
-	var files []string
+	worker, ok := readWorker(pid)
+	switch {
+	case ok:
+		record.worker, record.state = worker, processOther
+		if cmp.Or(worker.name, "default") == record.name && (worker.kind == awsWorker || worker.sameStore(w)) {
+			record.state = processWorker
+		}
+	case !hasExited(pid):
+		record.state = processUnknown
+	}
+	return record
+}
+
+// records returns what the PID files that can name w's worker say.
+func (w oidcLoginWorker) records() []workerRecord {
+	var records []workerRecord
+	for _, file := range w.pidFiles() {
+		if _, err := os.Stat(file); err == nil {
+			records = append(records, w.readRecord(file))
+		}
+	}
+	return records
+}
+
+// allRecords returns the records of every provider in w's token store. Each
+// process is in it once, and no worker of another store is.
+func (w oidcLoginWorker) allRecords() ([]workerRecord, error) {
+	dirs := w.sharedPIDDirs()
+	if w.tokenStoreSet {
+		dirs = append(w.ownPIDDirs(), dirs...)
+	}
+	for _, dir := range slices.Clone(dirs) {
+		dirs = append(dirs, filepath.Join(dir, sparePIDDir))
+	}
+	var records []workerRecord
+	seen := map[int]bool{}
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, &WrappedError{Msg: "failed to read PID directory", Err: err}
 		}
 		for _, entry := range entries {
-			file := filepath.Join(dir, entry.Name())
-			if strings.HasSuffix(file, ".pid") && !w.ofAnotherStore(file) {
-				files = append(files, file)
+			name, ok := strings.CutSuffix(entry.Name(), ".pid")
+			if !ok {
+				continue
 			}
+			of := w
+			of.name = name
+			record := of.readRecord(filepath.Join(dir, entry.Name()))
+			if record.state == processOther {
+				continue
+			}
+			if record.state != processEnded {
+				if seen[record.pid] {
+					continue
+				}
+				seen[record.pid] = true
+			}
+			records = append(records, record)
 		}
 	}
-	return files, nil
+	return records, nil
+}
+
+// newPIDFile returns the file for the PID of w's new worker, and makes its
+// directory. That is w.pidFile() unless the login must leave the process it
+// names alone: an unknown one, or the worker of the AWS provider of that name.
+func (w oidcLoginWorker) newPIDFile() (string, error) {
+	first := w.pidFile()
+	var taken error
+	for _, file := range []string{first, filepath.Join(filepath.Dir(first), sparePIDDir, filepath.Base(first))} {
+		record := w.readRecord(file)
+		if record.state == processUnknown {
+			taken = errors.Join(taken, &MessageError{Msg: record.unknownMessage()})
+			continue
+		}
+		if record.isWorker(awsWorker) {
+			taken = errors.Join(taken, &MessageError{Msg: fmt.Sprintf("%s names the worker of 'xkey oidc aws' (PID %d)", file, record.pid)})
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			return "", &WrappedError{Msg: "failed to create PID directory", Err: err}
+		}
+		return file, nil
+	}
+	return "", &WrappedError{Msg: "no PID file is free for the new worker", Err: taken}
 }
 
 // moveSharedPIDFile gives the worker of an earlier version its own PID file.
-// Nothing happens unless the file at shared names a running login worker of a
-// store the user gave. Status, stop and the next login of that store then
-// still find the worker after another login writes to shared.
+// Nothing happens unless the file at shared names a running login worker of
+// that provider and of a store the user gave. Status, stop and the next login
+// of that store then still find the worker after another login writes to shared.
 func moveSharedPIDFile(shared string) error {
 	pid, running := isProcessRunning(shared)
 	if !running {
 		return nil
 	}
 	worker, ok := readLoginWorker(pid)
-	if !ok || !worker.tokenStoreSet {
+	if !ok || !worker.tokenStoreSet || cmp.Or(worker.name, "default")+".pid" != filepath.Base(shared) {
 		return nil
 	}
-	own := worker.pidFile()
-	if err := os.MkdirAll(filepath.Dir(own), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(worker.pidFile()), 0700); err != nil {
 		return &WrappedError{Msg: "failed to create PID directory", Err: err}
 	}
-	release, err := lockWorkerPIDFile(own, os.O_CREATE)
+	release, err := lockWorkerPIDFiles(worker.ownPIDFiles())
 	if err != nil {
 		return err
 	}
 	defer release()
-	if newer, running := isProcessRunning(own); running && isBackgroundWorker(newer, worker) {
-		return nil
+	for _, file := range worker.ownPIDFiles() {
+		if worker.readRecord(file).state == processWorker {
+			return nil
+		}
 	}
-	if err := os.Rename(shared, own); err != nil {
+	own, err := worker.newPIDFile()
+	if err != nil {
+		return err
+	}
+	if err := movePIDFile(shared, own); err != nil {
 		return &WrappedError{Msg: "failed to move the PID file of a worker", Err: err}
 	}
 	return nil
 }
 
-// getStatusFile returns the status file path for a provider.
-func getStatusFile(tokenStore, providerName string) string {
-	if providerName == "" {
-		providerName = "default"
+// movePIDFile moves the PID file from to the path to, which a symbolic link
+// to the store can place in another file system. The file keeps its time, as
+// that says when the worker started.
+func movePIDFile(from, to string) error {
+	info, err := os.Stat(from)
+	if err != nil {
+		return err
 	}
-	return filepath.Join(getPIDDir(tokenStore), providerName+".status.json")
+	pid, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(to, pid, 0600); err != nil {
+		return err
+	}
+	return errors.Join(os.Chtimes(to, info.ModTime(), info.ModTime()), os.Remove(from))
 }
 
-// saveRefreshStatus saves the refresh status to disk.
-func saveRefreshStatus(tokenStore, providerName string, status *OIDCRefreshStatus) error {
-	statusFile := getStatusFile(tokenStore, providerName)
-	dir := filepath.Dir(statusFile)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+// statusFileOf returns the file for the refresh status of the worker that
+// pidFile names.
+func statusFileOf(pidFile string) string {
+	return strings.TrimSuffix(pidFile, ".pid") + ".status.json"
+}
+
+// statusFile returns the status file of this process, which refreshes w's
+// session. It is beside the PID file that names the process, if there is one.
+func (w oidcLoginWorker) statusFile() string {
+	self := strconv.Itoa(os.Getpid())
+	for _, pidFile := range w.ownPIDFiles() {
+		if pid, err := os.ReadFile(pidFile); err == nil && string(pid) == self {
+			return statusFileOf(pidFile)
+		}
+	}
+	return statusFileOf(w.pidFile())
+}
+
+// getStatusFile returns the status file path for a provider in the token store
+// at tokenStore.
+func getStatusFile(tokenStore, providerName string) string {
+	return statusFileOf(loginWorkerAt(tokenStore, providerName).pidFile())
+}
+
+// saveStatusFile saves the refresh status to statusFile.
+func saveStatusFile(statusFile string, status *OIDCRefreshStatus) error {
+	if err := os.MkdirAll(filepath.Dir(statusFile), 0700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(status, "", "  ")
@@ -2511,9 +2743,8 @@ func saveRefreshStatus(tokenStore, providerName string, status *OIDCRefreshStatu
 	return fsutil.WriteFileAtomic(statusFile, data, 0600)
 }
 
-// loadRefreshStatus loads the refresh status from disk.
-func loadRefreshStatus(tokenStore, providerName string) (*OIDCRefreshStatus, error) {
-	statusFile := getStatusFile(tokenStore, providerName)
+// loadStatusFile loads the refresh status from statusFile.
+func loadStatusFile(statusFile string) (*OIDCRefreshStatus, error) {
 	data, err := os.ReadFile(statusFile)
 	if err != nil {
 		return nil, err
@@ -2523,6 +2754,37 @@ func loadRefreshStatus(tokenStore, providerName string) (*OIDCRefreshStatus, err
 		return nil, err
 	}
 	return &status, nil
+}
+
+// loadRefreshStatus loads the refresh status of a provider. Where its token
+// store has none, that is the one earlier versions, and `oidc aws`, keep for
+// every store in the directory.
+func loadRefreshStatus(tokenStore, providerName string) (*OIDCRefreshStatus, error) {
+	status, err := loadStatusFile(getStatusFile(tokenStore, providerName))
+	if errors.Is(err, os.ErrNotExist) {
+		return loadStatusFile(filepath.Join(getPIDDir(tokenStore), cmp.Or(providerName, "default")+".status.json"))
+	}
+	return status, err
+}
+
+// refreshStatus returns the status that the worker r names has saved since
+// started. The worker of an earlier version saves it in a file that the worker
+// of another token store can write too, so that one does not count while the
+// PID file beside it names another process.
+func (r workerRecord) refreshStatus(started time.Time) (*OIDCRefreshStatus, error) {
+	status, err := loadStatusFile(statusFileOf(r.file))
+	if !errors.Is(err, os.ErrNotExist) || !r.worker.tokenStoreSet {
+		return status, err
+	}
+	shared := filepath.Join(getPIDDir(r.worker.tokenStore), r.name+".pid")
+	if pid, running := isProcessRunning(shared); running && pid != r.pid {
+		return nil, err
+	}
+	status, err = loadRefreshStatus(r.worker.tokenStore, r.name)
+	if err == nil && status.LastRefresh.Before(started) {
+		return nil, os.ErrNotExist
+	}
+	return status, err
 }
 
 // backgroundWorkerCommand builds the detached worker a --background login
@@ -2583,8 +2845,7 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 
 	// Ensure PID directory exists
 	self := oidcLoginWorker{name: worker.name, tokenStore: worker.tokenStore, tokenStoreSet: worker.tokenStoreSet}
-	pidFile := self.pidFile()
-	if err := os.MkdirAll(filepath.Dir(pidFile), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(self.pidFile()), 0700); err != nil {
 		return &WrappedError{Msg: "failed to create PID directory", Err: err}
 	}
 
@@ -2629,19 +2890,21 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 	cmd.Stdout = logFileHandle
 	cmd.Stderr = logFileHandle
 
-	// The shared file is always locked before a store's own one.
-	shared := self.sharedPIDFile()
-	release, err := lockWorkerPIDFile(shared, os.O_CREATE)
+	// The shared files are always locked before a store's own ones.
+	shared := self.sharedPIDFiles()
+	release, err := lockWorkerPIDFiles(shared)
 	if err != nil {
 		return errors.Join(err, logFileHandle.Close())
 	}
-	if err := moveSharedPIDFile(shared); err != nil {
-		release()
-		return errors.Join(err, logFileHandle.Close())
+	for _, file := range shared {
+		if err := moveSharedPIDFile(file); err != nil {
+			release()
+			return errors.Join(err, logFileHandle.Close())
+		}
 	}
-	if pidFile != shared {
+	if self.tokenStoreSet {
 		release()
-		release, err = lockWorkerPIDFile(pidFile, os.O_CREATE)
+		release, err = lockWorkerPIDFiles(self.ownPIDFiles())
 		if err != nil {
 			return errors.Join(err, logFileHandle.Close())
 		}
@@ -2658,7 +2921,22 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 
 	// This login replaced the stored session, so a worker of the login before
 	// it has nothing left to refresh.
-	if err := stopPreviousWorker(out, pidFile, self); err != nil {
+	for _, file := range self.ownPIDFiles() {
+		stopped, err := stopPreviousWorker(out, file, self)
+		if err == nil && stopped {
+			err = os.Remove(file)
+		}
+		if err != nil {
+			return errors.Join(err, logFileHandle.Close())
+		}
+	}
+	for _, record := range self.records() {
+		if record.state == processUnknown {
+			_, _ = fmt.Fprintf(out, "Note: %s\n", record.unknownMessage())
+		}
+	}
+	pidFile, err := self.newPIDFile()
+	if err != nil {
 		return errors.Join(err, logFileHandle.Close())
 	}
 
@@ -2683,28 +2961,33 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 		if closeErr := logFileHandle.Close(); closeErr != nil {
 			slog.Warn("oidc login: failed to close background worker log file", "error", closeErr)
 		}
-		release, lockErr := lockWorkerPIDFile(pidFile, 0)
-		if lockErr != nil {
-			slog.Debug("oidc login: left the PID file of an ended worker", "error", lockErr)
-			return
-		}
-		defer release()
-		// A newer worker may have written its own PID by now.
-		if data, readErr := os.ReadFile(pidFile); readErr != nil || string(data) != strconv.Itoa(cmd.Process.Pid) {
-			return
-		}
-		if rmErr := os.Remove(pidFile); rmErr != nil {
-			slog.Warn("oidc login: failed to remove PID file", "error", rmErr)
-		}
+		removeEndedWorker(pidFile, cmd.Process.Pid)
 	}()
 
 	_, _ = fmt.Fprintf(out, "Background refresh started for '%s'\n", worker.name)
 	_, _ = fmt.Fprintf(out, "  PID:      %d\n", cmd.Process.Pid)
 	_, _ = fmt.Fprintf(out, "  Log file: %s\n", worker.logFile)
-	_, _ = fmt.Fprintf(out, "\nUse 'xkey oidc status' to see running refreshes\n")
-	_, _ = fmt.Fprintf(out, "Use 'xkey oidc stop %s' to stop\n", worker.name)
+	_, _ = fmt.Fprintf(out, "\nTo see running refreshes: xkey oidc status%s\n", self.storeFlag())
+	_, _ = fmt.Fprintf(out, "To stop this one:         xkey oidc stop %s%s\n", shellQuote(worker.name), self.storeFlag())
 
 	return nil
+}
+
+// removeEndedWorker removes pidFile once its worker, process pid, has ended.
+func removeEndedWorker(pidFile string, pid int) {
+	release, err := lockWorkerPIDFile(pidFile, 0)
+	if err != nil {
+		slog.Debug("oidc: left the PID file of an ended worker", "error", err)
+		return
+	}
+	defer release()
+	// A newer worker may have written its own PID by now.
+	if data, err := os.ReadFile(pidFile); err != nil || string(data) != strconv.Itoa(pid) {
+		return
+	}
+	if err := os.Remove(pidFile); err != nil {
+		slog.Warn("oidc: failed to remove PID file", "error", err)
+	}
 }
 
 // runBackgroundWorker runs the actual auto-refresh loop (called by background
@@ -2777,7 +3060,7 @@ func runBackgroundWorker(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
-	return runAutoRefreshWithSecret(tokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, tokenStore, execCmd, providerName, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
+	return runAutoRefreshWithSecret(tokenEndpoint, clientID, clientSecret, &session, tokenCLIStore, loginWorkerOf(cmd, providerName), execCmd, time.Duration(autoRefresh)*time.Second, logWriter, tokenEncoding, refreshLoopStop)
 }
 
 // workerLockTimeout bounds the wait for another command that replaces or
@@ -2814,36 +3097,79 @@ func lockWorkerPIDFile(pidFile string, create int) (release func(), err error) {
 	}, nil
 }
 
+// lockPIDFiles takes the lock of every file that can name w's worker. Like a
+// login, it takes those of the shared files first.
+func (w oidcLoginWorker) lockPIDFiles() (release func(), err error) {
+	releaseShared, err := lockWorkerPIDFiles(w.sharedPIDFiles())
+	if err != nil || !w.tokenStoreSet {
+		return releaseShared, err
+	}
+	releaseOwn, err := lockWorkerPIDFiles(w.ownPIDFiles())
+	if err != nil {
+		releaseShared()
+		return nil, err
+	}
+	return func() {
+		releaseOwn()
+		releaseShared()
+	}, nil
+}
+
+// lockWorkerPIDFiles takes the lock of each of pidFiles, always in the same
+// order, so that two commands never wait for each other. A file whose
+// directory does not exist names no worker and needs no lock.
+func lockWorkerPIDFiles(pidFiles []string) (release func(), err error) {
+	var releases []func()
+	release = func() {
+		for _, unlock := range slices.Backward(releases) {
+			unlock()
+		}
+	}
+	for _, pidFile := range slices.Sorted(slices.Values(pidFiles)) {
+		unlock, err := lockWorkerPIDFile(pidFile, os.O_CREATE)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			release()
+			return nil, err
+		}
+		releases = append(releases, unlock)
+	}
+	return release, nil
+}
+
 // previousWorkerStopTimeout bounds the wait for a replaced worker to exit.
 const previousWorkerStopTimeout = 2 * time.Second
 
-// stopPreviousWorker ends the background worker the PID file names, if there
-// is one. A PID can belong to an unrelated process by now, so only a process
-// whose arguments are those of the worker for this name is signaled. A worker
-// in the middle of a request exits after it; it cannot store the result over
-// the new login's session, so the new worker does not wait longer for it.
-func stopPreviousWorker(out io.Writer, pidFile string, worker oidcLoginWorker) error {
+// stopPreviousWorker ends the background worker the PID file names, and
+// reports whether there is one. A PID can belong to an unrelated process by
+// now, so only a process whose arguments are those of the worker for this name
+// is signaled. A worker in the middle of a request exits after it; it cannot
+// store the result over the new login's session, so the new worker does not
+// wait longer for it.
+func stopPreviousWorker(out io.Writer, pidFile string, worker oidcLoginWorker) (bool, error) {
 	pid, running := isProcessRunning(pidFile)
 	if !running || !isBackgroundWorker(pid, worker) {
-		return nil
+		return false, nil
 	}
 	process, err := os.FindProcess(pid)
 	if err != nil {
-		return &WrappedError{Msg: "failed to find the previous background worker", Err: err}
+		return false, &WrappedError{Msg: "failed to find the previous background worker", Err: err}
 	}
 	if err := process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return &WrappedError{Msg: "failed to stop the previous background worker", Err: err}
+		return false, &WrappedError{Msg: "failed to stop the previous background worker", Err: err}
 	}
 	deadline := time.Now().Add(previousWorkerStopTimeout)
 	for isBackgroundWorker(pid, worker) {
 		if time.Now().After(deadline) {
 			_, _ = fmt.Fprintf(out, "The worker of the previous login (PID %d) stops after its current refresh\n", pid)
-			return nil
+			return true, nil
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	_, _ = fmt.Fprintf(out, "Stopped the worker of the previous login (PID %d)\n", pid)
-	return nil
+	return true, nil
 }
 
 // workerExecutable returns the path of the program a worker runs. Tests
@@ -2885,24 +3211,49 @@ func (w oidcLoginWorker) sameStore(other oidcLoginWorker) bool {
 	if !w.tokenStoreSet || !other.tokenStoreSet {
 		return w.tokenStoreSet == other.tokenStoreSet
 	}
-	first, second := expandPath(w.tokenStore), expandPath(other.tokenStore)
-	if first == second {
-		return true
-	}
-	// One of the two may lead through a symbolic link.
-	firstInfo, firstErr := os.Stat(first)
-	secondInfo, secondErr := os.Stat(second)
-	return firstErr == nil && secondErr == nil && os.SameFile(firstInfo, secondInfo)
+	return canonicalStorePath(w.tokenStore) == canonicalStorePath(other.tokenStore)
+}
+
+// The subcommands of `xkey oidc` that start a background worker.
+const (
+	loginWorker = "login"
+	awsWorker   = "aws"
+)
+
+// backgroundWorker is what the command line of a background worker tells.
+type backgroundWorker struct {
+	oidcLoginWorker        // only the name is set for an awsWorker
+	kind            string // loginWorker or awsWorker
+	logFile         string
 }
 
 // readLoginWorker reads from the command line of process pid which login it
 // refreshes. ok is false when the process is not an `oidc login` background
 // worker of this program, or when the system does not tell.
 func readLoginWorker(pid int) (worker oidcLoginWorker, ok bool) {
+	found, ok := readWorker(pid)
+	return found.oidcLoginWorker, ok && found.kind == loginWorker
+}
+
+// hasExited reports whether process pid has ended and only waits for its
+// parent. The system does not show its program any more.
+func hasExited(pid int) bool {
+	if _, err := os.Readlink("/proc/self/exe"); err != nil {
+		return false
+	}
+	_, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// readWorker reads from the command line of process pid which worker it is.
+// ok is false when the process is not a background worker of this program, or
+// when the system does not tell. A worker that another version started can run
+// from another directory, so the name of the program is what counts.
+func readWorker(pid int) (worker backgroundWorker, ok bool) {
 	proc := "/proc/" + strconv.Itoa(pid)
 	want, err := workerExecutable()
 	if err != nil {
-		return oidcLoginWorker{}, false
+		return backgroundWorker{}, false
 	}
 	// For a moment after its start a process already shows its program, but
 	// still an empty command line. The program is read again each time, as it
@@ -2912,25 +3263,27 @@ func readLoginWorker(pid int) (worker oidcLoginWorker, ok bool) {
 		// An upgrade replaces the file under a running worker, and Linux
 		// then marks its path.
 		program, err := os.Readlink(proc + "/exe")
-		if err != nil || strings.TrimSuffix(program, " (deleted)") != want {
-			return oidcLoginWorker{}, false
+		if err != nil || filepath.Base(strings.TrimSuffix(program, " (deleted)")) != filepath.Base(want) {
+			return backgroundWorker{}, false
 		}
 		if data, err = readCommandLine(proc); err != nil {
-			return oidcLoginWorker{}, false
+			return backgroundWorker{}, false
 		}
 		if len(data) > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			return oidcLoginWorker{}, false
+			return backgroundWorker{}, false
 		}
 	}
 	args := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
-	if len(args) < 3 || args[1] != "oidc" || args[2] != "login" {
-		return oidcLoginWorker{}, false
+	if len(args) < 3 || args[1] != "oidc" || (args[2] != loginWorker && args[2] != awsWorker) {
+		return backgroundWorker{}, false
 	}
-	// startBackgroundRefresh gives every flag but --background-worker a value
-	// of its own. A value, such as the --exec command, is never read as a flag.
+	worker.kind = args[2]
+	// Both commands give every flag but --background-worker a value of its
+	// own. A value, such as the --exec command, is never read as a flag.
+	region := ""
 	for i := 3; i < len(args); i++ {
 		flag := args[i]
 		if flag == "--background-worker" {
@@ -2944,15 +3297,22 @@ func readLoginWorker(pid int) (worker oidcLoginWorker, ok bool) {
 		switch flag {
 		case "--provider-name":
 			worker.name = args[i]
+		case "--region":
+			region = args[i]
+		case "--log-file":
+			worker.logFile = args[i]
 		case "--token-store":
 			worker.tokenStore, worker.tokenStoreSet = args[i], true
 		}
+	}
+	if worker.kind == awsWorker && worker.name == "" {
+		worker.name = "aws-" + region
 	}
 	// A relative path starts at the worker's directory, not at this one's.
 	if ok && worker.tokenStoreSet && !filepath.IsAbs(worker.tokenStore) && !strings.HasPrefix(worker.tokenStore, "~/") {
 		dir, err := os.Readlink(proc + "/cwd")
 		if err != nil {
-			return oidcLoginWorker{}, false
+			return backgroundWorker{}, false
 		}
 		worker.tokenStore = filepath.Join(dir, worker.tokenStore)
 	}
@@ -2998,24 +3358,30 @@ func removeStalePIDFile(pidFile string) error {
 	if _, running := isProcessRunning(pidFile); running {
 		return nil
 	}
-	return os.Remove(pidFile)
+	if err := os.Remove(pidFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // runOIDCStatus shows running background refresh processes.
 func runOIDCStatus(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	tokenStore, _ := cmd.Flags().GetString("token-store")
-	pidFiles, err := loginWorkerOf(cmd, "").listPIDFiles()
+	records, err := loginWorkerOf(cmd, "").allRecords()
 	if err != nil {
 		return err
 	}
 
 	var running []OIDCBackgroundProcess
-	for _, pidFile := range pidFiles {
-		providerName := strings.TrimSuffix(filepath.Base(pidFile), ".pid")
-
-		pid, isRunning := isProcessRunning(pidFile)
-		if !isRunning {
+	var unknown []workerRecord
+	for _, record := range records {
+		pidFile, providerName := record.file, record.name
+		if record.state == processUnknown {
+			unknown = append(unknown, record)
+			continue
+		}
+		if record.state == processEnded {
 			// Clean up stale PID file. A failure here is not fatal to
 			// listing (the next invocation will retry), but it is logged
 			// since a persistently unremovable PID file would otherwise
@@ -3031,9 +3397,14 @@ func runOIDCStatus(cmd *cobra.Command, args []string) error {
 			startTime = info.ModTime()
 		}
 
-		// Try to get log file from provider config, fall back to default
-		logFile := ""
-		if provider, err := loadProvider(tokenStore, providerName); err == nil && provider.LogFile != "" {
+		// The worker knows its log file. A relative path of an earlier
+		// version starts at a directory that does not show here, so try the
+		// provider config then, and fall back to the default.
+		logFile := record.worker.logFile
+		if !filepath.IsAbs(logFile) {
+			logFile = ""
+		}
+		if provider, err := loadProvider(tokenStore, providerName); logFile == "" && err == nil && provider.LogFile != "" {
 			// Provider log file is already stored as absolute path
 			logFile = provider.LogFile
 		}
@@ -3043,19 +3414,24 @@ func runOIDCStatus(cmd *cobra.Command, args []string) error {
 
 		// Try to load refresh status
 		var status *OIDCRefreshStatus
-		if s, err := loadRefreshStatus(tokenStore, providerName); err == nil {
+		if s, err := record.refreshStatus(startTime); err == nil {
 			status = s
 		}
 
 		running = append(running, OIDCBackgroundProcess{
 			Provider:  providerName,
-			PID:       pid,
+			PID:       record.pid,
 			StartedAt: startTime,
 			LogFile:   logFile,
 			Status:    status,
 		})
 	}
 
+	defer func() {
+		for _, record := range unknown {
+			_, _ = fmt.Fprintf(out, "Note: %s\n", record.unknownMessage())
+		}
+	}()
 	if len(running) == 0 {
 		_, _ = fmt.Fprintln(out, "No background refresh processes running.")
 		return nil
@@ -3106,21 +3482,29 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 	stopAll, _ := cmd.Flags().GetBool("all")
 
 	if stopAll {
-		pidFiles, err := loginWorkerOf(cmd, "").listPIDFiles()
+		records, err := loginWorkerOf(cmd, "").allRecords()
 		if err != nil {
 			return err
 		}
-		if len(pidFiles) == 0 {
+		if len(records) == 0 {
 			_, _ = fmt.Fprintln(out, "No background refresh processes running.")
 			return nil
 		}
 
+		slices.SortStableFunc(records, func(a, b workerRecord) int { return strings.Compare(a.name, b.name) })
 		stopped := 0
-		for _, pidFile := range pidFiles {
-			providerName := strings.TrimSuffix(filepath.Base(pidFile), ".pid")
-
-			if err := stopProcess(out, pidFile, providerName); err != nil {
-				fmt.Fprintf(os.Stderr, "  %s: %v\n", providerName, err)
+		for _, record := range records {
+			var err error
+			switch record.state {
+			case processWorker:
+				err = loginWorkerOf(cmd, record.name).stop(out, record.worker.kind)
+			case processUnknown:
+				err = &MessageError{Msg: record.unknownMessage()}
+			default:
+				err = errors.Join(noWorkerError(record.name), removeStalePIDFile(record.file))
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "  %s: %v\n", record.name, err)
 			} else {
 				stopped++
 			}
@@ -3138,24 +3522,58 @@ func runOIDCStop(cmd *cobra.Command, args []string) error {
 		return ErrOIDCMissingProviderArg
 	}
 
-	providerName := args[0]
-	pidFile, ok := loginWorkerOf(cmd, providerName).findPIDFile()
-	if !ok {
-		return noWorkerError(providerName)
-	}
-	return stopProcess(out, pidFile, providerName)
+	return loginWorkerOf(cmd, args[0]).stop(out, "")
 }
 
-// stopProcess stops a process by PID file. A login that replaces the worker
-// meanwhile waits, so the file removed is not that of its new worker.
-func stopProcess(out io.Writer, pidFile, providerName string) error {
-	if _, err := os.Stat(pidFile); err == nil {
-		release, lockErr := lockWorkerPIDFile(pidFile, os.O_CREATE)
-		if lockErr != nil {
-			return lockErr
-		}
-		defer release()
+// stop ends w's background worker. It chooses the PID file and ends the
+// process under the locks that every command which moves or replaces a worker
+// takes, so the worker it ends is the one it chose. A process that is not
+// known to be that worker gets no signal.
+//
+// kind is the command that started the worker. When it is empty, the worker of
+// a login goes before the one of the AWS provider of the same name.
+func (w oidcLoginWorker) stop(out io.Writer, kind string) error {
+	if len(w.records()) == 0 {
+		return noWorkerError(w.name)
 	}
+	release, err := w.lockPIDFiles()
+	if err != nil {
+		return err
+	}
+	defer release()
+	notStopped := noWorkerError(w.name)
+	var workers []workerRecord
+	for _, record := range w.records() {
+		switch record.state {
+		case processWorker:
+			if record.isWorker(kind) {
+				workers = append(workers, record)
+			}
+		case processUnknown:
+			notStopped = errors.Join(notStopped, &MessageError{Msg: record.unknownMessage()})
+		case processEnded:
+			if err := os.Remove(record.file); err != nil && !errors.Is(err, os.ErrNotExist) {
+				notStopped = errors.Join(notStopped, err)
+			}
+		}
+	}
+	if len(workers) == 0 {
+		return notStopped
+	}
+	chosen := max(0, slices.IndexFunc(workers, func(record workerRecord) bool { return record.isWorker(loginWorker) }))
+	if err := stopProcess(out, workers[chosen].file, w.name); err != nil {
+		return err
+	}
+	for _, record := range slices.Delete(workers, chosen, chosen+1) {
+		if record.isWorker(awsWorker) {
+			_, _ = fmt.Fprintf(out, "Note: the worker of 'xkey oidc aws' (PID %d) has the same name and still runs; run this command again to stop it\n", record.pid)
+		}
+	}
+	return nil
+}
+
+// stopProcess stops a process by PID file, whose lock the caller holds.
+func stopProcess(out io.Writer, pidFile, providerName string) error {
 	pid, running := isProcessRunning(pidFile)
 	if !running {
 		// Clean up the stale file; a failed removal doesn't change that
