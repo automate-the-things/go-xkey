@@ -687,6 +687,8 @@ export interface FIDO2DeviceStatus {
   authenticator_available: boolean;
   reason?: string;
   raw_reason?: string;
+  /** Which passkeys are lost when the app closes; absent when they last. */
+  passkey_notice?: string;
 }
 
 export interface HandleInfo {
