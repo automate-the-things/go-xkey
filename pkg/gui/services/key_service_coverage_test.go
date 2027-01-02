@@ -1154,8 +1154,7 @@ func TestKeyService_Coverage_GetSupportedKeyTypes_AllCapabilities(t *testing.T) 
 	assert.Contains(t, result.Purposes, "SECRET")
 	assert.Contains(t, result.Purposes, "HMAC")
 	assert.Contains(t, result.Purposes, "ATTESTATION")
-	assert.Contains(t, result.Algorithms, "ml-dsa-44")
-	assert.Contains(t, result.Algorithms, "ml-kem-512")
+	assert.Equal(t, []string{"rsa", "ecdsa", "ed25519", "aes"}, result.Algorithms)
 }
 
 // ---------------------------------------------------------------------------
