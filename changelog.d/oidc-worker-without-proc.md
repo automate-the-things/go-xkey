@@ -1,0 +1,1 @@
+**oidc**: on a system without `/proc`, such as macOS, `xkey oidc login --background`, `status` and `stop` identify a background worker by the command line and start time the system reports; a process that cannot be identified is still left alone ([#116](https://github.com/automate-the-things/go-xkey/issues/116)).
