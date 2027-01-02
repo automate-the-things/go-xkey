@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { get } from 'svelte/store';
 import {
-  deviceKey, pairedDevices, setDevices, updateDeviceBackend, updateDeviceConnection,
+  deviceKey, pairedDevices, setDevices, updateDeviceBackend, backendChangeCount, updateDeviceConnection,
   type PairedDevice, type PairedDeviceType,
 } from './pairing';
 
@@ -52,7 +52,9 @@ describe('updates of one device among devices of the same name', () => {
   });
 
   it('changes only the backend flag of the device given by type and address', () => {
+    const before = backendChangeCount();
     updateDeviceBackend(phone, true);
+    expect(backendChangeCount()).toBe(before + 1);
     expect(keysWith('isBackend', true)).toEqual([deviceKey(phone)]);
   });
 });

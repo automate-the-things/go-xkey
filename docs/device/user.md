@@ -63,6 +63,19 @@ It binds loopback only by default; see
 [phone-hsm/user.md](../phone-hsm/user.md#when-the-phone-is-not-on-the-same-bus)
 for reaching it from the network and the rest of its flags.
 
+## Use a paired phone as a key backend
+
+In the desktop app, open **Pairing**. Each paired phone has a switch in the
+**Key Backend** column; browser extensions and remote agents have none. Turn
+it on to list the phone with the other key backends in the admin views, and
+turn it off to take it out of that list. The phone stays paired either way,
+and the setting is kept when the app restarts.
+
+The switch moves only after the setting is saved. If the change is refused,
+the switch stays as it was and the app shows the error. When two paired
+phones have the same name, the app refuses the change, because it finds the
+phone by its name and could change the other one.
+
 ## Enroll this machine as a remote agent
 
 On the machine that remote devices enroll with (the master), start the agent
