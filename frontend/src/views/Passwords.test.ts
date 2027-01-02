@@ -294,6 +294,12 @@ describe('A team save', () => {
     return within(await view.findByRole('dialog'));
   }
 
+  // Only the selected team has the button that manages it.
+  async function manageOps(view: View) {
+    if (!view.queryByRole('button', { name: 'Manage Ops' })) await fireEvent.click(await view.findByText('Ops'));
+    return openTeam(view, 'Manage Ops');
+  }
+
   async function addMembers(dialog: Awaited<ReturnType<typeof openTeam>>, ...ids: string[]) {
     for (const id of ids) {
       await fireEvent.input(dialog.getByPlaceholderText('User ID or username'), { target: { value: id } });
@@ -309,7 +315,7 @@ describe('A team save', () => {
   it('names the member that could not be added and saves the others', async () => {
     const service = installTeams([ops], ['carol']);
     const view = renderView();
-    const dialog = await openTeam(view, 'Manage Ops');
+    const dialog = await manageOps(view);
     await addMembers(dialog, 'carol', 'dave');
     await submit(dialog, 'Save');
 
@@ -318,7 +324,7 @@ describe('A team save', () => {
     await waitFor(() => expect(service.ListTeams).toHaveBeenCalledTimes(2));
 
     // The dialog shows what is stored, not what was asked for.
-    const again = await openTeam(view, 'Manage Ops');
+    const again = await manageOps(view);
     await waitFor(() => expect(again.getByText('dave')).toBeInTheDocument());
     expect(again.queryByText('carol')).toBeNull();
   });
@@ -326,7 +332,7 @@ describe('A team save', () => {
   it('names the member that could not be removed and saves the others', async () => {
     const service = installTeams([ops], ['alice']);
     const view = renderView();
-    const dialog = await openTeam(view, 'Manage Ops');
+    const dialog = await manageOps(view);
     await fireEvent.click(dialog.getByRole('button', { name: 'Remove alice' }));
     await fireEvent.click(dialog.getByRole('button', { name: 'Remove bob' }));
     await submit(dialog, 'Save');
@@ -339,7 +345,7 @@ describe('A team save', () => {
   it('names every failed member with what failed for it', async () => {
     installTeams([ops], ['alice', 'carol', 'dave']);
     const view = renderView();
-    const dialog = await openTeam(view, 'Manage Ops');
+    const dialog = await manageOps(view);
     await fireEvent.click(dialog.getByRole('button', { name: 'Remove alice' }));
     await addMembers(dialog, 'carol', 'dave');
     await submit(dialog, 'Save');
@@ -359,13 +365,16 @@ describe('A team save', () => {
 
     expect(messages()).toEqual([{ type: 'error', message: 'Team "Dev" created, but could not add carol' }]);
     expect(service.AddMember.mock.calls).toEqual([['Dev', 'carol'], ['Dev', 'dave']]);
-    expect(await view.findByRole('button', { name: 'Manage Dev' })).toBeInTheDocument();
+    // The list shows the new team with the one member that is stored.
+    const list = within(await view.findByRole('list', { name: 'Teams' }));
+    expect(list.getByText('Dev')).toBeInTheDocument();
+    expect(list.getByText('1')).toBeInTheDocument();
   });
 
   it('shows the success message when every member is saved', async () => {
     installTeams([ops]);
     const view = renderView();
-    const dialog = await openTeam(view, 'Manage Ops');
+    const dialog = await manageOps(view);
     await fireEvent.click(dialog.getByRole('button', { name: 'Remove alice' }));
     await addMembers(dialog, 'carol');
     await submit(dialog, 'Save');
