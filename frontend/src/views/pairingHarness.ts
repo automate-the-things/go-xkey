@@ -26,6 +26,11 @@ export function emitExtension(event: 'extension:paired' | 'extension:unpaired', 
   handlers[event]?.({ payload: { origin } });
 }
 
+/** Delivers the event that the phone with this name connected. */
+export function emitPhoneConnected(name: string, address: string): void {
+  handlers['phone:connected']?.({ payload: { device_name: name, address } });
+}
+
 export function pairings(origins: string[]) {
   return origins.map((o) => ({ paired: true, origin: o, paired_at: '2026-01-03T00:00:00Z' }));
 }
@@ -56,6 +61,7 @@ export async function installBackend(origins: string[] = []): Promise<FakeServic
       Connect: vi.fn(async () => null),
       Disconnect: vi.fn(async () => null),
       Unpair: vi.fn(async () => null),
+      SetDeviceAsBackend: vi.fn(async () => null),
     },
     PairingService: {
       GetExtensionFullStatus: vi.fn(async () => fullStatus(origins)),

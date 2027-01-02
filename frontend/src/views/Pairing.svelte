@@ -14,10 +14,10 @@
   import { mdiPlus, mdiLanConnect, mdiCellphone, mdiPuzzleOutline, mdiDotsVertical } from '$lib/utils/icons';
   import { clickOutside } from '$lib/actions/clickOutside';
   import { navigateTo, appState } from '$lib/stores/app';
-  import { pairedDevices, deviceKey, replaceDevicesOfType, reconcileExtensionDevices, extensionChangeCount, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, removeDevice } from '$lib/stores/pairing';
+  import { pairedDevices, deviceKey, replaceDevicesOfType, reconcileExtensionDevices, extensionChangeCount, updateDeviceConnection, updateDeviceAttestation, updateDeviceBackend, backendChangeCount, removeDevice } from '$lib/stores/pairing';
   import type { PairedDevice, DeviceAttestation, PairedDeviceType, BackendExtensionPairing } from '$lib/stores/pairing';
   import { addNotification } from '$lib/stores/notifications';
-  import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
+  import { isWailsAvailable, callBackend, callBackendVoid, callBackendVoidWithError, callBackendWithError } from '$lib/api/backend';
   import type { BackendPairedDevice } from '$lib/api/backend';
   import { formatRelativeTime } from '$lib/utils/format';
 
@@ -32,11 +32,15 @@
   // Context menu state
   let openMenuKey: string | null = null;
 
+  // Phones whose key backend change is still running, by device key.
+  let backendPending: Record<string, boolean> = {};
+
   const columns: Column[] = [
     { key: 'name', label: 'Name', sortable: true },
     { key: 'type', label: 'Type', width: '120px', sortable: true },
     { key: 'status', label: 'Status', width: '120px', sortable: true },
     { key: 'last_seen', label: 'Last Seen', width: '160px', sortable: true },
+    { key: 'backend', label: 'Key Backend', width: '120px' },
   ];
 
   const typeIcons: Record<string, string> = {
@@ -117,14 +121,17 @@
 
   /**
    * A failed read keeps the last listed phones and reports the error; a
-   * successful empty list clears them.
+   * successful empty list clears them. A key backend change stored while the
+   * read was in flight is newer than the list, so the list is read again.
    */
   async function refreshPhones(): Promise<void> {
+    const before = backendChangeCount();
     const { result, error } = await callBackendWithError<BackendPairedDevice[] | null>('PhoneService', 'ListDevices');
     if (error !== undefined) {
       addNotification('error', `Failed to load paired devices: ${error}`);
       return;
     }
+    if (backendChangeCount() !== before) return refreshPhones();
     const devices = result ?? [];
     replaceDevicesOfType('phone', devices.map((d) => ({
       name: d.name,
@@ -230,6 +237,31 @@
     } else {
       addNotification('error', `Failed to disconnect from ${device.name}`);
     }
+  }
+
+  /**
+   * Makes a phone a key backend, or takes that back. The switch shows the
+   * stored value, so the row changes only after the service saved it. The
+   * service finds the phone by its name, so a name that two phones share is
+   * refused: the change could reach the other phone.
+   */
+  async function handleBackendToggle(device: PairedDevice): Promise<void> {
+    const key = deviceKey(device);
+    if (backendPending[key]) return;
+    if ($pairedDevices.filter((d) => d.type === 'phone' && d.name === device.name).length > 1) {
+      addNotification('error', `Failed to change the key backend setting: more than one paired phone is named ${device.name}`);
+      return;
+    }
+    const enabled = !device.isBackend;
+    backendPending = { ...backendPending, [key]: true };
+    const { ok, error } = await callBackendVoidWithError('PhoneService', 'SetDeviceAsBackend', device.name, enabled);
+    if (ok) {
+      updateDeviceBackend(device, enabled);
+      addNotification('success', enabled ? `${device.name} is now a key backend` : `${device.name} is no longer a key backend`);
+    } else {
+      addNotification('error', `Failed to change the key backend setting of ${device.name}: ${error}`);
+    }
+    backendPending = { ...backendPending, [key]: false };
   }
 
   async function handleAttest(device: PairedDevice): Promise<void> {
@@ -359,6 +391,20 @@
           <span class="text-body-small last-seen">
             {value ? formatRelativeTime(value) : 'Never'}
           </span>
+        {:else if column.key === 'backend'}
+          {#if row.type === 'phone'}
+            <button
+              class="backend-switch"
+              class:backend-on={row._device.isBackend}
+              role="switch"
+              aria-checked={row._device.isBackend}
+              aria-label="Use {row.name} as a key backend"
+              disabled={backendPending[row.id] ?? false}
+              on:click|stopPropagation={() => handleBackendToggle(row._device)}
+            >
+              <span class="backend-thumb"></span>
+            </button>
+          {/if}
         {:else}
           {value ?? ''}
         {/if}
@@ -463,6 +509,46 @@
 
   .last-seen {
     color: var(--color-on-surface-variant);
+  }
+
+  /* Key backend switch: unlike Toggle, it shows only the stored value */
+  .backend-switch {
+    position: relative;
+    display: block;
+    width: 40px;
+    height: 24px;
+    padding: 0;
+    border: 2px solid var(--color-outline);
+    border-radius: var(--radius-full);
+    background-color: var(--color-surface-variant);
+    cursor: pointer;
+    transition: background-color var(--transition-fast);
+  }
+
+  .backend-switch:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+
+  .backend-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background-color: var(--color-outline);
+    transition: transform var(--transition-fast);
+  }
+
+  .backend-on {
+    background-color: var(--color-primary);
+    border-color: var(--color-primary);
+  }
+
+  .backend-on .backend-thumb {
+    transform: translateX(16px);
+    background-color: var(--color-on-primary);
   }
 
   /* Context menu */
