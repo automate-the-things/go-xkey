@@ -17,7 +17,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -261,18 +260,6 @@ func TestApp_PostDataDirStartup_ExpiredPasswordEmitsPasswordExpired(t *testing.T
 	assert.Contains(t, window.Events(), "password:expired")
 	_, err = app.staticpwStore.Get("expired-entry")
 	assert.Error(t, err, "the expired entry must be deleted from the store")
-}
-
-// Deleting a tenant on the connected server reaches the frontend as a
-// tenant-deleted event.
-func TestApp_DeleteTenant_EmitsTenantDeletedEvent(t *testing.T) {
-	app, window, _ := windowedApp(t)
-	connectWiredApp(t, app, newBackendsServer(t, http.StatusOK, `{"backends":[]}`))
-	app.tenantService.SetContext(context.Background())
-
-	require.NoError(t, app.tenantService.DeleteTenant("tenant-a"))
-
-	assert.Contains(t, window.Events(), string(events.EventTenantDeleted))
 }
 
 func TestApp_EmitEvent_ForwardsEventType(t *testing.T) {

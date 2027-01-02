@@ -129,12 +129,6 @@ const (
 	EventPolicyTamperDetected EventType = "policy:tamper_detected"
 )
 
-// Tenant events.
-const (
-	EventTenantCreated EventType = "tenant:created"
-	EventTenantDeleted EventType = "tenant:deleted"
-)
-
 // AutoFill events.
 const (
 	EventAutofillCredentialAccess EventType = "autofill:credential_access"
