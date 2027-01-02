@@ -581,7 +581,7 @@ func (s *AutoFillService) UpdateCredential(id, domain, username, password string
 	belongs := false
 	for i := range entries {
 		if entries[i].ID == id {
-			belongs = credentialMatches(&entries[i], domain, username)
+			belongs = isLoginOf(&entries[i], domain, username)
 			break
 		}
 	}
@@ -688,32 +688,50 @@ func (s *AutoFillService) addCredential(pw staticpw.StaticPassword, stored int) 
 	}
 }
 
-// credentialMatches reports whether entry is a login of username on domain.
-func credentialMatches(entry *StaticPasswordEntry, domain, username string) bool {
-	return entry.URL != "" &&
-		xkms.AutoFillMatchesEntry(domain, entry.URL, entry.MatchPatterns) &&
-		strings.EqualFold(entry.Username, username)
+// isLoginOf reports whether entry is the login that a save or an update of
+// username on domain is about: its URL has exactly this host, and the user name
+// is equal. Filling is wider: it also offers the logins of related domains.
+func isLoginOf(entry *StaticPasswordEntry, domain, username string) bool {
+	return domain != "" && urlHost(entry.URL) == strings.ToLower(domain) && entry.Username == username
+}
+
+// urlHost returns the host of a stored URL in lower case and without the port,
+// written as a browser writes it in location.hostname. A URL may be stored
+// without a scheme. It returns "" when rawURL names no host.
+func urlHost(rawURL string) string {
+	if rawURL == "" {
+		return ""
+	}
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 // existingCredentialResult returns the save result for a login that is already
 // stored, or nil when there is none. It tells whether the stored password is
 // the submitted one and never contains it. When several entries match and none
-// has the submitted password, the one for exactly this host is named.
+// has the submitted password, the first one is named.
 func existingCredentialResult(entries []StaticPasswordEntry, domain, username, password string) *ipc.AutofillResult {
 	var existing *StaticPasswordEntry
-	exact := false
 	for i := range entries {
 		entry := &entries[i]
-		if !credentialMatches(entry, domain, username) {
+		if !isLoginOf(entry, domain, username) {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(entry.Password), []byte(password)) == 1 {
 			return &ipc.AutofillResult{Exists: true}
 		}
-		u, err := url.Parse(entry.URL)
-		entryExact := err == nil && strings.EqualFold(u.Hostname(), domain)
-		if existing == nil || (entryExact && !exact) {
-			existing, exact = entry, entryExact
+		if existing == nil {
+			existing = entry
 		}
 	}
 	if existing == nil {

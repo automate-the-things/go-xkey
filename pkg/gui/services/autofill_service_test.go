@@ -1227,18 +1227,88 @@ func TestAutoFillService_SaveCredential_SeveralMatches(t *testing.T) {
 	svc, _ := newTestAutoFillService(t)
 	parent := &staticpw.StaticPassword{Name: "Parent", Username: "alice", Password: "parent", URL: "https://shop.example"}
 	host := &staticpw.StaticPassword{Name: "Host", Username: "alice", Password: "host", URL: "https://login.shop.example"}
+	second := &staticpw.StaticPassword{Name: "Second", Username: "alice", Password: "second", URL: "https://login.shop.example/other"}
 	require.NoError(t, svc.passwordSvc.store.Add(parent))
 	require.NoError(t, svc.passwordSvc.store.Add(host))
 
-	result, err := svc.SaveCredential("login.shop.example", "alice", "changed", "")
-	require.NoError(t, err)
-	assert.True(t, result.PasswordDiffers)
-	assert.Equal(t, host.ID, result.ExistingID, "the entry of the same host is the one to update")
+	for _, password := range []string{"changed", "parent"} {
+		result, err := svc.SaveCredential("login.shop.example", "alice", password, "")
+		require.NoError(t, err)
+		assert.True(t, result.PasswordDiffers)
+		assert.Equal(t, host.ID, result.ExistingID, "the entry of the same host is the one to update")
+	}
 
-	result, err = svc.SaveCredential("login.shop.example", "alice", "parent", "")
-	require.NoError(t, err)
-	assert.True(t, result.Exists)
-	assert.False(t, result.PasswordDiffers)
+	require.NoError(t, svc.passwordSvc.store.Add(second))
+	for _, password := range []string{"host", "second"} {
+		result, err := svc.SaveCredential("login.shop.example", "alice", password, "")
+		require.NoError(t, err)
+		assert.True(t, result.Exists)
+		assert.False(t, result.PasswordDiffers)
+	}
+}
+
+// TestAutoFillService_CredentialWrite_NamesTheRightLogin checks that a login
+// which only fills on the submitted site, or has a user name in other case, is
+// another login: an update of it is refused, and a save adds a new entry.
+func TestAutoFillService_CredentialWrite_NamesTheRightLogin(t *testing.T) {
+	tests := []struct {
+		name     string
+		entry    staticpw.StaticPassword
+		domain   string
+		username string
+	}{
+		{"parent domain", staticpw.StaticPassword{Username: "alice", URL: "https://example.com"}, "app.example.com", "alice"},
+		{"sibling domain", staticpw.StaticPassword{Username: "alice", URL: "https://login.example.com"}, "app.example.com", "alice"},
+		{"match pattern", staticpw.StaticPassword{Username: "alice", URL: "https://example.org",
+			MatchPatterns: []string{"*.example.com"}}, "app.example.com", "alice"},
+		{"case of the user name", staticpw.StaticPassword{Username: "Bob", URL: "https://example.com"}, "example.com", "bob"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, _ := newTestAutoFillService(t)
+			entry := tt.entry
+			entry.Name, entry.Password = "Stored", "stored"
+			require.NoError(t, svc.passwordSvc.store.Add(&entry))
+			before, err := svc.passwordSvc.ListPasswords()
+			require.NoError(t, err)
+			fills, err := svc.SearchCredentials(tt.domain)
+			require.NoError(t, err)
+			require.Len(t, fills, 1, "the entry still fills on the site")
+
+			_, err = svc.UpdateCredential(entry.ID, tt.domain, tt.username, "new")
+			assert.ErrorIs(t, err, ErrAutoFillNotFound)
+
+			result, err := svc.SaveCredential(tt.domain, tt.username, "new", "")
+			require.NoError(t, err)
+			assert.Equal(t, &ipc.AutofillResult{Saved: true}, result)
+			after, err := svc.passwordSvc.ListPasswords()
+			require.NoError(t, err)
+			assert.Len(t, after, len(before)+1)
+			assert.Subset(t, after, before)
+		})
+	}
+}
+
+func TestAutoFillService_IsLoginOf_Host(t *testing.T) {
+	tests := []struct {
+		url, domain string
+		want        bool
+	}{
+		{"https://example.com", "example.com", true},
+		{"https://Example.com:8443/login?x=1", "example.com", true},
+		{"example.com/login", "EXAMPLE.com", true},
+		{"http://[::1]:8080/", "[::1]", true},
+		{"https://www.example.com", "example.com", false},
+		{"https://example.com", "www.example.com", false},
+		{"https://example.com@other.test", "example.com", false},
+		{"", "", false},
+		{"https://", "", false},
+		{"http://%zz", "example.com", false},
+	}
+	for _, tt := range tests {
+		entry := &StaticPasswordEntry{URL: tt.url, Username: "alice"}
+		assert.Equal(t, tt.want, isLoginOf(entry, tt.domain, "alice"), "%q on %q", tt.url, tt.domain)
+	}
 }
 
 func TestAutoFillService_SaveCredential_RateLimited(t *testing.T) {
