@@ -361,10 +361,12 @@ func TestDeviceStatusCheck_InterruptEndsTheCommand(t *testing.T) {
 	_, device, record := pairedSignerPhone(t)
 	handset := newStatusPhone(t, device.DAK)
 	initiator, responder := attesttest.NewMemTransportPair()
+	waiting, ended := context.WithCancel(context.Background())
+	defer ended()
 	signalled := make(chan error, 1)
 	go func() {
 		// The first message shows that the command is waiting for the phone.
-		_, err := responder.Receive(context.Background())
+		_, err := responder.Receive(waiting)
 		if err == nil {
 			var self *os.Process
 			if self, err = os.FindProcess(os.Getpid()); err == nil {
@@ -377,7 +379,8 @@ func TestDeviceStatusCheck_InterruptEndsTheCommand(t *testing.T) {
 	out, asked, err := statusCheck(t, map[string]*statusLink{"Silent": {MemTransport: initiator}},
 		statusRecord(record, "Silent", handset.key), statusRecord(record, "Office", handset.key))
 
-	require.NoError(t, <-signalled)
+	ended()
+	require.NoError(t, <-signalled, "the command must ask the first phone")
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorIs(t, err, ErrDeviceNotChecked)
 	assert.Equal(t, []string{"Silent"}, asked)
