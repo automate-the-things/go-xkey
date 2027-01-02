@@ -407,7 +407,8 @@ func (s *AppLockService) LockForStartup() {
 }
 
 // Lock sets the app to the locked state. Returns ErrAppLockAlreadyLocked
-// if the app is already locked.
+// if the app is already locked. The app is locked also when the seal of the
+// barrier returns an error; see sealBarrier for what that error says.
 func (s *AppLockService) Lock() error {
 	s.transitionMu.Lock()
 	if s.locked.Load() {
@@ -425,7 +426,7 @@ func (s *AppLockService) Lock() error {
 	s.emitMu.Lock()
 	s.transitionMu.Unlock()
 
-	s.log.Info("app locked", "barrier_sealed", sealErr == nil)
+	s.log.Info("app locked", "barrier_sealed", !errors.Is(sealErr, ErrAppLockBarrierSealFailed))
 	if s.emitFunc != nil {
 		s.emitFunc("app:locked", nil)
 	}
@@ -438,6 +439,9 @@ func (s *AppLockService) Lock() error {
 // sealBarrier seals the barrier so a locked app no longer holds the data
 // encryption key. It reports nil when there is nothing to seal: no barrier
 // is wired, the barrier was never initialized, or it is already sealed.
+// ErrAppLockBarrierSealFailed means that the barrier is still open. When the
+// barrier is closed and only a part of the seal failed, such as the write of
+// its audit event, the error of Seal is returned as it is.
 func (s *AppLockService) sealBarrier() error {
 	if s.barrierSvc == nil {
 		return nil
@@ -446,6 +450,10 @@ func (s *AppLockService) sealBarrier() error {
 		return nil
 	}
 	if err := s.barrierSvc.Seal(); err != nil {
+		if !s.barrierSvc.IsUnsealed() {
+			s.log.Error("app lock: barrier sealed with an error", "error", err)
+			return err
+		}
 		s.log.Error("app lock: barrier seal failed", "error", err)
 		return &SentinelCauseError{Sentinel: ErrAppLockBarrierSealFailed, Cause: err}
 	}

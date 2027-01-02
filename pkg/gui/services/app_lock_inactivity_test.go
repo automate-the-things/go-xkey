@@ -24,6 +24,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // barrierCredential is the credential that unseals the barrier — the one the
@@ -236,6 +238,34 @@ func TestAppLockService_LockReportsSealFailure(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrAppLockBarrierSealFailed))
 	assert.True(t, errors.Is(err, sealErr), "the cause must survive for diagnosis")
 	assert.True(t, svc.IsLocked(), "the app must be locked even when the seal fails")
+}
+
+func TestAppLockService_LockWithTheAuditTrailBehindTheBarrier(t *testing.T) {
+	barrier, trail := newBarrierWithTrail(t)
+	svc := NewAppLockService(NewPINService(), barrier)
+
+	require.NoError(t, svc.Lock())
+	assert.True(t, svc.IsLocked())
+	require.False(t, barrier.IsUnsealed())
+
+	assert.Len(t, sealEvents(t, barrier, trail), 1)
+}
+
+// A barrier that closed without its audit event holds no key, so the error of
+// Lock is that of the event and not the one of a barrier that stayed open.
+func TestAppLockService_LockReportsALostSealEvent(t *testing.T) {
+	barrier := newTestBarrierService(t)
+	require.NoError(t, barrier.Initialize(barrierCredential, "passphrase"))
+	barrier.SetAuditLogger(newFailingAuditStore(t, errors.New("test sink fault")))
+	svc := NewAppLockService(NewPINService(), barrier)
+
+	err := svc.Lock()
+
+	var writeErr *audit.ErrAuditWriteFailed
+	require.ErrorAs(t, err, &writeErr)
+	assert.NotErrorIs(t, err, ErrAppLockBarrierSealFailed)
+	assert.True(t, svc.IsLocked())
+	assert.False(t, barrier.IsUnsealed())
 }
 
 // TestAppLockService_LockWithoutBarrierSucceeds covers an installation with
