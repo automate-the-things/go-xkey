@@ -159,7 +159,7 @@ func TestTPMPolicyCommands_LocalSignedBranchUpdate(t *testing.T) {
 // service holds it.
 func localPolicy(t *testing.T, session *localtpm.Host, name string) *transport.TPMPolicy {
 	t.Helper()
-	p, err := session.Policies.TPMPolicyGet(t.Context(), &transport.TPMPolicyRequest{Name: name})
+	p, err := session.TPMPolicyGet(t.Context(), &transport.TPMPolicyRequest{Name: name})
 	require.NoError(t, err)
 	return p
 }
