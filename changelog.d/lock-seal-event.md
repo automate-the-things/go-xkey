@@ -1,0 +1,1 @@
+**gui**: locking the app no longer reports a failure when the barrier was closed ([#227](https://github.com/automate-the-things/go-xkey/issues/227)). The audit event of the seal is stored before the barrier closes, and an event that cannot be stored is reported as such, not as a barrier that is still open.
