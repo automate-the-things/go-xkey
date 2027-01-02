@@ -24,27 +24,49 @@ import (
 // ContentSecurityPolicy is applied to every response the Wails asset server
 // serves for the main application window.
 //
-// This is deliberately narrower than a full application CSP (script-src,
-// style-src, connect-src, img-src and friends are left unset, i.e.
-// unrestricted): the app's Svelte build uses inline style attributes
-// throughout, xterm.js (the SSH console) and Vite's dev server may need
-// worker/eval affordances, and none of that could be exercised against a
-// running GUI from this change's environment to confirm a stricter policy
-// would not break them. What is verified and directly addresses go-xkms#1274
-// is the frame policy: the only <iframe> in the app is the API Explorer
-// response preview (APIExplorer.svelte), which renders untrusted fetched
-// HTML via srcdoc -- an about:srcdoc document -- and nothing else in the
-// app opens a nested browsing context of any kind.
+// Every part of the window comes from the program itself: 'self' is the asset
+// server's own origin. What a directive allows beyond 'self' is there for
+// the code its reason names, and for nothing else:
 //
-//   - frame-src 'self' about: data: -- permits the srcdoc preview
-//     (about:srcdoc) and blocks every other frame source outright; combined
-//     with the iframe's own sandbox policy (see
-//     xkey/frontend/src/lib/utils/sandboxPolicy.ts) this is defense in
-//     depth, not the primary control.
+//   - default-src 'self' -- the rule for each kind of part that has no
+//     directive of its own (workers, media, manifests and prefetches).
+//   - script-src 'self' -- the bundle is one module file, and Wails adds its
+//     runtime and its bridge as files (/wails/runtime.js and /wails/ipc.js),
+//     not as inline scripts. Wails sends results and events to the page
+//     through the web view's own script call, which no page policy governs.
+//     Neither the bundle nor xterm.js evaluates text as code, so there is no
+//     'unsafe-inline' and no 'unsafe-eval'.
+//   - style-src 'self' 'unsafe-inline' -- the Svelte components set style
+//     attributes, and xterm.js (the SSH console) writes style elements for
+//     its colors and its cell size.
+//   - img-src 'self' data: -- a page in the API Explorer preview can hold
+//     its pictures in itself; a data: address makes no request.
+//   - font-src 'self' -- the fonts are files of the bundle.
+//   - connect-src 'self' ws://127.0.0.1:* -- the SSH console connects to the
+//     WebSocket server that the program opens on the loopback address, on a
+//     port the system picks (services.SSHConsoleService).
+//   - frame-src 'self' about: data: -- the only <iframe> in the app is the
+//     API Explorer response preview (APIExplorer.svelte), which renders
+//     untrusted fetched HTML via srcdoc (about:srcdoc). Every other frame
+//     source is blocked outright; combined with the iframe's own sandbox
+//     policy (see frontend/src/lib/utils/sandboxPolicy.ts) this is defense
+//     in depth, not the primary control. A srcdoc document inherits this
+//     whole policy, so a previewed answer loads none of the scripts, styles,
+//     fonts and pictures that it names on a server.
 //   - object-src 'none' -- the app never uses <object>/<embed>/<applet>.
 //   - base-uri 'self' -- the app never uses <base>; this prevents a markup
 //     injection from retargeting relative asset URLs.
-const ContentSecurityPolicy = "frame-src 'self' about: data:; object-src 'none'; base-uri 'self'"
+//
+// frontend/index.html carries the same policy, for the Vite dev server.
+const ContentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; " +
+	"font-src 'self'; " +
+	"connect-src 'self' ws://127.0.0.1:*; " +
+	"frame-src 'self' about: data:; " +
+	"object-src 'none'; " +
+	"base-uri 'self'"
 
 // cspMiddleware sets ContentSecurityPolicy on every response served by the
 // Wails asset server, then delegates to next.

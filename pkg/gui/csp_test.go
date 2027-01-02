@@ -16,9 +16,13 @@ package gui
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestCSPMiddleware_SetsHeaderAndDelegates verifies cspMiddleware stamps the
@@ -56,4 +60,37 @@ func TestCSPMiddleware_AppliesEvenWhenNextWritesNoHeader(t *testing.T) {
 
 	assert.Equal(t, ContentSecurityPolicy, rec.Header().Get("Content-Security-Policy"))
 	assert.Equal(t, "asset", rec.Body.String())
+}
+
+// TestContentSecurityPolicy_PartsFromTheProgramOnly verifies that each kind
+// of part the window loads comes from the program itself, that the policy
+// allows beyond that only what a screen needs, and that the page carries the
+// same policy as the header.
+func TestContentSecurityPolicy_PartsFromTheProgramOnly(t *testing.T) {
+	got := map[string][]string{}
+	for _, directive := range strings.Split(ContentSecurityPolicy, ";") {
+		fields := strings.Fields(directive)
+		require.NotEmpty(t, fields, "the policy has an empty directive")
+		require.NotContains(t, got, fields[0], "a browser ignores a directive's second occurrence")
+		got[fields[0]] = fields[1:]
+	}
+
+	want := map[string][]string{
+		"default-src": {"'self'"},
+		"script-src":  {"'self'"},
+		"style-src":   {"'self'", "'unsafe-inline'"},
+		"img-src":     {"'self'", "data:"},
+		"font-src":    {"'self'"},
+		"connect-src": {"'self'", "ws://127.0.0.1:*"},
+		"frame-src":   {"'self'", "about:", "data:"},
+		"object-src":  {"'none'"},
+		"base-uri":    {"'self'"},
+	}
+	assert.Equal(t, want, got)
+
+	page, err := os.ReadFile(filepath.Join("..", "..", "frontend", "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(page),
+		`<meta http-equiv="Content-Security-Policy" content="`+ContentSecurityPolicy+`" />`,
+		"frontend/index.html must carry the same policy")
 }

@@ -150,6 +150,51 @@ file for the full comment. "—" means the type has no doc comment.)
   a documented reason in `unmappedGUIConfigDataFields`. Rebuilding `GUIConfig` from the DTO alone would
   silently zero both fields on every save.
 
+## Parts of the window and the content policy
+
+Every script, style, font and picture of the window is in the program. Three
+things keep it so.
+
+**The content policy.** `ContentSecurityPolicy` (`pkg/gui/csp.go`) is set by
+`cspMiddleware` on every answer of the Wails asset server, and
+`frontend/index.html` carries the same text for the Vite dev server.
+`TestContentSecurityPolicy_PartsFromTheProgramOnly` (`csp_test.go`) fails when
+the two differ or when a directive allows more than this:
+
+| Directive | Allows | Why |
+|---|---|---|
+| `default-src` | `'self'` | The rule for each kind of part with no directive of its own, such as workers and media |
+| `script-src` | `'self'` | The bundle is a file, and Wails adds `/wails/runtime.js` and `/wails/ipc.js` as files. Nothing needs `'unsafe-inline'` or `'unsafe-eval'` |
+| `style-src` | `'self' 'unsafe-inline'` | Svelte components set style attributes, and xterm.js writes style elements for the SSH console |
+| `img-src` | `'self' data:` | A page in the API Explorer preview can hold its pictures in itself |
+| `font-src` | `'self'` | The fonts are files of the bundle |
+| `connect-src` | `'self' ws://127.0.0.1:*` | The SSH console connects to the WebSocket server that `SSHConsoleService` opens on the loopback address, on a port the system picks |
+| `frame-src` | `'self' about: data:` | The API Explorer shows an answer in an `<iframe srcdoc>` |
+| `object-src` | `'none'` | The window has no plugin content |
+| `base-uri` | `'self'` | Injected markup cannot move the relative addresses of the page |
+
+A `srcdoc` document inherits the policy of the page, so a previewed answer
+loads none of the parts that it names on a server. The `sandbox` attribute of
+that frame (`frontend/src/lib/utils/sandboxPolicy.ts`) is the first guard, and
+the policy is the second one. The policy does not govern a link that
+opens a new window when the user clicks it. Requests that the Go services make are not under this policy either.
+
+**The build check.** `noOutsideParts` (`frontend/vite.config.ts`) fails
+`vite build` when a stylesheet, a script or a page names an outside address as
+a part to load, and the error has the file and the address. An address in text
+or in a link for the user is not a part.
+
+**The fonts.** `frontend/src/main.ts` imports Inter and JetBrains Mono from
+`@fontsource/*`, each in the weights 400, 500, 600 and 700. To use another
+weight, add its import there; without it the browser draws the nearest one.
+Font files always stay files: `assetsInlineLimit` in `vite.config.ts` keeps
+them from becoming `data:` addresses, which `font-src` refuses. The build
+writes the license text of both packages into the third-party notices.
+
+`frontend/tests/e2e/no-outside-request.spec.ts` opens each screen and the
+preview of an answer with every outside address refused, and fails on a
+request to one.
+
 ## Errors — `pkg/gui/errors.go`
 
 GUI-lifecycle sentinels: `ErrWindowCreate`, `ErrWindowShow`, `ErrWindowHide`,
@@ -217,7 +262,7 @@ make test-gui TEST_FLAGS="-race -run 'TestLocalAppAccess'"
 ## Design system
 
 The tokens below are defined in `frontend/src/app.css` (light theme `:root` at
-`:47` onwards, dark theme `[data-theme="dark"]` at `:257`) and
+`:45` onwards, dark theme `[data-theme="dark"]` at `:255`) and
 `frontend/tailwind.config.js`; those files win where this page differs.
 
 This design system ensures visual parity between the xKey Desktop GUI and the Android app. All colors, typography, spacing, and component styles are derived from the Android implementation.
