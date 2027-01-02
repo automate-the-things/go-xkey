@@ -103,15 +103,8 @@ func runRefusedAWSWorker(t *testing.T, store string) error {
 
 	done := make(chan error, 1)
 	go func() { done <- runAWSBackgroundWorker(cmd, nil) }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(5 * time.Second):
-		close(stop)
-		<-done
-		t.Fatal("the worker started to refresh")
-		return nil
-	}
+	defer close(stop) // ends a worker that refreshes instead
+	return requireReceive(t, done, "the worker to refuse the session instead of refreshing")
 }
 
 // TestRunAWSBackgroundWorker_HardwareSessionWithoutItsHolderIsRefused also

@@ -82,19 +82,14 @@ func runAWSWorkerForOneRefresh(t *testing.T, provider *awstest.Provider, store s
 	before := acceptedRequests(provider)
 	done := make(chan error, 1)
 	go func() { done <- runAWSBackgroundWorker(cmd, nil) }()
-	refreshed := assert.Eventually(t, func() bool { return acceptedRequests(provider) > before },
-		20*time.Second, 10*time.Millisecond, "the worker did not refresh")
+	refreshed := waitUntil(t, done, func() bool { return acceptedRequests(provider) > before })
 	// The loop sees stop only between ticks, so the refresh is finished first.
 	close(stop)
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(20 * time.Second):
-		t.Fatal("the worker did not stop")
+	if refreshed == nil {
+		require.NoError(t, requireReceive(t, done, "the worker to stop"))
 	}
 	log, err := os.ReadFile(logFile)
-	require.NoError(t, err)
-	require.True(t, refreshed, "worker log:\n%s", log)
+	require.NoError(t, errors.Join(refreshed, err), "the worker did not refresh; worker log:\n%s", log)
 	return string(log)
 }
 

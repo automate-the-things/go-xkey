@@ -144,13 +144,17 @@ func requireAWSTPMRefreshFails(t *testing.T, provider *awstest.Provider, client 
 		done <- runAWSAutoRefreshWithWriter(client, session.RefreshToken, "us-east-1", "dev", "", "none", "",
 			filepath.Join(t.TempDir(), "session"), "", 50*time.Millisecond, failed, stop)
 	}()
-	select {
-	case <-failed.reached:
-	case <-time.After(20 * time.Second):
-		t.Error("the refresh loop reported no error")
-	}
+	err = waitUntil(t, done, func() bool {
+		select {
+		case <-failed.reached:
+			return true
+		default:
+			return false
+		}
+	})
 	close(stop)
-	require.NoError(t, <-done)
+	require.NoError(t, err, "the refresh loop reported no error")
+	require.NoError(t, requireReceive(t, done, "the refresh loop to stop"))
 	assert.Contains(t, failed.String(), want.Error())
 	assert.NotContains(t, failed.String(), "Credentials refreshed")
 	assert.Len(t, provider.Requests(), before, "no request, and so no proof by another key")
@@ -204,9 +208,10 @@ func TestRunAWSLogin_TPMKey_LoginAndRefreshVerifiedByTheProvider(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() { done <- finishAWSLogin(t, h, cmd) }()
-	assert.Eventually(t, func() bool { return acceptedRequests(provider) >= 2 }, 20*time.Second, 10*time.Millisecond)
+	refreshed := waitUntil(t, done, func() bool { return acceptedRequests(provider) >= 2 })
 	close(stop)
-	require.NoError(t, <-done)
+	require.NoError(t, refreshed, "the login did not refresh")
+	require.NoError(t, requireReceive(t, done, "the login to stop"))
 
 	session, err := loadAWSSession(&cobra.Command{}, store)
 	require.NoError(t, err)
@@ -760,13 +765,15 @@ func TestRunAWSBackgroundWorker_TPMKey_ReopensTheKeyFromTheSession(t *testing.T)
 		}
 		return errors.Join(err, device.Close())
 	}
-	var provisionErr error
-	require.Eventually(t, func() bool {
-		if provisionErr = provision(); provisionErr != nil {
-			t.Logf("provision the swtpm: %v", provisionErr)
+	lastErr := ""
+	requireUntil(t, nil, "the swtpm to be provisioned", func() bool {
+		err := provision()
+		if err != nil && err.Error() != lastErr {
+			lastErr = err.Error()
+			t.Logf("provision the swtpm: %v", err)
 		}
-		return provisionErr == nil
-	}, 30*time.Second, 250*time.Millisecond)
+		return err == nil
+	})
 	provider := awstest.NewProvider(t)
 	h := useAWSProvider(t, provider)
 	store := filepath.Join(t.TempDir(), "session")
@@ -799,22 +806,28 @@ func startAWSSwtpm(t *testing.T, stateDir string) (stop func()) {
 			"--flags", "startup-clear,not-need-init")
 		cmd.Stdout, cmd.Stderr = &out, &out
 		require.NoError(t, cmd.Start())
-		exited := make(chan struct{})
+		exited, ended := make(chan struct{}), make(chan error, 1)
 		go func() {
 			defer close(exited)
-			_ = cmd.Wait()
+			ended <- cmd.Wait()
 		}()
 		stop := func() {
 			_ = cmd.Process.Kill()
 			<-exited
 		}
-		if awsSwtpmListens(cmd.Process.Pid, port, exited) {
+		// The process itself must listen on both ports, so that a port of
+		// another process is never taken for swtpm's.
+		err := waitUntil(t, ended, func() bool {
+			return processOwnsListener(cmd.Process.Pid, port) && processOwnsListener(cmd.Process.Pid, port+1)
+		})
+		if err == nil {
 			t.Cleanup(stop)
 			t.Setenv("TPM_DEVICE_PATH", fmt.Sprintf("tcp://127.0.0.1:%d", port))
 			return stop
 		}
 		stop()
-		t.Logf("swtpm did not listen on ports %d and %d:\n%s", port, port+1, out.String())
+		t.Logf("swtpm did not listen on ports %d and %d: %v\n%s", port, port+1, err, out.String())
+		require.NotErrorIs(t, err, errWaitLimit)
 	}
 	t.Fatal("swtpm never served two adjacent loopback ports")
 	return nil
@@ -839,22 +852,6 @@ func freeAWSSwtpmPorts(t *testing.T) int {
 	}
 	t.Fatal("no two adjacent free loopback ports")
 	return 0
-}
-
-// awsSwtpmListens waits until the process pid itself listens on port and the
-// next one, so that a port of another process is never taken for swtpm's.
-func awsSwtpmListens(pid, port int, exited <-chan struct{}) bool {
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		select {
-		case <-exited:
-			return false
-		default:
-		}
-		if processOwnsListener(pid, port) && processOwnsListener(pid, port+1) {
-			return true
-		}
-	}
-	return false
 }
 
 // processOwnsListener reports whether pid holds the socket that listens on port

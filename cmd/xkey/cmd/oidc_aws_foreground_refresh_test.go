@@ -69,21 +69,26 @@ func startForegroundAWSLogin(t *testing.T, sessionStore string, change func(*aws
 	return login
 }
 
+// ended returns a channel that gets the login's error when the login ends.
+func (l *foregroundAWSLogin) ended() <-chan error {
+	ended := make(chan error, 1)
+	go func() {
+		<-l.run.done
+		ended <- l.run.err
+	}()
+	return ended
+}
+
 // finish waits until the server has answered count refreshes, ends the login
 // and returns the refresh tokens the server was shown.
 func (l *foregroundAWSLogin) finish(t *testing.T, count int) []string {
 	t.Helper()
-	refreshed := assert.Eventually(t, func() bool { return len(l.server.refreshTokens()) >= count },
-		20*time.Second, 10*time.Millisecond, "the login did not refresh %d times", count)
+	refreshed := waitUntil(t, l.ended(), func() bool { return len(l.server.refreshTokens()) >= count })
 	// The loop sees stop only between ticks, so the refresh is finished first.
 	l.stop()
-	select {
-	case <-l.run.done:
-		require.NoError(t, l.run.err)
-	case <-time.After(20 * time.Second):
-		t.Fatal("the login did not stop")
-	}
-	require.True(t, refreshed)
+	require.NoError(t, refreshed, "the login did not refresh %d times", count)
+	requireReceive(t, l.run.done, "the login to stop")
+	require.NoError(t, l.run.err)
 	return l.server.refreshTokens()
 }
 
@@ -163,16 +168,15 @@ func TestRunAWSLogin_SoftwareResultWithoutAKeyFails(t *testing.T) {
 func TestRunAWSLogin_ForegroundRefreshLeavesAnotherLoginAlone(t *testing.T) {
 	sessionStore := filepath.Join(t.TempDir(), "session")
 	login := startForegroundAWSLogin(t, sessionStore, nil)
-	saved := assert.Eventually(t, func() bool {
+	requireUntil(t, login.ended(), "the first refresh to be saved", func() bool {
 		session, err := loadAWSSession(&cobra.Command{}, sessionStore)
 		return err == nil && session.RefreshToken == awsRotatedToken(1)
-	}, 20*time.Second, 10*time.Millisecond, "the first refresh was not saved")
+	})
 
 	other := AWSStoredSession{Region: "eu-west-1", Profile: "other", RefreshToken: "other-login"}
 	require.NoError(t, storeAWSSession(&cobra.Command{}, sessionStore, other))
 	login.finish(t, len(login.server.refreshTokens())+1)
 
-	require.True(t, saved)
 	stored, err := loadAWSSession(&cobra.Command{}, sessionStore)
 	require.NoError(t, err)
 	assert.Equal(t, other, *stored)

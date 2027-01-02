@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -275,7 +276,7 @@ func storedSession(t *testing.T, store string) string {
 }
 
 // startWorker runs worker until it ends by itself or the test does.
-func startWorker(t *testing.T, worker *cobra.Command) <-chan error {
+func startWorker(t *testing.T, worker *cobra.Command) chan error {
 	t.Helper()
 	stop := withRefreshLoopStop(t)
 	done, ended := make(chan error, 1), make(chan struct{})
@@ -337,10 +338,10 @@ func TestBackgroundWorker_StopsWhenItsSessionIsReplaced(t *testing.T) {
 			sendTick(t, ticks, done)
 			<-arrived
 			release()
-			require.Eventually(t, func() bool {
+			requireUntil(t, done, "the second refresh to be recorded", func() bool {
 				status, err := loadRefreshStatus(store, "corp")
 				return err == nil && status.RefreshCount == 2 && status.LastStatus == "success"
-			}, 20*time.Second, 5*time.Millisecond)
+			})
 			requests := first.tokenRequests()
 			require.Len(t, requests, 3)
 			assert.Equal(t, "refresh-1", requests[1].Get("refresh_token"))
@@ -401,14 +402,14 @@ func TestBackgroundWorker_GoesOnAfterAManualRefresh(t *testing.T) {
 	require.NoError(t, runOIDCRefresh(cmd, nil))
 	want := storedSession(t, store)
 	release()
-	require.Eventually(t, func() bool {
+	requireUntil(t, done, "the worker to record that its refresh was not kept", func() bool {
 		status, err := loadRefreshStatus(store, "corp")
 		return err == nil && status.LastStatus == "error"
-	}, 20*time.Second, 5*time.Millisecond)
+	})
 	assert.Equal(t, want, storedSession(t, store))
 
 	sendTick(t, ticks, done)
-	require.Eventually(t, func() bool { return len(idp.tokenRequests()) == 4 }, 20*time.Second, 5*time.Millisecond)
+	requireUntil(t, done, "token request 4", func() bool { return len(idp.tokenRequests()) == 4 })
 	assert.Equal(t, "refresh-3", idp.tokenRequests()[3].Get("refresh_token"))
 }
 
@@ -480,7 +481,7 @@ func TestBackgroundWorker_TakesARotatedSecret(t *testing.T) {
 	ticks := withRefreshTicks(t)
 	done := startWorker(t, worker)
 	sendTick(t, ticks, done)
-	require.Eventually(t, func() bool { return len(idp.tokenRequests()) == 2 }, 20*time.Second, 5*time.Millisecond)
+	requireUntil(t, done, "token request 2", func() bool { return len(idp.tokenRequests()) == 2 })
 	assert.Equal(t, "rotated-made-up-secret", idp.tokenRequests()[1].Get("client_secret"))
 }
 
@@ -495,15 +496,25 @@ func changeSavedProviders(t *testing.T, store string, change func(config *OIDCCo
 }
 
 // waitForRefresh waits until the worker of corp has recorded refresh number
-// count and returns the status it recorded.
-func waitForRefresh(t *testing.T, store string, count int) *OIDCRefreshStatus {
+// count and returns the status it recorded. The worker may end right after that
+// refresh: its result is then still in done for the test.
+func waitForRefresh(t *testing.T, store string, done chan error, count int) *OIDCRefreshStatus {
 	t.Helper()
-	var status *OIDCRefreshStatus
-	require.Eventually(t, func() bool {
-		var err error
-		status, err = loadRefreshStatus(store, "corp")
-		return err == nil && status.RefreshCount == count
-	}, 20*time.Second, 5*time.Millisecond)
+	recorded := func() (*OIDCRefreshStatus, bool) {
+		status, err := loadRefreshStatus(store, "corp")
+		return status, err == nil && status.RefreshCount == count
+	}
+	err := waitUntil(t, done, func() bool {
+		_, ok := recorded()
+		return ok
+	})
+	status, ok := recorded()
+	var ended *endedEarlyError
+	if errors.As(err, &ended) && ok {
+		done <- ended.err
+		return status
+	}
+	require.NoError(t, err, "the worker did not record refresh %d", count)
 	return status
 }
 
@@ -528,7 +539,7 @@ func TestBackgroundWorker_StopsWhenItsProviderIsReplacedWhileItRuns(t *testing.T
 			ticks := withRefreshTicks(t)
 			done := startWorker(t, worker)
 			sendTick(t, ticks, done)
-			require.Equal(t, "success", waitForRefresh(t, store, 1).LastStatus)
+			require.Equal(t, "success", waitForRefresh(t, store, done, 1).LastStatus)
 			want := storedSession(t, store)
 
 			changeSavedProviders(t, store, func(config *OIDCConfig) {
@@ -536,7 +547,7 @@ func TestBackgroundWorker_StopsWhenItsProviderIsReplacedWhileItRuns(t *testing.T
 				tt.change(config, other.URL)
 			})
 			sendTick(t, ticks, done)
-			status := waitForRefresh(t, store, 2)
+			status := waitForRefresh(t, store, done, 2)
 			assert.Equal(t, "error", status.LastStatus)
 			assert.Contains(t, status.LastError, ErrOIDCProviderChanged.Error())
 			assert.Len(t, first.tokenRequests(), 2, "only the login's request and the first refresh")
@@ -559,7 +570,7 @@ func TestBackgroundWorker_TakesASecretRotatedWhileItRuns(t *testing.T) {
 	for i, secret := range []string{testClientSecret, "rotated-made-up-secret"} {
 		changeSavedProviders(t, store, func(config *OIDCConfig) { config.Providers[0].ClientSecret = secret })
 		sendTick(t, ticks, done)
-		require.Equal(t, "success", waitForRefresh(t, store, i+1).LastStatus)
+		require.Equal(t, "success", waitForRefresh(t, store, done, i+1).LastStatus)
 		requests := idp.tokenRequests()
 		require.Len(t, requests, i+2)
 		assert.Equal(t, secret, requests[i+1].Get("client_secret"))
@@ -578,18 +589,18 @@ func TestBackgroundWorker_SkipsARefreshWithoutAReadableProvider(t *testing.T) {
 	ticks := withRefreshTicks(t)
 	done := startWorker(t, worker)
 	sendTick(t, ticks, done)
-	require.Equal(t, "success", waitForRefresh(t, store, 1).LastStatus)
+	require.Equal(t, "success", waitForRefresh(t, store, done, 1).LastStatus)
 
 	require.NoError(t, os.WriteFile(path, []byte("{"), 0600))
 	sendTick(t, ticks, done)
-	status := waitForRefresh(t, store, 2)
+	status := waitForRefresh(t, store, done, 2)
 	assert.Equal(t, "error", status.LastStatus)
 	assert.Contains(t, status.LastError, ErrOIDCConfigLoadFailed.Error())
 	assert.Len(t, idp.tokenRequests(), 2)
 
 	require.NoError(t, os.WriteFile(path, saved, 0600))
 	sendTick(t, ticks, done)
-	assert.Equal(t, "success", waitForRefresh(t, store, 3).LastStatus)
+	assert.Equal(t, "success", waitForRefresh(t, store, done, 3).LastStatus)
 	assert.Len(t, idp.tokenRequests(), 3)
 }
 
