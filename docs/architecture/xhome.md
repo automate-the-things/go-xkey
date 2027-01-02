@@ -7,7 +7,7 @@ The `xhome` package (`pkg/xhome`) provides unified path resolution for xKey. Eve
 
 ## Resolution Order
 
-`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go:161`):
+`Resolve()` probes four strategies in order and returns the first valid candidate (`resolve`, `pkg/xhome/xhome.go`):
 
 | Priority | Strategy | Path | Notes |
 |----------|----------|------|-------|

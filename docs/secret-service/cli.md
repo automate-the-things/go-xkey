@@ -68,6 +68,11 @@ Secret Service daemon started
 On `SIGINT`/`SIGTERM` it prints `Shutting down Secret Service daemon...`
 and exits. It first waits for changes of the store that are still in progress,
 for 10 seconds at most. If a change takes longer, the command returns an error.
+Such a change can be lost, because the command then closes the store and ends.
+Each record in the store stays whole: it is the old one or the new one, never a
+part of one. The deletion of a collection needs several writes, and only some of
+them may be done: some items of it can still be stored. The collection is then
+listed again, with these items, after the daemon starts again and is unlocked.
 The bus name stays taken until that change is over, and is freed at the latest
 when the process ends.
 
