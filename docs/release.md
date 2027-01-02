@@ -136,6 +136,9 @@ the CLI binaries that also passed the look-up test.
   stopped, it adds the `.sha256` file when the binary is the one the run built,
   and otherwise uploads the files again. The job stays red while a variant is
   incomplete.
+- **When only the SBOM of a variant is missing**, the binary and its `.sha256`
+  file stay as they are. A run that built the same binary adds the SBOM. Any
+  other run publishes the other variants, then ends red and names the binary.
 
 `scripts/release-publish.sh` makes these decisions, and
 `make release-publish-selftest` (in `make lint-gates`) tests it, the publishing

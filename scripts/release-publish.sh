@@ -31,6 +31,8 @@
 # both fully uploaded, and the file holds the binary's SHA-256. ACTION is:
 #   keep      it is complete, and is not replaced
 #   sbom      it is complete but for the SBOM, which this run has
+#   no-sbom   the same, but this run did not build that binary, so it has no
+#             SBOM for it: nothing is changed, and check fails
 #   checksum  the binary in the release is the one of this run: only its
 #             .sha256 file is added or put right (and a line with sbom when
 #             the SBOM is not there either)
@@ -135,8 +137,7 @@ decide() {
 		elif [ "$theirs" = "$ours" ]; then
 			echo "sbom $name"
 		else
-			echo "release-publish: the release has no SBOM for $name, and this run built another binary" >&2
-			echo "keep $name"
+			echo "no-sbom $name"
 		fi
 	elif [ "$publish" = 1 ] && [ "$theirs" = "$ours" ]; then
 		echo "checksum $name"
@@ -192,7 +193,7 @@ actions() {
 has() {
 	case $1:$2 in
 	planned:missing | planned:remove) return 1 ;;
-	planned:* | published:keep | published:sbom) return 0 ;;
+	planned:* | published:keep | published:sbom | published:no-sbom) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -217,11 +218,19 @@ notes() {
 }
 
 check() {
-	local action name missing=''
+	local action name missing='' bare='' fault=''
 	while read -r action name; do
-		if [ "$action" != keep ]; then missing="$missing $name ($action)"; fi
+		case $action in
+		keep) ;;
+		no-sbom) bare="$bare $name" ;;
+		*) missing="$missing $name ($action)" ;;
+		esac
 	done <"$1"
-	[ -z "$missing" ] || die "the release does not have every variant whole:$missing"
+	if [ -n "$missing" ]; then fault="the release does not have every variant whole:$missing"; fi
+	if [ -n "$bare" ]; then
+		fault="${fault:+$fault; }the release has no SBOM for these files:$bare; only a run that builds the same binary can add it"
+	fi
+	[ -z "$fault" ] || die "$fault"
 }
 
 usage() {

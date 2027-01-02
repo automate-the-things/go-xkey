@@ -302,8 +302,9 @@ released "$DESKTOP"
 released "$DESKTOP.sha256"
 equal "only the SBOM is missing" "$(plan)" "$(all upload "$DESKTOP" sbom)"
 hand_over "$DESKTOP" "a later build"
-equal "only the SBOM is missing, and the build is another" "$(plan)" "$(all upload "$DESKTOP" keep)"
-contains "only the SBOM is missing, and the build is another" "$(cat "$CASE/errors")" "no SBOM for $DESKTOP"
+equal "only the SBOM is missing, and the build is another" "$(plan)" "$(all upload "$DESKTOP" no-sbom)"
+no_build "$DESKTOP"
+equal "only the SBOM is missing, and there is no build" "$(plan)" "$(all upload "$DESKTOP" no-sbom)"
 
 fresh
 : >"${GH_RELEASE:?}/down"
@@ -359,6 +360,11 @@ if out=$("$SCRIPT" check "$CASE/plan" 2>&1); then bad "check passes a release th
 contains "check" "$out" "$DESKTOP (upload)"
 contains "check" "$out" "$CLI (checksum)"
 lacks "check" "$out" "(keep)"
+lacks "check" "$out" "no SBOM for"
+all keep "$DESKTOP" no-sbom "$CLI" no-sbom >"${CASE:?}/plan"
+lacks "the notes of a release without two SBOMs" "$(notes published)" "Not in this release"
+if out=$("$SCRIPT" check "$CASE/plan" 2>&1); then bad "check passes a release without two SBOMs"; else ok; fi
+contains "check without two SBOMs" "$out" "no SBOM for these files: $DESKTOP $CLI;"
 all keep >"${CASE:?}/plan"
 if "$SCRIPT" check "$CASE/plan"; then ok; else bad "check refuses a whole release"; fi
 
@@ -523,6 +529,33 @@ for file in "$DESKTOP" "$DESKTOP.sha256" "$DESKTOP.cdx.json"; do
 	"$DESKTOP") equal "a partly uploaded binary is replaced" "$out" "upload $DESKTOP" ;;
 	*) equal "the binary is kept when $file stopped" "$out" "" ;;
 	esac
+done
+
+# The release has a binary and its .sha256 but no SBOM. A run that built another
+# binary, or none, changes neither file, publishes the other variants and ends
+# red; a run that built the same binary adds the SBOM and ends green.
+for name in "$DESKTOP" "$CLI"; do
+	for build in another no; do
+		what="no SBOM for $name, and $build build"
+		fresh
+		released "$name"
+		released "$name.sha256"
+		before=$(cat "$GH_RELEASE/state/$name" "$GH_RELEASE/state/$name.sha256" "$GH_RELEASE/files/$name" "$GH_RELEASE/files/$name.sha256")
+		case $build in another) hand_over "$name" "a later build" ;; *) no_build "$name" ;; esac
+		if attempt; then bad "$what: the job ends green"; else ok; fi
+		contains "$what: the last line" "$(tail -n 1 "$CASE/output")" "no SBOM for these files: $name;"
+		equal "$what: the two files" "$(cat "$GH_RELEASE/state/$name" "$GH_RELEASE/state/$name.sha256" "$GH_RELEASE/files/$name" "$GH_RELEASE/files/$name.sha256")" "$before"
+		if [ -e "$GH_RELEASE/state/$name.cdx.json" ]; then bad "$what: the release has the SBOM of another binary"; else ok; fi
+		mapfile -t rest < <(others "$name")
+		equal "$what: the writes" "$(cat "$GH_RELEASE/log")" "$(for other in "${rest[@]}"; do printf 'upload %s\n' "$other" "$other.sha256" "$other.cdx.json"; done)
+edit"
+		: >"${GH_RELEASE:?}/log"
+		hand_over "$name" "binary of $name"
+		if attempt; then ok; else bad "$what, then the same build: $(cat "$CASE/output")"; fi
+		complete "$what, then the same build" "${VARIANTS[@]}"
+		equal "$what, then the same build: the writes" "$(cat "$GH_RELEASE/log")" "upload $name.cdx.json
+edit"
+	done
 done
 
 # --- the look-up test, with a stand-in for docker ---
