@@ -28,7 +28,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,7 +153,9 @@ type PhoneKeyBackendConfig struct {
 	// AuditLogger for security audit logging. If nil, no audit logging occurs.
 	AuditLogger audit.Logger
 
-	// DeviceName is the human-readable name of this device (for audit logging).
+	// DeviceName is the human-readable name of the phone. Audit events carry
+	// it, and a connect with a pairing record tries the phones that advertise
+	// it before the others.
 	DeviceName string
 
 	// RequireLiveAttestation makes the #129 challenge-response proof mandatory
@@ -780,138 +785,274 @@ func (b *PhoneKeyBackend) connectLink(ctx context.Context) error {
 	return nil
 }
 
-// connectBLE performs the BLE-specific connection flow including scanning,
-// connecting, and Noise handshake with retry logic for BlueZ D-Bus issues.
+// The limits of one BLE connect. Only the phone that is the paired one ends the
+// search early, so both hold with any number of phones nearby.
+const (
+	// maxConnectRounds is the number of scans whose phones are tried. BlueZ can
+	// hold a broken D-Bus object of a device, which takes a removal and a fresh
+	// scan to get rid of.
+	maxConnectRounds = 3
+
+	// maxPhoneConnects is the number of connections to phones, over all rounds.
+	maxPhoneConnects = 8
+)
+
+// pairedPhoneScanner is implemented by a BLECapableTransport whose scan can go
+// on after the first phone. A transport without it is scanned with Scan.
+type pairedPhoneScanner interface {
+	// ScanUntil returns every phone found within the scan time. It ends early
+	// when it finds the phone at address, and an empty address is none.
+	ScanUntil(ctx context.Context, address string) ([]ScanResult, error)
+}
+
+// phoneCandidate is a phone to connect to.
+type phoneCandidate struct {
+	address string
+	found   bool // the scan found the phone; otherwise address is the saved one
+}
+
+// phoneSearch is the state of one BLE connect.
+type phoneSearch struct {
+	connects int // connections asked of the transport
+	refused  map[string]error
+	lastErr  error // newest failure that says nothing about the identity
+}
+
+// refuse records that the phone at address failed the identity check.
+func (p *phoneSearch) refuse(address string, cause error) {
+	if p.refused == nil {
+		p.refused = make(map[string]error)
+	}
+	p.refused[strings.ToUpper(address)] = cause
+}
+
+// isRefused reports whether the phone at address failed the identity check.
+func (p *phoneSearch) isRefused(address string) bool {
+	_, refused := p.refused[strings.ToUpper(address)]
+	return refused
+}
+
+// failure returns the error of a search that found no phone to use.
+func (p *phoneSearch) failure() error {
+	if len(p.refused) > 0 {
+		causes := slices.Collect(maps.Values(p.refused))
+		// Phones were found, so that one scan found none is not the reason.
+		if p.lastErr != nil && !errors.Is(p.lastErr, ErrDeviceNotFound) {
+			causes = append(causes, p.lastErr)
+		}
+		return &noPairedPhoneError{refused: len(p.refused), cause: errors.Join(causes...)}
+	}
+	if p.lastErr != nil {
+		return p.lastErr
+	}
+	return ErrConnectionFailed
+}
+
+// noPairedPhoneError reports that phones were found and none passed the
+// identity check. It matches ErrUntrustedDevice and the failures of the phones.
+type noPairedPhoneError struct {
+	refused int // phones that failed the identity check
+	cause   error
+}
+
+func (e *noPairedPhoneError) Error() string {
+	return fmt.Sprintf("phone: phones were found, but none is the paired one (%d failed the identity check): %v", e.refused, e.cause)
+}
+
+func (e *noPairedPhoneError) Unwrap() []error { return []error{ErrUntrustedDevice, e.cause} }
+
+// identityError marks a failure as the verdict of the identity check: the phone
+// answered and is not the paired one. It matches sentinel, if there is one, and
+// cause, whose text it keeps.
+type identityError struct {
+	sentinel error
+	cause    error
+}
+
+func (e *identityError) Error() string { return e.cause.Error() }
+
+func (e *identityError) Unwrap() []error {
+	if e.sentinel == nil {
+		return []error{e.cause}
+	}
+	return []error{e.sentinel, e.cause}
+}
+
+// failedIdentity reports whether err is a verdict of the identity check, and
+// not a fault of the link, which says nothing about the phone.
+func failedIdentity(err error) bool {
+	var verdict *identityError
+	return errors.As(err, &verdict) || errors.Is(err, ErrUntrustedDevice) || errors.Is(err, ErrStaticKeyMismatch)
+}
+
+// hasPairingRecord reports whether the configuration tells which phone is the
+// paired one.
+func (b *PhoneKeyBackend) hasPairingRecord() bool {
+	return len(b.cfg.ExpectedRemoteStatic) > 0 || len(b.cfg.ExpectedDeviceFingerprint) > 0
+}
+
+// connectBLE performs the BLE-specific connection flow: it scans, and connects
+// to the phones found until one passes the handshake. A phone that failed the
+// identity check is not tried again. After any other failure the phones are
+// scanned and tried again, because a BlueZ D-Bus issue may be the cause.
 func (b *PhoneKeyBackend) connectBLE(ctx context.Context, bleTransport BLECapableTransport) error {
-	// Retry loop for handling BlueZ D-Bus issues.
-	// D-Bus stale object errors require removing the device and re-scanning,
-	// so we allow up to 3 attempts (initial + 2 retries after stale removal).
-	const maxRetries = 3
-	var lastErr error
+	var search phoneSearch
 	savedEntryChecked := false
 
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		if attempt > 1 {
-			b.log.Info("retrying connection after BlueZ cleanup", "attempt", attempt)
+	for round := 1; round <= maxConnectRounds; round++ {
+		if round > 1 {
+			b.log.Info("scanning again for the phone", "attempt", round)
 		}
 
-		address, found, err := b.scanForDevice(ctx, bleTransport)
+		phones, complete, err := b.scanForPhones(ctx, bleTransport, &search)
 		// The phone's public address often has cached classic Bluetooth records
 		// that create broken D-Bus objects for BLE connections. Such an entry
 		// is removed once for each connect, and only when the scan found the
 		// phone at the saved address: nothing ties the entry to a phone that
 		// advertises another one. The removal takes the scan result with it.
-		if found && !savedEntryChecked && ctx.Err() == nil && strings.EqualFold(address, b.cfg.DeviceAddress) {
+		if !savedEntryChecked && ctx.Err() == nil && b.foundAtSavedAddress(phones) {
 			savedEntryChecked = true
-			if removeStaleEntry(bleTransport, address) {
-				address, found, err = b.scanForDevice(ctx, bleTransport)
+			if removeStaleEntry(bleTransport, phones[0].address) {
+				phones, complete, err = b.scanForPhones(ctx, bleTransport, &search)
 			}
 		}
 		// The scan does not report an ended context, and nothing after it
 		// could still succeed.
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return errors.Join(ctxErr, lastErr, err)
+			return errors.Join(ctxErr, search.lastErr, err)
 		}
 		if err != nil {
-			lastErr = err
+			search.lastErr = err
 			continue
 		}
 
-		// Connect to device
-		// The saved address (from pairing config) goes along for the log: it
-		// differs when Android has rotated its RPA
-		if tried, err := b.connectDevice(ctx, bleTransport, address, found); err != nil {
-			b.log.Warn("connection failed", "address", address, "error", err, "attempt", attempt)
-			lastErr = err
+		// Another scan can only help when this one ended before its time, or
+		// when a phone failed for another reason than its identity.
+		again := !complete
+		for i, phone := range phones {
+			more := i < len(phones)-1
+			live, err := b.tryPhone(ctx, bleTransport, &search, phone, len(phones) > 1, more || round < maxConnectRounds)
+			if err == nil {
+				return b.useConnectedPhone(bleTransport, phone.address, live)
+			}
+			if ctx.Err() != nil {
+				return withContextError(ctx, err)
+			}
+			if b.hasPairingRecord() && failedIdentity(err) {
+				search.refuse(phone.address, err)
+			} else {
+				search.lastErr = err
+				again = true
+			}
+			if search.connects >= maxPhoneConnects {
+				return search.failure()
+			}
+		}
+		if !again {
+			break
+		}
+	}
+	return search.failure()
+}
+
+// foundAtSavedAddress reports whether the scan found the phone to try first at
+// the saved address.
+func (b *PhoneKeyBackend) foundAtSavedAddress(phones []phoneCandidate) bool {
+	return len(phones) > 0 && phones[0].found && strings.EqualFold(phones[0].address, b.cfg.DeviceAddress)
+}
+
+// tryPhone connects to phone and runs the handshake, which verifies the phone's
+// static key when one is expected, and the live attestation when it is
+// required. After a failure the link is closed. With several phones in the scan
+// one that does not answer must not use up the time of the others. retry tells
+// that another connection may follow.
+func (b *PhoneKeyBackend) tryPhone(ctx context.Context, bleTransport BLECapableTransport, search *phoneSearch, phone phoneCandidate, several, retry bool) (*liveSession, error) {
+	// The saved address (from pairing config) goes along for the log: it
+	// differs when Android has rotated its RPA
+	tried, err := b.connectDevice(ctx, bleTransport, phone.address, phone.found)
+	if tried {
+		search.connects++
+	}
+	if err != nil {
+		b.log.Warn("connection failed", "address", phone.address, "error", err, "connect", search.connects)
+		switch {
+		case !tried:
 			// No connection was tried, so there is nothing to recover from: a
 			// disconnect could only end a link that this connect did not make.
-			if !tried {
-				continue
-			}
-			if ctx.Err() != nil {
-				return b.abandonConnect(ctx, bleTransport, err)
-			}
-
-			// ErrDBusStaleObject means the BlueZ object of the device is
-			// broken; the transport cleared it unless it holds a bond. A
-			// fresh scan should find the device again.
-			if errors.Is(err, ErrDBusStaleObject) {
-				b.log.Info("stale D-Bus object, will re-scan for device")
-				if attempt < maxRetries {
-					continue
-				}
-				return err
-			}
-
-			// Other errors: clear stale D-Bus state from the failed
-			// connection and retry with a fresh scan
-			if attempt < maxRetries {
-				b.recoverDevice(bleTransport, address, found)
-				b.log.Info("will retry with fresh scan after disconnect")
-				continue
-			}
-			return err
+		case ctx.Err() != nil:
+			return nil, b.abandonConnect(ctx, bleTransport, err)
+		case errors.Is(err, ErrDBusStaleObject):
+			// The BlueZ object of the device is broken; the transport cleared
+			// it unless it holds a bond. A fresh scan should find the device
+			// again.
+			b.log.Info("stale D-Bus object, the device needs a new scan")
+		case retry:
+			// Clear stale D-Bus state from the failed connection.
+			b.recoverDevice(bleTransport, phone.address, phone.found)
 		}
-
-		// Perform Noise handshake (this verifies the phone's static key if ExpectedRemoteStatic is set)
-		live, err := b.performHandshake(ctx)
-		if err != nil {
-			b.log.Warn("handshake failed", "address", address, "error", err, "attempt", attempt)
-			if ctx.Err() != nil {
-				return b.abandonConnect(ctx, bleTransport, err)
-			}
-
-			// A timed-out BLE write goroutine can leave a pending D-Bus
-			// operation that blocks all future writes with "In Progress".
-			// The recovery drops a device the scan found from BlueZ, with its
-			// cached GATT handles and stale D-Bus state, unless it may hold a
-			// bond.
-			b.recoverDevice(bleTransport, address, found)
-			lastErr = err
-
-			if attempt < maxRetries {
-				b.log.Info("will retry with fresh scan after handshake failure")
-				continue
-			}
-			return err
-		}
-
-		// Success! A phone that proved the paired static key keeps the
-		// BlueZ trust the transport granted to connect; without an
-		// expected key nothing was proved and the transport's Close
-		// revokes the grant.
-		if len(b.cfg.ExpectedRemoteStatic) > 0 {
-			if keeper, ok := optionalBLE(bleTransport).(interface{ KeepTrust() }); ok {
-				keeper.KeepTrust()
-			}
-		}
-		if err := b.beginSession(live); err != nil {
-			return err
-		}
-		b.log.Info("connected to phone", "address", address)
-
-		// Log connection established
-		if b.auditLogger != nil {
-			if auditErr := b.auditLogger.LogConnectionEvent(
-				audit.OpConnectionEstablished,
-				address,
-				b.cfg.DeviceName,
-				map[string]any{
-					"transport": "ble",
-					"mtu":       b.cfg.MTU,
-				},
-			); auditErr != nil {
-				return auditErr
-			}
-		}
-
-		return nil
+		return nil, err
 	}
 
-	if lastErr != nil {
-		return lastErr
+	var limit time.Duration
+	if several {
+		limit = b.cfg.ConnectTimeout
 	}
-	return ErrConnectionFailed
+	live, err := b.performHandshakeWithin(ctx, limit)
+	if err == nil {
+		return live, nil
+	}
+	b.log.Warn("handshake failed", "address", phone.address, "error", err, "connect", search.connects)
+	switch {
+	case ctx.Err() != nil:
+		return nil, b.abandonConnect(ctx, bleTransport, err)
+	case b.hasPairingRecord() && failedIdentity(err):
+		// The link works and the phone is another one. Its BlueZ entry is not
+		// ours to remove.
+		if disconnectErr := bleTransport.Disconnect(); disconnectErr != nil {
+			b.log.Warn("failed to disconnect BLE device", "address", phone.address, "error", disconnectErr)
+		}
+	default:
+		// A timed-out BLE write goroutine can leave a pending D-Bus
+		// operation that blocks all future writes with "In Progress".
+		// The recovery drops a device the scan found from BlueZ, with its
+		// cached GATT handles and stale D-Bus state, unless it may hold a
+		// bond.
+		b.recoverDevice(bleTransport, phone.address, phone.found)
+	}
+	return nil, err
+}
+
+// useConnectedPhone makes live, the session with the phone at address, the
+// current one.
+func (b *PhoneKeyBackend) useConnectedPhone(bleTransport BLECapableTransport, address string, live *liveSession) error {
+	// A phone that proved the paired static key keeps the BlueZ trust the
+	// transport granted to connect; without an expected key nothing was
+	// proved and the transport's Close revokes the grant.
+	if len(b.cfg.ExpectedRemoteStatic) > 0 {
+		if keeper, ok := optionalBLE(bleTransport).(interface{ KeepTrust() }); ok {
+			keeper.KeepTrust()
+		}
+	}
+	if err := b.beginSession(live); err != nil {
+		return err
+	}
+	b.log.Info("connected to phone", "address", address)
+
+	// Log connection established
+	if b.auditLogger != nil {
+		if auditErr := b.auditLogger.LogConnectionEvent(
+			audit.OpConnectionEstablished,
+			address,
+			b.cfg.DeviceName,
+			map[string]any{
+				"transport": "ble",
+				"mtu":       b.cfg.MTU,
+			},
+		); auditErr != nil {
+			return auditErr
+		}
+	}
+	return nil
 }
 
 // removeStaleEntry cleans the BlueZ entry of address and reports whether the
@@ -1056,42 +1197,89 @@ func (b *PhoneKeyBackend) disconnectLink(transport pairingproto.Transport) {
 	}
 }
 
-// scanForDevice scans for a xKey device and returns its current BLE address.
-// When the scan finds none it returns the saved address, if there is one, and
-// found is false.
-func (b *PhoneKeyBackend) scanForDevice(ctx context.Context, bleTransport BLECapableTransport) (address string, found bool, err error) {
+// scanForPhones scans for xKey phones and returns the ones to try, in order.
+// With a pairing record these are all the phones found, the most likely one
+// first, without those that search already refused. Otherwise it is the first
+// phone found. When the scan finds none it is the saved address, if there is
+// one. complete reports that the scan used its whole time, so that another one
+// would find nothing new.
+func (b *PhoneKeyBackend) scanForPhones(ctx context.Context, bleTransport BLECapableTransport, search *phoneSearch) (phones []phoneCandidate, complete bool, err error) {
 	// Android uses random resolvable private addresses that change periodically.
 	// Always scan to find the current address, even if we have a saved address.
 	// The Noise static key (ExpectedRemoteStatic) is used to verify identity.
 	b.log.Debug("scanning for xKey devices")
-	devices, err := bleTransport.Scan(ctx)
-	if err != nil {
-		// If scan fails but we have a saved address, try direct connection as fallback
-		if b.cfg.DeviceAddress != "" {
-			b.log.Warn("scan failed, trying direct connection to saved address",
-				"address", b.cfg.DeviceAddress,
-				"scan_error", err)
-			return b.cfg.DeviceAddress, false, nil
+	devices, complete, err := b.scanDevices(ctx, bleTransport, search)
+	if err != nil || len(devices) == 0 {
+		saved := b.cfg.DeviceAddress
+		switch {
+		case saved != "" && !search.isRefused(saved):
+			// No scan result, so try a direct connection to the saved address
+			b.log.Warn("scan found no device, trying saved address", "address", saved, "scan_error", err)
+			return []phoneCandidate{{address: saved}}, complete, nil
+		case err != nil:
+			return nil, complete, err
 		}
-		return "", false, err
+		return nil, complete, ErrDeviceNotFound
 	}
 
-	if len(devices) == 0 {
-		// No devices found via scan, try saved address as fallback
-		if b.cfg.DeviceAddress != "" {
-			b.log.Warn("no devices found via scan, trying saved address",
-				"address", b.cfg.DeviceAddress)
-			return b.cfg.DeviceAddress, false, nil
+	if b.hasPairingRecord() {
+		devices = b.orderByLikelihood(devices)
+	} else {
+		devices = devices[:1]
+	}
+	for _, device := range devices {
+		if search.isRefused(device.Address) {
+			continue
 		}
-		return "", false, ErrDeviceNotFound
+		b.log.Info("found xKey device via scan", "address", device.Address, "name", device.LocalName)
+		phones = append(phones, phoneCandidate{address: device.Address, found: true})
+	}
+	return phones, complete, nil
+}
+
+// scanDevices runs one scan. With a pairing record the scan goes on after the
+// first phone, and ends early only at the saved address, unless the phone there
+// was refused. complete is false when the scan may have ended early.
+func (b *PhoneKeyBackend) scanDevices(ctx context.Context, bleTransport BLECapableTransport, search *phoneSearch) (devices []ScanResult, complete bool, err error) {
+	scanner, ok := optionalBLE(bleTransport).(pairedPhoneScanner)
+	if !ok || !b.hasPairingRecord() {
+		devices, err = bleTransport.Scan(ctx)
+		return devices, false, err
 	}
 
-	// Use the first found device (scan found it advertising the xKey service)
-	address = devices[0].Address
-	b.log.Info("found xKey device via scan",
-		"address", address,
-		"name", devices[0].LocalName)
-	return address, true, nil
+	saved := b.cfg.DeviceAddress
+	if search.isRefused(saved) {
+		saved = ""
+	}
+	// A scan that used up the time of ctx would leave none for the connect.
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+	devices, err = scanner.ScanUntil(ctx, saved)
+	endedEarly := saved != "" && slices.ContainsFunc(devices, func(device ScanResult) bool {
+		return strings.EqualFold(device.Address, saved)
+	})
+	return devices, !endedEarly, err
+}
+
+// orderByLikelihood returns devices with the one at the saved address first,
+// then those with the saved name, then the others. Both values are only hints,
+// which any device can advertise: the handshake decides.
+func (b *PhoneKeyBackend) orderByLikelihood(devices []ScanResult) []ScanResult {
+	rank := func(device ScanResult) int {
+		switch {
+		case strings.EqualFold(device.Address, b.cfg.DeviceAddress):
+			return 0
+		case device.LocalName != "" && device.LocalName == b.cfg.DeviceName:
+			return 1
+		}
+		return 2
+	}
+	ordered := slices.Clone(devices)
+	slices.SortStableFunc(ordered, func(x, y ScanResult) int { return rank(x) - rank(y) })
+	return ordered
 }
 
 // performHandshake executes the Noise XX handshake using the centralized implementation.
@@ -1103,6 +1291,13 @@ func (b *PhoneKeyBackend) scanForDevice(ctx context.Context, bleTransport BLECap
 // sharedConnect, whose lease keeps Close from clearing the session and
 // destroying an owned static key underneath it.
 func (b *PhoneKeyBackend) performHandshake(ctx context.Context) (*liveSession, error) {
+	return b.performHandshakeWithin(ctx, 0)
+}
+
+// performHandshakeWithin is performHandshake with a limit for the time of the
+// key exchange, where 0 is no limit. The live attestation is not part of it,
+// because it waits for the user of the phone.
+func (b *PhoneKeyBackend) performHandshakeWithin(ctx context.Context, limit time.Duration) (*liveSession, error) {
 	transport, session := b.link()
 	if transport == nil {
 		return nil, ErrBackendClosed
@@ -1117,7 +1312,17 @@ func (b *PhoneKeyBackend) performHandshake(ctx context.Context) (*liveSession, e
 		LocalStaticPublicKey:      session.LocalStaticPublicKey(),
 		ExpectedDeviceFingerprint: b.cfg.ExpectedDeviceFingerprint,
 	}
-	if err := pairingproto.PerformHandshake(ctx, cfg); err != nil {
+	handshakeCtx := ctx
+	if limit > 0 {
+		var cancel context.CancelFunc
+		handshakeCtx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	if err := pairingproto.PerformHandshake(handshakeCtx, cfg); err != nil {
+		// PerformHandshake reports another static key only in its text.
+		if strings.Contains(err.Error(), ErrStaticKeyMismatch.Error()) {
+			return nil, &identityError{sentinel: ErrStaticKeyMismatch, cause: err}
+		}
 		return nil, err
 	}
 
@@ -1156,7 +1361,17 @@ func (b *PhoneKeyBackend) proveLiveness(ctx context.Context, channel pairing.Cha
 	// The exchange goes straight through the channel rather than SendRequest,
 	// which gates on b.connected — and the whole point is that this runs
 	// BEFORE the backend is connected enough to serve anything.
-	return b.cfg.LiveAttest(ctx, pairing.InlineExchange(channel), binding)
+	exchange := pairing.InlineExchange(channel)
+	answered := false // the last request of the attestation got a response
+	err = b.cfg.LiveAttest(ctx, func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+		resp, err := exchange(ctx, req)
+		answered = err == nil
+		return resp, err
+	}, binding)
+	if err != nil && answered && ctx.Err() == nil {
+		return &identityError{cause: err}
+	}
+	return err
 }
 
 // VerifyUser implements keybackend.UserVerifier (ruling 167): it asks the
@@ -2091,12 +2306,15 @@ func (b *PhoneKeyBackend) IsConnected() bool {
 
 // ConnectedAddress returns the BLE address of the currently connected phone.
 // This may differ from the configured DeviceAddress if Android rotated its RPA.
-// Returns empty string if not connected or if the transport does not support
-// BLE addressing.
+// Returns empty string if not connected, also while a connect still checks the
+// identity of a phone, or if the transport does not support BLE addressing.
 // Callers should use this to update their saved configuration if the address changed.
 func (b *PhoneKeyBackend) ConnectedAddress() string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	if !b.connected.Load() {
+		return ""
+	}
 	if bleTransport, ok := asBLECapable(b.transport); ok {
 		return bleTransport.ConnectedAddress()
 	}
