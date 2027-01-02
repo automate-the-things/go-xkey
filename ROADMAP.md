@@ -48,11 +48,12 @@ None open.
 - **gui** — the Playwright run of the app is in CI — [#227](https://github.com/automate-the-things/go-xkey/issues/227), [SPEC](docs/SPEC.md#features) — open
 - **password** — one password store for the app and the CLI, folders, match patterns, import and backup in the CLI — [#97](https://github.com/automate-the-things/go-xkey/issues/97), [SPEC](docs/SPEC.md#features) — open; the one store comes with xkey-sdk-only
 - **e2eprobe-usb** — `cmd/e2eprobe` over USB — [#226](https://github.com/automate-the-things/go-xkey/issues/226), [SPEC](docs/SPEC.md#features) — open; the USB transport waits for device choice and timeouts in go-xkms's USB transport (go-xkms#1775, go-xkms#3731)
+- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open; the licence allowlist and `make licence-inventory` exist, the SBOM and the pull request check remain
 - **docs-match-main** — every document describes what main does today — [#67](https://github.com/automate-the-things/go-xkey/issues/67), [SPEC](docs/SPEC.md#features) — open
 - **release** — `main` is published as an `-alpha` after a green CI run, in four Linux variants; a run replaced by a newer one has no release of its own; left: every binary loads glibc, and the desktop binaries libusb, at start, with neither built in — [#543](https://github.com/automate-the-things/go-xkey/issues/543), [SPEC](docs/SPEC.md#features) — open
 - **tcg-enrollment-interop** — the desktop side of IAK and IDevID enrollment against the phone's wire format — [#38](https://github.com/automate-the-things/go-xkey/issues/38), [SPEC](docs/SPEC.md#features) — open; the desktop departs from xkey-android's pinned no-EK-certificate fixture until that fixture changes
 - **oidc-dpop-hardware-key** — the AWS Console login's DPoP key on a TPM or the phone — [SPEC](docs/SPEC.md#features) — open; the phone key waits for xkey-android #453
-- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with its own generator
+- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#53](https://github.com/automate-the-things/go-xkey/issues/53), [#432](https://github.com/automate-the-things/go-xkms/issues/432), [SPEC](docs/SPEC.md#features) — open; the wizard makes its PINs with go-xkms's generator, repairs remain
 - **seal** — the help of `xkey tpm pcrs` names each register as the TCG firmware profile defines it; the barrier, its TPM-policy auto-unseal and the sealed-blob store ship — [#646](https://github.com/automate-the-things/go-xkey/issues/646), [SPEC](docs/SPEC.md#features) — open
 - **tpm-simulator-tests-only** — the in-memory simulator leaves the main path; a software TPM is swtpm — [#74](https://github.com/automate-the-things/go-xkey/issues/74), [SPEC](docs/SPEC.md#features) — open; the device path form of swtpm has no recorded pass
 - **phone-hsm** — the phone-as-HSM backend and its pairing protocol ship; a TLS 1.3 link with pinned keys over BLE, USB and TCP in place of Noise remains — [#261](https://github.com/automate-the-things/go-xkey/issues/261), [docs/plans/261.md](docs/plans/261.md), [SPEC](docs/SPEC.md#features) — open
@@ -68,7 +69,6 @@ None open.
 
 ## Later
 
-- **sbom** — a signed SBOM for every released artifact and a dependency licence check on every pull request — [#54](https://github.com/automate-the-things/go-xkey/issues/54), [SPEC](docs/SPEC.md#features) — open
 - **signed-policy-file** — the SO-signed policy file the desktop and the phone both verify — [#40](https://github.com/automate-the-things/go-xkey/issues/40), [#225](https://github.com/automate-the-things/go-xkey/issues/225), [SPEC](docs/SPEC.md#features) — open
 - **policy-phone-push** — `xkey policy push` hands the organization's signed policy to a paired phone and reports its answer — [#628](https://github.com/automate-the-things/go-xkey/issues/628), [docs/plans/628.md](docs/plans/628.md) — blocked: waits on `signed-policy-file` and [go-xkms#4677](https://github.com/automate-the-things/go-xkms/issues/4677)
 - **phone-boot-key-list** — a phone with its own, self-signed system is accepted when its boot key is on a kept list — [#566](https://github.com/automate-the-things/go-xkey/issues/566), [SPEC](docs/SPEC.md#features) — open
@@ -98,5 +98,5 @@ None open.
 
 ## Dependencies
 
-- Up: go-xkms `sdk/go` v0.67.0-alpha (and go-xkms v0.67.0-alpha through it).
+- Up: go-xkms `sdk/go` v0.70.25-alpha (and go-xkms v0.70.25-alpha through it).
 - Down: none.
