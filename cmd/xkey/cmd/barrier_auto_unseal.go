@@ -33,11 +33,30 @@ var ErrLocalTPMPoliciesOpenFailed = errors.New("tpm policy: failed to open the l
 // the device at the resolved path -- with its registry under dataDir: the
 // same service, over the same stores, as the xKey GUI's local mode.
 func openLocalTPMPolicies(logger *slog.Logger, dataDir, device string) (*localtpm.Host, error) {
-	host, err := openLocalTPMHost(tpmDeviceParams(logger, dataDir, device), openEngineStore)
+	params, err := localTPMPolicyParams(logger, dataDir, device)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrLocalTPMPoliciesOpenFailed, Cause: err}
+	}
+	host, err := openLocalTPMHost(params, openEngineStore)
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrLocalTPMPoliciesOpenFailed, Cause: err}
 	}
 	return host, nil
+}
+
+// localTPMPolicyParams are the local policy service's device parameters:
+// the TPM device and the trusted reference-value signer named by
+// localtpm.ReferenceSignerFile in dataDir, so signed branch updates
+// (xkey tpm policy update --branch --reference-values) verify locally.
+// Without the file there is no signer, and those updates are refused.
+func localTPMPolicyParams(logger *slog.Logger, dataDir, device string) (localtpm.DeviceParams, error) {
+	signer, err := localtpm.LoadReferenceSigner(dataDir)
+	if err != nil {
+		return localtpm.DeviceParams{}, err
+	}
+	params := tpmDeviceParams(logger, dataDir, device)
+	params.ReferenceSigner = signer
+	return params, nil
 }
 
 // openLocalTPMHost is localtpm.OpenHost, through which xkey opens the TPM
