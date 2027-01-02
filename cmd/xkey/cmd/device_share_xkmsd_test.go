@@ -23,8 +23,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
 	"github.com/automate-the-things/go-xkey/pkg/pairing"
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	software "github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -36,11 +38,14 @@ import (
 const (
 	shareAsymKeyID = "my-key"
 	shareSymKeyID  = "sym-key"
+	shareBothKeyID = "both-key"
 )
 
 // startShareXKMSd serves an in-process xkmsd that holds an ECDSA key
 // (shareAsymKeyID) and an exportable AES-256 key (shareSymKeyID) in its
-// "software" backend, and points the CLI at it.
+// "software" backend, and points the CLI at it. shareBothKeyID has a public key
+// and key material: it is an ECDSA key whose export is answered with the
+// material of shareSymKeyID, as the backend exports no asymmetric key.
 func startShareXKMSd(t *testing.T) {
 	t.Helper()
 
@@ -64,8 +69,17 @@ func startShareXKMSd(t *testing.T) {
 		Backend: "software", KeyID: shareSymKeyID, Algorithm: "symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: "software", KeyID: shareBothKeyID, Algorithm: "ecdsa", Curve: "P-256",
+	})
+	require.NoError(t, err)
 
-	address, _ := startTestXKMSdService(t, svc)
+	address, _ := startTestXKMSdService(t, svc, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if export, ok := req.(*pb.ExportKeyMaterialRequest); ok && export.GetKeyId() == shareBothKeyID {
+			export.KeyId = shareSymKeyID
+		}
+		return handler(ctx, req)
+	})
 	c704dEnableXKMSd(t, address)
 }
 
@@ -123,9 +137,11 @@ func TestRunDeviceShare_PublicKeyRejectedByPhone(t *testing.T) {
 		pairingproto.MethodLocalSharePublicKey: pairingproto.LocalSharePublicKeyResult{Accepted: false},
 	}}
 	out, err := runShareAgainstXKMSd(t, tr, shareAsymKeyID, true, false)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrShareRejected)
+	assert.ErrorContains(t, err, "public key")
 	assert.Contains(t, out, "Public key rejected by phone.")
 	assert.NotContains(t, out, "accepted")
+	assert.NotContains(t, out, "successfully")
 }
 
 func TestRunDeviceShare_SymmetricKeyAcceptedByPhone(t *testing.T) {
@@ -154,8 +170,25 @@ func TestRunDeviceShare_SymmetricKeyRejectedByPhone(t *testing.T) {
 		pairingproto.MethodLocalShareSymmetric: pairingproto.LocalShareSymmetricResult{Accepted: false},
 	}}
 	out, err := runShareAgainstXKMSd(t, tr, shareSymKeyID, false, true)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrShareRejected)
+	assert.ErrorContains(t, err, "symmetric key")
 	assert.Contains(t, out, "Symmetric key rejected by phone.")
+	assert.NotContains(t, out, "successfully")
+}
+
+// A phone that refuses the public key is not sent the key material after it.
+func TestRunDeviceShare_RejectedPublicKeyStopsTheShare(t *testing.T) {
+	tr := &fakeDeviceTransport{results: map[string]any{
+		pairingproto.MethodLocalSharePublicKey: pairingproto.LocalSharePublicKeyResult{Accepted: false},
+		pairingproto.MethodLocalShareSymmetric: pairingproto.LocalShareSymmetricResult{Accepted: true, ImportID: "imp-2"},
+	}}
+	out, err := runShareAgainstXKMSd(t, tr, shareBothKeyID, true, true)
+	require.ErrorIs(t, err, ErrShareRejected)
+	assert.ErrorContains(t, err, "public key")
+	assert.NotContains(t, out, "Sending symmetric key material")
+	assert.NotContains(t, out, "successfully")
+	require.Len(t, tr.requests, 1)
+	assert.Equal(t, pairingproto.MethodLocalSharePublicKey, tr.requests[0].Method)
 }
 
 func TestRunDeviceShare_ConnectFailure(t *testing.T) {
