@@ -88,6 +88,32 @@ opens a private local socket, only while it is open and unlocked. Locking
 xKey, sealing the barrier, turning the setting off or quitting removes the
 socket at once.
 
+## Working with no network
+
+The window works with no network. Its pages, pictures and fonts (Inter and
+JetBrains Mono) are all in the program, so opening a screen asks no server
+for anything.
+
+xKey makes a network request only for something you do or have set up:
+
+- **Your xkmsd server** (**Settings → Server Connection**): when you connect,
+  and for what you do while connected. With **Auto-connect** on, xKey also
+  connects each time it starts. It is off by default.
+- **OIDC**: when you log in to a provider or ask for a new token. A provider
+  with an **Auto-Refresh** interval gets new tokens on its own after a login;
+  0 turns this off.
+- **SSH**, **ACME**, and an import in the **Trust Store** from a server: the
+  hosts you name there.
+- **API Explorer**: the request you send. The preview of an answer that is a
+  web page loads nothing that the page names on a server, such as its
+  pictures, styles or scripts, so it can look plainer than in a browser. A
+  link in it that opens a new window still makes its request when you click it.
+- **A cloud key service or storage**, if you set one up.
+
+The SSH console in the window talks to xKey itself over `127.0.0.1`; this does
+not leave your computer. A web address that you open from xKey opens in your
+browser, which makes its own requests.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
