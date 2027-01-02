@@ -2442,13 +2442,58 @@ func (w oidcLoginWorker) pidFile() string {
 	return w.ownPIDFiles()[0]
 }
 
+// plainStorePath returns the canonical path of the directory that w's token
+// store is, the way openOIDCTokenStore opens it. ok is false for the barrier.
+func (w oidcLoginWorker) plainStorePath() (path string, ok bool) {
+	if w.tokenStoreSet {
+		return canonicalStorePath(w.tokenStore), true
+	}
+	dir, err := findDataDir("")
+	if err != nil {
+		return "", false
+	}
+	if barrier, err := probeBarrierRootKey(dir); err != nil || barrier {
+		return "", false
+	}
+	return canonicalStorePath(dir), true
+}
+
+// otherName returns w with its token store named the other way: the default
+// store by its directory, and that directory as the default store. ok is false
+// when the store has one name only.
+func (w oidcLoginWorker) otherName() (other oidcLoginWorker, ok bool) {
+	standard := oidcLoginWorker{name: w.name, tokenStore: defaultOIDCTokenStorePath}
+	path, plain := standard.plainStorePath()
+	if !plain {
+		return oidcLoginWorker{}, false
+	}
+	if !w.tokenStoreSet {
+		return oidcLoginWorker{name: w.name, tokenStore: path, tokenStoreSet: true}, true
+	}
+	return standard, canonicalStorePath(w.tokenStore) == path
+}
+
 // ownPIDDirs returns the directories for the PID files of w's token store
 // alone. Other stores in the same directory have their own, and the default
-// store uses the shared ones. The second directory, if any, is the one that
-// earlier versions used for a store given as a symbolic link.
+// store uses the shared ones.
 func (w oidcLoginWorker) ownPIDDirs() []string {
 	if !w.tokenStoreSet {
 		return w.sharedPIDDirs()
+	}
+	return w.givenPIDDirs()
+}
+
+// givenPIDDirs returns the directories for the PID files of w's token store
+// when the user gives it by its path. There is none for the barrier. The second
+// directory, if any, is the one that earlier versions used for a store given as
+// a symbolic link.
+func (w oidcLoginWorker) givenPIDDirs() []string {
+	if !w.tokenStoreSet {
+		other, ok := w.otherName()
+		if !ok {
+			return nil
+		}
+		w = other
 	}
 	given := canonicalStorePath(getPIDDir(w.tokenStore))
 	return slices.Compact([]string{
@@ -2459,13 +2504,26 @@ func (w oidcLoginWorker) ownPIDDirs() []string {
 
 // sharedPIDDirs returns the directories whose PID files earlier versions used
 // for every token store beside them. The default store still uses them, and so
-// do the workers of `oidc aws`.
+// do the workers of `oidc aws`. Those of the store's other name come last.
 func (w oidcLoginWorker) sharedPIDDirs() []string {
-	return slices.Compact([]string{w.pidDir(), canonicalStorePath(getPIDDir(w.tokenStore))})
+	dirs := []string{w.pidDir(), canonicalStorePath(getPIDDir(w.tokenStore))}
+	if other, ok := w.otherName(); ok {
+		dirs = append(dirs, other.pidDir(), canonicalStorePath(getPIDDir(other.tokenStore)))
+	}
+	var distinct []string
+	for _, dir := range dirs {
+		if !slices.Contains(distinct, dir) {
+			distinct = append(distinct, dir)
+		}
+	}
+	return distinct
 }
 
 // ownPIDFiles returns the PID files of w's provider in ownPIDDirs.
 func (w oidcLoginWorker) ownPIDFiles() []string { return w.filesIn(w.ownPIDDirs()) }
+
+// givenPIDFiles returns the PID files of w's provider in givenPIDDirs.
+func (w oidcLoginWorker) givenPIDFiles() []string { return w.filesIn(w.givenPIDDirs()) }
 
 // sharedPIDFiles returns the PID files of w's provider in sharedPIDDirs.
 func (w oidcLoginWorker) sharedPIDFiles() []string { return w.filesIn(w.sharedPIDDirs()) }
@@ -2473,9 +2531,9 @@ func (w oidcLoginWorker) sharedPIDFiles() []string { return w.filesIn(w.sharedPI
 // pidFiles returns every PID file that can name w's worker, its own first.
 func (w oidcLoginWorker) pidFiles() []string {
 	if !w.tokenStoreSet {
-		return w.sharedPIDFiles()
+		return slices.Concat(w.sharedPIDFiles(), w.givenPIDFiles())
 	}
-	return slices.Concat(w.ownPIDFiles(), w.sharedPIDFiles())
+	return slices.Concat(w.givenPIDFiles(), w.sharedPIDFiles())
 }
 
 // sparePIDDir is the directory, beside a PID file, of the one a login uses
@@ -2594,10 +2652,7 @@ func (w oidcLoginWorker) records() []workerRecord {
 // allRecords returns the records of every provider in w's token store. Each
 // process is in it once, and no worker of another store is.
 func (w oidcLoginWorker) allRecords() ([]workerRecord, error) {
-	dirs := w.sharedPIDDirs()
-	if w.tokenStoreSet {
-		dirs = append(w.ownPIDDirs(), dirs...)
-	}
+	dirs := slices.Concat(w.givenPIDDirs(), w.sharedPIDDirs())
 	for _, dir := range slices.Clone(dirs) {
 		dirs = append(dirs, filepath.Join(dir, sparePIDDir))
 	}
@@ -2910,12 +2965,20 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 			return errors.Join(err, logFileHandle.Close())
 		}
 	}
-	if self.tokenStoreSet {
+	// The worker of the login before this one can have the store under its
+	// other name, and then also be in the files of that one.
+	replaced := self.ownPIDFiles()
+	if _, twoNames := self.otherName(); twoNames {
+		replaced = self.pidFiles()
+		releaseShared := release
+		defer releaseShared()
+		release, err = lockWorkerPIDFiles(self.givenPIDFiles())
+	} else if self.tokenStoreSet {
 		release()
-		release, err = lockWorkerPIDFiles(self.ownPIDFiles())
-		if err != nil {
-			return errors.Join(err, logFileHandle.Close())
-		}
+		release, err = lockWorkerPIDFiles(replaced)
+	}
+	if err != nil {
+		return errors.Join(err, logFileHandle.Close())
 	}
 	defer release()
 	current, err := isStoredOIDCSession(worker.store, worker.session)
@@ -2929,7 +2992,7 @@ func startBackgroundRefresh(out io.Writer, worker oidcBackgroundRefresh) error {
 
 	// This login replaced the stored session, so a worker of the login before
 	// it has nothing left to refresh.
-	for _, file := range self.ownPIDFiles() {
+	for _, file := range replaced {
 		stopped, err := stopPreviousWorker(out, file, self)
 		if err == nil && stopped {
 			err = os.Remove(file)
@@ -3109,16 +3172,16 @@ func lockWorkerPIDFile(pidFile string, create int) (release func(), err error) {
 // login, it takes those of the shared files first.
 func (w oidcLoginWorker) lockPIDFiles() (release func(), err error) {
 	releaseShared, err := lockWorkerPIDFiles(w.sharedPIDFiles())
-	if err != nil || !w.tokenStoreSet {
-		return releaseShared, err
+	if err != nil {
+		return nil, err
 	}
-	releaseOwn, err := lockWorkerPIDFiles(w.ownPIDFiles())
+	releaseGiven, err := lockWorkerPIDFiles(w.givenPIDFiles())
 	if err != nil {
 		releaseShared()
 		return nil, err
 	}
 	return func() {
-		releaseOwn()
+		releaseGiven()
 		releaseShared()
 	}, nil
 }
@@ -3221,13 +3284,15 @@ func (w oidcLoginWorker) sameAs(other oidcLoginWorker) bool {
 }
 
 // sameStore reports whether both workers use the same token store. Without
-// --token-store that is the barrier or the default directory, which differs
-// from the same directory given by the user.
+// --token-store that is the barrier, or the data directory as a plain one,
+// which the user can also give by its path.
 func (w oidcLoginWorker) sameStore(other oidcLoginWorker) bool {
-	if !w.tokenStoreSet || !other.tokenStoreSet {
-		return w.tokenStoreSet == other.tokenStoreSet
+	if !w.tokenStoreSet && !other.tokenStoreSet {
+		return true
 	}
-	return canonicalStorePath(w.tokenStore) == canonicalStorePath(other.tokenStore)
+	path, plain := w.plainStorePath()
+	otherPath, otherPlain := other.plainStorePath()
+	return plain && otherPlain && path == otherPath
 }
 
 // The subcommands of `xkey oidc` that start a background worker.

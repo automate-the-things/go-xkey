@@ -655,6 +655,67 @@ func TestBackgroundWorkers_StoresInOneDirectoryStayApart(t *testing.T) {
 	assert.Contains(t, statusOfStore(t, stores[2]), "No background refresh processes running.")
 }
 
+// namesOfTheDefaultStore returns the two names of a default store that is a
+// plain directory: none, and its path. With apart, that directory is not
+// beside the PID files of the default store.
+func namesOfTheDefaultStore(t *testing.T, apart bool) (names []string) {
+	t.Helper()
+	stores := storesInOneDirectory(t)
+	dir := filepath.Join(filepath.Dir(stores[1]), "data")
+	if apart {
+		dir = filepath.Join(t.TempDir(), "data")
+		t.Setenv("XKEY_DATA_DIR", dir)
+	}
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	return []string{stores[0], dir}
+}
+
+// TestBackgroundWorkers_TheDefaultStoreByItsPathIsTheSame proves that a login
+// without --token-store and one with the directory of the default store have
+// one worker: each finds, replaces and stops the one of the other.
+func TestBackgroundWorkers_TheDefaultStoreByItsPathIsTheSame(t *testing.T) {
+	for _, apart := range []bool{false, true} {
+		for first := range 2 {
+			t.Run("apart "+strconv.FormatBool(apart)+", first "+strconv.Itoa(first), func(t *testing.T) {
+				newPID := longStandInWorker(t)
+				names := namesOfTheDefaultStore(t, apart)
+				_, err := startOIDCRefresh(t, names[first], filepath.Join(t.TempDir(), "refresh.log"))
+				require.NoError(t, err)
+				oldPID := newPID()
+
+				out, err := startOIDCRefresh(t, names[1-first], filepath.Join(t.TempDir(), "refresh.log"))
+				require.NoError(t, err)
+				assert.Contains(t, out, "Stopped the worker of the previous login (PID "+strconv.Itoa(oldPID)+")")
+				pid := newPID()
+				for _, name := range names {
+					status := statusOfStore(t, name)
+					assert.Contains(t, status, "Background Refresh Processes (1):", name)
+					assert.Contains(t, status, pidLine(pid), name)
+				}
+				cmd, stopped := storeCommand(t, names[first])
+				require.NoError(t, runOIDCStop(cmd, []string{"corp"}))
+				assert.Contains(t, stopped.String(), "(PID "+strconv.Itoa(pid)+")")
+			})
+		}
+	}
+}
+
+// TestBackgroundWorkers_TheBarrierIsNotItsDirectory proves that the default
+// store and its directory are two stores once a barrier protects the first.
+func TestBackgroundWorkers_TheBarrierIsNotItsDirectory(t *testing.T) {
+	names := namesOfTheDefaultStore(t, false)
+	standard, given := loginWorkerAt(names[0], "corp"), loginWorkerAt(names[1], "corp")
+	assert.True(t, standard.sameStore(given))
+	assert.True(t, given.sameStore(standard))
+
+	home := filepath.Dir(filepath.Dir(names[1]))
+	require.Equal(t, names[1], initTestOATHBarrier(t, home, "correct-horse-battery-staple"))
+	assert.False(t, standard.sameStore(given))
+	assert.False(t, given.sameStore(standard))
+	assert.True(t, standard.sameStore(standard))
+	assert.NotContains(t, standard.pidFiles(), given.pidFile())
+}
+
 // TestBackgroundWorkers_OfAnOlderVersionAreFound proves that a worker whose
 // PID is in the file that all stores of a directory shared is still listed,
 // stopped and replaced for its own store, and for no other one.
