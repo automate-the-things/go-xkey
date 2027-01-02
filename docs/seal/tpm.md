@@ -68,8 +68,7 @@ xkey tpm pcrs --output json
 `--bank` takes `sha1`, `sha256`, `sha384` or `sha512`; `--indices` takes
 commas and ranges from 0 to 23. A bank the TPM does not have gives no PCR values.
 
-What a PC's firmware measures into each register, by the TCG PC Client Platform
-Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1:
+What each register is for, by the TCG PC Client Platform Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1:
 
 | Register | Holds |
 |---|---|
@@ -86,15 +85,19 @@ Firmware Profile, Version 1.06 Revision 52, section 3.3.4, table 1:
 | 17 to 22 | the dynamic root of trust and what it starts |
 | 23 | application support |
 
-Registers 8 to 15 are the operating system's choice, not the profile's. Linux
-uses:
+Registers 8 to 15 are the operating system's choice, not the profile's.
+Common uses on Linux, depending on the boot loader:
 
 | Register | Holds on Linux |
 |---|---|
-| 9 | the files the boot loader or the kernel's stub loads |
+| 8 | GRUB: its commands and the kernel's command line |
+| 9 | the files that were loaded, and the load options of the kernel's own stub |
 | 10 | the kernel's integrity measurements |
-| 11 | the unified kernel image |
-| 12 | the kernel's command line and configuration |
+| 11 | systemd-stub: the unified kernel image |
+| 12 | systemd-stub: the command line and configuration given to a unified kernel image |
+| 13 | systemd-stub: the system extensions |
+| 14 | shim: the state of the machine owner keys |
+| 15 | systemd: the identity of the machine and its volumes |
 
 `xkey tpm quote` signs PCR values with the IAK, so run `install` first:
 

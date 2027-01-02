@@ -62,8 +62,22 @@ describe('TPMInfo PCR bank', () => {
     await fireEvent.click(view.getByText('Export'));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     expect(JSON.parse(writeText.mock.calls[0][0])).toEqual([
-      { index: 7, bank: 'sha1', digest: 'bb', description: 'Secure Boot State' },
+      { index: 7, bank: 'sha1', digest: 'bb', description: 'the Secure Boot policy' },
     ]);
+  });
+});
+
+describe('TPMInfo PCR descriptions', () => {
+  it('registers 2, 3 and 4 read as in the help of xkey tpm pcrs', async () => {
+    (window as any).go.services.TPMService.GetPCRs = vi.fn().mockResolvedValue([
+      { index: 2, digest: 'aa' }, { index: 3, digest: 'bb' }, { index: 4, digest: 'cc' },
+    ]);
+    const view = render(TPMInfo);
+    await waitFor(() => view.getByTitle('aa'));
+    const words = (digest: string) => view.getByTitle(digest).nextElementSibling?.textContent;
+    expect(words('aa')).toBe('UEFI drivers and applications: their code');
+    expect(words('bb')).toBe('UEFI drivers and applications: their configuration and data');
+    expect(words('cc')).toBe("the UEFI boot manager's code and the boot attempts");
   });
 });
 
@@ -73,7 +87,7 @@ describe('TPMInfo PCR export', () => {
     setClipboard({ writeText });
     await exportPCRs();
     expect(JSON.parse(writeText.mock.calls[0][0])).toEqual([
-      { index: 7, bank: 'sha256', digest: 'aa', description: 'Secure Boot State' },
+      { index: 7, bank: 'sha256', digest: 'aa', description: 'the Secure Boot policy' },
     ]);
     expect(toasts()).toEqual([{ type: 'success', message: 'PCR values (SHA256) copied to clipboard' }]);
   });
