@@ -1,0 +1,1 @@
+**passkey-notice-in-the-window**: the FIDO2 page of the desktop app says under its status banner when passkeys made in the app are lost as it closes, or when the app cannot tell whether they last ([#98](https://github.com/automate-the-things/go-xkey/issues/98)). Before, only the log said so.

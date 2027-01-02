@@ -96,6 +96,14 @@ filesystem permissions and a check of the peer's user ID.
 (`go-xkms/sdk/go/options.go`) for its xkey-auth option, which is how an SDK consumer can
 authenticate using a running xkey.
 
+## Device status in the desktop app
+
+The app's window reads the state of the virtual device with
+`FIDO2DeviceService.GetStatus`, a call bound to the window only and not
+reachable over the socket. Its field `passkey_notice` is the text that the FIDO2
+page shows when passkeys made in the app are lost as it closes, or when the app
+cannot tell whether they last. The field is left out when passkeys are kept.
+
 ## The relying-party side
 
 Everything this authenticator produces is verified by a relying party, which is

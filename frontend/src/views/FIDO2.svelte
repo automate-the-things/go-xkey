@@ -252,6 +252,11 @@
         <span class="text-body-small">/dev/uhid requires elevated permissions. Click <strong>Fix Permissions</strong> to create a udev rule automatically, or manually run: <code>sudo modprobe uhid && echo 'KERNEL=="uhid", SUBSYSTEM=="misc", MODE="0660", GROUP="input"' | sudo tee /etc/udev/rules.d/99-xkey-uhid.rules && sudo udevadm control --reload-rules && sudo udevadm trigger</code></span>
       </div>
     {/if}
+    {#if deviceStatus.passkey_notice}
+      <div class="fido2-passkey-notice" role="note" data-testid="fido2-passkey-notice">
+        <span class="text-body-small">{deviceStatus.passkey_notice}</span>
+      </div>
+    {/if}
   {/if}
 
   <div class="fido2-content">
@@ -440,6 +445,13 @@
     background-color: var(--color-security-warning-container);
     color: var(--color-on-security-warning-container);
     font-style: italic;
+  }
+
+  .fido2-passkey-notice {
+    padding: 8px 24px;
+    background-color: var(--color-security-warning-container);
+    color: var(--color-on-security-warning-container);
+    flex-shrink: 0;
   }
 
   @keyframes pulse-banner {
