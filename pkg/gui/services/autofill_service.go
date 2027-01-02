@@ -386,15 +386,8 @@ func (s *AutoFillService) SearchCredentials(domain string) ([]ipc.AutofillCreden
 	}
 
 	policy := s.policy.Load()
-	if !policy.IsDomainAllowed(domain) {
-		return nil, ErrAutoFillDomainBlocked
-	}
-
-	// Enterprise domain restrictions override user policy.
-	if ep := s.enterprisePolicy.Load(); ep != nil {
-		if !s.isEnterpriseDomainAllowed(ep, domain) {
-			return nil, ErrAutoFillDomainBlocked
-		}
+	if err := s.checkDomainPolicy(domain); err != nil {
+		return nil, err
 	}
 
 	entries, err := s.passwordSvc.ListPasswords()
@@ -642,8 +635,23 @@ func (s *AutoFillService) checkCredentialWrite(op audit.OperationType, domain, u
 	if !s.rateLimiter.Allow() {
 		return ErrAutoFillRateLimit
 	}
+	if err := s.checkDomainPolicy(domain); err != nil {
+		return err
+	}
 	if s.IsIgnoredDomain(domain) {
 		return ErrAutoFillDomainIgnored
+	}
+	return nil
+}
+
+// checkDomainPolicy refuses a domain that the user's or the enterprise allow and
+// block lists exclude. The enterprise lists override the user's policy.
+func (s *AutoFillService) checkDomainPolicy(domain string) error {
+	if !s.policy.Load().IsDomainAllowed(domain) {
+		return ErrAutoFillDomainBlocked
+	}
+	if ep := s.enterprisePolicy.Load(); ep != nil && !s.isEnterpriseDomainAllowed(ep, domain) {
+		return ErrAutoFillDomainBlocked
 	}
 	return nil
 }
