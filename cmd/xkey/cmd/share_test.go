@@ -541,6 +541,33 @@ func TestShareDelete_KeyOnAnotherTokenIsNotGone(t *testing.T) {
 	require.NotNil(t, storedShareKeys(t, "ops"))
 }
 
+// TestShareDelete_TokenOfTheSameLabelIsNotConfirmed verifies that a key which is
+// not on the token does not count as removed, as another token can have the same
+// label, and that the key is deleted on the token that holds it.
+func TestShareDelete_TokenOfTheSameLabelIsNotConfirmed(t *testing.T) {
+	initShareTestBarrier(t)
+	noShareTPM(t)
+	token := &shareTestToken{}
+	useShareToken(t, token)
+	require.NoError(t, requestShare(t, "ops", "key-backend", "pkcs11").err)
+
+	useShareToken(t, &shareTestToken{})
+	cmd, out := newShareTestCmd(t, shareDeleteCmd, "y\n")
+	err := runShareDelete(cmd, []string{"ops"})
+	require.ErrorIs(t, err, ErrShareKeysRemain)
+	require.ErrorIs(t, err, sharecustody.ErrTokenUnconfirmed)
+	assert.ErrorContains(t, err, `on the token "test/token"`)
+	assert.NotContains(t, out.String(), "Deleted the keys")
+	require.NotNil(t, storedShareKeys(t, "ops"))
+	assert.Len(t, token.store.keys, 1)
+
+	useShareToken(t, token)
+	cmd, _ = newShareTestCmd(t, shareDeleteCmd, "y\n")
+	require.NoError(t, runShareDelete(cmd, []string{"ops"}))
+	assert.Nil(t, storedShareKeys(t, "ops"))
+	assert.Empty(t, token.store.keys)
+}
+
 // --- resolveShareDataDir tests ---
 
 func TestResolveShareDataDir_Default(t *testing.T) {
