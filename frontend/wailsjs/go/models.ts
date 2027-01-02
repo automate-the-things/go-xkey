@@ -4388,6 +4388,28 @@ export namespace services {
 	        this.piv_slot = source["piv_slot"];
 	    }
 	}
+	export class SSHAuthorizedKeyInfo {
+	    name: string;
+	    line: string;
+	    fingerprint: string;
+	    algorithm: string;
+	    options?: string[];
+	    comment?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHAuthorizedKeyInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.line = source["line"];
+	        this.fingerprint = source["fingerprint"];
+	        this.algorithm = source["algorithm"];
+	        this.options = source["options"];
+	        this.comment = source["comment"];
+	    }
+	}
 	export class SSHBackendInfo {
 	    id: string;
 	    display_name: string;
@@ -4488,6 +4510,26 @@ export namespace services {
 	        this.rsa_bits = source["rsa_bits"];
 	        this.comment = source["comment"];
 	        this.backend = source["backend"];
+	    }
+	}
+	export class SSHHostKeyInfo {
+	    host: string;
+	    fingerprint: string;
+	    algorithm: string;
+	    source: string;
+	    added_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHHostKeyInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host = source["host"];
+	        this.fingerprint = source["fingerprint"];
+	        this.algorithm = source["algorithm"];
+	        this.source = source["source"];
+	        this.added_at = source["added_at"];
 	    }
 	}
 	export class SSHKeyInfo {
