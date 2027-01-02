@@ -792,16 +792,16 @@
     position: relative;
   }
 
-  /* Upper-right kebab overflow menu on each slot card.
-     High z-index so the opened popover floats above sibling cards in the
-     grid. The .card ancestor does not create a stacking context (no explicit
-     z-index), so absolute-positioned descendants participate in the
-     .piv-grid stacking context and can paint above neighbouring cards. */
+  /* Upper-right kebab of the overflow menu on each slot card. The low layer
+     keeps it above the content of its card. The cards create no stacking
+     context, so a high layer would compete with the layer of a dialog. The
+     open menu needs no layer here: ActionMenu moves it to <body>, where its
+     own layer puts it above the neighbouring cards. */
   .slot-menu-corner {
     position: absolute;
     top: 8px;
     right: 8px;
-    z-index: 1000;
+    z-index: 1;
   }
 
   .slot-header {

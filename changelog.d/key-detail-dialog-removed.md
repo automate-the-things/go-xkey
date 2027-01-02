@@ -1,0 +1,1 @@
+**key-detail-dialog-removed**: the GUI no longer contains the key detail dialog that no view opened; the Keys view offers its actions. On the PIV page the menu button of a slot has a low layer, so it stays under every open dialog ([#117](https://github.com/automate-the-things/go-xkey/issues/117)).
