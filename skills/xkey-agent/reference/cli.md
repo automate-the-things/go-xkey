@@ -887,6 +887,7 @@ Usage: `xkey device status [flags]`
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--check` | bool | false | Connect to each shown phone and show whether it answers and what it reports |
 | `--device` | string |  | Show only the paired device with this name |
 
 ## xkey device sync
