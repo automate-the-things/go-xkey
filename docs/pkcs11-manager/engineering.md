@@ -85,7 +85,16 @@ keep a default that names one, so `Replace` itself clears nothing.
 `s.registry == nil`: a `PKCS11Service` with no registry wired in manages its
 modules and slots and registers no slot backend anywhere.
 
-`TestConnection` and `ProbeSlots` call `s.manager.RegisterModule` directly and
+`TestConnection` and `ProbeSlots` first look for the module that is registered
+for the library (`lockLibrary`, which compares the library files, so a link to
+the library finds it too). They use that module and never unregister it.
+`ProbeSlots` reads its slots from the manager without a sync. `TestConnection`
+refuses a connected slot with `ErrPKCS11SlotConnected`: all sessions of a token
+share one login, so a login test there accepts any PIN and logs the connection
+out.
+
+Only a library that is not registered is loaded for the call. Both then call
+`s.manager.RegisterModule` directly and
 unregister with `closeModule`, rather than through the `PKCS11Service` wrapper
 methods, so they never trigger a sync and never
 persist to the unified config. `ProbeSlots` unregisters the module as soon
@@ -93,12 +102,15 @@ as it has read the slots. `TestConnection` unregisters it only when the
 login fails; on success it keeps the manager registration in
 `testedModules` (keyed by library path), and the next `RegisterModule` for
 that library reuses it -- persisting it and running the sync then -- instead
-of loading the library a second time.
+of loading the library a second time. The manager cannot rename a module, so
+`moduleNames` holds the name given to that `RegisterModule`, and `moduleName`
+puts it in place of the name of the test.
 
 ### Locking
 
 `lockModule` serializes refresh, token initialization, connect, disconnect and
-removal of one module, each with its registry update and its hook; without it
+removal of one module, each with its registry update and its hook, and a
+connection test or a slot probe of a registered module; without it
 a refresh could publish a slot as `ready` after its Disconnect had finished.
 Registration takes the same lock once the manager has assigned the ID. The
 lock belongs to the manager's module ID, so `lockModule` first resolves the ID
@@ -207,6 +219,7 @@ already has its own success/failure result to report to its caller.
 | File | Build tag | What it covers |
 |---|---|---|
 | `pkg/gui/services/pkcs11_service_slotregistry_test.go` | none | Slot sync logic against a mock manager: registers only present slots, one slot's registry failure does not block the others or fail `RegisterModule`, `UnregisterModule` removes the module's entries, config and defaults and reports closed connections, slot and module state follow the connections, a refresh does not overtake a Disconnect, a disconnect or removal waits for running requests, the card is read safely during a connect, a `nil` registry is a no-op |
+| `pkg/gui/services/pkcs11_service_test.go` | none | A connection test and a slot probe of a registered module leave the module, its connections and its entries as they are and do not overlap a removal, and a module taken over from a connection test has its new name |
 | `pkg/gui/services/pkcs11_service_softhsm_test.go` | `pkcs11` | The same behaviors against a real SoftHSM2 token in an isolated `t.TempDir()`-backed token store: registration carries real token metadata, `InitializeToken` updates it in place, `UnregisterModule` removes it, an invalid library path leaves the registry untouched, no registry configured is a no-op |
 
 Run both suites with `make test-gui`: its `TEST_TAGS` include `pkcs11`
