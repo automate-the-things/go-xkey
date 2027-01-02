@@ -270,18 +270,15 @@ func runDeviceSyncMode(cmd *cobra.Command, mode syncMode) (err error) {
 
 	for _, store := range selectedSyncStores(scope) {
 		_, _ = fmt.Fprintf(out, "%s %s...\n", mode.verb(), store.label)
-		exchangeCtx := ctx
+		exchange := store.exchange
 		if store.label == "passwords" && mode.applies() {
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), passwordCopyNotice)
-			// A --timeout that was given limits the whole sync. Without one the
-			// copy has a limit of its own, which the stores before it do not use up.
+			// A --timeout that was given limits the whole sync.
 			if !cmd.Flags().Changed("timeout") {
-				copyCtx, cancelCopy := context.WithTimeout(context.Background(), passwordCopyTimeout)
-				defer cancelCopy()
-				exchangeCtx = copyCtx
+				exchange = copyPasswordsWithOwnLimit
 			}
 		}
-		result, err := store.exchange(exchangeCtx, phoneBackend, svc, mode)
+		result, err := exchange(ctx, phoneBackend, svc, mode)
 		if err != nil {
 			summary.PasswordsFailed = summary.PasswordsFailed || store.label == "passwords"
 			_, _ = fmt.Fprintf(out, "  %s\n", err)
@@ -532,6 +529,15 @@ func passwordCopyUnanswered(mode syncMode, cause error) error {
 		Sentinel: ErrDeviceSyncFailed,
 		Cause:    &WrappedError{Msg: msg + passwordCopySetting, Err: cause},
 	}
+}
+
+// copyPasswordsWithOwnLimit is exchangePasswords under passwordCopyTimeout, a
+// limit that the connection and the stores before it do not use up. It
+// replaces the deadline of ctx.
+func copyPasswordsWithOwnLimit(ctx context.Context, backend pairedDeviceTransport, svc *xkeysync.Service, mode syncMode) (syncResult, error) {
+	copyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), passwordCopyTimeout)
+	defer cancel()
+	return exchangePasswords(copyCtx, backend, svc, mode)
 }
 
 // exchangePasswords sends the local password entries to the phone and merges
