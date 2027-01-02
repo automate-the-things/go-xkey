@@ -17,13 +17,17 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/automate-the-things/go-xkey/pkg/phone"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
@@ -314,7 +318,210 @@ func TestRunDeviceSyncMode_TransportFailures(t *testing.T) {
 	})
 }
 
+// askingPhone is a test phone that asks its user before it copies passwords.
+type askingPhone struct {
+	*fakeDeviceTransport
+
+	// answerAfter is how long the user takes. It is compared with the limit of
+	// the request and never waited for.
+	answerAfter time.Duration
+
+	// silent makes the phone send no answer to a password copy.
+	silent bool
+
+	// limits holds the time each request had left, by method.
+	limits map[string]time.Duration
+}
+
+func (p *askingPhone) SendRequest(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil, errors.New("the request has no limit")
+	}
+	p.limits[req.Method] = time.Until(deadline)
+
+	if req.Method == pairingproto.MethodLocalSyncPasswords {
+		if p.silent {
+			<-ctx.Done()
+			return nil, pairingproto.ErrTimeout
+		}
+		if p.limits[req.Method] < p.answerAfter {
+			return nil, pairingproto.ErrTimeout
+		}
+	}
+	return p.fakeDeviceTransport.SendRequest(ctx, req)
+}
+
+// useAskingPhone installs a test phone that answers every store.
+func useAskingPhone(t *testing.T) *askingPhone {
+	t.Helper()
+
+	asking := &askingPhone{
+		fakeDeviceTransport: &fakeDeviceTransport{results: remoteSyncResults()},
+		limits:              map[string]time.Duration{},
+	}
+	previous := dialPairedDevice
+	dialPairedDevice = func(_ *phone.PhoneKeyBackendConfig) (pairedDeviceTransport, error) {
+		return asking, nil
+	}
+	t.Cleanup(func() { dialPairedDevice = previous })
+	return asking
+}
+
+// runPasswordCopy runs a sync command as a user does: --timeout is given only
+// when flags has it. It returns standard output and standard error.
+func runPasswordCopy(t *testing.T, run func(*cobra.Command, []string) error, register func(*cobra.Command), flags map[string]string) (string, string, error) {
+	t.Helper()
+
+	cmd := &cobra.Command{Use: "sync-test"}
+	register(cmd)
+	for name, value := range flags {
+		require.NoError(t, cmd.Flags().Set(name, value))
+	}
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+
+	err := run(cmd, nil)
+	return out.String(), errOut.String(), err
+}
+
+// requireNoPasswordStored checks that this device has only its seeded entry.
+func requireNoPasswordStored(t *testing.T) {
+	t.Helper()
+
+	output, err := runSyncMode(t, syncModePush, map[string]string{"passwords": "true", "dry-run": "true"})
+	require.NoError(t, err, output)
+	require.Contains(t, output, "passwords: 1 entry(s) to send")
+}
+
+// passwordCopyCommands are the commands that copy passwords from the phone.
+var passwordCopyCommands = []struct {
+	name     string
+	run      func(*cobra.Command, []string) error
+	register func(*cobra.Command)
+}{
+	{"sync", runDeviceSync, registerDeviceSyncFlags},
+	{"sync-pull", runDeviceSyncPull, registerDeviceSyncPullFlags},
+}
+
+func TestPasswordCopy_WaitsForALateAnswer(t *testing.T) {
+	for _, tt := range passwordCopyCommands {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolatedBackupHome(t)
+			seedBackupStores(t, home)
+			pairTestDevice(t, "Test Phone")
+			asking := useAskingPhone(t)
+			asking.answerAfter = 90 * time.Second
+
+			output, notice, err := runPasswordCopy(t, tt.run, tt.register, nil)
+			require.NoError(t, err, output)
+			assert.Contains(t, output, "locally applied 1 added")
+			assert.Contains(t, notice, "The phone may be asking its user")
+			assert.NotContains(t, output, "may be asking", "the notice stays out of standard output")
+			assert.LessOrEqual(t, asking.limits[pairingproto.MethodLocalSyncOATH], 60*time.Second,
+				"only the password copy has the longer limit")
+		})
+	}
+}
+
+func TestPasswordCopy_RefusedByThePhoneUser(t *testing.T) {
+	for _, tt := range passwordCopyCommands {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolatedBackupHome(t)
+			seedBackupStores(t, home)
+			pairTestDevice(t, "Test Phone")
+			asking := useAskingPhone(t)
+			asking.rpcErrors = map[string]*pairingproto.RPCError{
+				pairingproto.MethodLocalSyncPasswords: {Code: pairingproto.ErrorCodeUserCancelled, Message: "cancelled"},
+			}
+
+			output, _, err := runPasswordCopy(t, tt.run, tt.register, nil)
+			require.ErrorIs(t, err, ErrDeviceSyncFailed)
+			require.ErrorIs(t, err, phone.ErrUserCancelled)
+			require.ErrorContains(t, err, "the phone user did not agree to the password copy, and no password was copied")
+			require.ErrorContains(t, err, "a setting in the phone's xKey app")
+
+			// The stores before it are reported as synced, the passwords are not.
+			assert.Regexp(t, `oath: .*locally applied 1 added`, output)
+			assert.Regexp(t, `passwords: +failed`, output)
+			requireNoPasswordStored(t)
+		})
+	}
+}
+
+func TestPasswordCopy_NoAnswerFromThePhone(t *testing.T) {
+	previous := passwordCopyTimeout
+	passwordCopyTimeout = time.Second
+	t.Cleanup(func() { passwordCopyTimeout = previous })
+
+	for _, tt := range passwordCopyCommands {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolatedBackupHome(t)
+			seedBackupStores(t, home)
+			pairTestDevice(t, "Test Phone")
+			asking := useAskingPhone(t)
+			asking.silent = true
+
+			output, _, err := runPasswordCopy(t, tt.run, tt.register, nil)
+			require.ErrorIs(t, err, ErrDeviceSyncFailed)
+			require.ErrorIs(t, err, phone.ErrTimeout)
+			require.ErrorContains(t, err, "the phone user did not agree to the password copy in time, and no password was stored on this device")
+			assert.Equal(t, tt.name == "sync", strings.Contains(err.Error(), "the phone may still store the entries it was sent"),
+				"only a sync sends entries")
+			assert.Regexp(t, `passwords: +failed`, output)
+			requireNoPasswordStored(t)
+		})
+	}
+}
+
+// TestPasswordCopy_WithoutAPromptDoesNotWait fails by its clock only when the
+// limit is waited for.
+func TestPasswordCopy_WithoutAPromptDoesNotWait(t *testing.T) {
+	home := isolatedBackupHome(t)
+	seedBackupStores(t, home)
+	pairTestDevice(t, "Test Phone")
+	useAskingPhone(t)
+
+	start := time.Now()
+	output, _, err := runPasswordCopy(t, runDeviceSync, registerDeviceSyncFlags, map[string]string{"passwords": "true"})
+	require.NoError(t, err, output)
+	assert.Less(t, time.Since(start), 60*time.Second)
+}
+
+func TestPasswordCopy_KeepsAGivenTimeout(t *testing.T) {
+	for _, tt := range passwordCopyCommands {
+		for _, given := range []time.Duration{45 * time.Second, 60 * time.Second, 5 * time.Minute} {
+			t.Run(tt.name+"/"+given.String(), func(t *testing.T) {
+				home := isolatedBackupHome(t)
+				seedBackupStores(t, home)
+				pairTestDevice(t, "Test Phone")
+				asking := useAskingPhone(t)
+
+				output, _, err := runPasswordCopy(t, tt.run, tt.register, map[string]string{"timeout": given.String()})
+				require.NoError(t, err, output)
+				limit := asking.limits[pairingproto.MethodLocalSyncPasswords]
+				assert.LessOrEqual(t, limit, given)
+				assert.Greater(t, limit, given-30*time.Second)
+			})
+		}
+	}
+}
+
+func TestDeviceSyncPush_KeepsItsLimitAndPrintsNoNotice(t *testing.T) {
+	home := isolatedBackupHome(t)
+	seedBackupStores(t, home)
+	pairTestDevice(t, "Test Phone")
+	asking := useAskingPhone(t)
+
+	output, notice, err := runPasswordCopy(t, runDeviceSyncPush, registerDeviceSyncPushFlags, nil)
+	require.NoError(t, err, output)
+	assert.LessOrEqual(t, asking.limits[pairingproto.MethodLocalSyncPasswords], 60*time.Second)
+	assert.Empty(t, notice)
+}
+
 // runSyncStatus runs sync-status with the given flags and returns its output.
+
 func runSyncStatus(t *testing.T, flags map[string]string) (string, error) {
 	t.Helper()
 

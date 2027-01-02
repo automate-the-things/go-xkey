@@ -19,6 +19,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// defaultSyncTimeout is the default of --timeout: the limit of a whole sync,
+// apart from a password copy that waits for the phone's user.
+const defaultSyncTimeout = 60 * time.Second
+
+// passwordCopyTimeout is the limit of a password copy from the phone when
+// --timeout is not given. The phone gives its user 60 seconds to answer, so the
+// limit has to be longer than that.
+//
+// A var rather than a const so tests can exercise the timeout branch without
+// waiting two minutes for it.
+var passwordCopyTimeout = 120 * time.Second
+
+// passwordCopyTimeoutUsage is the help text of --timeout on the commands that
+// copy passwords from the phone.
+const passwordCopyTimeoutUsage = "Operation timeout; when not given, a password copy waits up to 2m0s for the phone, " +
+	"which may ask its user: xkey cannot skip that question, and without a yes no password is copied"
+
 // registerDeviceSyncFlags registers the flags for `xkey device sync`. It is
 // called by both the ble and !ble implementations of the command
 // (device_sync.go and device_sync_stub.go) so the two flag sets cannot drift
@@ -30,7 +47,7 @@ func registerDeviceSyncFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("all", true, "Sync all stores (default)")
 	cmd.Flags().String("device", "", "Paired device name")
 	cmd.Flags().Bool("dry-run", false, "Show what would be synced without applying")
-	cmd.Flags().Duration("timeout", 60*time.Second, "Operation timeout")
+	cmd.Flags().Duration("timeout", defaultSyncTimeout, passwordCopyTimeoutUsage)
 	addBarrierPasswordFlags(cmd)
 }
 
@@ -67,6 +84,6 @@ func registerDeviceSyncPullFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("all", true, "Pull all stores (default)")
 	cmd.Flags().String("device", "", "Paired device name")
 	cmd.Flags().Bool("dry-run", false, "Show what would be pulled without applying")
-	cmd.Flags().Duration("timeout", 60*time.Second, "Operation timeout")
+	cmd.Flags().Duration("timeout", defaultSyncTimeout, passwordCopyTimeoutUsage)
 	addBarrierPasswordFlags(cmd)
 }

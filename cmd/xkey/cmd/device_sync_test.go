@@ -15,7 +15,9 @@ package cmd
 
 import (
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +30,39 @@ func TestPhoneSyncCmd_Structure(t *testing.T) {
 	assert.NotEmpty(t, deviceSyncCmd.Short)
 	assert.NotEmpty(t, deviceSyncCmd.Long)
 	assert.NotNil(t, deviceSyncCmd.RunE)
+}
+
+// TestDeviceSyncCommands_TimeoutHelp runs in the builds with and without BLE,
+// so both register the same --timeout on each command.
+func TestDeviceSyncCommands_TimeoutHelp(t *testing.T) {
+	const copyUsage = "Operation timeout; when not given, a password copy waits up to 2m0s for the phone, " +
+		"which may ask its user: xkey cannot skip that question, and without a yes no password is copied"
+
+	assert.Equal(t, 120*time.Second, passwordCopyTimeout, "the help text names this limit")
+
+	tests := []struct {
+		cmd      *cobra.Command
+		register func(*cobra.Command)
+		usage    string
+	}{
+		{deviceSyncCmd, registerDeviceSyncFlags, copyUsage},
+		{deviceSyncPullCmd, registerDeviceSyncPullFlags, copyUsage},
+		{deviceSyncPushCmd, registerDeviceSyncPushFlags, "Operation timeout"},
+		{deviceSyncStatusCmd, registerDeviceSyncStatusFlags, "Operation timeout"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.cmd.Name(), func(t *testing.T) {
+			flag := tt.cmd.Flags().Lookup("timeout")
+			require.NotNil(t, flag)
+			assert.Equal(t, tt.usage, flag.Usage)
+			assert.Equal(t, "1m0s", flag.DefValue)
+
+			// The command carries the shared flag set and nothing else.
+			shared := &cobra.Command{Use: tt.cmd.Name()}
+			tt.register(shared)
+			assert.Equal(t, shared.LocalNonPersistentFlags().FlagUsages(), tt.cmd.LocalNonPersistentFlags().FlagUsages())
+		})
+	}
 }
 
 func TestPhoneSyncCmd_Flags(t *testing.T) {
