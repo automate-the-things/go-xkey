@@ -270,8 +270,20 @@ func runDeviceSyncMode(cmd *cobra.Command, mode syncMode) (err error) {
 
 	for _, store := range selectedSyncStores(scope) {
 		_, _ = fmt.Fprintf(out, "%s %s...\n", mode.verb(), store.label)
-		result, err := store.exchange(ctx, phoneBackend, svc, mode)
+		exchangeCtx := ctx
+		if store.label == "passwords" && mode.applies() {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), passwordCopyNotice)
+			// A --timeout that was given limits the whole sync. Without one the
+			// copy has a limit of its own, which the stores before it do not use up.
+			if !cmd.Flags().Changed("timeout") {
+				copyCtx, cancelCopy := context.WithTimeout(context.Background(), passwordCopyTimeout)
+				defer cancelCopy()
+				exchangeCtx = copyCtx
+			}
+		}
+		result, err := store.exchange(exchangeCtx, phoneBackend, svc, mode)
 		if err != nil {
+			summary.PasswordsFailed = summary.PasswordsFailed || store.label == "passwords"
 			_, _ = fmt.Fprintf(out, "  %s\n", err)
 			failures = append(failures, err)
 			continue
@@ -496,6 +508,32 @@ func exchangeOATH(ctx context.Context, backend pairedDeviceTransport, svc *xkeys
 	return result, nil
 }
 
+const (
+	// passwordCopyNotice goes to standard error before a password copy.
+	passwordCopyNotice = "The phone may be asking its user to allow the password copy. Answer on the phone."
+
+	// passwordCopySetting names what decides whether the phone asks.
+	passwordCopySetting = "a setting in the phone's xKey app, or its organization's policy, decides whether the phone asks"
+
+	// passwordCopyRefused is the message for a phone that reports that its user
+	// refused or did not answer.
+	passwordCopyRefused = "the phone user did not agree to the password copy, and no password was copied; " +
+		passwordCopySetting
+)
+
+// passwordCopyUnanswered is the error for a phone that sent no answer within
+// the limit. What the phone did with entries it was sent is not known then.
+func passwordCopyUnanswered(mode syncMode, cause error) error {
+	msg := "the phone user did not agree to the password copy in time, and no password was stored on this device; "
+	if mode.sends() {
+		msg += "the phone may still store the entries it was sent; "
+	}
+	return &SentinelCauseError{
+		Sentinel: ErrDeviceSyncFailed,
+		Cause:    &WrappedError{Msg: msg + passwordCopySetting, Err: cause},
+	}
+}
+
 // exchangePasswords sends the local password entries to the phone and merges
 // the entries the phone returns.
 func exchangePasswords(ctx context.Context, backend pairedDeviceTransport, svc *xkeysync.Service, mode syncMode) (syncResult, error) {
@@ -513,9 +551,16 @@ func exchangePasswords(ctx context.Context, backend pairedDeviceTransport, svc *
 		params.Passwords = wirePasswords(delta)
 	}
 
+	// A limit that ended before the request left is no answer of the phone.
+	if err := ctx.Err(); err != nil {
+		return result, &SentinelCauseError{Sentinel: ErrDeviceSyncFailed, Cause: err}
+	}
 	remote, err := sendSyncRequest[pairingproto.LocalSyncPasswordsResult](ctx, backend,
 		pairingproto.MethodLocalSyncPasswords, params)
 	if err != nil {
+		if mode.applies() && errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, pairingproto.ErrUserCancelled) {
+			return result, passwordCopyUnanswered(mode, err)
+		}
 		return result, err
 	}
 	// The delta applied below shares remote's protected passwords.
@@ -545,6 +590,12 @@ func sendSyncRequest[T any](ctx context.Context, backend pairedDeviceTransport, 
 		return nil, &SentinelCauseError{Sentinel: ErrDeviceSyncFailed, Cause: err}
 	}
 	if resp.Error != nil {
+		if method == pairingproto.MethodLocalSyncPasswords && resp.Error.Code == pairingproto.ErrorCodeUserCancelled {
+			return nil, &SentinelCauseError{
+				Sentinel: ErrDeviceSyncFailed,
+				Cause:    &WrappedError{Msg: passwordCopyRefused, Err: pairingproto.ErrUserCancelled},
+			}
+		}
 		return nil, &DetailError{
 			Err:    ErrDeviceSyncFailed,
 			Detail: fmt.Sprintf(": %s: [%d] %s", method, resp.Error.Code, resp.Error.Message),
@@ -786,6 +837,10 @@ type syncSummary struct {
 	TrustStore syncResult
 	OATH       syncResult
 	Passwords  syncResult
+
+	// PasswordsFailed is set when the password exchange failed, so its line
+	// does not read as a sync that had nothing to do.
+	PasswordsFailed bool
 }
 
 // set records the result for the store identified by its label.
@@ -811,6 +866,10 @@ func (s *syncSummary) write(out io.Writer, scope syncScope, mode syncMode) {
 	}
 
 	for _, store := range selectedSyncStores(scope) {
+		if store.label == "passwords" && s.PasswordsFailed {
+			_, _ = fmt.Fprintf(out, "  %-12s failed\n", store.label+":")
+			continue
+		}
 		result := results[store.label]
 		_, _ = fmt.Fprintf(out, "  %-12s %s\n", store.label+":", formatSyncResult(result, mode))
 	}
