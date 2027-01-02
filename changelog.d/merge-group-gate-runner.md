@@ -1,0 +1,1 @@
+**ci**: on the first attempt of a `merge_group` run, CI Gate takes the self-hosted unit that `CI_LIGHT_RUNNER` names, whatever `CI_RUNNER_POOL` holds. Every other job of a merge group runs on GitHub-hosted runners. In a pull request only Preflight reads `CI_LIGHT_RUNNER`.
