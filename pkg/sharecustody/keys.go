@@ -56,6 +56,10 @@ func ParseKeyBackend(name string) (KeyBackend, error) {
 	}
 }
 
+// ErrTokenUnconfirmed reports a key that is not on the token that was opened,
+// when nothing but the label says that it is the token of the key.
+var ErrTokenUnconfirmed = errors.New("sharecustody: the key is not on this token, and the token cannot be confirmed as the one that holds it")
+
 // CertificateKeys makes and opens certificate keys in a device. The private
 // key never leaves the device.
 type CertificateKeys interface {
@@ -66,8 +70,9 @@ type CertificateKeys interface {
 	// Signer opens the key of the given reference.
 	Signer(ctx context.Context, ref string) (crypto.Signer, error)
 	// DeleteKey removes the key of the given reference if it is the private
-	// half of public. It returns nil when that key is there no longer, and
-	// never removes another one that took its place.
+	// half of public, and leaves another one that took its place. It returns
+	// nil when that key is there no longer, and ErrTokenUnconfirmed when the
+	// key is not found on a token that can be another one of the same label.
 	DeleteKey(ctx context.Context, ref string, public crypto.PublicKey) error
 }
 
