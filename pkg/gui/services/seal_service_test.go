@@ -363,8 +363,25 @@ func TestSealService_StorageDir(t *testing.T) {
 func TestSealService_CanSeal_NoClient(t *testing.T) {
 	svc := NewSealService(t.TempDir())
 	result, err := svc.CanSeal()
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrSealNoClient)
 	assert.False(t, result)
+}
+
+// TestSealService_NoClient_CallersCannotSeal checks that the callers report no
+// sealing when there is no client, and that Enable keeps the reason.
+func TestSealService_NoClient_CallersCannotSeal(t *testing.T) {
+	svc := NewSealService(t.TempDir())
+	autoUnseal := NewAutoUnsealService(svc, nil)
+
+	assert.False(t, autoUnseal.GetStatus().Available)
+	_, err := autoUnseal.Enable("strongpassphrase", "", "")
+	require.ErrorIs(t, err, ErrAutoUnsealTPMNotAvailable)
+	require.ErrorIs(t, err, ErrSealNoClient)
+
+	status, err := NewPasswordProtectionService(nil, svc).GetStatus()
+	require.NoError(t, err)
+	assert.False(t, status.TPMAvailable)
+	assert.Nil(t, svc.BestSealer())
 }
 
 func TestSealService_CanSeal_BackendAvailable(t *testing.T) {

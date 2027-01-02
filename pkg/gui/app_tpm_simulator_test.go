@@ -318,7 +318,7 @@ func TestApp_AutoUnsealVolume_NextStart(t *testing.T) {
 				_, err = xkmssdk.Get()
 				assert.Error(t, err, "the key store of the attempt is closed")
 				canSeal, err := second.sealService.CanSeal()
-				require.NoError(t, err)
+				require.ErrorIs(t, err, services.ErrSealNoClient)
 				assert.False(t, canSeal, "the seal service has no client left")
 				assert.Zero(t, logs.Count(sessionOnlyPasskeyNotice), "the key store of the attempt holds no passkeys")
 				return

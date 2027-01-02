@@ -574,7 +574,7 @@ func TestFB_SealService_SaveBlob_BadDir(t *testing.T) {
 func TestFB_SealService_CanSeal_NoBackend(t *testing.T) {
 	ok, err := NewSealService(t.TempDir()).CanSeal()
 	assert.False(t, ok)
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrSealNoClient)
 }
 
 func TestFB_SealService_UnsealData_NotFound(t *testing.T) {

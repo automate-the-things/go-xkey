@@ -714,12 +714,13 @@ func (s *SealService) StorageDir() string {
 }
 
 // CanSeal returns true if the default backend is available and supports sealing.
-// A missing client and a backend that is not registered are "not available",
-// not errors; a check that failed, panicked or gave no answer is returned.
+// A backend that is not registered is "not available", not an error. A missing
+// client (ErrSealNoClient) and a check that failed, panicked or gave no answer
+// are errors: nothing is known about the backend then.
 func (s *SealService) CanSeal() (bool, error) {
 	client, err := s.getClient()
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 
 	ctx := s.ctx
