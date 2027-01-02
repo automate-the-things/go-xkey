@@ -38,7 +38,7 @@ patterns() {
   case /$1 in
     */pkg/gui/services) PATTERNS=('^Test[A-E]' '^Test[F-O]' '^TestSe') ;;
     */pkg/gui) PATTERNS=('^TestApp_Startup_' '^TestApp_(F|StartupR)' '^TestApp_[A-EG-RU-Z]') ;;
-    */cmd/xkey/cmd) PATTERNS=('^Test[A-FP]' '^Test[G-MS-Z]' '^Test(N|Run[PT])') ;;
+    */cmd/xkey/cmd) PATTERNS=('^Test[A-FP]' '^Test([G-MT-Z]|S[^h])' '^Test(N|Run[PT])' '^TestSh') ;;
   esac
 }
 
