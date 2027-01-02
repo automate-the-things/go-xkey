@@ -139,6 +139,8 @@ type App struct {
 	sshConnectService        *services.SSHConnectService
 	sshConsoleService        *services.SSHConsoleService
 	sshLocalService          *services.SSHLocalService
+	sshHostKeyService        services.SSHHostKeyService       // ready as its zero value
+	sshAuthorizedKeyService  services.SSHAuthorizedKeyService // ready as its zero value
 	storageService           *services.StorageService
 	notificationService      *services.NotificationService
 	sealService              *services.SealService
@@ -1640,6 +1642,10 @@ func (a *App) initializeSSHServices(dir string, barrierBackend xkmssdk.StorageBa
 	a.sshService.SetRegistry(a.backendRegistry)
 	a.sshService.SetAuditLogger(a.auditStore)
 	a.sshService.SetLogger(a.log)
+	a.sshHostKeyService.SetEmbeddedClient(sshEmbedded)
+	a.sshHostKeyService.SetAuditLogger(a.auditStore)
+	a.sshAuthorizedKeyService.SetEmbeddedClient(sshEmbedded)
+	a.sshAuthorizedKeyService.SetAuditLogger(a.auditStore)
 	a.log.Info("SSH service initialized", "barrier_routed", barrierBackend != nil)
 
 	// SSH connection profiles (folder hierarchy) share the SSH storage.
@@ -3659,6 +3665,8 @@ func (a *App) Run() error {
 		a.sshConnectService,
 		a.sshConsoleService,
 		a.sshLocalService,
+		&a.sshHostKeyService,
+		&a.sshAuthorizedKeyService,
 		a.fido2DeviceService,
 		a.oathService,
 		a.staticPWService,
@@ -3798,6 +3806,8 @@ func (a *App) startup(ctx context.Context) {
 	a.sshProfileService.SetContext(ctx)
 	a.sshConnectService.SetContext(ctx)
 	a.sshConsoleService.SetContext(ctx)
+	a.sshHostKeyService.SetContext(ctx)
+	a.sshAuthorizedKeyService.SetContext(ctx)
 	a.storageService.SetContext(ctx)
 	a.notificationService.SetContext(ctx)
 	a.sealService.SetContext(ctx)
