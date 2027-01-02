@@ -37,6 +37,101 @@ func newTestBarrierService(t *testing.T) *BarrierService {
 	return NewBarrierService(t.TempDir(), slog.Default())
 }
 
+// newBarrierWithTrail returns an open barrier whose audit trail is kept behind
+// it, and that trail.
+func newBarrierWithTrail(t *testing.T) (*BarrierService, *audit.QRDBStore) {
+	t.Helper()
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("password", "passphrase"))
+	backend, err := xkms.NewStoragePrefixBackend(svc.GetBackend(), "audit/")
+	require.NoError(t, err)
+	sink, err := audit.OpenBarrierSink(t.Context(), backend, 100)
+	require.NoError(t, err)
+	trail, err := audit.NewQRDBStore(sink)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, trail.Close()) })
+	svc.SetAuditLogger(trail)
+	return svc, trail
+}
+
+// sealEvents opens the barrier again and returns the barrier_sealed events
+// that its audit trail holds.
+func sealEvents(t *testing.T, svc *BarrierService, trail *audit.QRDBStore) []audit.Entry {
+	t.Helper()
+	require.NoError(t, svc.Unseal("password", "passphrase"))
+	require.NoError(t, trail.VerifyChain(t.Context()))
+	entries, err := trail.Query(audit.QueryFilter{})
+	require.NoError(t, err)
+	var events []audit.Entry
+	for _, e := range entries {
+		if e.Operation == audit.OpBarrierSealed {
+			events = append(events, e)
+		}
+	}
+	return events
+}
+
+func TestBarrierService_Seal_StoresItsEventBehindTheBarrier(t *testing.T) {
+	svc, trail := newBarrierWithTrail(t)
+
+	require.NoError(t, svc.Seal())
+	require.False(t, svc.IsUnsealed())
+
+	events := sealEvents(t, svc, trail)
+	require.Len(t, events, 1)
+	assert.True(t, events[0].Success)
+}
+
+func TestBarrierService_Seal_ClosesWhenTheEventIsNotStored(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("password", "passphrase"))
+	errSink := errors.New("test sink fault")
+	svc.SetAuditLogger(newFailingAuditStore(t, errSink))
+
+	err := svc.Seal()
+
+	var writeErr *audit.ErrAuditWriteFailed
+	require.ErrorAs(t, err, &writeErr)
+	assert.Equal(t, audit.OpBarrierSealed, writeErr.Operation)
+	require.ErrorIs(t, err, errSink)
+	assert.False(t, svc.IsUnsealed())
+}
+
+// An error of the close itself is returned, and a second event with Success
+// false follows the first one.
+func TestBarrierService_Seal_RecordsAnErrorOfTheClose(t *testing.T) {
+	svc := newTestBarrierService(t)
+	require.NoError(t, svc.Initialize("password", "passphrase"))
+	logger := &fcpMockAuditLogger{}
+	svc.SetAuditLogger(logger)
+	errClose := errors.New("test close fault")
+	svc.barrier.OnSealing(func(context.Context) error { return errClose })
+
+	require.ErrorIs(t, svc.Seal(), errClose)
+
+	require.Len(t, logger.entries, 2)
+	for i, success := range []bool{true, false} {
+		assert.Equal(t, audit.OpBarrierSealed, logger.entries[i].Operation)
+		assert.Equal(t, success, logger.entries[i].Success)
+	}
+	assert.Contains(t, logger.entries[1].Error, errClose.Error())
+}
+
+// With the trail behind the barrier, the second event cannot be stored. The
+// error of the close is returned beside the error of that event.
+func TestBarrierService_Seal_KeepsTheErrorOfTheCloseWithoutItsEvent(t *testing.T) {
+	svc, _ := newBarrierWithTrail(t)
+	errClose := errors.New("test close fault")
+	svc.barrier.OnSealing(func(context.Context) error { return errClose })
+
+	err := svc.Seal()
+
+	require.ErrorIs(t, err, errClose)
+	var writeErr *audit.ErrAuditWriteFailed
+	require.ErrorAs(t, err, &writeErr)
+	assert.False(t, svc.IsUnsealed())
+}
+
 // Start-up work runs only on a barrier no store is bound to yet: once a
 // start-up pass has bound stores, a second pass is refused without running
 // its work, and never tears down the barrier those stores hold.

@@ -795,6 +795,13 @@ func (s *BarrierService) madeByFallback() bool {
 // Seal transitions the barrier to the sealed state, zeroing the data
 // encryption key. Returns ErrBarrierNotInitialized if the barrier has
 // not been created.
+//
+// The barrier_sealed event is written before the barrier is closed, because
+// the audit trail can be kept behind this barrier. An event that cannot be
+// stored does not keep the barrier open: its error is returned after the
+// close. When the close reports an error, a second barrier_sealed event with
+// Success false follows the first one. The returned error holds the error of
+// the close and that of each event that was not stored.
 func (s *BarrierService) Seal() error {
 	if !s.txMu.TryLock() {
 		if wait := s.sealWait; wait != nil {
@@ -809,12 +816,12 @@ func (s *BarrierService) Seal() error {
 		s.mu.Unlock()
 		return ErrBarrierNotInitialized
 	}
-	if err := s.barrier.Seal(); err != nil {
-		auditErr := s.barrierAuditErr(audit.OpBarrierSealed, false, err, nil)
-		s.mu.Unlock()
-		return auditErr
-	}
 	auditErr := s.logBarrierEvent(audit.OpBarrierSealed, true, nil, nil)
+	if err := s.barrier.Seal(); err != nil {
+		err = errors.Join(err, auditErr, s.logBarrierEvent(audit.OpBarrierSealed, false, err, nil))
+		s.mu.Unlock()
+		return err
+	}
 	s.mu.Unlock()
 
 	s.notifySealState()
