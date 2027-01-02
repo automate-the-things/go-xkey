@@ -14,6 +14,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -2125,4 +2126,93 @@ func TestKeyService_KeyCountForBackend_Success(t *testing.T) {
 	svc.SetLocalClient(mc)
 
 	assert.Equal(t, 3, svc.KeyCountForBackend("software"))
+}
+
+// algorithmsClient is a mockClient whose server answers the verb that names
+// the algorithms of a backend.
+type algorithmsClient struct {
+	*mockClient
+	supportedFn func(ctx context.Context, req *transport.BackendRequest) (*transport.GetSupportedAlgorithmsResponse, error)
+}
+
+func (c *algorithmsClient) GetSupportedAlgorithms(ctx context.Context, req *transport.BackendRequest) (*transport.GetSupportedAlgorithmsResponse, error) {
+	return c.supportedFn(ctx, req)
+}
+
+// newAlgorithmsService returns a KeyService over a software backend that has
+// every post-quantum capability flag and answers the verb with supportedFn.
+func newAlgorithmsService(t *testing.T, supportedFn func(context.Context, *transport.BackendRequest) (*transport.GetSupportedAlgorithmsResponse, error)) (*KeyService, *mockClient) {
+	t.Helper()
+	mc := &mockClient{
+		getBackendFn: func(_ context.Context, id string) (*transport.BackendInfo, error) {
+			return &transport.BackendInfo{
+				ID:   id,
+				Type: "software",
+				Capabilities: transport.BackendCapabilities{
+					Signing:          true,
+					QuantumSigning:   true,
+					KeyEncapsulation: true,
+				},
+			}, nil
+		},
+	}
+	svc := newTestKeyService(mc)
+	svc.SetLocalClient(&algorithmsClient{mockClient: mc, supportedFn: supportedFn})
+	return svc, mc
+}
+
+func TestKeyService_GetSupportedKeyTypes_PostQuantumNamesFromServer(t *testing.T) {
+	postQuantum := []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "ML-KEM-768", "ML-KEM-1024"}
+	svc, mc := newAlgorithmsService(t, func(_ context.Context, req *transport.BackendRequest) (*transport.GetSupportedAlgorithmsResponse, error) {
+		assert.Equal(t, "sw", req.Backend)
+		resp := &transport.GetSupportedAlgorithmsResponse{Algorithms: []transport.KeyAlgorithm{"RSA-2048", "Ed25519"}}
+		for _, name := range postQuantum {
+			resp.Algorithms = append(resp.Algorithms, transport.KeyAlgorithm(name))
+		}
+		return resp, nil
+	})
+
+	result, err := svc.GetSupportedKeyTypes("local", "sw")
+	require.NoError(t, err)
+	assert.Equal(t, append([]string{"rsa", "ecdsa", "ed25519", "aes"}, postQuantum...), result.Algorithms)
+
+	var asked []string
+	mc.generateKeyFn = func(_ context.Context, req *transport.GenerateKeyRequest) (*transport.GenerateKeyResponse, error) {
+		asked = append(asked, req.Algorithm)
+		return &transport.GenerateKeyResponse{KeyID: req.KeyID}, nil
+	}
+	for _, name := range result.Algorithms[4:] {
+		_, err := svc.GenerateKey("local", &GenerateKeyParams{KeyID: "key-" + name, Backend: "sw", Algorithm: name})
+		require.NoError(t, err)
+	}
+	assert.Equal(t, postQuantum, asked)
+}
+
+func TestKeyService_GetSupportedKeyTypes_NoPostQuantumNames(t *testing.T) {
+	tests := map[string]struct {
+		resp    *transport.GetSupportedAlgorithmsResponse
+		err     error
+		wantLog string
+	}{
+		"the server does not answer": {err: errors.New("verb not served"), wantLog: "verb not served"},
+		"an empty answer":            {wantLog: "the server names none"},
+		"classical names only": {
+			resp:    &transport.GetSupportedAlgorithmsResponse{Algorithms: []transport.KeyAlgorithm{"RSA-2048", "Ed25519"}},
+			wantLog: "the server names none",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newAlgorithmsService(t, func(context.Context, *transport.BackendRequest) (*transport.GetSupportedAlgorithmsResponse, error) {
+				return tt.resp, tt.err
+			})
+			var logged bytes.Buffer
+			svc.log = slog.New(slog.NewTextHandler(&logged, nil))
+
+			result, err := svc.GetSupportedKeyTypes("local", "sw")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"rsa", "ecdsa", "ed25519", "aes"}, result.Algorithms)
+			assert.Contains(t, logged.String(), tt.wantLog)
+		})
+	}
 }
