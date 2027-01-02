@@ -161,6 +161,20 @@ const (
 	EventExtensionUnpaired       EventType = "extension:unpaired"
 )
 
+// Browser trust events.
+const (
+	// EventBrowserTrustNotUpdated warns that a browser did not get the
+	// certificates of the trust store.
+	EventBrowserTrustNotUpdated EventType = "browser:trust_not_updated"
+)
+
+// BrowserTrustNotUpdatedPayload carries data for the
+// browser:trust_not_updated event. Message is shown to the user as it is, so
+// it holds no path, no certificate and no error text.
+type BrowserTrustNotUpdatedPayload struct {
+	Message string `json:"message"`
+}
+
 // Password vault browser-bridge events.
 const (
 	// EventVaultBrowserUnlockRequest asks the user to approve a browser
