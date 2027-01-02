@@ -79,6 +79,22 @@ describe('TPMInfo PCR descriptions', () => {
     expect(words('bb')).toBe('UEFI drivers and applications: their configuration and data');
     expect(words('cc')).toBe("the UEFI boot manager's code and the boot attempts");
   });
+
+  it('registers 8, 9 and 15 are marked as a common use on Linux, and 16 is debug', async () => {
+    (window as any).go.services.TPMService.GetPCRs = vi.fn().mockResolvedValue([
+      { index: 8, digest: 'aa' }, { index: 9, digest: 'bb' },
+      { index: 15, digest: 'cc' }, { index: 16, digest: 'dd' },
+    ]);
+    const view = render(TPMInfo);
+    await waitFor(() => view.getByTitle('aa'));
+    const words = (digest: string) => view.getByTitle(digest).nextElementSibling?.textContent;
+    const mark = 'defined by the operating system; common use on Linux, depending on the boot loader: ';
+    expect(words('aa')).toBe(mark + "GRUB: its commands and the kernel's command line");
+    expect(words('bb')).toBe(
+      mark + "GRUB: the files it loads; the kernel's own EFI stub: the initrd and the stub's load options");
+    expect(words('cc')).toBe(mark + 'systemd: the identity of the machine and its volumes');
+    expect(words('dd')).toBe('debug');
+  });
 });
 
 describe('TPMInfo PCR export', () => {

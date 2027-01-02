@@ -58,7 +58,7 @@ type pcrUse struct {
 }
 
 // pcrProfileUses is the use of each register as pcrProfileSource defines it.
-// docs/seal/tpm.md gives the same list.
+// docs/seal/tpm.md and frontend/src/lib/utils/pcrUses.ts give the same list.
 var pcrProfileUses = []pcrUse{
 	{0, 0, "the firmware's root of trust, BIOS, host platform extensions, embedded option ROMs and PI drivers"},
 	{1, 1, "the host platform's configuration"},
@@ -76,10 +76,10 @@ var pcrProfileUses = []pcrUse{
 
 // pcrLinuxUses is what Linux commonly does with the registers the profile
 // leaves to the operating system. Most of them depend on the boot loader.
-// docs/seal/tpm.md gives the same list.
+// docs/seal/tpm.md and frontend/src/lib/utils/pcrUses.ts give the same list.
 var pcrLinuxUses = []pcrUse{
 	{8, 8, "GRUB: its commands and the kernel's command line"},
-	{9, 9, "the files that were loaded, and the load options of the kernel's own stub"},
+	{9, 9, "GRUB: the files it loads; the kernel's own EFI stub: the initrd and the stub's load options"},
 	{10, 10, "the kernel's integrity measurements"},
 	{11, 11, "systemd-stub: the unified kernel image"},
 	{12, 12, "systemd-stub: the command line and configuration given to a unified kernel image"},

@@ -29,6 +29,7 @@
     mdiPlus, mdiDelete, mdiRefresh, mdiPencil, mdiAlert, mdiDeleteSweep,
     mdiConsoleLine, mdiChartBellCurveCumulative, mdiCog, mdiUpload
   } from '$lib/utils/icons';
+  import { pcrDescription } from '$lib/utils/pcrUses';
   import { addNotification } from '$lib/stores/notifications';
   import { isWailsAvailable, callBackend, callBackendVoid, callBackendWithError } from '$lib/api/backend';
   import type {
@@ -175,33 +176,6 @@
   let provisionOwnerAuth = '';
   let provisionLockoutAuth = '';
   let provisionEKCertPEM = '';
-
-  const pcrDescriptions: Record<number, string> = {
-    0: "the firmware's root of trust, BIOS, host platform extensions, embedded option ROMs and PI drivers",
-    1: "the host platform's configuration",
-    2: 'UEFI drivers and applications: their code',
-    3: 'UEFI drivers and applications: their configuration and data',
-    4: "the UEFI boot manager's code and the boot attempts",
-    5: "the boot manager's configuration and data, and the partition table",
-    6: 'specific to the maker of the host platform',
-    7: 'the Secure Boot policy',
-    8: 'OS/Kernel (Linux IMA)',
-    9: 'OS/Kernel (Linux IMA)',
-    10: 'OS/Kernel (Linux IMA)',
-    11: 'Application Specific',
-    12: 'Application Specific',
-    13: 'Application Specific',
-    14: 'Application Specific',
-    15: 'Debug',
-    16: 'Debug',
-    17: 'DRTM (TXT)',
-    18: 'DRTM (TXT)',
-    19: 'DRTM (TXT)',
-    20: 'DRTM (TXT)',
-    21: 'DRTM (TXT)',
-    22: 'DRTM (TXT)',
-    23: 'Application Support',
-  };
 
   $: tpmDisplay = {
     available: tpmStatus?.available ?? false,
@@ -371,10 +345,6 @@
   });
 
   // --- PCR / Measurements ---
-  function pcrDescription(index: number): string {
-    return pcrDescriptions[index] || `PCR ${index}`;
-  }
-
   async function loadPCRs(bank: string): Promise<void> {
     if (!isWailsAvailable()) return;
     pcrLoading = true;
