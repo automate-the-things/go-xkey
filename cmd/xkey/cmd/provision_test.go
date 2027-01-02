@@ -530,6 +530,9 @@ func TestRunProvision_RefusesMissingBarrierPassword(t *testing.T) {
 
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrProvisionBarrierPasswordRequired), "got: %v", err)
+	for _, input := range append([]string{barrierPasswordSource.envVar}, barrierPasswordFlags...) {
+		assert.ErrorContains(t, err, input)
+	}
 
 	barrierDataDir = ""
 	dataDir, derr := resolveBarrierDataDir()
