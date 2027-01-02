@@ -16,6 +16,7 @@ package phone
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"testing"
@@ -279,6 +280,182 @@ func newBLEConnectFixtureOver(t *testing.T, cfg *PhoneKeyBackendConfig, transpor
 
 	return backend
 }
+
+// nearbyPhone is one phone that fakeNearbyPhones finds.
+type nearbyPhone struct {
+	address string
+	name    string
+	key     *bootstrap.NoiseStaticKey
+	silent  bool // accepts the connection and answers nothing
+	attests bool // answers one request after the handshake
+}
+
+// fakeNearbyPhones is a fakeBLETransport with a phone at each address. Every
+// connection gets its own pipe, and a responder with the key of that phone.
+type fakeNearbyPhones struct {
+	*fakeBLETransport
+	t      *testing.T
+	phones []nearbyPhone
+	stop   chan struct{}
+	wg     sync.WaitGroup
+	stops  []string // the addresses at which the scans were to end
+}
+
+// ScanUntil finds the phones in their order, up to the one at address.
+func (f *fakeNearbyPhones) ScanUntil(ctx context.Context, address string) ([]ScanResult, error) {
+	f.mu.Lock()
+	f.stops = append(f.stops, address)
+	f.mu.Unlock()
+	results, err := f.Scan(ctx)
+	for i, result := range results {
+		if result.Address == address {
+			return results[:i+1], err
+		}
+	}
+	return results, err
+}
+
+func (f *fakeNearbyPhones) ConnectWithBondedAddress(ctx context.Context, address, bondedAddress string) error {
+	if err := f.fakeBLETransport.ConnectWithBondedAddress(ctx, address, bondedAddress); err != nil {
+		return err
+	}
+	for _, phone := range f.phones {
+		if phone.address != address {
+			continue
+		}
+		desktopSide, phoneSide := newPipeTransports()
+		f.inner = desktopSide
+		if !phone.silent {
+			f.wg.Go(func() { f.answer(phone, phoneSide) })
+		}
+		return nil
+	}
+	return errFakeConnect
+}
+
+// Receive ends with ctx, as the receive of the BLE transport does.
+func (f *fakeNearbyPhones) Receive(ctx context.Context) ([]byte, error) {
+	select {
+	case message := <-f.inner.recvCh:
+		return message, nil
+	case <-ctx.Done():
+		return nil, ErrTimeout
+	}
+}
+
+func (f *fakeNearbyPhones) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	if err := f.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return f.Receive(ctx)
+}
+
+// answer runs the phone's side of one connection. A desktop that refuses the
+// phone ends the handshake, and the responder then waits for the end of the test.
+func (f *fakeNearbyPhones) answer(phone nearbyPhone, pipe *mockPipeTransport) {
+	receive := func() []byte {
+		select {
+		case message := <-pipe.recvCh:
+			return message
+		case <-f.stop:
+			return nil
+		}
+	}
+	if receive() == nil { // the identity message
+		return
+	}
+	pipe.sendCh <- []byte{pairingproto.IdentityAckUnknown}
+	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{LocalStaticKey: phone.key})
+	if !assert.NoError(f.t, err) || !assert.NoError(f.t, session.InitHandshake()) {
+		return
+	}
+	msg1 := receive()
+	if msg1 == nil {
+		return
+	}
+	msg2, _, err := session.HandshakeMessage(msg1)
+	if !assert.NoError(f.t, err) {
+		return
+	}
+	pipe.sendCh <- msg2
+	msg3 := receive()
+	if msg3 == nil {
+		return
+	}
+	if _, _, err = session.HandshakeMessage(msg3); !assert.NoError(f.t, err) {
+		return
+	}
+	if phone.attests {
+		newMockPhoneResponder(f.t, pipe, session).handleOne()
+	}
+}
+
+// addresses returns the addresses of the connections, in their order.
+func (f *fakeNearbyPhones) addresses() []string {
+	_, attempts, _, _ := f.snapshot()
+	addresses := make([]string, 0, len(attempts))
+	for _, attempt := range attempts {
+		addresses = append(addresses, attempt.address)
+	}
+	return addresses
+}
+
+// scanStops returns the addresses at which the scans were to end.
+func (f *fakeNearbyPhones) scanStops() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.stops...)
+}
+
+// newNearbyPhones returns a transport that finds phones in the given order.
+func newNearbyPhones(t *testing.T, phones ...nearbyPhone) *fakeNearbyPhones {
+	t.Helper()
+	fake := &fakeNearbyPhones{fakeBLETransport: &fakeBLETransport{}, t: t, phones: phones, stop: make(chan struct{})}
+	fake.inner, _ = newPipeTransports()
+	for _, phone := range phones {
+		fake.scanResults = append(fake.scanResults, ScanResult{Address: phone.address, LocalName: phone.name})
+	}
+	t.Cleanup(func() {
+		close(fake.stop)
+		fake.wg.Wait()
+	})
+	return fake
+}
+
+// newNearbyBackend returns a backend over fake with the record of a pairing
+// with the phone that has key.
+func newNearbyBackend(t *testing.T, fake *fakeNearbyPhones, key *bootstrap.NoiseStaticKey, cfg PhoneKeyBackendConfig) *PhoneKeyBackend {
+	t.Helper()
+	cfg.ExpectedRemoteStatic = key.PublicBytes()
+	cfg.Logger = slog.New(slog.DiscardHandler)
+	backend, err := NewPhoneKeyBackendWithTransport(&cfg, fake)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	return backend
+}
+
+// newPhoneKey returns the static key of a phone.
+func newPhoneKey(t *testing.T) *bootstrap.NoiseStaticKey {
+	t.Helper()
+	key, err := bootstrap.GenerateNoiseStaticKey()
+	require.NoError(t, err)
+	t.Cleanup(key.Destroy)
+	return key
+}
+
+// nearbyContext returns the context of a connect that is not expected to end it.
+func nearbyContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+const (
+	pairedPhoneAddr = "11:22:33:44:55:66"
+	wrongPhoneAddr  = "AA:BB:CC:DD:EE:01"
+	otherPhoneAddr  = "AA:BB:CC:DD:EE:02"
+)
 
 func TestPhoneKeyBackend_ConnectBLE_ScanThenHandshakeSucceeds(t *testing.T) {
 	if !noiseOutsideFIPS(t) {
@@ -657,4 +834,223 @@ func TestPhoneKeyBackend_Connect_ClosedBackend(t *testing.T) {
 	scans, attempts, _, _ := fake.snapshot()
 	assert.Zero(t, scans, "a closed backend must not touch the radio")
 	assert.Empty(t, attempts)
+}
+
+// TestConnectBLE_WrongPhoneFoundFirst proves that the connect goes on to the
+// paired phone, and that the phone that failed the identity check is tried
+// once and keeps its BlueZ entry.
+func TestConnectBLE_WrongPhoneFoundFirst(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	paired := newPhoneKey(t)
+	fake := newNearbyPhones(t,
+		nearbyPhone{address: wrongPhoneAddr, key: newPhoneKey(t)},
+		nearbyPhone{address: pairedPhoneAddr, key: paired})
+	backend := newNearbyBackend(t, fake, paired, PhoneKeyBackendConfig{})
+
+	require.NoError(t, backend.Connect(nearbyContext(t)))
+	assert.Equal(t, []string{wrongPhoneAddr, pairedPhoneAddr}, fake.addresses())
+	assert.Equal(t, pairedPhoneAddr, backend.ConnectedAddress())
+	scans, _, cleans, removes := fake.snapshot()
+	assert.Equal(t, 1, scans, "scans")
+	assert.Empty(t, cleans, "cleaned addresses")
+	assert.Zero(t, removes, "removals")
+}
+
+// TestConnectBLE_OrderOfPhones proves the order: the saved address, then the
+// saved name, then the others as the scan found them.
+func TestConnectBLE_OrderOfPhones(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	const savedAddr, namedAddr = "AA:BB:CC:DD:EE:03", "AA:BB:CC:DD:EE:04"
+	paired := newPhoneKey(t)
+	fake := newNearbyPhones(t,
+		nearbyPhone{address: wrongPhoneAddr, name: "Other", key: newPhoneKey(t)},
+		nearbyPhone{address: pairedPhoneAddr, key: paired},
+		nearbyPhone{address: namedAddr, name: "Pixel", key: newPhoneKey(t)},
+		nearbyPhone{address: savedAddr, name: "Other", key: newPhoneKey(t)})
+	backend := newNearbyBackend(t, fake, paired, PhoneKeyBackendConfig{DeviceAddress: savedAddr, DeviceName: "Pixel"})
+
+	require.NoError(t, backend.Connect(nearbyContext(t)))
+	assert.Equal(t, []string{savedAddr, namedAddr, wrongPhoneAddr, pairedPhoneAddr}, fake.addresses())
+	assert.Equal(t, savedAddr, fake.scanStops()[0], "the scan ends at the saved address")
+	_, _, _, removes := fake.snapshot()
+	assert.Zero(t, removes, "removals")
+}
+
+// TestConnectBLE_SavedAddressRefused proves that a scan that ended at the saved
+// address is followed by one over the whole time when that phone is another one.
+func TestConnectBLE_SavedAddressRefused(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	paired := newPhoneKey(t)
+	fake := newNearbyPhones(t,
+		nearbyPhone{address: wrongPhoneAddr, key: newPhoneKey(t)},
+		nearbyPhone{address: pairedPhoneAddr, key: paired})
+	backend := newNearbyBackend(t, fake, paired, PhoneKeyBackendConfig{DeviceAddress: wrongPhoneAddr})
+
+	require.NoError(t, backend.Connect(nearbyContext(t)))
+	assert.Equal(t, []string{wrongPhoneAddr, pairedPhoneAddr}, fake.addresses())
+	assert.Equal(t, []string{wrongPhoneAddr, ""}, fake.scanStops())
+}
+
+// TestConnectBLE_NoPairedPhone proves the error when every phone found failed
+// the identity check, and that none of them is tried again.
+func TestConnectBLE_NoPairedPhone(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	fake := newNearbyPhones(t,
+		nearbyPhone{address: wrongPhoneAddr, key: newPhoneKey(t)},
+		nearbyPhone{address: otherPhoneAddr, key: newPhoneKey(t)})
+	backend := newNearbyBackend(t, fake, newPhoneKey(t), PhoneKeyBackendConfig{DeviceAddress: wrongPhoneAddr})
+
+	err := backend.Connect(nearbyContext(t))
+	require.ErrorIs(t, err, ErrUntrustedDevice)
+	require.ErrorIs(t, err, ErrStaticKeyMismatch)
+	require.NotErrorIs(t, err, ErrDeviceNotFound)
+	require.ErrorContains(t, err, "phones were found, but none is the paired one")
+	assert.Equal(t, []string{wrongPhoneAddr, otherPhoneAddr}, fake.addresses())
+	assert.Empty(t, backend.ConnectedAddress())
+	_, _, _, removes := fake.snapshot()
+	assert.Zero(t, removes, "removals")
+}
+
+// TestConnectBLE_NoPhoneFound proves that a scan without a result stays
+// ErrDeviceNotFound with a pairing record.
+func TestConnectBLE_NoPhoneFound(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	fake := newNearbyPhones(t)
+	backend := newNearbyBackend(t, fake, newPhoneKey(t), PhoneKeyBackendConfig{})
+
+	err := backend.Connect(nearbyContext(t))
+	require.ErrorIs(t, err, ErrDeviceNotFound)
+	require.NotErrorIs(t, err, ErrUntrustedDevice)
+	assert.Empty(t, fake.addresses())
+}
+
+// TestConnectBLE_ManyPhones proves that the number of connections is limited,
+// for phones that are not the paired one and for connections that fail.
+func TestConnectBLE_ManyPhones(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	const phoneCount, limit = 20, 8
+	for _, tt := range []struct {
+		name    string
+		failing bool
+		want    error
+	}{
+		{name: "other phones", want: ErrUntrustedDevice},
+		{name: "failing connections", failing: true, want: errFakeConnect},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			key := newPhoneKey(t)
+			phones := make([]nearbyPhone, phoneCount)
+			for i := range phones {
+				phones[i] = nearbyPhone{address: fmt.Sprintf("AA:BB:CC:DD:EE:%02X", i), key: key}
+			}
+			fake := newNearbyPhones(t, phones...)
+			if tt.failing {
+				fake.phones = nil
+			}
+			backend := newNearbyBackend(t, fake, newPhoneKey(t), PhoneKeyBackendConfig{})
+
+			require.ErrorIs(t, backend.Connect(nearbyContext(t)), tt.want)
+			assert.Len(t, fake.addresses(), limit)
+		})
+	}
+}
+
+// TestConnectBLE_SilentPhone proves that a phone that answers nothing does not
+// use up the time of the paired one.
+func TestConnectBLE_SilentPhone(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	paired := newPhoneKey(t)
+	fake := newNearbyPhones(t,
+		nearbyPhone{address: wrongPhoneAddr, silent: true},
+		nearbyPhone{address: pairedPhoneAddr, key: paired})
+	backend := newNearbyBackend(t, fake, paired, PhoneKeyBackendConfig{ConnectTimeout: 2 * time.Second})
+
+	require.NoError(t, backend.Connect(nearbyContext(t)))
+	assert.Equal(t, []string{wrongPhoneAddr, pairedPhoneAddr}, fake.addresses())
+}
+
+// TestConnectBLE_EndedContextWithPhonesLeft proves that an ended context ends
+// the connect, and no other phone is tried.
+func TestConnectBLE_EndedContextWithPhonesLeft(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	paired := newPhoneKey(t)
+	fake := newNearbyPhones(t,
+		nearbyPhone{address: wrongPhoneAddr, silent: true},
+		nearbyPhone{address: pairedPhoneAddr, key: paired})
+	backend := newNearbyBackend(t, fake, paired, PhoneKeyBackendConfig{ConnectTimeout: time.Minute})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	require.ErrorIs(t, backend.Connect(ctx), context.DeadlineExceeded)
+	assert.Equal(t, []string{wrongPhoneAddr}, fake.addresses())
+}
+
+// TestConnectBLE_RefusedLiveAttestation proves that a phone that fails the
+// required live attestation is not the paired one, and that its address is not
+// reported before the check has passed.
+func TestConnectBLE_RefusedLiveAttestation(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	errRefused := errors.New("fake: attestation refused")
+	paired := newPhoneKey(t)
+	fake := newNearbyPhones(t,
+		nearbyPhone{address: wrongPhoneAddr, key: paired, attests: true},
+		nearbyPhone{address: pairedPhoneAddr, key: paired, attests: true})
+	var backend *PhoneKeyBackend
+	var early []string
+	backend = newNearbyBackend(t, fake, paired, PhoneKeyBackendConfig{
+		RequireLiveAttestation: true,
+		LiveAttest: func(ctx context.Context, exchange pairingproto.RPCExchange, _ []byte) error {
+			early = append(early, backend.ConnectedAddress())
+			if _, err := exchange(ctx, &pairingproto.Request{ID: 1, Method: pairingproto.MethodPing}); err != nil {
+				return err
+			}
+			if fake.ConnectedAddress() == wrongPhoneAddr {
+				return errRefused
+			}
+			return nil
+		},
+	})
+
+	require.NoError(t, backend.Connect(nearbyContext(t)))
+	assert.Equal(t, []string{wrongPhoneAddr, pairedPhoneAddr}, fake.addresses())
+	assert.Equal(t, []string{"", ""}, early, "addresses reported before the check passed")
+	assert.Equal(t, pairedPhoneAddr, backend.ConnectedAddress())
 }
