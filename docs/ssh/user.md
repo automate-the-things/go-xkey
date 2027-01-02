@@ -122,12 +122,39 @@ A pin must be created from the **full public key** (`--key` or `--file`)
 `barrier` records it in xkey's store, `system` only in
 `~/.ssh/known_hosts`, and `both` in both.
 
+In the window, **SSH > Host Keys** lists the pins on this machine that
+`connect`, `console` and the window use, with the host, key type and
+fingerprint of each:
+
+- To remove a pin, press **Remove** in its row and confirm. The next
+  connection to that host then follows your host-key checking setting: `ask`
+  shows you the key again, `accept-new` accepts it without a question, and
+  `yes` refuses the connection. With the known-hosts setting `system` or
+  `both`, an entry in `~/.ssh/known_hosts` is still trusted.
+- A system-terminal session that is still running can bring the pin back, so
+  close the connections to that host first.
+- The window adds no pin by hand: it pins a key when you accept it while
+  connecting.
+
 ## Manage authorized_keys entries
 
 ```bash
 xkey ssh authorized-keys add "ssh-ed25519 AAAA... ci-runner" --name ci-runner
 xkey ssh authorized-keys list
 ```
+
+In the window, **SSH > Authorized Keys** lists the entries on this machine with
+the name, key type and fingerprint of each. They are the entries of owner
+`local`, which the command line reaches with `--owner local`.
+
+- To add one, press **Add Key**, give it a name, paste one public key line and
+  press **Add**. If the key is refused, the dialog shows why and keeps what you
+  typed.
+- To remove one, press **Remove** in its row and confirm. This changes only
+  what xkey stores, not the `authorized_keys` file of any server.
+
+If a list cannot be read, for example because the barrier is sealed, the window
+shows the error and a **Retry** button.
 
 ## Work against a remote xkmsd instead of your local store
 
