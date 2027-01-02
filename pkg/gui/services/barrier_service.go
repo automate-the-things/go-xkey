@@ -910,7 +910,7 @@ var ErrBarrierRecordStale = errors.New("barrier_service: the record of the user 
 // of a password of its own is tried once more instead. The caller holds the
 // credential transaction.
 func (s *BarrierService) undoPasswordChange(currentPassword, newPassword string, binding BarrierPINBinding) error {
-	committed, err := s.changePassword(newPassword, currentPassword)
+	committed, err := s.rewrapRootKey(newPassword, currentPassword, map[string]any{"undo": true})
 	if !committed {
 		s.log.Error("barrier: password change not undone", "error", err)
 		return errors.Join(ErrBarrierResealFailed, err,
@@ -944,6 +944,12 @@ func (s *BarrierService) staleRecord(writeErr error) error {
 // password was committed, so a caller can tell a failed re-wrap from an
 // audit or cleanup error that follows a committed one.
 func (s *BarrierService) changePassword(currentPassword, newPassword string) (committed bool, err error) {
+	return s.rewrapRootKey(currentPassword, newPassword, nil)
+}
+
+// rewrapRootKey does the work of changePassword. Its audit events carry
+// details, so the undo of a change does not read as a change.
+func (s *BarrierService) rewrapRootKey(currentPassword, newPassword string, details map[string]any) (committed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -958,7 +964,7 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	// go-qrdb checks the current credentials before it re-wraps the root key.
 	current, credErr := xkms.CredentialsFor(ctx, []byte(currentPassword))
 	if credErr != nil {
-		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, details)
 	}
 	defer func() {
 		if current.Secret != nil {
@@ -967,7 +973,7 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	}()
 	creds, credErr := xkms.CredentialsFor(ctx, []byte(newPassword))
 	if credErr != nil {
-		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, credErr, details)
 	}
 	defer func() {
 		if creds.Secret != nil {
@@ -976,10 +982,10 @@ func (s *BarrierService) changePassword(currentPassword, newPassword string) (co
 	}()
 
 	if err := s.barrier.ChangePassword(ctx, current, creds); err != nil {
-		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, nil)
+		return false, s.barrierAuditErr(audit.OpBarrierPasswordChanged, false, err, details)
 	}
 
-	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, nil); auditErr != nil {
+	if auditErr := s.logBarrierEvent(audit.OpBarrierPasswordChanged, true, nil, details); auditErr != nil {
 		return true, auditErr
 	}
 	s.log.Info("barrier password changed")

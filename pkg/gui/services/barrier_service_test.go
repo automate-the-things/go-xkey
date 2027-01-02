@@ -27,6 +27,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // newTestBarrierService creates a BarrierService backed by a temporary directory.
@@ -1259,6 +1261,38 @@ func TestBarrierService_ChangePassword_RecordWriteFails_UndoFails(t *testing.T) 
 			require.Len(t, logLinesWith(logged.String(), "record="+barrierPINBindingKey), tc.stale)
 			requirePINBinding(t, svc, tc.record)
 			requireOnlyOpensWith(t, svc, "newpass", "oldpass")
+		})
+	}
+}
+
+// The audit event of an undo is marked as one, whether the undo works or not,
+// and the events of the change itself are not.
+func TestBarrierService_ChangePassword_UndoAuditedAsUndo(t *testing.T) {
+	for name, undone := range map[string]bool{"undo works": true, "undo fails": false} {
+		t.Run(name, func(t *testing.T) {
+			svc, storage := newRecordFaultBarrier(t, "oldpass", BarrierPINBindingUserPIN)
+			storage.faults = 1
+			if !undone {
+				storage.failOn(opUpdate, 2, 2)
+			}
+			auditLog := &recordingAuditLogger{}
+			svc.SetAuditLogger(auditLog)
+
+			require.Error(t, svc.ChangePassword("oldpass", "newpass"))
+			require.Len(t, auditLog.entries, 3)
+			for i, want := range []struct {
+				success bool
+				details map[string]any
+			}{
+				{true, nil},
+				{undone, map[string]any{"undo": true}},
+				{false, nil},
+			} {
+				entry := auditLog.entries[i]
+				require.Equal(t, audit.OpBarrierPasswordChanged, entry.Operation)
+				require.Equal(t, want.success, entry.Success)
+				require.Equal(t, want.details, entry.Details)
+			}
 		})
 	}
 }
