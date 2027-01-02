@@ -17,9 +17,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -59,26 +61,25 @@ func softwareRelayCommand(t *testing.T, flag bool) (*cobra.Command, *bytes.Buffe
 }
 
 // captureAuditLog sends slog.Default, the logger runDeviceRelay audits
-// through, to a buffer as JSON until the test ends.
-func captureAuditLog(t *testing.T) *bytes.Buffer {
+// through, to a locked log as JSON until the test ends. A goroutine of the
+// relay can still log while the test reads it.
+func captureAuditLog(t *testing.T) *eventLog {
 	t.Helper()
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	var buf bytes.Buffer
-	slog.SetDefault(bufferLogger(&buf))
-	return &buf
+	return captureDefaultLogAs(t, func(w io.Writer) slog.Handler {
+		return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug})
+	})
 }
 
 // tcpEnabledEvents returns the audit records of a start with TCP enabled.
-func tcpEnabledEvents(t *testing.T, logs *bytes.Buffer) []map[string]any {
+func tcpEnabledEvents(t *testing.T, logs *eventLog) []map[string]any {
 	t.Helper()
 	var events []map[string]any
-	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
-		if len(line) == 0 {
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
 			continue
 		}
 		var record map[string]any
-		require.NoError(t, json.Unmarshal(line, &record), string(line))
+		require.NoError(t, json.Unmarshal([]byte(line), &record), line)
 		if record["msg"] == "audit" && record["operation"] == string(audit.OpServiceStarted) {
 			events = append(events, record)
 		}

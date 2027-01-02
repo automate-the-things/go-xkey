@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"io"
 	"log/slog"
 	"testing"
 )
@@ -26,9 +27,16 @@ import (
 // goroutine another test left behind can still write to the default logger.
 func captureDefaultLog(t *testing.T) *eventLog {
 	t.Helper()
+	return captureDefaultLogAs(t, func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) })
+}
+
+// captureDefaultLogAs is captureDefaultLog with the handler, and so the format
+// and the level, that newHandler returns.
+func captureDefaultLogAs(t *testing.T, newHandler func(w io.Writer) slog.Handler) *eventLog {
+	t.Helper()
 	logs := newEventLog(nil)
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	slog.SetDefault(slog.New(newHandler(logs)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	return logs
 }

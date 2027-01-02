@@ -70,6 +70,18 @@ describe('TPMInstallDialog closed with the X button', () => {
     expect(onComplete).toHaveBeenCalledOnce();
   });
 
+  it('is reported once by the Done button as well', async () => {
+    const { view, onClose, onComplete } = await run(() => Promise.resolve());
+    const done = await waitFor(() => view.getByRole('button', { name: 'Done' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onComplete).not.toHaveBeenCalled();
+
+    await fireEvent.click(done);
+    await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onComplete).toHaveBeenCalledOnce();
+  });
+
   it('does not report a failed operation', async () => {
     const { view, onClose, onComplete } = await run(() => Promise.reject(new Error('test failure')));
     await waitFor(() => view.getByText(/TPM installation failed/));

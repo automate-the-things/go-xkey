@@ -67,7 +67,7 @@ func TestClose_BoundsTheLeaseDrain(t *testing.T) {
 	}
 	backend.connected.Store(true)
 
-	_, _, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession()
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -122,7 +122,7 @@ func TestClose_ReportsIncompleteShutdownForABorrowedKey(t *testing.T) {
 	}
 	backend.connected.Store(true)
 
-	_, _, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession()
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -173,7 +173,7 @@ func TestClose_ReportsSuccessWhenEveryLeaseDrains(t *testing.T) {
 	}
 	backend.connected.Store(true)
 
-	_, _, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession()
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -330,7 +330,7 @@ func TestSecondCloseDoesNotReportSuccessAfterIncompleteShutdown(t *testing.T) {
 	}
 	backend.connected.Store(true)
 
-	_, _, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession()
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -376,7 +376,7 @@ func TestConcurrentCloseObservesTheSameOutcome(t *testing.T) {
 	}
 	backend.connected.Store(true)
 
-	_, _, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession()
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}

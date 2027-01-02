@@ -235,6 +235,10 @@ func (d *Daemon) exportStoredCollections() (aliasesRead bool, err error) {
 	defer d.aliasMu.Unlock()
 	folders, err := d.collectionFolders()
 	if err != nil {
+		// While sealed, aliases/default keeps the object it has then.
+		if !d.barrier.IsSealed() {
+			d.defaultAliasUnreadLocked(d.defaultAliasUnread)
+		}
 		return false, &WrappedError{Msg: "failed to list folders", Err: err}
 	}
 	for _, folder := range folders {

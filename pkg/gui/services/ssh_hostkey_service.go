@@ -17,9 +17,12 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // SSHHostKeyInfo is the frontend-facing view of a pinned SSH host key.
@@ -38,10 +41,13 @@ type SSHHostKeyInfo struct {
 // has no server mode.
 //
 // The service is not bound to the window yet: it has no caller outside its
-// tests, and it writes no audit entry.
+// tests. A removed pin is recorded with the audit logger, if one is set. Its
+// methods are safe for concurrent use.
 type SSHHostKeyService struct {
-	ctx      context.Context
-	embedded sshclient.Client
+	mu          sync.RWMutex // protects the fields below
+	ctx         context.Context
+	embedded    sshclient.Client
+	auditLogger audit.Logger
 }
 
 // NewSSHHostKeyService constructs an SSHHostKeyService backed by the embedded
@@ -52,18 +58,39 @@ func NewSSHHostKeyService(embedded sshclient.Client) *SSHHostKeyService {
 }
 
 // SetContext is invoked by the Wails startup lifecycle hook.
-func (s *SSHHostKeyService) SetContext(ctx context.Context) { s.ctx = ctx }
+func (s *SSHHostKeyService) SetContext(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ctx = ctx
+}
 
 // SetEmbeddedClient sets/replaces the embedded SSH client.
-func (s *SSHHostKeyService) SetEmbeddedClient(c sshclient.Client) { s.embedded = c }
+func (s *SSHHostKeyService) SetEmbeddedClient(c sshclient.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.embedded = c
+}
+
+// SetAuditLogger sets the audit logger that records removed pins.
+func (s *SSHHostKeyService) SetAuditLogger(l audit.Logger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.auditLogger = l
+}
 
 // ListHostKeys returns the host keys the app has pinned, sorted by host. The
 // list is empty, not nil, when there are none.
 func (s *SSHHostKeyService) ListHostKeys() ([]*SSHHostKeyInfo, error) {
-	if s.embedded == nil {
+	ctx, embedded, _ := s.state()
+	if embedded == nil {
 		return nil, ErrSSHUnavailable
 	}
-	pins, err := s.embedded.KnownHosts().List(s.bg(), sshclient.ListKnownHostsRequest{
+	return listSSHHostKeys(ctx, embedded)
+}
+
+// listSSHHostKeys is ListHostKeys on the client c.
+func listSSHHostKeys(ctx context.Context, c sshclient.Client) ([]*SSHHostKeyInfo, error) {
+	pins, err := c.KnownHosts().List(ctx, sshclient.ListKnownHostsRequest{
 		Scope: sshConnectScope, Owner: sshConnectOwner,
 	})
 	if err != nil {
@@ -105,21 +132,48 @@ func (s *SSHHostKeyService) ListHostKeys() ([]*SSHHostKeyInfo, error) {
 // not end the session: it runs until StopAll or for sshSessionTTL. A removal
 // after that is not undone by the session.
 func (s *SSHHostKeyService) RemoveHostKey(host string) error {
-	if s.embedded == nil {
+	start := time.Now()
+	ctx, embedded, auditLogger := s.state()
+	if embedded == nil {
 		return ErrSSHUnavailable
 	}
 	if host == "" {
 		return &SSHHostKeyMissingHostError{}
 	}
-	return s.embedded.KnownHosts().Remove(s.bg(), sshclient.RemoveKnownHostRequest{
+	// The fingerprint is only for the audit entry.
+	fingerprint := ""
+	if auditLogger != nil {
+		fingerprint = pinnedSSHFingerprint(ctx, embedded, host)
+	}
+	err := embedded.KnownHosts().Remove(ctx, sshclient.RemoveKnownHostRequest{
 		Scope: sshConnectScope, Owner: sshConnectOwner, Host: host,
 	})
+	return auditSSHEntryChange(auditLogger, audit.OpKeyDeleted, sshAuditHostKeys, host, "", fingerprint, err, start)
 }
 
-// bg returns the service context, falling back to background before startup.
-func (s *SSHHostKeyService) bg() context.Context {
-	if s.ctx != nil {
-		return s.ctx
+// pinnedSSHFingerprint returns the fingerprint that is pinned for host, or ""
+// when the pin cannot be read: such a pin can still be removed.
+func pinnedSSHFingerprint(ctx context.Context, c sshclient.Client, host string) string {
+	pins, err := listSSHHostKeys(ctx, c)
+	if err != nil {
+		return ""
 	}
-	return context.Background()
+	for _, p := range pins {
+		if p.Host == host {
+			return p.Fingerprint
+		}
+	}
+	return ""
+}
+
+// state returns the context, which is the background context before startup, the
+// client and the audit logger. An operation reads them once, at its start, and
+// does not hold the lock while it uses them.
+func (s *SSHHostKeyService) state() (context.Context, sshclient.Client, audit.Logger) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ctx == nil {
+		return context.Background(), s.embedded, s.auditLogger
+	}
+	return s.ctx, s.embedded, s.auditLogger
 }

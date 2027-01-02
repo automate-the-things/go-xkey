@@ -1,6 +1,6 @@
 # BLE Transport — Architecture
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -16,11 +16,12 @@ layer underneath it.
 
 There is no `pkg/ble` package. BLE support lives in two places:
 
-- `pkg/phone` — the BLE-specific code, gated behind the `ble` build
-  tag: `ble_transport.go` (central/client role), `ble_peripheral.go`
-  (peripheral/server role), `ble_notify.go` (GATT-notify fragment writer).
-  Each has a `!ble` stub (`ble_transport_stub.go`, `ble_peripheral_stub.go`)
-  that returns `ErrBLEUnavailable` for every method, so a binary built
+- `pkg/phone` — the BLE-specific code. Two files are gated behind the `ble`
+  build tag: `ble_transport.go` (central/client role) and `ble_peripheral.go`
+  (peripheral/server role). `ble_notify.go` (GATT-notify fragment writer)
+  has no build tag.
+  Each gated file has a `!ble` stub (`ble_transport_stub.go`, `ble_peripheral_stub.go`)
+  whose constructor returns `ErrBLEUnavailable`, so a binary built
   without the tag still links and the CLI verbs that need it still exist
   ([cli.md](cli.md#the-ble-build-tag-gate)).
 - `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` and `pkg/pairing` — the
@@ -79,7 +80,7 @@ example, to ask the laptop to re-attest itself). `xkey device listen` uses
 it (`cli.md`).
 
 Both roles expose the same GATT service and three characteristics, defined
-once in `ble_transport.go:34-58` and reused by the peripheral's
+once in `ble_transport.go:33-57` and reused by the peripheral's
 `setupGATTService` (`ble_peripheral.go:564`):
 
 | Characteristic | UUID | Central's use | Peripheral's permission flags |
@@ -104,7 +105,7 @@ read back the ATT MTU the central actually negotiated —
 `tinygo.org/x/bluetooth`'s `DeviceCharacteristic.GetMTU` exists only on the
 central side — so it reserves 7 bytes of headroom per notification rather than
 the strict 3-byte `ATT_HANDLE_VALUE_NTF` header cost, documented in
-`pkg/phone/ble_notify.go:30-41`.
+`pkg/phone/ble_notify.go:27-40`.
 
 ## Security model — what the code actually establishes
 

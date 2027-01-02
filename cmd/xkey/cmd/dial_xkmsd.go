@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -84,23 +86,61 @@ type XKMSdBridgeConfig struct {
 	TPMPCRBank string
 }
 
-// loadXKMSdBridgeConfig reads the xkmsd bridge configuration from viper.
+// loadXKMSdBridgeConfig returns the bridge settings of the configuration the
+// command has loaded, which the XKEY_XKMSD_* variables are already part of. A
+// key set in the global viper, where flags are bound, takes precedence. A
+// setting nobody names is left at its zero value for applyDefaults, so the
+// bridge is off unless something turns it on.
 func loadXKMSdBridgeConfig() *XKMSdBridgeConfig {
-	return &XKMSdBridgeConfig{
-		Enabled:         viper.GetBool("xkmsd.enabled"),
-		Protocol:        viper.GetString("xkmsd.protocol"),
-		Address:         viper.GetString("xkmsd.address"),
-		ConnectTimeout:  viper.GetDuration("xkmsd.connect_timeout"),
-		RequestTimeout:  viper.GetDuration("xkmsd.request_timeout"),
-		TLSCAFile:       viper.GetString("xkmsd.tls_ca_file"),
-		TLSCertFile:     viper.GetString("xkmsd.tls_cert_file"),
-		TLSKeyFile:      viper.GetString("xkmsd.tls_key_file"),
-		AllowedBackends: viper.GetStringSlice("xkmsd.sharing.allowed_backends"),
-		DeniedBackends:  viper.GetStringSlice("xkmsd.sharing.denied_backends"),
-		TPMEnrollment:   viper.GetBool("xkmsd.tpm.enrollment"),
-		TPMDevice:       viper.GetString("xkmsd.tpm.device"),
-		TPMPCRBank:      viper.GetString("xkmsd.tpm.pcr_bank"),
+	bridge := &XKMSdBridgeConfig{}
+	if cfg := GetConfig(); cfg != nil {
+		bridge = &XKMSdBridgeConfig{
+			Enabled:         cfg.XKMSD.Enabled,
+			Protocol:        cfg.XKMSD.Protocol,
+			Address:         cfg.XKMSD.Address,
+			ConnectTimeout:  cfg.XKMSD.ConnectTimeout,
+			RequestTimeout:  cfg.XKMSD.RequestTimeout,
+			TLSCAFile:       cfg.XKMSD.TLSCAFile,
+			TLSCertFile:     cfg.XKMSD.TLSCertFile,
+			TLSKeyFile:      cfg.XKMSD.TLSKeyFile,
+			AllowedBackends: cfg.XKMSD.Sharing.AllowedBackends,
+			DeniedBackends:  cfg.XKMSD.Sharing.DeniedBackends,
+			TPMEnrollment:   cfg.XKMSD.TPM.Enrollment,
+			TPMDevice:       cfg.XKMSD.TPM.Device,
+			TPMPCRBank:      cfg.XKMSD.TPM.PCRBank,
+		}
 	}
+
+	overrideFromViper(&bridge.Enabled, "xkmsd.enabled", viper.GetBool)
+	overrideFromViper(&bridge.Protocol, "xkmsd.protocol", viper.GetString)
+	overrideFromViper(&bridge.Address, "xkmsd.address", viper.GetString)
+	overrideFromViper(&bridge.ConnectTimeout, "xkmsd.connect_timeout", viper.GetDuration)
+	overrideFromViper(&bridge.RequestTimeout, "xkmsd.request_timeout", viper.GetDuration)
+	overrideFromViper(&bridge.TLSCAFile, "xkmsd.tls_ca_file", viper.GetString)
+	overrideFromViper(&bridge.TLSCertFile, "xkmsd.tls_cert_file", viper.GetString)
+	overrideFromViper(&bridge.TLSKeyFile, "xkmsd.tls_key_file", viper.GetString)
+	overrideFromViper(&bridge.AllowedBackends, "xkmsd.sharing.allowed_backends", viper.GetStringSlice)
+	overrideFromViper(&bridge.DeniedBackends, "xkmsd.sharing.denied_backends", viper.GetStringSlice)
+	overrideFromViper(&bridge.TPMEnrollment, "xkmsd.tpm.enrollment", viper.GetBool)
+	overrideFromViper(&bridge.TPMDevice, "xkmsd.tpm.device", viper.GetString)
+	overrideFromViper(&bridge.TPMPCRBank, "xkmsd.tpm.pcr_bank", viper.GetString)
+	return bridge
+}
+
+// overrideFromViper replaces *setting when key is set in the global viper.
+func overrideFromViper[T any](setting *T, key string, get func(string) T) {
+	if viper.IsSet(key) {
+		*setting = get(key)
+	}
+}
+
+// allowsBackend reports whether the sharing lists let a phone have keys of
+// backend: a denied backend never, and with an allow list only those in it.
+func (c *XKMSdBridgeConfig) allowsBackend(backend string) bool {
+	if slices.Contains(c.DeniedBackends, backend) {
+		return false
+	}
+	return len(c.AllowedBackends) == 0 || slices.Contains(c.AllowedBackends, backend)
 }
 
 // applyDefaults fills in zero-value fields with sensible defaults.
@@ -160,7 +200,7 @@ func createXKMSdClient(cfg *XKMSdBridgeConfig) (transport.Client, error) {
 	switch cfg.Protocol {
 	case "unix":
 		return XKMSdEndpoint{
-			URL:         "unix://" + cfg.Address,
+			URL:         "unix://" + strings.TrimPrefix(cfg.Address, "unix://"),
 			TLSCAFile:   cfg.TLSCAFile,
 			TLSCertFile: cfg.TLSCertFile,
 			TLSKeyFile:  cfg.TLSKeyFile,

@@ -42,3 +42,21 @@ fa765bab1b29e7bc9cac209249f6958755eb0427:test/xkmsd/oidccredentials/main_test.go
 # plain words; the commit cannot be rewritten.
 51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:312
 51988853a64778e5e6683cb76fb09be595e72fce:pkg/config/config_test.go:generic-api-key:339
+#
+# generic-api-key in the HPKE test of the browser extension (row #262): the
+# matches are published test vectors of RFC 9180 and of draft-ietf-hpke-pq, in
+# fields named shared_secret, sharedSecret and key. No secret. The key
+# field, which no test reads, is gone and the KEM's output is now kem_shared and
+# kemShared, with its value unchanged; the commit cannot be rewritten. The same
+# commit is bb931dd3 in the lane's clone and 7b3981fb on the forge, so both are
+# listed.
+bb931dd312baaac02a129c0621cc1f155bd8ddfd:extension/src/hpke.test.ts:generic-api-key:47
+bb931dd312baaac02a129c0621cc1f155bd8ddfd:extension/src/testdata/rfc9180.json:generic-api-key:15
+bb931dd312baaac02a129c0621cc1f155bd8ddfd:extension/src/testdata/rfc9180.json:generic-api-key:16
+bb931dd312baaac02a129c0621cc1f155bd8ddfd:extension/src/testdata/rfc9180.json:generic-api-key:74
+bb931dd312baaac02a129c0621cc1f155bd8ddfd:extension/src/testdata/rfc9180.json:generic-api-key:75
+7b3981fb9b4f4a92b255a3a66b17e3e8849f09b6:extension/src/hpke.test.ts:generic-api-key:47
+7b3981fb9b4f4a92b255a3a66b17e3e8849f09b6:extension/src/testdata/rfc9180.json:generic-api-key:15
+7b3981fb9b4f4a92b255a3a66b17e3e8849f09b6:extension/src/testdata/rfc9180.json:generic-api-key:16
+7b3981fb9b4f4a92b255a3a66b17e3e8849f09b6:extension/src/testdata/rfc9180.json:generic-api-key:74
+7b3981fb9b4f4a92b255a3a66b17e3e8849f09b6:extension/src/testdata/rfc9180.json:generic-api-key:75

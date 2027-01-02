@@ -103,6 +103,9 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
   display/transport boundaries** (an HTTP request body, an exec payload, a `--show-full`
   display line). Every other read goes through `AccessToken()`/
   `RefreshToken()`/`IDToken()` and is used immediately, not retained.
+  The one exception is `parseIDToken` (`cmd/xkey/cmd/oidc.go`), which reads
+  the claims: go-jose parses a token only from a string, so the ID token
+  becomes a Go string there.
 - **`Destroy()` is called on every `OIDCStoredToken` a command or the
   auto-refresh loop obtains**, on every return path — including the error
   paths, via `defer`. The auto-refresh loop's per-tick token is loaded and
@@ -128,6 +131,12 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
   `Issuer` is empty, returns `ErrOIDCNoTokensFound`**, not a parse error —
   this is what makes "no migration" safe: a leftover file in an older format (or an
   empty `{}`) reads as "log in again," never a crash.
+- **A refresh of the CLI's OIDC session saves its tokens only over the session
+  that it loaded.** When the stored session changed meanwhile, or the save
+  fails, the refreshed tokens are not saved. `xkey oidc refresh` then fails. The
+  auto-refresh loop then ends only when the store holds the session of another
+  login, or none. See
+  [architecture.md](architecture.md#the-auto-refresh-loop-and-the-background-worker).
 
 - **A callback page never renders request input as markup.** Every page a
   local callback listener shows the browser (the CLI's
@@ -183,10 +192,29 @@ func NewClientWithProofKey(config *ClientConfig, key ProofKey) (*Client, error)
 - **A hardware key is never replaced by a software key.** A login or a refresh
   whose key cannot be made, opened or used fails with
   `*aws.KeyUnavailableError`. The key is made before the authorization URL is
-  shown. When `--session-store` is not empty, the session store is opened before
-  the key is made. The session is stored after the login, and only when
+  shown. For a hardware key, when `--session-store` is not empty, the session
+  store is opened before the key is made. For a software key, the store is
+  opened after the login, and only when there is a session to store. For both
+  kinds, the session is stored after the login, and only when
   `--session-store` is not empty and AWS returned a refresh token. Otherwise
-  no session is stored, and the login does not fail for that reason.
+  no session is stored, and the login does not fail for that reason. There is
+  one exception: a login with `--background`, a positive interval for
+  `--auto-refresh` and an empty `--session-store` is refused before the browser
+  opens, with `ErrAWSBackgroundNeedsSessionStore`.
+- **An AWS login tries to store its session before it hands out credentials.**
+  A login that is refused because its session cannot be stored hands out
+  nothing. When
+  the output step fails after that, the command fails and the stored session
+  stays. Output settings that cannot work (an unknown `--output`, or `exec`
+  without a command) are refused before the login starts, so the saved session
+  stays as it was.
+- **A failed save with a software key does not always fail the AWS login.**
+  When the store cannot be opened or the session cannot be saved, a login with
+  `--background` and a positive interval for `--auto-refresh` fails with
+  `ErrAWSSessionNotStored`. That error keeps its cause: for a barrier that does not open, `errors.Is` matches
+  both `ErrAWSSessionNotStored` and `ErrBarrierStoreOpenFailed`. In
+  any other login, a barrier that does not open is a refusal
+  (`ErrBarrierStoreOpenFailed`), and any other fault only prints a warning.
 - **Deleting the key of a failed login is best effort.** See
   [architecture.md](architecture.md#where-the-dpop-key-lives).
 
@@ -238,12 +266,14 @@ such as `credential_process`, which AWS tooling executes. So:
     AWS CLI. Text after that `]` is ignored.
   - A line that is indented deeper than its key continues the value of that
     key, also when it looks like a header. Each white space character that
-    Python knows counts as one.
+    Python knows counts as one. Blank lines and whole-line comments (the first
+    character after the indentation is `#` or `;`) are the exception: they are
+    kept at any indentation, and they do not end the value.
   - An indented header directly after a profile that got added keys loses its
     indentation. Otherwise it would continue the last of them.
   - A managed key is replaced where it stands, as a whole line: a comment
     after the value, and indented lines that continue it, go with the old
-    value. A repeated or indented managed key is removed. Keys that are then
+    value. Blank lines and whole-line comments between those lines stay. A repeated or indented managed key is removed. Keys that are then
     missing are added after the last key of the profile, in the order above.
   - A profile that is not in the file is added at the end, after a line
     break when the last line has none.
@@ -317,6 +347,7 @@ from a barrier backend) is the only `TokenStore` implementation.
 | `ErrOIDCProtectedMemory` | The mlocked allocation for a token field failed (`secure.NewBufferFromBytes` error) |
 | `ErrBarrierStoreOpenFailed` | (`barrier_store.go`) An initialized barrier exists but could not be unsealed |
 | `ErrOIDCInvalidRefreshToken` | `refresh` (or the auto-refresh loop) has no refresh token to use; the loop stops |
+| `ErrOIDCSessionChanged` | The stored session is not, or no longer, the one that the refresh began with, so the refreshed tokens are not saved. `refresh` returns it as the cause of `ErrOIDCTokenStoreFailed`. The auto-refresh loop returns it only when the store holds the session of another login, or none |
 
 The AWS credentials writer (`pkg/oidc/handlers/errors.go`):
 
@@ -340,6 +371,8 @@ The DPoP key of the AWS login (`pkg/oidc/aws/errors.go`, `tpm_key.go`, and
 | `ErrAWSKeyHolderNotSupported` | No holder exists for this kind (`phone`) |
 | `ErrAWSSessionKeyMismatch` | The key that was found has another thumbprint than the session |
 | `ErrAWSHardwareSessionNotStored` | The session store of a login with a hardware key cannot be opened, or its session cannot be stored, so the login fails. It is not returned when `--session-store` is empty. When AWS returned no refresh token, no session is stored, so only the opening of the store can return it |
+| `ErrAWSSessionNotStored` | The session of a login with a software key, `--background` and a positive interval for `--auto-refresh` cannot be stored, or its store cannot be opened, so the login fails and no background worker starts; wraps the cause |
+| `ErrAWSBackgroundNeedsSessionStore` | A login with `--background` and a positive interval for `--auto-refresh` has an empty `--session-store`, so it is refused before the browser opens |
 | `ErrAWSTPMNoPlatformSRK` | The TPM has no Platform SRK |
 | `ErrAWSTPMBootStateChanged` | The boot state changed since the Platform SRK was enrolled |
 | `ErrAWSTPMKeyRefused` | The TPM works but did not use the session's key |
@@ -389,6 +422,7 @@ the files below.
 | `*TerminalInert*`, `TestTokenRequestError_RendersProviderTextInert`, `TestClient_Exchange_TokenEndpointErrorIsInert` | An OSC 52 + `ESC[2J` + 8-bit CSI + NUL payload sent through every call path listed under Invariants (CLI, GUI and AWS callback errors, the GUI log line, the OIDC and AWS token-endpoint errors, the GUI refresh error, printed claims and the AWS access key ID) comes out as plain text |
 | `oidc_barrier_test.go` | The barrier decision itself: no-barrier warning + plain-file fallback, barrier-encrypted round-trip across two independent `openOIDCTokenStore` calls (proving a fresh process can unseal and read), wrong-password and no-password typed refusals, `--token-store` bypassing barrier auto-detection, and `TestRunAutoRefresh_ReusesTheSameOpenBarrier_NotReopenedPerTick` — which invalidates the barrier password on the test's `cobra.Command` immediately after the store is opened, then proves three successful refresh ticks still complete, so any hypothetical re-resolution inside the loop would have failed |
 | `oidc_aws_barrier_test.go` | The identical barrier decision for the AWS DPoP session store: no-barrier warning + plain-file fallback under `<xkey data dir>/oidc/aws-session.json`, barrier-encrypted round-trip across two independent `openAWSSessionStore` calls proving neither the refresh token nor the DPoP private key PEM appears in the on-disk ciphertext, wrong-password and no-password typed refusals, and an explicit `--session-store` bypassing barrier auto-detection |
+| `oidc_aws_session_not_stored_test.go` | AWS logins whose session is not stored: a background refresh with an empty `--session-store` refused before the browser; a barrier that does not open failing the login in every mode; a refused login that writes no credentials, runs no `--exec` program and starts no worker; output settings that cannot work refused before any request, with the saved session unchanged; no store opened when there is nothing to store; the session kept when the output fails; any other store fault only a warning in the foreground |
 
 The GUI token store's barrier-first decision is covered by:
 
@@ -429,8 +463,16 @@ their own, so run them with the same base tags:
 
 ```
 make test-oidc
-GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run 'OIDC|AWS|PlatformPCRChange'
+GOWORK=off go test -tags 'production codec_json tpm_simulator' ./cmd/xkey/cmd/ -run 'OIDC|AWS|PlatformPCRChange|Background|Refresh|Token|StopProcess'
 ```
+
+The filter also runs some tests of other features. It leaves out these tests of
+the `oidc*_test.go` files in `cmd/xkey/cmd`: `TestBuildAuthorizationURL`,
+`TestExpandPath`, `TestFormatDuration`, `TestGenerateCode*`,
+`TestGenerateState*`, `TestGetConfigPath`, `TestIsProcessRunning_*`,
+`TestLoadProvider`, `TestOpenLaunchURL_RejectsInvalidURL`,
+`TestPlatformLocksFiles`, `TestReadSecretFlag_*` and `TestSameOrigin`. To run
+them too, run the package without `-run`.
 
 `oidc_barrier_test.go`'s tests drive a real passphrase barrier
 (`services.NewBarrierService`), so they cost real key-derivation time

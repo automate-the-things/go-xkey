@@ -1,6 +1,6 @@
 # xkey Configuration Guide
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Index of where xkey is configured; per-feature flags live in the normative feature folders linked below.
 
 xkey takes its settings from three places, highest precedence first:
@@ -22,7 +22,8 @@ xkey takes its settings from three places, highest precedence first:
    without `--config` they read it from the desktop app's file (else
    `/etc/xkey/xkey.yaml`), never from the home's `config.yaml`. `xkey config init` and
    `path` work on the desktop app's file unless `--config` is given (`init`
-   then writes the `--config` file, and `path` lists it first); `xkey config show` prints the values
+   then overwrites the `--config` file, which must already exist and load, and
+   needs `--force`; `path` lists it first); `xkey config show` prints the values
    the CLI loaded, and only its header names the desktop app's file when no
    `--config` is given; see
    [app-configuration.md](app-configuration.md#file-locations).
@@ -39,7 +40,7 @@ Every command accepts these (`cmd/xkey/cmd/root.go:222-244`):
 | `--config` | `$XKEY_HOME/config.yaml` or `~/.xkey/config.yaml` | Config file path (the help text names `~/.config/xkey/xkey.yaml`, the desktop app's file) |
 | `--log-level` | `info` | `debug`, `info`, `warn`, `error`; user presence audit records are written at every level |
 | `--log-file` | stderr | Log output file |
-| `--xkmsd-url` | | xkmsd server URL; enables server mode for all commands |
+| `--xkmsd-url` | | xkmsd server URL; enables server mode for the commands [listed below](#connecting-to-an-xkmsd-server) |
 | `--backend` | | xkmsd backend to use (`software`, `tpm2`, `pkcs11`) |
 | `--socket` | derived | IPC socket of the xkey instance to talk to |
 
@@ -114,12 +115,13 @@ verified by the xKey trust store, the system roots and `--tls-ca`.
 The commands that use server mode include `xkey ca`, `xkey password`,
 `xkey platform-store`, `xkey agent`, `xkey ssh`, `xkey tpm policy`,
 `xkey tpm authority rotate`, `xkey trust`, `xkey fido2 provision-attestation`,
-`xkey device share`, `xkey device listen`, `xkey device enroll`,
-`xkey device enroll-phone`, `xkey fido2` with the phone backend,
+`xkey device enroll`, `xkey device enroll-phone`,
 `xkey key ota-image` (server only: the OTA image keys live in the daemon)
 and `xkey oidc` (on the server's OIDC credentials unless `--local` is
-given). `xkey agent start`
-requires it: xkey never signs certificates locally. The global `--backend`
+given). `xkey device share`, `xkey device listen` and `xkey fido2` with the
+phone backend do not use this URL; see
+[phone/engineering.md](../phone/engineering.md). `xkey agent start`
+requires server mode: xkey never signs certificates locally. The global `--backend`
 picks the backend the server uses (`software`, `tpm2`, `pkcs11`). It is not
 the FIDO2 daemon's key backend: `xkey fido2 --backend` is a local flag that
 shadows it and takes `software`, `tpm2` or `phone`; the FIDO2 authenticator has
@@ -142,7 +144,8 @@ sudo HOME="$HOME" xkey fido2 --storage file
 
 The default `--storage-path` is under the xKey data directory, which comes
 from `XKEY_DATA_DIR`, else the xKey home
-(`XKEY_HOME`, else `$HOME/.xkey`). Where `sudo` resets `HOME` to root's, a
+(`XKEY_HOME`, else the directory of the binary when it holds a `.xkey-home`
+file, else `$HOME/.xkey`). Where `sudo` resets `HOME` to root's, a
 bare `sudo xkey fido2 --storage file` keeps the store under root's home
 (`/root/.xkey/data/fido2`), not yours: pass your own `HOME`, as above, or give
 `--storage-path`.

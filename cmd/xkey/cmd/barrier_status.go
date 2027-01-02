@@ -42,6 +42,9 @@ type barrierStatusInfo struct {
 	// RootKeyEntry is the entry of the go-qrdb file engine in DataDir that
 	// holds the sealed root key; it is not a file below DataDir.
 	RootKeyEntry string `json:"root_key_entry,omitempty"`
+	// RootKeyError says why the sealed root key record could not be read: the
+	// barrier is initialized, but it cannot be unsealed from this record.
+	RootKeyError string `json:"root_key_error,omitempty"`
 
 	stateSourceInfo
 }
@@ -120,6 +123,9 @@ func runBarrierStatus(cmd *cobra.Command, args []string) error {
 	if info.DataDir != "" {
 		_, _ = fmt.Fprintf(out, "  Data directory:   %s\n", info.DataDir)
 	}
+	if info.RootKeyError != "" {
+		_, _ = fmt.Fprintf(out, "  Root key error:   %s\n", info.RootKeyError)
+	}
 	_, _ = fmt.Fprintln(out)
 	writeSource(out, src)
 
@@ -155,7 +161,11 @@ func resolveBarrierStatus(cmd *cobra.Command, selection string) (barrierStatusIn
 
 	info, dataDir, err := readBarrierStatusFromDisk()
 	if err != nil {
-		return barrierStatusInfo{}, stateSource{}, err
+		if !info.Initialized {
+			return barrierStatusInfo{}, stateSource{}, err
+		}
+		// A damaged record is part of the status, not a failure to read it.
+		info.RootKeyError = err.Error()
 	}
 	return info, diskSource(dataDir, reason), nil
 }
@@ -175,7 +185,11 @@ func readBarrierStatusFromDisk() (barrierStatusInfo, string, error) {
 		RootKeyEntry: defaultBarrierRootKeyPath,
 	}
 
-	if !barrierRootKeyExists(dataDir) {
+	initialized, err := checkBarrierInitialized(dataDir)
+	if err != nil {
+		return info, dataDir, err
+	}
+	if !initialized {
 		info.Sealed = true
 		return info, dataDir, nil
 	}
@@ -184,14 +198,15 @@ func readBarrierStatusFromDisk() (barrierStatusInfo, string, error) {
 	info.Sealed = true
 
 	// The sealed root key blob records which strategy protects it.
-	data, readErr := loadBarrierRootKey(dataDir)
-	if readErr == nil {
-		var sealed xkms.SealedRootKey
-		if jsonErr := json.Unmarshal(data, &sealed); jsonErr == nil {
-			info.Strategy = strategyDisplayName(sealed.Strategy)
-		}
+	data, err := loadBarrierRootKey(dataDir)
+	if err != nil {
+		return info, dataDir, &BarrierError{Operation: "read_root_key", Err: err}
 	}
-
+	var sealed xkms.SealedRootKey
+	if err := json.Unmarshal(data, &sealed); err != nil {
+		return info, dataDir, &BarrierError{Operation: "decode_root_key", Err: err}
+	}
+	info.Strategy = strategyDisplayName(sealed.Strategy)
 	info.HardwareBacked = hardwareBackedStrategies[info.Strategy]
 
 	return info, dataDir, nil

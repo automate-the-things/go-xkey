@@ -1,6 +1,6 @@
 # BLE Transport — CLI
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 BLE is reached through `xkey device` (aliased `xkey phone`), the same
@@ -19,7 +19,8 @@ files. Most have a matching `//go:build !ble` stub: `device attest`,
 `sync-status`, `sync-push` and `sync-pull`, plus the phone verbs under
 `xkey oath` (`device_oath_sync*.go`) and `xkey piv` (`phone-list`,
 `phone-push-cert`, `phone-pull-cert`, `phone-generate`;
-`device_piv_sync*.go`). The `ble` file and its stub register flags from
+`device_piv_sync*.go`), and `xkey backup to-device` and `from-device`
+(`backup_device*.go`). The `ble` file and its stub register flags from
 one untagged `*_flags.go` file, so the flag sets cannot drift. The stub
 keeps the same `Use` and flags, tells the reader to build with
 `-tags ble` in its long help, and returns `ErrDeviceBLEUnavailable`
@@ -43,6 +44,8 @@ xkey device pair [flags]
 
 Pairing is refused until the phone app is allow-listed in `devices.yaml`:
 see [Before you pair](../phone-hsm/user.md#before-you-pair-allow-list-the-phone-app).
+When an enterprise policy locks the pairing application policy, its own list
+applies and the one in `devices.yaml` is ignored.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -73,7 +76,7 @@ When a barrier is initialized on this host, a barrier password
 Steps (`cmd/xkey/cmd/device_pair.go`, `runDevicePair`): open the barrier if
 one is initialized → enable the adapter → scan for the xKey GATT service
 (first result, or the `--device` match) → BLE-connect
-→ Noise XX handshake → verify hardware attestation → save the pairing
+→ Noise XX handshake → confirmation from the phone → verify hardware attestation → save the pairing
 record. `pairingTransport` is an injection seam
 (`openPairingPhoneLink` opens the real `phone.NewBLETransport` in a
 release build) so the command can be driven in tests without a radio.
@@ -106,7 +109,7 @@ xkey device listen [flags]
 | `--tpm-enrollment` | bool | `false` | Also serve TCG-CSR-IDEVID device enrollment from this host's TPM |
 | `--tpm-device` | string | (`/dev/tpmrm0`) | TPM2 device path |
 | `--tpm-pcr-bank` | string | (SHA-256) | PCR bank for the platform policy digest; set only if this TPM's SHA-256 bank is not allocated |
-| `--allow-sync` | bool | `false` | Let this session serve `remote.syncPasswords`, `remote.syncOATH` and `remote.syncAll`, which export the password vault and OATH secrets to the phone; without it they are refused (`pairingproto.ErrSyncApprovalRequired`) |
+| `--allow-sync` | bool | `false` | Let this session serve `remote.syncPasswords`, `remote.syncOATH` and `remote.syncAll`, which export the password vault and OATH secrets to the phone; without it they are refused (`pairingproto.ErrSyncApprovalRequired`). An enterprise policy that locks this decision overrides the flag |
 | `--so-pin-stdin` | bool | `false` | Read the SO PIN from standard input; `XKEY_SO_PIN` is the env alternative |
 | `--barrier-password-stdin` | bool | `false` | Read the barrier password from standard input; `XKEY_BARRIER_PASSWORD` is the env alternative |
 | `--barrier-password-file` | string | | Read the barrier password from the first line of this file |
@@ -148,13 +151,17 @@ serves everything else, reporting enrollment as unavailable.
 
 ## Troubleshooting
 
-- **"BLE unavailable"** / `ErrBLEUnavailable` — Bluetooth adapter could not
-  be enabled, or the binary was built without `-tags ble`. `--help` on any
-  gated verb states which case applies.
+- **"bluetooth unavailable"** (`ErrDeviceBLEUnavailable`, from `pkg/phone`
+  `ErrBLEUnavailable`) — Bluetooth adapter could not be enabled, or the
+  binary was built without `-tags ble`. In a binary without the tag, the
+  `--help` of a stubbed verb says so.
 - **Repeated scan failures against a previously-paired phone** — often BLE
-  RPA rotation or a stale BlueZ D-Bus object; `device pair`
-  retries through this automatically
-  ([architecture.md](architecture.md#bluez-integration-quirks)). `bluetoothctl remove <address>` clears a stuck cache entry
+  RPA rotation or a stale BlueZ D-Bus object
+  ([architecture.md](architecture.md#bluez-integration-quirks)). `device pair`
+  removes a stale object and then stops with an error: run it again.
+  Commands that connect to a paired phone through `PhoneKeyBackend`
+  (`pkg/phone/phone.go`), such as `xkey fido2 --backend phone`, scan again and
+  retry automatically, up to three attempts. `bluetoothctl remove <address>` clears a stuck cache entry
   manually.
 - **`xkey device listen` never sees the phone connect** — confirm the phone
   app is actively trying to reach this laptop (it is the one initiating);

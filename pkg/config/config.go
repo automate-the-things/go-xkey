@@ -188,8 +188,12 @@ type DeviceConfig struct {
 	ScanTimeout time.Duration `yaml:"scan_timeout" json:"scan_timeout" mapstructure:"scan_timeout"`
 }
 
-// XKMSDConfig holds connection settings for the xkmsd server.
+// XKMSDConfig holds connection settings for the xkmsd server, and the settings
+// of the bridge that serves a paired phone's remote.* requests from it.
 type XKMSDConfig struct {
+	// Enabled turns the bridge on.
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty" mapstructure:"enabled"`
+
 	Address       string `yaml:"address" json:"address" mapstructure:"address"`
 	Protocol      string `yaml:"protocol" json:"protocol" mapstructure:"protocol"`
 	TLSEnabled    bool   `yaml:"tls_enabled" json:"tls_enabled" mapstructure:"tls_enabled"`
@@ -201,6 +205,33 @@ type XKMSDConfig struct {
 	// socket), where no certificate identifies it: the stored login whose
 	// server name matches is presented there.
 	ServerName string `yaml:"server_name,omitempty" json:"server_name,omitempty" mapstructure:"server_name"`
+
+	// ConnectTimeout and RequestTimeout bound the bridge's connection to xkmsd
+	// and each request over it. Zero means the bridge's default.
+	ConnectTimeout time.Duration `yaml:"connect_timeout,omitempty" json:"connect_timeout,omitempty" mapstructure:"connect_timeout"`
+	RequestTimeout time.Duration `yaml:"request_timeout,omitempty" json:"request_timeout,omitempty" mapstructure:"request_timeout"`
+
+	Sharing XKMSDSharingConfig `yaml:"sharing,omitempty" json:"sharing,omitzero" mapstructure:"sharing"`
+	TPM     XKMSDTPMConfig     `yaml:"tpm,omitempty" json:"tpm,omitzero" mapstructure:"tpm"`
+}
+
+// XKMSDSharingConfig names the xkmsd backends a paired phone can reach. A
+// denied backend is refused even when it is also allowed; an empty
+// AllowedBackends allows every backend that is not denied.
+type XKMSDSharingConfig struct {
+	AllowedBackends []string `yaml:"allowed_backends,omitempty" json:"allowed_backends,omitempty" mapstructure:"allowed_backends"`
+	DeniedBackends  []string `yaml:"denied_backends,omitempty" json:"denied_backends,omitempty" mapstructure:"denied_backends"`
+}
+
+// XKMSDTPMConfig offers this host's TPM to a paired phone that acts as the
+// enterprise CA. It is separate from phone.tpm_enrollment.
+type XKMSDTPMConfig struct {
+	Enrollment bool `yaml:"enrollment,omitempty" json:"enrollment,omitempty" mapstructure:"enrollment"`
+	// Device is the TPM 2.0 device path. Empty means the default device.
+	Device string `yaml:"device,omitempty" json:"device,omitempty" mapstructure:"device"`
+	// PCRBank is the PCR bank of the platform policy digest. Empty means the
+	// default bank.
+	PCRBank string `yaml:"pcr_bank,omitempty" json:"pcr_bank,omitempty" mapstructure:"pcr_bank"`
 }
 
 // OIDCConfig holds the local OAuth2 callback listener shared by the OIDC and

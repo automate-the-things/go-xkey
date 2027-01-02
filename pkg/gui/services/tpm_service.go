@@ -32,8 +32,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -468,8 +470,17 @@ type TPMService struct {
 	dataDir      string
 	elevator     Elevator
 	elevatorFunc ElevatorFunc
-	mfgCACerts   []*x509.Certificate
-	trustStore   truststore.TrustStore
+
+	// mfgCAMu guards mfgCACerts and mfgCAStored. It is not held while the
+	// trust store or the TPM is called.
+	mfgCAMu    sync.Mutex
+	mfgCACerts []*x509.Certificate
+
+	// mfgCAStored holds the fingerprints of the mfgCACerts that the trust
+	// store has taken: only the store says whether these are still trusted.
+	mfgCAStored map[string]struct{}
+
+	trustStore truststore.TrustStore
 }
 
 // NewTPMService creates a new TPMService.
@@ -537,7 +548,7 @@ func (s *TPMService) SetElevatorFunc(fn ElevatorFunc) {
 
 // SetTrustStore sets the trust store used for EK and IDevID certificate verification.
 func (s *TPMService) SetTrustStore(ts truststore.TrustStore) {
-	s.trustStore = ts
+	s.trustStore = shareTrustStore(ts)
 }
 
 // getTPM acquires the shared TPM accessor and returns the current TPM instance.
@@ -2780,7 +2791,9 @@ func (s *TPMService) ImportManufacturerCA(certPEM string) (retErr error) {
 		return ErrTPMInvalidCACert
 	}
 
+	s.mfgCAMu.Lock()
 	s.mfgCACerts = append(s.mfgCACerts, cert)
+	s.mfgCAMu.Unlock()
 
 	// Persist to trust store for long-term storage and visibility in trust store UI.
 	if s.trustStore != nil {
@@ -2788,13 +2801,58 @@ func (s *TPMService) ImportManufacturerCA(certPEM string) (retErr error) {
 			Purpose: truststore.PurposeTPMManufacturer,
 			Source:  "user-import",
 		}
-		if err := s.trustStore.AddCertificateWithOptions(cert, opts); err != nil {
-			if !errors.Is(err, truststore.ErrCertificateExists) {
-				s.log.Warn("failed to persist manufacturer CA to trust store", "error", err)
-			}
+		err := s.trustStore.AddCertificateWithOptions(cert, opts)
+		if err != nil && !errors.Is(err, truststore.ErrCertificateExists) {
+			s.log.Warn("failed to persist manufacturer CA to trust store", "error", err)
+			return nil
 		}
+		s.markManufacturerCAStored(truststore.Fingerprint(cert))
 	}
 	return nil
+}
+
+// markManufacturerCAStored records that the trust store has taken the
+// manufacturer CA with this fingerprint.
+func (s *TPMService) markManufacturerCAStored(fingerprint string) {
+	s.mfgCAMu.Lock()
+	defer s.mfgCAMu.Unlock()
+	if s.mfgCAStored == nil {
+		s.mfgCAStored = make(map[string]struct{})
+	}
+	s.mfgCAStored[fingerprint] = struct{}{}
+}
+
+// manufacturerCAStored reports whether the trust store has ever taken the
+// manufacturer CA with this fingerprint from this session.
+func (s *TPMService) manufacturerCAStored(fingerprint string) bool {
+	s.mfgCAMu.Lock()
+	defer s.mfgCAMu.Unlock()
+	_, stored := s.mfgCAStored[fingerprint]
+	return stored
+}
+
+// importedManufacturerCAs returns a copy of the manufacturer CAs that this
+// session imported.
+func (s *TPMService) importedManufacturerCAs() []*x509.Certificate {
+	s.mfgCAMu.Lock()
+	defer s.mfgCAMu.Unlock()
+	return slices.Clone(s.mfgCACerts)
+}
+
+// storeDecides reports whether the trust store, not this session's import,
+// says if ca is a manufacturer CA: it holds ca, or took it once. A store that
+// cannot tell decides too, so that ca is not trusted on a guess.
+func (s *TPMService) storeDecides(ca *x509.Certificate) bool {
+	if s.trustStore == nil {
+		return false
+	}
+	fingerprint := truststore.Fingerprint(ca)
+	if held, err := s.trustStore.Contains(fingerprint); held || err != nil {
+		return true
+	}
+	// Asked after the store: an import may have ended since, and its
+	// certificate may be removed again.
+	return s.manufacturerCAStored(fingerprint)
 }
 
 // VerifyTPM verifies the TPM EK certificate against the loaded manufacturer
@@ -2818,9 +2876,19 @@ func (s *TPMService) VerifyTPM() (retVal *VerificationStatus, retErr error) {
 		return &VerificationStatus{Verified: false, ErrorMessage: "EK certificate not found"}, nil
 	}
 
+	// Another process may have changed the purpose of a stored CA.
+	if s.trustStore != nil {
+		if err := s.trustStore.Reload(); err != nil {
+			return &VerificationStatus{Verified: false, ErrorMessage: "trust store cannot be read: " + err.Error()}, nil
+		}
+	}
+
 	roots := x509.NewCertPool()
 	certsLoaded := 0
-	for _, ca := range s.mfgCACerts {
+	for _, ca := range s.importedManufacturerCAs() {
+		if s.storeDecides(ca) {
+			continue
+		}
 		roots.AddCert(ca)
 		certsLoaded++
 	}

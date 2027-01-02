@@ -29,6 +29,7 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/attestation"
 	"github.com/automate-the-things/go-xkey/pkg/attestation/attesttest"
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/automate-the-things/go-xkey/pkg/phone"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
@@ -112,7 +113,7 @@ func TestPairThenReconnectThenReattest_Interop(t *testing.T) {
 		LocalStaticPublicKey: pairSession.LocalStaticPublicKey(),
 	}), "the pairing handshake must complete")
 
-	verified, err := attestation.AttestOverSession(ctx, pairInit, pairSession, trust, pairingproto.AttestPurposePair, logger)
+	verified, err := attestation.AttestOverSession(ctx, pairing.NewNoiseChannel(pairInit, pairSession), trust, pairingproto.AttestPurposePair, logger)
 	require.NoError(t, err, "a contract-faithful device must pair")
 	require.NotNil(t, verified)
 	require.NoError(t, <-pairDone, "phone responder failed during pairing")
@@ -165,7 +166,7 @@ func TestPairThenReconnectThenReattest_Interop(t *testing.T) {
 	// The point of the whole model: the SAME key proves itself again, on a new
 	// session, without rotating the device identity. Under the old
 	// embedded-challenge model this leg was impossible on Android.
-	reattested, err := attestation.AttestOverSession(ctx, reconnectInit, reconnectSession, trust, pairingproto.AttestPurposeReattest, logger)
+	reattested, err := attestation.AttestOverSession(ctx, pairing.NewNoiseChannel(reconnectInit, reconnectSession), trust, pairingproto.AttestPurposeReattest, logger)
 	require.NoError(t, err, "the persistent attested key must re-attest on a new session")
 	require.NoError(t, <-reconnectDone, "phone responder failed during reconnect")
 
@@ -231,7 +232,7 @@ func TestPairThenReconnectThenReattest_Interop(t *testing.T) {
 			"identities and prologue share it, and the nonce is what makes each "+
 			"exchange unrepeatable")
 
-	secondAttest, err := attestation.AttestOverSession(ctx, secondInit, secondSession, trust, pairingproto.AttestPurposeReattest, logger)
+	secondAttest, err := attestation.AttestOverSession(ctx, pairing.NewNoiseChannel(secondInit, secondSession), trust, pairingproto.AttestPurposeReattest, logger)
 	require.NoError(t, err, "the third handshake with the persisted keys must also re-attest")
 	require.NoError(t, <-secondDone, "phone responder failed during the second reconnect")
 	assert.Equal(t, storedFingerprint, secondAttest.Result.DeviceFingerprint)
@@ -287,7 +288,7 @@ func TestReconnectRefusesADeviceThatCannotProveLiveness(t *testing.T) {
 		ExpectedDeviceFingerprint: genuine.Fingerprint(),
 	}), "the fingerprint echo and the prologue still agree; that is the point")
 
-	verified, err := attestation.AttestOverSession(ctx, init, session, trust, pairingproto.AttestPurposeReattest, logger)
+	verified, err := attestation.AttestOverSession(ctx, pairing.NewNoiseChannel(init, session), trust, pairingproto.AttestPurposeReattest, logger)
 
 	require.Error(t, err, "a device that cannot sign the challenge must be refused")
 	require.ErrorIs(t, err, pairingproto.ErrAttestSignatureInvalid)
@@ -449,7 +450,7 @@ func runReattestAgainst(
 		ExpectedDeviceFingerprint: expected,
 	}), "every check that existed before #129 must still pass; that is the point")
 
-	reattestErr := attestation.VerifyReattestation(ctx, init, session, attestation.DeviceBindingFor(*record), &xkms.AndroidDeviceTrust{Roots: ca.Pool(), Applications: attesttest.Applications(), Revocation: attesttest.NoRevocations()}, logger)
+	reattestErr := attestation.VerifyReattestation(ctx, pairing.NewNoiseChannel(init, session), attestation.DeviceBindingFor(*record), &xkms.AndroidDeviceTrust{Roots: ca.Pool(), Applications: attesttest.Applications(), Revocation: attesttest.NoRevocations()}, logger)
 
 	return reattestErr
 }

@@ -15,6 +15,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -342,6 +343,18 @@ func TestResolveBarrierStrategyID_CorruptRootKeyIsReported(t *testing.T) {
 	assert.Equal(t, "read_strategy", barrierErr.Operation)
 }
 
+// TestResolveBarrierStrategyID_FailedRootKeyCheck requires no strategy to be
+// chosen when it is not known whether a root key records one.
+func TestResolveBarrierStrategyID_FailedRootKeyCheck(t *testing.T) {
+	dir := isolateBarrier(t)
+	barrierStrategy = ""
+	cause := failRootKeyCheck(t)
+
+	id, err := resolveBarrierStrategyID(dir)
+	requireFailedRootKeyCheck(t, "", err, cause)
+	assert.Empty(t, id)
+}
+
 func TestAssembleBarrierStrategy(t *testing.T) {
 	dir := isolateBarrier(t)
 
@@ -361,6 +374,84 @@ func TestBarrierRootKeyExists(t *testing.T) {
 
 	writeBarrierRootKey(t, dir, []byte("{}"))
 	assert.True(t, barrierRootKeyExists(dir))
+}
+
+// uncheckableStorage is a storage that cannot tell whether an entry exists.
+type uncheckableStorage struct {
+	xkms.StorageBackend
+	err error
+}
+
+func (s uncheckableStorage) Exists(context.Context, string) (bool, error) {
+	return false, s.err
+}
+
+// failRootKeyCheck makes the check for the root key fail with the returned
+// error.
+func failRootKeyCheck(t *testing.T) error {
+	t.Helper()
+	cause := errors.New("input/output error")
+	previous := openBarrierStorage
+	setBarrierFlagForTest(t, &openBarrierStorage, func(dataDir string) (xkms.StorageBackend, error) {
+		backend, err := previous(dataDir)
+		return uncheckableStorage{StorageBackend: backend, err: cause}, err
+	})
+	return cause
+}
+
+// requireFailedRootKeyCheck requires err to be the failed check with its cause,
+// and neither out nor err to suggest a new barrier.
+func requireFailedRootKeyCheck(t *testing.T, out string, err, cause error) {
+	t.Helper()
+	var barrierErr *BarrierError
+	require.ErrorAs(t, err, &barrierErr)
+	assert.Equal(t, "check_initialized", barrierErr.Operation)
+	require.ErrorIs(t, err, cause)
+	for _, text := range []string{out, err.Error()} {
+		assert.NotContains(t, text, "barrier init'")
+		assert.NotContains(t, strings.ToLower(text), "not initialized")
+	}
+}
+
+// TestBarrierCommands_FailedRootKeyCheck requires init, seal and unseal to stop
+// at a check for the root key that fails.
+func TestBarrierCommands_FailedRootKeyCheck(t *testing.T) {
+	for name, run := range map[string]func(*cobra.Command, []string) error{
+		"init":   runBarrierInit,
+		"seal":   runBarrierSeal,
+		"unseal": runBarrierUnseal,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := isolateBarrier(t)
+			pipeBarrier(t, "correct-horse", "correct-horse")
+			cause := failRootKeyCheck(t)
+
+			out, err := runBarrierCmd(t, run)
+			requireFailedRootKeyCheck(t, out, err, cause)
+			assert.Empty(t, out, "no password is asked and nothing is reported")
+			assert.False(t, storageEntryExists(t, dir, defaultBarrierRootKeyPath))
+		})
+	}
+}
+
+// TestBarrierCommands_AbsentRootKey requires an empty data directory and one
+// that does not exist to be a barrier that was not initialized.
+func TestBarrierCommands_AbsentRootKey(t *testing.T) {
+	for name, sub := range map[string]string{"empty": "", "missing": "missing"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(isolateBarrier(t), sub)
+			barrierDataDir = dir
+
+			for _, run := range []func(*cobra.Command, []string) error{runBarrierSeal, runBarrierUnseal} {
+				_, err := runBarrierCmd(t, run)
+				require.EqualError(t, err, "barrier: check_initialized: barrier not initialized, run 'xkey barrier init' first")
+			}
+			out, err := runBarrierCmd(t, runBarrierStatus)
+			require.NoError(t, err)
+			assert.Contains(t, out, "Barrier Status: Not Initialized")
+			assert.Contains(t, out, "Run 'xkey barrier init' to initialize the barrier.")
+		})
+	}
 }
 
 // --- barrier init / unseal / seal / status round trip ---

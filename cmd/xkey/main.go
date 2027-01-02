@@ -18,11 +18,13 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/automate-the-things/go-xkey/cmd/xkey/cmd"
 	"github.com/automate-the-things/go-xkey/cmd/xkey/internal/stdio"
+	"github.com/automate-the-things/go-xkey/pkg/gitsigning"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -60,6 +62,11 @@ func main() {
 // messaging rewrite, error reporting) can be exercised directly.
 func run(argv []string, stderr io.Writer) int {
 	os.Args = argv
+
+	// git calls xkey through a link with this name for each signature.
+	if len(argv) > 0 && filepath.Base(argv[0]) == gitsigning.ProgramName {
+		return cmd.GitSign(argv, stderr)
+	}
 
 	// Chrome launches native messaging hosts as:
 	//   /path/to/xkey chrome-extension://EXTENSION_ID/

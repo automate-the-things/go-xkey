@@ -15,8 +15,8 @@
 #   release variant (.github/workflows/release.yml) on each architecture,
 #   where XKEY_RELEASE_TAGS holds every key backend and ble, since every
 #   release variant ships the BLE phone transport:
-#     standard  XKEY_RELEASE_TAGS
-#     fips      XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
+#     standard  XKEY_RELEASE_TAGS,DESKTOP_TAGS
+#     fips      XKEY_RELEASE_TAGS,DESKTOP_TAGS,fips   GOFIPS140=latest
 #     cli       nogui,XKEY_RELEASE_TAGS
 #     cli-fips  nogui,XKEY_RELEASE_TAGS,fips   GOFIPS140=latest
 #   `variants` names the variants that link the module; `name/arch` when
@@ -64,6 +64,8 @@ ALIASES=$ROOT/frontend/node_modules/.cache/xkey-licence/aliases.txt
 APP_CSS=$ROOT/frontend/src/app.css
 ARCHES="amd64 arm64"
 VARIANTS="standard fips cli cli-fips"
+# DESKTOP_TAGS of scripts/release-build.sh; release-sbom.test.sh compares them.
+DESKTOP_TAGS=production,webkit2_41,usb,codec_json
 
 die() {
 	echo "licence-inventory: $*" >&2
@@ -164,8 +166,8 @@ fmt='{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{with .Replac
 for arch in $ARCHES; do
 	for variant in $VARIANTS; do
 		case "$variant" in
-		standard) vtags=$tags ;;
-		fips) vtags=$tags,fips ;;
+		standard) vtags=$tags,$DESKTOP_TAGS ;;
+		fips) vtags=$tags,$DESKTOP_TAGS,fips ;;
 		cli) vtags=nogui,$tags ;;
 		cli-fips) vtags=nogui,$tags,fips ;;
 		esac

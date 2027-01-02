@@ -522,26 +522,73 @@ func TestRunSSHProfileAdd_LocalIdentityImpliesLocalKeySource(t *testing.T) {
 	assert.Equal(t, "~/.ssh/id_ed25519", p.LocalIdentity)
 }
 
-// TestRunSSHProfileAdd_SSHConfigAliasWithoutHostIsRejectedByTheStore records
-// a contract mismatch: the CLI accepts --ssh-config-alias in place of --host,
-// but the profile store still requires a host and rejects the profile with
-// its own error. See the reported finding.
-func TestRunSSHProfileAdd_SSHConfigAliasWithoutHostIsRejectedByTheStore(t *testing.T) {
+// TestSSHProfileAdd_AliasOnlyStoresTheAliasAsHost adds a profile with only an
+// ssh_config alias. The profile store needs a host, so the alias is stored as
+// the host too, and the printed line names it.
+func TestSSHProfileAdd_AliasOnlyStoresTheAliasAsHost(t *testing.T) {
 	withCLIHome(t)
 
-	add, _ := newSSHProfileTestCmd(t)
+	add, out := newSSHProfileTestCmd(t)
 	require.NoError(t, setFlagForTest(t, add.Flags(), "name", "legacy"))
 	require.NoError(t, setFlagForTest(t, add.Flags(), "ssh-config-alias", "legacy-host"))
-
-	err := runSSHProfileAdd(add, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "host is required")
+	require.NoError(t, runSSHProfileAdd(add, nil))
+	assert.Equal(t, "Added SSH profile \"legacy\" (legacy-host)\n", out.String())
 
 	store, closeStore, err := xkeyProfileStore(nil)
 	require.NoError(t, err)
 	defer closeStore()
-	_, err = store.Get("legacy")
-	assert.Error(t, err, "a rejected add must not leave a partial profile behind")
+	p, err := store.Get("legacy")
+	require.NoError(t, err)
+	assert.Equal(t, "legacy-host", p.Host)
+	assert.Equal(t, "legacy-host", p.SSHConfigAlias)
+	assert.Equal(t, "local", p.KeySource)
+}
+
+// TestSSHProfileAdd_HostAndAlias adds a profile with each combination of host
+// and ssh_config alias. Only the same value in both is refused.
+func TestSSHProfileAdd_HostAndAlias(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, alias string
+		wantHost          string
+		wantErr           error
+	}{
+		{name: "same value", host: "bastion", alias: "bastion", wantErr: ErrSSHProfileHostIsAlias},
+		{name: "host only", host: "bastion", wantHost: "bastion"},
+		{name: "alias only", alias: "bastion", wantHost: "bastion"},
+		{name: "different values", host: "bastion.example.com", alias: "bastion", wantHost: "bastion.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withCLIHome(t)
+
+			add, out := newSSHProfileTestCmd(t)
+			require.NoError(t, setFlagForTest(t, add.Flags(), "name", "p"))
+			if tc.host != "" {
+				require.NoError(t, setFlagForTest(t, add.Flags(), "host", tc.host))
+			}
+			if tc.alias != "" {
+				require.NoError(t, setFlagForTest(t, add.Flags(), "ssh-config-alias", tc.alias))
+			}
+			err := runSSHProfileAdd(add, nil)
+
+			store, closeStore, serr := xkeyProfileStore(nil)
+			require.NoError(t, serr)
+			defer closeStore()
+			profiles, serr := store.List()
+			require.NoError(t, serr)
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Contains(t, err.Error(), "leave --host out")
+				assert.Empty(t, out.String())
+				assert.Empty(t, profiles)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, profiles, 1)
+			assert.Equal(t, tc.wantHost, profiles[0].Host)
+			assert.Equal(t, tc.alias, profiles[0].SSHConfigAlias)
+		})
+	}
 }
 
 func TestRunSSHProfileGet_UnknownProfile(t *testing.T) {

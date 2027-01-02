@@ -53,7 +53,11 @@ func runBarrierSeal(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Check if barrier is initialized.
-	if !barrierRootKeyExists(dataDir) {
+	initialized, err := checkBarrierInitialized(dataDir)
+	if err != nil {
+		return err
+	}
+	if !initialized {
 		return &BarrierError{
 			Operation: "check_initialized",
 			Message:   "barrier not initialized, run 'xkey barrier init' first",

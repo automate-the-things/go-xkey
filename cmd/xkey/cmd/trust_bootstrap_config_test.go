@@ -16,6 +16,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -223,6 +224,11 @@ func startNoiseServer(t *testing.T, bundle []byte) (addr, serverKey string) {
 	})
 	return srv.Addr().String(), hex.EncodeToString(key.PublicBytes())
 }
+
+// fixedNoisePublicKey is a well-formed Noise public key (RFC 7748, section
+// 6.1) for the cases that need one in the file and make no handshake: no key
+// can be generated under GODEBUG=fips140=only.
+const fixedNoisePublicKey = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
 
 // staticBundle is a Noise bundle provider that serves fixed PEM data.
 type staticBundle []byte
@@ -491,14 +497,11 @@ func TestTrustBootstrap_ConfigFileSPKI(t *testing.T) {
 
 // TestTrustBootstrap_ConfigFileNoise: the handshake completes only with the
 // address and the static key of the server, and both come from the file.
+//
+// Under GODEBUG=fips140=only the command refuses Noise: the error says so and
+// blames no server, the server is not contacted, and nothing is stored.
 func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
-	if !noiseOutsideFIPS(t) {
-		return
-	}
-	addr, serverKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Config CA"))
-
-	storeDir := filepath.Join(t.TempDir(), "trust")
-	out, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
+	const config = `trust:
   store_path: %q
   bootstrap:
     method_order: [noise]
@@ -506,7 +509,27 @@ func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
     noise:
       server_addr: %q
       server_key: %q
-`, storeDir, addr, serverKey))
+`
+	if fips140.Enforced() {
+		addr, connections := startCountingListener(t)
+		storeDir := filepath.Join(t.TempDir(), "trust")
+		_, err := executeTrustBootstrap(t, fmt.Sprintf(config, storeDir, addr, fixedNoisePublicKey))
+		require.ErrorIs(t, err, ErrTrustBootstrapFailed)
+		require.NotErrorIs(t, err, ErrTrustServerIdentity)
+		var failed *truststrap.AggregateError
+		require.ErrorAs(t, err, &failed)
+		require.Len(t, failed.Attempts, 1)
+		require.ErrorIs(t, failed.Attempts[0].Err, bootstrap.ErrNoiseFIPSUnsupported)
+		assert.Zero(t, connections.Load())
+		assert.NoDirExists(t, storeDir)
+	}
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	addr, serverKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Config CA"))
+
+	storeDir := filepath.Join(t.TempDir(), "trust")
+	out, err := executeTrustBootstrap(t, fmt.Sprintf(config, storeDir, addr, serverKey))
 	require.NoError(t, err)
 	assert.Contains(t, out, "Certificates imported: 1")
 	requireStoredCertificates(t, storeDir, 1)
@@ -516,25 +539,42 @@ func TestTrustBootstrap_ConfigFileNoise(t *testing.T) {
 // TestTrustBootstrap_SourceOfTheMethodThatSucceeded: with two methods set up,
 // the source is the server of the one that returned the bundle, also when
 // another method was tried first.
+//
+// Only the cases that try Noise leave GODEBUG=fips140=only.
 func TestTrustBootstrap_SourceOfTheMethodThatSucceeded(t *testing.T) {
-	if !noiseOutsideFIPS(t) {
-		return
-	}
-	noiseAddr, noiseKey := startNoiseServer(t, newTestCertificatePEM(t, "Noise Source CA"))
+	noiseBundle := newTestCertificatePEM(t, "Noise Source CA")
 	serverURL := startBundleServer(t, newTestCertificatePEM(t, "Direct Source CA"))
 	closedAddr, _ := startCountingListener(t)
+	directAddr := strings.TrimPrefix(serverURL, "https://")
 	const unreachableAddr = "127.0.0.1:1"
 
 	for _, tt := range []struct {
-		name, order, serverURL, noiseAddr, want string
+		name, order, serverURL string
+		noiseAddr              string // empty: a running Noise server
+		noiseUnused            bool   // the bootstrap ends before it tries Noise
+		want                   string // empty: the running Noise server
 	}{
-		{"noise first", "[noise, direct]", serverURL, noiseAddr, noiseAddr},
-		{"default order", "[]", serverURL, noiseAddr, noiseAddr},
-		{"direct first", "[direct, noise]", serverURL, noiseAddr, strings.TrimPrefix(serverURL, "https://")},
-		{"direct after noise failed", "[noise, direct]", serverURL, unreachableAddr, strings.TrimPrefix(serverURL, "https://")},
-		{"noise after direct failed", "[direct, noise]", "https://" + closedAddr, noiseAddr, noiseAddr},
+		{"noise first", "[noise, direct]", serverURL, "", false, ""},
+		{"default order", "[]", serverURL, "", false, ""},
+		{"direct first", "[direct, noise]", serverURL, "", true, directAddr},
+		{"direct after noise failed", "[noise, direct]", serverURL, unreachableAddr, false, directAddr},
+		{"noise after direct failed", "[direct, noise]", "https://" + closedAddr, "", false, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			noiseAddr, noiseKey := unreachableAddr, fixedNoisePublicKey
+			if !tt.noiseUnused || !fips140.Enforced() {
+				if !noiseOutsideFIPS(t) {
+					return
+				}
+				noiseAddr, noiseKey = startNoiseServer(t, noiseBundle)
+			}
+			if tt.noiseAddr != "" {
+				noiseAddr = tt.noiseAddr
+			}
+			want := tt.want
+			if want == "" {
+				want = noiseAddr
+			}
 			storeDir := filepath.Join(t.TempDir(), "trust")
 			_, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
   store_path: %q
@@ -543,10 +583,10 @@ func TestTrustBootstrap_SourceOfTheMethodThatSucceeded(t *testing.T) {
     server_url: %q
     noise: {server_addr: %q, server_key: %q}
     direct: {server_url: %q}
-`, storeDir, tt.order, tt.serverURL, tt.noiseAddr, noiseKey, tt.serverURL))
+`, storeDir, tt.order, tt.serverURL, noiseAddr, noiseKey, tt.serverURL))
 			require.NoError(t, err)
 			requireStoredCertificates(t, storeDir, 1)
-			requireStoredSource(t, storeDir, tt.want)
+			requireStoredSource(t, storeDir, want)
 		})
 	}
 }
@@ -634,42 +674,44 @@ func startTLSAServer(t *testing.T, digest []byte) string {
 // TestTrustBootstrap_IdentityMismatchStops: a server that contradicts the
 // identity in the file ends the bootstrap. The direct method, which would
 // accept the same server, is not tried, and the store keeps its content.
+//
+// Only the cases that need Noise leave GODEBUG=fips140=only.
 func TestTrustBootstrap_IdentityMismatchStops(t *testing.T) {
-	if !noiseOutsideFIPS(t) {
-		return
-	}
 	bundle := newTestCertificatePEM(t, "Mismatch CA")
 	serverURL := startBundleServer(t, bundle)
-	noiseAddr, _ := startNoiseServer(t, bundle)
 	_, otherLeaf := newTestServerCertificate(t)
 	otherPin := spkipin.ComputeSPKIPin(otherLeaf)
 	otherDigest, err := hex.DecodeString(otherPin)
 	require.NoError(t, err)
-	otherKey, err := noiseproto.GenerateStaticKey()
-	require.NoError(t, err)
-	t.Cleanup(otherKey.Destroy)
 
 	for _, tt := range []struct {
 		name, method, section string
+		noiseKey              string // of the "noise" method, whose section the case writes itself
 		cause                 error
 	}{
 		{"SPKI pin of another server", "spki",
-			fmt.Sprintf("spki: {server_url: %q, pin_sha256: %q}", serverURL, otherPin),
+			fmt.Sprintf("spki: {server_url: %q, pin_sha256: %q}", serverURL, otherPin), "",
 			spkipin.ErrSPKIPinMismatch},
 		{"malformed SPKI pin", "spki",
-			fmt.Sprintf("spki: {server_url: %q, pin_sha256: %q}", serverURL, otherPin[1:]),
+			fmt.Sprintf("spki: {server_url: %q, pin_sha256: %q}", serverURL, otherPin[1:]), "",
 			spkipin.ErrInvalidPinFormat},
 		{"TLSA record of another server", "dane",
-			fmt.Sprintf("dane: {server_url: %q, hostname: localhost, dns_server: %q}", serverURL, startTLSAServer(t, otherDigest)),
+			fmt.Sprintf("dane: {server_url: %q, hostname: localhost, dns_server: %q}", serverURL, startTLSAServer(t, otherDigest)), "",
 			dane.ErrTLSAVerificationFailed},
-		{"Noise key of another server", "noise",
-			fmt.Sprintf("noise: {server_addr: %q, server_key: %q}", noiseAddr, hex.EncodeToString(otherKey.PublicBytes())),
+		{"Noise key of another server", "noise", "", fixedNoisePublicKey,
 			noisebootstrap.ErrHandshakeFailed},
-		{"malformed Noise key", "noise",
-			fmt.Sprintf("noise: {server_addr: %q, server_key: abcd}", noiseAddr),
+		{"malformed Noise key", "noise", "", "abcd",
 			bootstrap.ErrSuiteKeyInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			section := tt.section
+			if tt.method == "noise" {
+				if !noiseOutsideFIPS(t) {
+					return
+				}
+				noiseAddr, _ := startNoiseServer(t, bundle)
+				section = fmt.Sprintf("noise: {server_addr: %q, server_key: %q}", noiseAddr, tt.noiseKey)
+			}
 			storeDir, before := newFilledTrustStore(t)
 			_, err := executeTrustBootstrap(t, fmt.Sprintf(`trust:
   store_path: %q
@@ -678,7 +720,7 @@ func TestTrustBootstrap_IdentityMismatchStops(t *testing.T) {
     server_url: %q
     direct: {server_url: %q}
     %s
-`, storeDir, tt.method, serverURL, serverURL, tt.section))
+`, storeDir, tt.method, serverURL, serverURL, section))
 			require.ErrorIs(t, err, ErrTrustBootstrapFailed)
 			require.ErrorIs(t, err, ErrTrustServerIdentity)
 			var failed *truststrap.AggregateError

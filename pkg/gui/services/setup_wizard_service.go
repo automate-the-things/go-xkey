@@ -1040,6 +1040,11 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 			}
 		}
 
+		// After the fallback, which drops what the hardware attempt reported.
+		if barrierInitialized {
+			s.recordBarrierBinding(barrierPW == choices.UserPin, result)
+		}
+
 		// Detect a silent hardware->passphrase downgrade. This happens when the
 		// user requested hardware-backed sealing (tpm2 / pkcs11 / tpm_sealed) but
 		// the hardware strategy was unavailable or failed (e.g. TPM_RC_BAD_AUTH,
@@ -1455,6 +1460,32 @@ func (s *SetupWizardService) initBarrier(
 	}
 }
 
+// recordBarrierBinding records, in the barrier that setup has just opened,
+// whether the value that opened it is the user PIN. It replaces any record
+// there. A barrier sealed by hardware has no password to bind and gets no
+// record, so the barrier's own strategy decides, not the requested one. A
+// record that cannot be written fails the setup; the next run opens the
+// barrier again and writes it.
+func (s *SetupWizardService) recordBarrierBinding(userPIN bool, result *SetupResult) {
+	var err error
+	switch s.barrierSvc.persistedStrategy() {
+	case string(xkms.StrategyPassphrase):
+		binding := BarrierPINBindingOwnPassword
+		if userPIN {
+			binding = BarrierPINBindingUserPIN
+		}
+		err = s.barrierSvc.writePINBinding(binding)
+	case "":
+		err = &ErrBarrierStrategyUnavailable{Strategy: ""}
+	}
+	if err != nil {
+		slog.Error("wizard: barrier password record not written", "error", err)
+		result.Errors = append(result.Errors,
+			fmt.Sprintf("barrier password record could not be written: %v", err))
+		result.Success = false
+	}
+}
+
 // checkBarrierStorage refuses a data directory that prepareBarrierStorage would
 // refuse, and changes nothing.
 func (s *SetupWizardService) checkBarrierStorage() error {
@@ -1786,6 +1817,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if s.barrierSvc != nil {
 		barrierPW := choices.BarrierPassword
 		barrierInitialized, _, _ = s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
+		if barrierInitialized {
+			// There is no user PIN yet: onboarding sets it.
+			s.recordBarrierBinding(false, result)
+		}
 	} else {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	}
@@ -1864,16 +1899,8 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// and save.
 	// Stop when that fails: the HMAC file alone turns enterprise mode on, so
 	// it is written only for a policy that was saved.
-	cfg, loadErr := config.LoadForEdit()
-	if loadErr != nil {
-		result.Errors = append(result.Errors,
-			fmt.Sprintf("config load failed: %v", loadErr))
-		return provisioningStopped(result, soPINSet, barrierInitialized), nil
-	}
-	cfg.Policy = *policy
-	if saveErr := config.Save(cfg); saveErr != nil {
-		result.Errors = append(result.Errors,
-			fmt.Sprintf("config save failed: %v", saveErr))
+	if err := saveUnifiedPolicy(policy); err != nil {
+		result.Errors = append(result.Errors, err.Error())
 		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
@@ -2029,6 +2056,9 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		} else {
 			barrierInitialized = true
 		}
+		if barrierInitialized {
+			s.recordBarrierBinding(barrierPW == choices.UserPIN, result)
+		}
 	}
 
 	// An onboarding run that could not open the barrier is not a completed
@@ -2127,9 +2157,28 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	return result, nil
 }
 
+// saveUnifiedPolicy stores the policy section in the unified config.
+func saveUnifiedPolicy(policy *config.PolicySection) error {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
+	cfg, err := config.LoadForEdit()
+	if err != nil {
+		return &WrappedError{Msg: "config load failed", Err: err}
+	}
+	cfg.Policy = *policy
+	if err := config.Save(cfg); err != nil {
+		return &WrappedError{Msg: "config save failed", Err: err}
+	}
+	return nil
+}
+
 // saveUnifiedOnboarding records the outcome of an onboarding run in the
 // unified config. The barrier fields are written only when the barrier is open.
 func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy string) error {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
 	cfg, err := config.LoadForEdit()
 	if err != nil {
 		return &WrappedError{Msg: "unified config load failed", Err: err}

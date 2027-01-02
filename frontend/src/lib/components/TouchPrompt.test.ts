@@ -10,11 +10,16 @@ const request = {
   request: 'request-a', operation: 'register', rp_id: 'example.com', rp_name: 'Example', user_name: 'alice',
 };
 
+// The numbers never start again in one page, so each prompt takes a new one.
+let order = 0;
+
 /** Shows the prompt of a request on a backend with the given answers. */
 function show(service: Record<string, unknown>, shown = request) {
   (window as any).go = { services: { FIDO2DeviceService: service } };
-  setTouchPending(shown);
-  return render(TouchPrompt, { request: shown });
+  const numbered = { ...shown, order: ++order };
+  setTouchPending(numbered);
+  expect(get(touchRequest)).toEqual(numbered);
+  return render(TouchPrompt, { request: numbered });
 }
 
 const notes = () => get(notifications).map(({ type, message }) => ({ type, message }));
@@ -35,12 +40,12 @@ describe('TouchPrompt', () => {
   });
 
   it.each([
-    { rp_name: 'Example', user_name: 'alice', want: ['example.com', 'register', 'Example (example.com)', 'alice'] },
+    { rp_name: 'Example', user_name: 'alice', want: ['example.com', 'register', 'Example', 'alice'] },
     { rp_name: 'example.com', user_name: 'alice', want: ['example.com', 'register', 'example.com', 'alice'] },
     { rp_name: '', user_name: '', want: ['example.com', 'register'] },
     {
       rp_id: '', rp_name: 'example.com', user_name: 'alice',
-      want: ['no relying party ID', 'register', 'example.com (no relying party ID)', 'alice'],
+      want: ['no relying party ID', 'register', 'example.com', 'alice'],
     },
     { rp_id: '', rp_name: '', user_name: '', want: ['no relying party ID', 'register'] },
   ])('shows the details of the request: $want', ({ want, ...fields }) => {
@@ -50,6 +55,14 @@ describe('TouchPrompt', () => {
     expect(view.getByTestId('touch-rp-id').previousElementSibling).toHaveTextContent(/^Relying party ID$/);
     // jsdom has no layout: nothing is cut, so there is nothing to expand.
     expect(view.queryByRole('button', { name: /^Show/ })).toBeNull();
+  });
+
+  it('says that the site chose its name', () => {
+    const view = show({});
+    const labels = [...view.container.querySelectorAll('dt')].map((d) => d.textContent?.trim());
+    expect(labels).toEqual(['Relying party ID', 'Operation', 'Name given by the site', 'User']);
+    expect(view.getByText('Name given by the site').nextElementSibling).toHaveTextContent(/^Example$/);
+    expect(view.getByText('Relying party ID').nextElementSibling).toHaveTextContent(/^example\.com$/);
   });
 
   it('keeps the whole relying party ID and the buttons apart from long texts of the caller', async () => {
@@ -74,7 +87,7 @@ describe('TouchPrompt', () => {
     }
 
     for (const [label, text] of [
-      ['Operation', 'register'], ['Relying party', `${rp_name} (${rp_id})`], ['User', user_name],
+      ['Operation', 'register'], ['Name given by the site', rp_name], ['User', user_name],
     ]) {
       const value = view.getByText(text);
       expect(value).toHaveClass('clamped');

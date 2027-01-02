@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,8 @@ import (
 
 	sshclient "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-xkms/sdk/go/storage"
+
+	"github.com/automate-the-things/go-xkey/pkg/audit"
 )
 
 // setupHostKeys returns a host key service over backend, and the client it
@@ -214,6 +217,103 @@ func TestSSHHostKey_StoreErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, fingerprint, got[0].Fingerprint)
+}
+
+func TestSSHHostKeyService_RemoveIsAudited(t *testing.T) {
+	errStore := errors.New("test storage fault")
+	backend := &faultyHostKeyStore{Backend: storage.New()}
+	svc, client := setupHostKeys(t, backend)
+	log := &recordingAuditLogger{}
+	svc.SetAuditLogger(log)
+	const host = "alpha.example.com"
+	fingerprint := pinTestHost(t, client, sshConnectOwner, host)
+
+	backend.deleteErr = errStore
+	err := svc.RemoveHostKey(host)
+	require.ErrorIs(t, err, errStore)
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, host, fingerprint, err)
+	backend.deleteErr = nil
+
+	require.NoError(t, svc.RemoveHostKey(host))
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, host, fingerprint, nil)
+
+	err = svc.RemoveHostKey(host)
+	require.Error(t, err, "the pin is gone")
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, host, "", err)
+
+	// A pin that cannot be read is removed and recorded all the same.
+	pinTestHost(t, client, sshConnectOwner, host)
+	backend.listErr = errStore
+	require.NoError(t, svc.RemoveHostKey(host))
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, host, "", nil)
+	backend.listErr = nil
+
+	// A key line is given as the host.
+	line, lineFingerprint := newKeyLineName(t)
+	pinned := pinTestHost(t, client, sshConnectOwner, line)
+	require.NoError(t, svc.RemoveHostKey(line))
+	requireNoKeyLine(t, log, line)
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, lineFingerprint, pinned, nil)
+
+	err = svc.RemoveHostKey(line)
+	require.ErrorContains(t, err, "not found")
+	require.ErrorContains(t, err, line)
+	requireNoKeyLine(t, log, line)
+	requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, lineFingerprint, "",
+		errors.New(strings.ReplaceAll(err.Error(), line, lineFingerprint)))
+}
+
+func TestSSHHostKeyService_SettersDuringOperations(t *testing.T) {
+	svc, client := setupHostKeys(t, storage.New())
+	log := &recordingAuditLogger{}
+	const host = "alpha.example.com"
+
+	runWithSetters(t, func() {
+		svc.SetContext(context.Background())
+		svc.SetEmbeddedClient(client)
+		svc.SetAuditLogger(log)
+	}, func() {
+		pinTestHost(t, client, sshConnectOwner, host)
+		got, err := svc.ListHostKeys()
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.NoError(t, svc.RemoveHostKey(host))
+	})
+}
+
+func TestSSHHostKeyService_CallKeepsItsSet(t *testing.T) {
+	const host = "alpha.example.com"
+	// The two clients have different pins for one host.
+	setupBoth := func(t *testing.T) (svc *SSHHostKeyService, first, second sshclient.Client, fingerprint, otherFingerprint string) {
+		t.Helper()
+		svc, first = setupHostKeys(t, storage.New())
+		_, second = setupHostKeys(t, storage.New())
+		return svc, first, second, pinTestHost(t, first, sshConnectOwner, host), pinTestHost(t, second, sshConnectOwner, host)
+	}
+
+	t.Run("remove", func(t *testing.T) {
+		svc, first, second, fingerprint, otherFingerprint := setupBoth(t)
+		log, otherLog := runAcrossSetters(t, svc, first, second, func() error {
+			return svc.RemoveHostKey(host)
+		}, "List", "Remove")
+		pins, err := listSSHHostKeys(context.Background(), first)
+		require.NoError(t, err)
+		require.Empty(t, pins)
+		require.Equal(t, otherFingerprint, pinnedSSHFingerprint(context.Background(), second, host))
+		requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditHostKeys, host, fingerprint, nil)
+		require.Empty(t, otherLog.entries)
+	})
+
+	t.Run("list", func(t *testing.T) {
+		svc, first, second, fingerprint, _ := setupBoth(t)
+		var got []*SSHHostKeyInfo
+		runAcrossSetters(t, svc, first, second, func() (err error) {
+			got, err = svc.ListHostKeys()
+			return err
+		}, "List")
+		require.Len(t, got, 1)
+		require.Equal(t, fingerprint, got[0].Fingerprint)
+	})
 }
 
 // TestSSHHostKeyE2E_RemovedPinIsAskedAgain accepts a host key in the console,

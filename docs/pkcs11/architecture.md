@@ -1,6 +1,6 @@
 # PKCS#11 — Architecture
 
-> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `pkcs11` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -28,8 +28,8 @@ PKCS#11/HSM sessions. Two shapes of caller exist:
 
 - **In-process**: code running inside the xkey binary itself, where an
   `xkms` service singleton is already initialized in the same address
-  space (e.g. `xkey usb device start`, which bridges CCID APDUs to PKCS#11
-  operations).
+  space (e.g. `PKCS11IPCHandler` in the desktop app, which answers the
+  socket).
 - **Out-of-process**: a module instance loaded into a *different* process
   that needs to reach the one xkey desktop instance holding the unsealed
   barrier and the already-authenticated hardware token session, rather
@@ -45,7 +45,9 @@ owns two implementations of it.
 
 `pkg/pkcs11.EmbeddedTransport` (`service.go`) delegates every
 operation directly to the matching method of the local `xkms` singleton
-(`xkms.Get()`) — no IPC, no socket, and no key logic of its own. It implements all 21 operations
+(`xkms.Get()`) — no IPC, no socket, and no key logic of its own. Only
+`GeneratePIVCSR` goes through `pkg/pivslot`, which the CLI and the desktop
+app also use. It implements all 21 operations
 of `xkms.PKCS11Transport`: key generation, sign/verify, symmetric and
 asymmetric encrypt/decrypt, key derivation (HKDF / ECDH), key wrap/unwrap
 and import/export, and the eight PIV slot operations. It is what
@@ -99,6 +101,9 @@ socket paths would behave differently for the same token.
 IPC-server-side counterpart: it implements `ipc.PKCS11Handler` by
 delegating each method to the matching method of an `EmbeddedTransport` it
 holds, so the socket can release nothing the in-process call would not.
+Two requests that name no backend are the exception: `get_piv_certificate`,
+and `sign` with a `piv-<slot>` key ID, are answered for the backend chosen on
+the PIV page (see [api.md](api.md#ipc-wire-protocol-unix-domain-socket)).
 Every handler method except
 `HandlePKCS11BarrierStatus` calls `checkBarrier()` first and fails closed
 with `ipc.ErrBarrierSealed` when the caller-supplied `isSealed` callback
@@ -123,8 +128,9 @@ management-key handling, SoftHSM2 auto-configuration — that the CLI's
 headless PIV verbs do not need. The CLI instead takes a token's library
 path and label as flags or config keys and its PIN from standard input or
 an environment variable (`xkey piv --backend pkcs11 --pkcs11-library ...
---pkcs11-token ... --pkcs11-pin-stdin`, or `XKEY_PIV_PKCS11_PIN`) and lets
-`xkms.AutoInitialize` open the session non-interactively; see
+--pkcs11-token ... --pkcs11-pin-stdin`, or `XKEY_PIV_PKCS11_PIN`).
+`xkms.AutoInitialize` creates the backend, and the CLI then logs in to the
+token without a prompt (`ensurePKCS11Backend`, `cmd/xkey/cmd/piv_pkcs11.go`); see
 [cli.md](cli.md).
 
 `PKCS11Service` does not duplicate the manager's slot-enumeration or

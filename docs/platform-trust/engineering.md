@@ -1,6 +1,6 @@
 # Platform Trust — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -8,7 +8,7 @@
 | Piece | Package |
 |---|---|
 | Local truststore | `go-xkms/pkg/attestation/truststore` |
-| OS / NSS integration | `pkg/nssdb` |
+| OS trust store integration | `go-xkms/pkg/attestation/truststore` (`NewOSCertStore`) |
 | Bootstrap dispatch (consumed) | `go-xkms/pkg/trust/bootstrap`, re-exported as `xkms.TrustBootstrap*` in `go-xkms/sdk/go/trust.go` |
 | SPKI-pinned CA-bundle fetcher (consumed) | `go-xkms/pkg/trust/fetcher`, re-exported as `xkms.TrustFetcher*` in `go-xkms/sdk/go/trust.go` |
 | Attestation anchors (consumed) | `go-xkms/pkg/attestation/truststore` |
@@ -22,11 +22,11 @@ dispatch, no DANE, no Noise on that path.
 
 ## Certificate purposes
 
-The closed set, from `trustAddCmd`'s `--purpose` help
-(`cmd/xkey/cmd/trust.go:396`):
+The closed set that `truststore.ParsePurpose` accepts
+(`go-xkms/pkg/attestation/truststore`):
 
 ```
-general | tpm-manufacturer | android-hardware | user-ca | bootstrap-ca | idevid-issuer | synced
+general | tpm-manufacturer | android-hardware | user-ca | bootstrap-ca | idevid-issuer | image-signer | vm-vendor | synced
 ```
 
 `synced` is the quarantine every certificate arriving through sync is stored
@@ -120,8 +120,8 @@ three cannot drift
   `SessionTicketsDisabled` with a TLS 1.3 floor.
 - **Fingerprints identify certificates**, everywhere in this surface. Never key
   on subject or a friendly name.
-- **`trust install` mutates system state** — the OS trust store and the NSS
-  database — and affects every application on the machine. It must be
+- **`trust install` mutates system state** — the OS trust store — and
+  affects every application that uses that store. It must be
   reversible: `uninstall` is not optional.
 - **`--timeout` bounds the whole bootstrap**, across method fallbacks, not each
   attempt.
@@ -140,8 +140,9 @@ three cannot drift
 
 ## Error semantics
 
-Bootstrap failures come back from the dispatch library as `*FetchError`
-carrying the attempted `Mode` and the truststrap cause — `errors.Is(err,
+When every method fails, `trust bootstrap` returns a `*FetchError` with the
+`Mode` `auto`. Its cause is a truststrap `*AggregateError` with one
+`AttemptError` for each method tried — `errors.Is(err,
 ErrFetch)` for any fetch failure. Local failures are `go-xkms/pkg/attestation/truststore`'s.
 
 `trust add` fails with `ErrTrustPEMReadFailed` (unreadable file),
@@ -150,8 +151,8 @@ certificate), or `ErrTrustAddFailed` wrapping the store's own error.
 
 The distinction that matters under `--method a,b,c`: a mode that was **not
 configured** is skipped silently, while a mode that was tried and **failed** is
-reported. Those have completely different remediations, and `FetchError.Mode` is
-what tells them apart.
+reported. Those have completely different remediations, and the `Method` of each
+`AttemptError` is what tells them apart.
 
 **Fail closed:** an SPKI mismatch, a DANE record that does not validate, a Noise
 key mismatch, or an unverifiable bundle all refuse to store anything.
@@ -166,7 +167,7 @@ not report which method succeeded and does not stop at a mismatch. The default
 order comes from `truststrap.DefaultMethodOrder`.
 
 Settings that `trust bootstrap` refuses fail before any connection, and the
-store does not change: `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
+store does not change: `ErrTrustInvalidMethod`, `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
 `ErrTrustInvalidBootstrapSettings` and `ErrTrustInvalidPerMethodTimeout`
 (`cmd/xkey/cmd/trust.go`).
 
@@ -176,7 +177,7 @@ store does not change: `ErrTrustServerURLNotHTTPS`, `ErrTrustServerURLConflict`,
 | Sentinel | When |
 |---|---|
 | `ErrTrustFetchInvalidArgs` | missing/blank `--spki-pin`, or an unparseable `--purpose` |
-| `ErrTrustFetchFailed` | the HTTP/TLS fetch failed, or a fetched certificate could not be added to the store |
+| `ErrTrustFetchFailed` | the HTTP/TLS fetch failed, a fetched certificate could not be added to the store, or `--install-system` could not install a root |
 | `ErrTrustImportPlatformFailed` | wraps a failure from the underlying `fetch` call, or a malformed built URL |
 | `ErrTrustHostRequired` | `import-platform`'s `<host:port>` argument was empty or all whitespace |
 
@@ -185,10 +186,12 @@ its own sentinels surfaced through the wrapped error chain:
 `ErrInvalidURL`, `ErrInvalidPin`, `ErrPinRequired`, `ErrPinMismatch`,
 `ErrHTTPStatus`, `ErrEmptyBundle`, `ErrInvalidPEM`, `ErrInvalidJSON`,
 `ErrNoLeafCert` (`go-xkms/pkg/trust/fetcher/errors.go`). All are reachable via
-`errors.Is` through `ErrTrustFetchFailed`'s `Unwrap`.
+`errors.Is` through the `SentinelCauseError` that joins them to `ErrTrustFetchFailed`.
 
-An HTTP 5xx or connection failure reads as `trust: platform CA bundle fetch
-failed: trust/fetcher: unexpected HTTP status: 500 ...`; an already-present
+An HTTP 5xx reads as `trust: platform CA bundle fetch
+failed: trust/fetcher: unexpected HTTP status: 500 ...`. A connection failure has
+no fetcher sentinel and reads as `trust: platform CA bundle fetch failed: Get
+"https://...": ...`. An already-present
 certificate is not an error at all — it increments the `skipped` count in the
 success output instead
 (`errors.Is(err, truststore.ErrCertificateExists)`,
@@ -217,8 +220,7 @@ bootstrap's.
 ## Persistence
 
 `go-xkms/pkg/attestation/truststore` holds certificates with their fingerprint, purpose and
-source. `pkg/nssdb` handles installation into the NSS database; OS trust
-store integration sits alongside it.
+source. Its `NewOSCertStore` handles installation into the OS trust store.
 
 Installation is **outside** xkey's data: uninstalling xkey does not by itself
 remove what `trust install` put into the system store.
@@ -239,7 +241,8 @@ persists in the server's trust-root store through `TrustRootImport`,
 
 ## Test strategy
 
-- **Unit** — `go-xkms/pkg/attestation/truststore` and `pkg/nssdb` suites.
+- **Unit** — the `go-xkms/pkg/attestation/truststore` suite upstream, and
+  `cmd/xkey/cmd/trust_test.go` for the verbs.
 - **Bootstrap** — covered upstream in `go-xkms/pkg/trust/bootstrap/*_test.go`
   and `go-xkms/test/integration/bootstrap`; xkey's tests cover dispatch and
   storage, not the protocols.
@@ -263,5 +266,5 @@ source per anchor. The `--source` field is the provenance record — an anchor
 with `manual` and no context is one nobody will be able to justify later.
 
 `trust install` should be logged wherever the machine's configuration is
-tracked, because it changes trust for every application on the host, not just
-this one.
+tracked, because it changes trust for every application that uses the OS store,
+not just this one.

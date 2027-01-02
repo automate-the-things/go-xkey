@@ -1205,6 +1205,58 @@ Report whether the FIDO2 virtual device daemon is running
 
 Usage: `xkey fido2 status`
 
+## xkey git-signing
+
+Sign git commits and tags with an xkey SSH key
+
+Usage: `xkey git-signing`
+
+## xkey git-signing disable
+
+Put back the git configuration that stood before
+
+Usage: `xkey git-signing disable [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--global` | bool | false | the git configuration of the user |
+| `--local` | bool | false | the repository of the working directory |
+
+## xkey git-signing enable
+
+Set git to sign commits and tags with an xkey SSH key
+
+Usage: `xkey git-signing enable --key NAME [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--dry-run` | bool | false | show the changes and make none |
+| `--global` | bool | false | the git configuration of the user |
+| `--key` | string |  | name of the xkey SSH key (required) |
+| `--local` | bool | false | the repository of the working directory |
+| `--local-store` | bool | false | use the SSH store of this machine even when an xkmsd server is configured |
+| `--no-auto-sign` | bool | false | sign only on request (git commit -S, git tag -s) |
+| `--owner` | string |  | owner of the key (default: $USER) |
+| `--principal` | string |  | name of the signer in the list of allowed signers (default: user.email of git) |
+| `--scope` | string | user | scope of the key (tenant, user or service) |
+| `--server` | string |  | xkmsd server that holds the key |
+| `--tls-ca` | string |  | TLS CA certificate file used to verify the server |
+
+## xkey git-signing status
+
+Show where git signs with an xkey SSH key
+
+Usage: `xkey git-signing status [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--global` | bool | false | the git configuration of the user |
+| `--local` | bool | false | the repository of the working directory |
+
 ## xkey key
 
 Key operations on xkmsd
@@ -2045,10 +2097,10 @@ Usage: `xkey piv generate <slot> [flags]`
 |---|---|---|---|
 | `--algorithm`, `-a` | string | ECCP256 | Key algorithm (ECCP256, ECCP384, Ed25519, RSA2048, RSA4096) |
 | `--country` | string |  | X.509 Country (2-letter ISO code) for certificate subject |
-| `--force`, `-f` | bool | false | Overwrite existing key without confirmation |
+| `--force`, `-f` | bool | false | Replace the key and certificate in the slot without confirmation |
 | `--organization` | string |  | X.509 Organization for certificate subject |
 | `--output`, `-o` | string |  | Output file for CSR or public key (default: stdout) |
-| `--output-format` | string | self-signed | Output format: self-signed, public-key, csr, ca-signed |
+| `--output-format` | string | self-signed | Output format: self-signed, public-key, csr |
 | `--pin-policy` | string | once | PIN policy (never, once, always) |
 | `--subject` | string |  | Certificate subject CN (default: slot name) |
 | `--touch-policy` | string | never | Touch policy (never, cached, always) |
@@ -2234,6 +2286,55 @@ Usage: `xkey secret-service [flags]`
 | `--data-dir` | string |  | data directory for barrier storage (default: ~/.xkey/data) |
 | `--strategy` | string |  | barrier seal strategy override (default: the strategy the barrier was initialized with) |
 | `--tpm-device` | string |  | TPM device path, swtpm socket path (*.sock) or tcp://host:port address for the tpm2 strategy (default: $TPM_DEVICE_PATH or /dev/tpmrm0) |
+
+## xkey share
+
+Manage the Shamir shares you hold
+
+Usage: `xkey share`
+
+## xkey share delete
+
+Delete a share you hold
+
+Usage: `xkey share delete <name> [flags]`
+
+Aliases: rm
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--force`, `-f` | bool | false | Delete without asking |
+
+## xkey share list
+
+List the shares you hold
+
+Usage: `xkey share list [flags]`
+
+Aliases: ls
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+
+## xkey share request
+
+Make the keys and the files that register you as a holder
+
+Usage: `xkey share request <name> [flags]`
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--barrier-password-file` | string |  | Read barrier password from file (first line) |
+| `--barrier-password-stdin` | bool | false | Read the barrier password from standard input |
+| `--csr-file` | string |  | File to write the certificate request to (required) |
+| `--encryption-key-file` | string |  | File to write the public envelope key to (required) |
+| `--kem` | string |  | Suite of the envelope key: dhkem-p256, dhkem-p384, dhkem-x25519, mlkem768-x25519 (default: the hybrid one) |
+| `--key-backend` | string |  | Where the certificate key is made: tpm, piv, pkcs11 or software (default: the TPM, or software without one) |
+| `--piv-slot` | string | 9a | PIV slot for --key-backend piv |
 
 ## xkey ssh
 
@@ -2503,7 +2604,7 @@ Usage: `xkey ssh profile add [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--folder` | string |  | Folder path (e.g. work/prod) |
-| `--host` | string |  | Target host (required) |
+| `--host` | string |  | Target host (required without --ssh-config-alias, and must differ from it) |
 | `--identity` | string |  | Local identity pin: an identity file path or agent:<SHA256-fingerprint> (implies --key-source=local) |
 | `--key` | string |  | SSH key name |
 | `--key-owner` | string |  | Key owner (default: none for a server profile, which uses the caller; local with --key-source=local) |
@@ -2513,7 +2614,7 @@ Usage: `xkey ssh profile add [flags]`
 | `--notes` | string |  | Free-form notes |
 | `--persist-session` | bool | false | Record embedded-console sessions from this profile in the persistent session store (GUI tabs restored after reload/restart; default memory-only) |
 | `--port` | int | 22 | Target port |
-| `--ssh-config-alias` | string |  | ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local) |
+| `--ssh-config-alias` | string |  | ssh_config(5) Host alias to connect through when --key-source=local (implies --key-source=local); leave --host out to take the host from the ssh configuration |
 | `--user` | string |  | Remote user |
 
 ## xkey ssh profile get
@@ -2622,7 +2723,7 @@ Usage: `xkey tpm clear [flags]`
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--force` | bool | false | Force TPM clear via UEFI PPI (requires root, triggers reboot) |
-| `--hierarchy` | string | lockout | Authorization hierarchy for standard clear (lockout, owner, platform) |
+| `--hierarchy` | string | lockout | Authorization hierarchy for standard clear (only lockout is supported) |
 | `--lockout-auth` | string |  | Lockout hierarchy authorization password |
 | `--yes`, `-y` | bool | false | Skip confirmation prompt |
 

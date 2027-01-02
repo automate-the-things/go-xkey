@@ -80,6 +80,14 @@ function eventPayload<T extends object>(data: unknown): Partial<T> {
   return typeof fields === 'object' && fields !== null ? (fields as Partial<T>) : {};
 }
 
+/** Reports whether a touch event has both the name and the number of its request. */
+function identifiesTouch<T extends { request?: unknown; order?: unknown }>(
+  payload: T,
+): payload is T & { request: string; order: number } {
+  const { request, order } = payload;
+  return typeof request === 'string' && request !== '' && Number.isFinite(order);
+}
+
 /** The fields of the key events: KeyEventPayload in pkg/gui/events/events.go. */
 interface KeyEventPayload {
   key_id: string;
@@ -259,9 +267,9 @@ export async function setupEventListeners(): Promise<void> {
   });
 
   on('fido2:touch_request', (data) => {
-    const payload = eventPayload<TouchRequestInfo>(data) as TouchRequestInfo;
+    const payload = eventPayload<TouchRequestInfo>(data);
     // No name: the request was settled before its prompt could be shown.
-    if (payload.request) setTouchPending(payload);
+    if (identifiesTouch(payload)) setTouchPending(payload as TouchRequestInfo);
   });
 
   on('fido2:touch_required', (data) => {
@@ -272,7 +280,8 @@ export async function setupEventListeners(): Promise<void> {
   // The event of an old request can arrive after the prompt of a new one, and
   // before its own fido2:touch_request; the touch store handles both.
   on('fido2:touch_resolved', (data) => {
-    resolveTouch(eventPayload<{ request: string; approved: boolean }>(data).request);
+    const payload = eventPayload<{ request: string; order: number; approved: boolean }>(data);
+    if (identifiesTouch(payload)) resolveTouch(payload.order);
   });
 
   on('setup:progress', (data) => {

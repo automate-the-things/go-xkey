@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -96,6 +98,71 @@ func TestRunBarrierInit_RefusesOtherEntries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "mine", string(data))
 	requireLoginKept(t, dir)
+}
+
+// requireOnlyLoginStore requires dir to hold the login store, still readable,
+// and nothing else but the lock file that the storage engine leaves when it
+// refuses a directory.
+func requireOnlyLoginStore(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		assert.Contains(t, []string{xhome.AuthDirName, ".qrdb-file-lock"}, entry.Name(), "the check makes no storage")
+	}
+	requireLoginKept(t, dir)
+}
+
+func TestBarrierStatus_OverLoginStore(t *testing.T) {
+	dir := loggedInDataDir(t)
+	out, err := runBarrierCmd(t, runBarrierStatus)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Barrier Status: Not Initialized")
+	assert.Contains(t, out, "Run 'xkey barrier init' to initialize the barrier.")
+	requireOnlyLoginStore(t, dir)
+}
+
+func TestRunBarrierSeal_OverLoginStore(t *testing.T) {
+	dir := loggedInDataDir(t)
+	_, err := runBarrierCmd(t, runBarrierSeal)
+	require.EqualError(t, err, "barrier: check_initialized: barrier not initialized, run 'xkey barrier init' first")
+	requireOnlyLoginStore(t, dir)
+}
+
+func TestRunBarrierUnseal_OverLoginStore(t *testing.T) {
+	dir := loggedInDataDir(t)
+	_, err := runBarrierCmd(t, runBarrierUnseal)
+	require.EqualError(t, err, "barrier: check_initialized: barrier not initialized, run 'xkey barrier init' first")
+	requireOnlyLoginStore(t, dir)
+}
+
+// TestBarrierCommands_OtherEntryBesideLoginStore requires a directory with an
+// entry of others to stay a failed check that keeps the refusal.
+func TestBarrierCommands_OtherEntryBesideLoginStore(t *testing.T) {
+	for name, run := range map[string]func(*cobra.Command, []string) error{
+		"status": runBarrierStatus,
+		"seal":   runBarrierSeal,
+		"unseal": runBarrierUnseal,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := loggedInDataDir(t)
+			notes := filepath.Join(dir, "notes.txt")
+			require.NoError(t, os.WriteFile(notes, []byte("mine"), 0600))
+			var refusal error
+			engine := openBarrierStorage
+			setBarrierFlagForTest(t, &openBarrierStorage, func(dataDir string) (backend xkms.StorageBackend, err error) {
+				backend, refusal = engine(dataDir)
+				return backend, refusal
+			})
+
+			out, err := runBarrierCmd(t, run)
+			require.True(t, xhome.IsForeignDirError(refusal))
+			requireFailedRootKeyCheck(t, out, err, refusal)
+			assert.Empty(t, out)
+			assert.FileExists(t, notes)
+			requireLoginKept(t, dir)
+		})
+	}
 }
 
 // A barrier init that fails after its storage is made keeps the login, and can

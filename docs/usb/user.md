@@ -1,6 +1,6 @@
 # USB — User Guide
 
-> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `usb` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Carrying xKey on a USB drive
@@ -17,8 +17,9 @@ cp "$(command -v xkey)" xkey-linux-amd64   # or -arm64 / -arm
 sudo xkey usb create /tmp/xkey.img --size 4G --binary ./xkey-linux-amd64
 ```
 
-`create` needs root and the host tools `sgdisk`, `partprobe`, `mkfs.vfat`
-and `mount`, plus kernel support for LUKS2 (dm-crypt). It refuses to
+`create` needs root and the host tools `sgdisk`, `partprobe`, `mkfs.vfat`,
+`mount` and `umount`, plus kernel support for LUKS2 (dm-crypt) and the
+kernel keyring. It refuses to
 overwrite an image file that already exists.
 
 This creates an image file with two parts: a small unencrypted partition
@@ -90,10 +91,13 @@ first partition there, as you would on a real drive.
 
 If you want an application that expects a real smartcard reader (OpenSC,
 GnuPG, a browser's smartcard login, a VM you're passing a reader into) to
-see xKey as one, start the virtual CCID device. It uses the keys of the
+see xKey as one, start the virtual CCID device in gadget mode (see the end
+of this section). The default `uhid` mode is a HID device that carries
+smartcard messages, and an application must know this format to use it.
+The device uses the keys of the
 open, unlocked xKey app, so turn on local app access first, open and
 unlock xKey, then start the device. Under `sudo`, pass your own `HOME`
-and `XDG_CONFIG_HOME` (and `XKEY_IPC_SOCKET`, if you set one) so the
+and `XDG_CONFIG_HOME` (and `XKEY_IPC_SOCKET` or `XKEY_HOME`, if you set one) so the
 device finds your settings and your xKey's socket:
 
 ```bash
@@ -110,9 +114,8 @@ applies at once.
 With local app access off, which is the default, `start` fails with
 `xkey/pkcs11: xkms service not initialized`.
 
-Leave it running; it appears to the rest of the system as a smartcard
-reader with a card already inserted, presenting whichever PIV or OpenPGP
-certificates your xkey backend has. Stop it with `Ctrl+C`, or from another
+Leave it running. It does not present the PIV or OpenPGP certificates of
+your xkey backend. Stop it with `Ctrl+C`, or from another
 terminal:
 
 ```bash

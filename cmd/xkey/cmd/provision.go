@@ -59,7 +59,7 @@ import (
 //     both without inventing a fourth input.
 //   - The barrier password: addBarrierPasswordFlags/resolveBarrierPassword,
 //     the same pair "xkey extension serve" and fido2's "--storage barrier"
-//     mode already use (--barrier-password, --barrier-password-file, then
+//     mode already use (--barrier-password-stdin, --barrier-password-file, then
 //     XKEY_BARRIER_PASSWORD, then an interactive terminal prompt as a last
 //     resort).
 //
@@ -139,7 +139,7 @@ xkey already uses elsewhere for it -- never one standing in for another:
 
   User PIN            --pin-stdin, then XKEY_PIN
   SO PIN              --so-pin-stdin, then XKEY_SO_PIN
-  Barrier password     --barrier-password, --barrier-password-file, then
+  Barrier password     --barrier-password-stdin, --barrier-password-file, then
                         XKEY_BARRIER_PASSWORD, then an interactive prompt
 
 The user PIN becomes the host PIN service's User PIN. The SO PIN becomes
@@ -208,7 +208,7 @@ func init() {
 	// stands in for another.
 	addPINFlags(provisionCmd)             // user PIN: --pin-stdin, XKEY_PIN
 	addSOPINFlags(provisionCmd)           // SO PIN: --so-pin-stdin, XKEY_SO_PIN
-	addBarrierPasswordFlags(provisionCmd) // barrier password: --barrier-password[-file], XKEY_BARRIER_PASSWORD
+	addBarrierPasswordFlags(provisionCmd) // barrier password: --barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD
 }
 
 // runProvisionPersistentPreRun resolves --home/XKEY_HOME and exports it as
@@ -361,6 +361,16 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 	// behind it, whichever source it came from.
 	fido2Cfg.BarrierPassword = barrierPassword
 
+	// A PIV backend that cannot generate keys is refused here for the same
+	// reason.
+	pivCfg, err := buildPIVConfig(cmd)
+	if err != nil {
+		return &ProvisionError{Step: "piv", Err: err}
+	}
+	if err := checkPIVKeyGeneration(pivCfg.Backend); err != nil {
+		return &ProvisionError{Step: "piv", Err: err}
+	}
+
 	// resolveBarrierDataDir/createBarrier read these barrier.go package
 	// vars; resetting them here keeps provisioning's barrier identical to a
 	// bare "xkey barrier init" regardless of what an earlier command in
@@ -431,7 +441,7 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 	}
 	result.FIDO2 = fido2Result
 
-	pivResult, err := provisionPIV(cmd, agent)
+	pivResult, err := provisionPIV(cmd, pivCfg, agent)
 	if err != nil {
 		return &ProvisionError{Step: "piv", Err: err}
 	}
@@ -690,13 +700,8 @@ func provisionFIDO2(cmd *cobra.Command, cfg *FIDO2Config, soPIN string) (result 
 // 9c, 9d, 9e), exactly as "xkey piv generate <slot>" does for each slot in
 // turn. The default software backend prompts for nothing, so unlike FIDO2
 // this needs no presence-handler substitution.
-func provisionPIV(cmd *cobra.Command, agent string) ([]AgentProvisionPIVSlot, error) {
+func provisionPIV(cmd *cobra.Command, pivCfg *PIVConfig, agent string) ([]AgentProvisionPIVSlot, error) {
 	logger := slog.Default()
-	pivCfg, err := buildPIVConfig(cmd)
-	if err != nil {
-		return nil, err
-	}
-
 	if err := ensurePIVInitialized(cmd, pivCfg, logger); err != nil {
 		return nil, err
 	}

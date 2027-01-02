@@ -345,6 +345,10 @@ func TestFinishAWSLogin_LoginEndsBeforeTheFlagsAreSetBack(t *testing.T) {
 				return nil, "", errTestNoLoginKey
 			})
 
+			// The harness makes its channels, cancelled and authURLs, outside the
+			// bubble. That is right: an operation on a channel from outside the
+			// bubble does not count as durably blocked, so the clock stands still
+			// while the login waits for its cancel.
 			synctest.Test(t, func(t *testing.T) {
 				var ended atomic.Bool
 				run := func() error {
@@ -385,7 +389,8 @@ func TestFinishAWSLogin_ReturnsTheErrorOfALoginWithoutURL(t *testing.T) {
 const awsLoginHangLimit = 50 * time.Millisecond
 
 // TestCompleteAWSLogin_AHungLoginEndsAtTheOneDeadline covers a login that gives
-// its authorization URL and hangs after it. The limit starts when it hangs.
+// its authorization URL and hangs after it. The short limit starts when it
+// hangs; awsLoginLimit ends a login that never comes that far.
 func TestCompleteAWSLogin_AHungLoginEndsAtTheOneDeadline(t *testing.T) {
 	tests := []struct {
 		name string
@@ -399,7 +404,7 @@ func TestCompleteAWSLogin_AHungLoginEndsAtTheOneDeadline(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			withoutTPM(t)
-			ctx, expire := context.WithCancel(context.Background())
+			ctx, expire := context.WithTimeout(context.Background(), awsLoginLimit)
 			defer expire()
 			h := tt.hang(t, func() { time.AfterFunc(awsLoginHangLimit, expire) })
 			cmd, _ := awsKeyLoginCmd(t, h, map[string]string{"dpop-key": "software"})
