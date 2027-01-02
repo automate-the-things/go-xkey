@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -21,6 +22,8 @@ import (
 
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/spf13/pflag"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -175,4 +178,155 @@ func TestNewFIDO2Device_TPM2BarrierPasswordFileReadOnce(t *testing.T) {
 	requireTestPasskeySigns(t, device.auth, registerTestPasskey(t, device.auth))
 	assert.Equal(t, []string{fido2TestBarrierPassword}, tpm.unseals)
 	assert.Empty(t, cfg.barrierFilePassword, "the configuration must not keep the password")
+}
+
+// fido2CommandLineConfig is the configuration "xkey fido2 args" builds, with a
+// daemon that asks nobody for a touch.
+func fido2CommandLineConfig(t *testing.T, args ...string) *FIDO2Config {
+	t.Helper()
+	resetViperForTest(t)
+	// An override that another test left would hide the flag.
+	for _, key := range []string{"storage", "backend", "attestation", "barrier_password_stdin", "barrier_password_file", "set_pin_stdin", "pin_stdin", "pin_file"} {
+		viper.Set("fido2."+key, nil)
+	}
+	t.Cleanup(func() {
+		fido2Cmd.Flags().VisitAll(func(flag *pflag.Flag) {
+			if flag.Changed {
+				assert.NoError(t, flag.Value.Set(flag.DefValue))
+				flag.Changed = false
+			}
+		})
+	})
+	require.NoError(t, fido2Cmd.ParseFlags(args))
+	cfg, err := buildFIDO2Config()
+	require.NoError(t, err)
+	cfg.SerialNumber = generateFIDO2SerialNumber()
+	cfg.NotifyType = "none"
+	cfg.RequireTouch = false
+	return cfg
+}
+
+// countStdinReads makes standard input give data and err, and returns how
+// often it was read.
+func countStdinReads(t *testing.T, data string, err error) *int {
+	t.Helper()
+	reads := 0
+	saved := stdinReader
+	t.Cleanup(func() { stdinReader = saved })
+	stdinReader = func() ([]byte, error) {
+		reads++
+		return []byte(data), err
+	}
+	return &reads
+}
+
+// The TPM opens the barrier alone: a daemon started with
+// --barrier-password-stdin does not wait for an input nobody gives.
+func TestFIDO2CommandLine_StdinIsNotReadForABarrierWithoutPassword(t *testing.T) {
+	tpm := initFIDO2TPM2Barrier(t, "")
+	log := captureDefaultLog(t)
+	saved := stdinReader
+	t.Cleanup(func() { stdinReader = saved })
+	stdinReader = func() ([]byte, error) {
+		t.Error("standard input was read")
+		return nil, io.EOF
+	}
+	cfg := fido2CommandLineConfig(t, "--storage", "barrier", "--barrier-password-stdin")
+	require.True(t, cfg.lazyBarrierPassword().given(), "the source is known without reading it")
+
+	device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, device.Close()) }()
+	requireTestPasskeySigns(t, device.auth, registerTestPasskey(t, device.auth))
+	assert.Equal(t, []string{""}, tpm.unseals)
+	assert.Contains(t, log.String(), unusedBarrierPasswordWarning)
+}
+
+// A barrier that needs a password reads standard input when it is opened, and
+// once for the credential records and the key store together. Standard input
+// comes before the environment and the file.
+func TestFIDO2CommandLine_StdinIsReadOnceWhenTheBarrierAsks(t *testing.T) {
+	for name, initBarrier := range map[string]func(t *testing.T){
+		"tpm2":       func(t *testing.T) { initFIDO2TPM2Barrier(t, fido2TestBarrierPassword) },
+		"passphrase": initFIDO2TestBarrier,
+	} {
+		t.Run(name, func(t *testing.T) {
+			initBarrier(t)
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			t.Setenv("XKEY_BARRIER_PASSWORD", "another-password")
+			reads := countStdinReads(t, fido2TestBarrierPassword+"\n", nil)
+			cfg := fido2CommandLineConfig(t, "--storage", "barrier", "--barrier-password-stdin",
+				"--barrier-password-file", filepath.Join(t.TempDir(), "absent.pw"))
+			require.Zero(t, *reads, "building the configuration must not read standard input")
+
+			device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, device.Close()) }()
+			requireTestPasskeySigns(t, device.auth, registerTestPasskey(t, device.auth))
+			assert.Equal(t, 1, *reads)
+			assert.Nil(t, cfg.barrierStdin, "the configuration must not keep the password")
+		})
+	}
+}
+
+// Standard input that fails or is empty stops the start: it is neither "no
+// password" nor a reason to try the next source.
+func TestFIDO2CommandLine_FailedStdinStopsTheStart(t *testing.T) {
+	for name, tt := range map[string]struct {
+		data string
+		err  error
+		want error
+	}{
+		"read fails": {data: "partial", err: io.ErrUnexpectedEOF, want: ErrBarrierPasswordStdinRead},
+		"empty":      {data: "\n", want: ErrBarrierPasswordStdinEmpty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tpm := initFIDO2TPM2Barrier(t, fido2TestBarrierPassword)
+			reads := countStdinReads(t, tt.data, tt.err)
+			cfg := fido2CommandLineConfig(t, "--storage", "barrier", "--barrier-password-stdin",
+				"--barrier-password-file", writeBarrierPasswordFile(t, fido2TestBarrierPassword+"\n"))
+
+			device, err := newFIDO2Device(t.Context(), cfg, discardLogger())
+
+			require.ErrorIs(t, err, ErrFIDO2BarrierPasswordRequired)
+			require.ErrorIs(t, err, tt.want)
+			assert.NotContains(t, err.Error(), "partial")
+			assert.Nil(t, device)
+			assert.Empty(t, tpm.unseals)
+			assert.Equal(t, 1, *reads)
+		})
+	}
+}
+
+// A repeated question gets the first answer, a failure too, without a second
+// read.
+func TestFIDO2BarrierStdin_RepeatsItsResult(t *testing.T) {
+	reads := countStdinReads(t, "", io.ErrUnexpectedEOF)
+	password := fido2CommandLineConfig(t, "--barrier-password-stdin").lazyBarrierPassword()
+	for range 2 {
+		_, err := password.resolve()
+		require.ErrorIs(t, err, ErrBarrierPasswordStdinRead)
+	}
+	assert.Equal(t, 1, *reads)
+}
+
+// With --barrier-password-stdin, what standard input holds is the barrier
+// password: no PIN is taken from it.
+func TestFIDO2CommandLine_NoPINFromTheBarrierPasswordInput(t *testing.T) {
+	t.Setenv(pinEnvVar, "")
+	reads := countStdinReads(t, fido2TestBarrierPassword+"\n", nil)
+	log := captureDefaultLog(t)
+
+	cfg := fido2CommandLineConfig(t, "--barrier-password-stdin", "--set-pin-stdin")
+	assert.Nil(t, cfg.PIN)
+	assert.Contains(t, log.String(), ErrFIDO2BarrierPasswordOnStdin.Error())
+
+	cfg = fido2CommandLineConfig(t, "--barrier-password-stdin", "--set-pin-stdin=false", "--pin-stdin")
+	assert.Nil(t, cfg.PlatformSRKPIN)
+	require.ErrorIs(t, cfg.PlatformSRKPINErr, ErrFIDO2PlatformSRKPIN)
+	require.ErrorIs(t, cfg.PlatformSRKPINErr, ErrFIDO2BarrierPasswordOnStdin)
+	assert.Zero(t, *reads)
 }

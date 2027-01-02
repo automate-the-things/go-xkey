@@ -54,13 +54,18 @@ func TestFIDO2Cmd_NoSetPINValueFlag(t *testing.T) {
 	assert.NotNil(t, fido2Cmd.Flags().Lookup("set-pin-stdin"), "--set-pin-stdin flag must exist")
 }
 
-// TestResolveFIDO2BarrierPassword_Stdin pins the stdin source.
+// TestResolveFIDO2BarrierPassword_Stdin pins the stdin source, which comes
+// before the environment and is read only when the password is asked for.
 func TestResolveFIDO2BarrierPassword_Stdin(t *testing.T) {
 	resetFIDO2SecretViperKeys(t)
 	stubStdin(t, []byte("stdin-barrier-pw\n"), nil)
 	viper.Set("fido2.barrier_password_stdin", true)
 
-	got := resolveFIDO2BarrierPassword()
+	t.Setenv("XKEY_BARRIER_PASSWORD", "env-barrier-pw")
+
+	assert.Empty(t, resolveFIDO2BarrierPassword())
+	got, err := fido2BarrierStdin()()
+	require.NoError(t, err)
 	assert.Equal(t, "stdin-barrier-pw", got)
 }
 

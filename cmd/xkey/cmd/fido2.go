@@ -231,6 +231,10 @@ type FIDO2Config struct {
 	StoragePath         string
 	BarrierPassword     string
 	BarrierPasswordFile string
+	// barrierStdin reads the barrier password from standard input, once, and
+	// then repeats what it returned. It is nil unless --barrier-password-stdin
+	// was given, and newFIDO2Device drops it when it returns.
+	barrierStdin func() (string, error)
 	// barrierFilePassword is what resolveBarrierPassword read from
 	// BarrierPasswordFile, while newFIDO2Device builds a device.
 	barrierFilePassword string
@@ -650,6 +654,7 @@ func buildFIDO2Config() (*FIDO2Config, error) {
 		StorageType:         FIDO2StorageType(viper.GetString("fido2.storage")),
 		StoragePath:         viper.GetString("fido2.storage_path"),
 		BarrierPassword:     resolveFIDO2BarrierPassword(),
+		barrierStdin:        fido2BarrierStdin(),
 		BarrierPasswordFile: viper.GetString("fido2.barrier_password_file"),
 		DeviceName:          viper.GetString("fido2.name"),
 		SerialNumber:        viper.GetString("fido2.serial"),
@@ -698,21 +703,32 @@ var fido2SetPINSource = pinSource{
 	stdinRead:  ErrPINInputStdinRead,
 }
 
-// resolveFIDO2BarrierPassword resolves the barrier password
-// buildFIDO2Config populates FIDO2Config.BarrierPassword with: read from
-// standard input when --barrier-password-stdin was given, otherwise
-// XKEY_BARRIER_PASSWORD. buildFIDO2Config has no *cobra.Command (see its doc
-// comment) and returns only the config load error, so a resolution failure is
-// logged and treated as "no password provided" rather than propagated -- the
-// same non-fallible contract fido2PINSecret already follows.
+// resolveFIDO2BarrierPassword returns the barrier password buildFIDO2Config
+// populates FIDO2Config.BarrierPassword with: XKEY_BARRIER_PASSWORD, or
+// nothing when --barrier-password-stdin was given, which comes first and is
+// read by fido2BarrierStdin only when the barrier asks.
 func resolveFIDO2BarrierPassword() string {
-	secret, err := barrierPasswordSource.resolveBytesFrom(viper.GetBool("fido2.barrier_password_stdin"))
-	if err != nil {
-		slog.Default().Error("fido2: failed to resolve --barrier-password-stdin", "error", err)
+	if viper.GetBool("fido2.barrier_password_stdin") {
 		return ""
 	}
-	defer enclave.Wipe(secret)
-	return string(secret)
+	return os.Getenv(barrierPasswordSource.envVar)
+}
+
+// fido2BarrierStdin returns the reader of the barrier password on standard
+// input, or nil when --barrier-password-stdin was not given. Nothing is read
+// before the first call, and every later call returns the same result.
+func fido2BarrierStdin() func() (string, error) {
+	if !viper.GetBool("fido2.barrier_password_stdin") {
+		return nil
+	}
+	return sync.OnceValues(func() (string, error) {
+		secret, err := barrierPasswordSource.resolveBytesFrom(true)
+		if err != nil {
+			return "", err
+		}
+		defer enclave.Wipe(secret)
+		return string(secret), nil
+	})
 }
 
 // resolveFIDO2SetPINSecret resolves the initial PIN to establish
@@ -720,7 +736,13 @@ func resolveFIDO2BarrierPassword() string {
 // A PIN that was never supplied returns nil, matching fido2PINSecret's
 // historical "no --set-pin" contract.
 func resolveFIDO2SetPINSecret() *secure.Secret {
-	secret, err := fido2SetPINSource.resolveBytesFrom(viper.GetBool("fido2.set_pin_stdin"))
+	fromStdin := viper.GetBool("fido2.set_pin_stdin")
+	if fromStdin && viper.GetBool("fido2.barrier_password_stdin") {
+		// Standard input holds the barrier password, which is not a PIN.
+		slog.Default().Error("fido2: failed to resolve --set-pin-stdin", "error", ErrFIDO2BarrierPasswordOnStdin)
+		return nil
+	}
+	secret, err := fido2SetPINSource.resolveBytesFrom(fromStdin)
 	if err != nil {
 		slog.Default().Error("fido2: failed to resolve --set-pin-stdin", "error", err)
 		return nil
@@ -740,6 +762,9 @@ func resolveFIDO2PlatformSRKPIN() (*secure.Secret, error) {
 	fromStdin := viper.GetBool("fido2.pin_stdin")
 	if fromStdin && viper.GetBool("fido2.set_pin_stdin") {
 		return nil, fmt.Errorf("%w: %w", ErrFIDO2PlatformSRKPIN, ErrFIDO2PlatformSRKPINBothStdin)
+	}
+	if fromStdin && viper.GetBool("fido2.barrier_password_stdin") {
+		return nil, fmt.Errorf("%w: %w", ErrFIDO2PlatformSRKPIN, ErrFIDO2BarrierPasswordOnStdin)
 	}
 	var (
 		secret []byte
@@ -970,7 +995,7 @@ func newFIDO2Device(ctx context.Context, cfg *FIDO2Config, logger *slog.Logger) 
 	}()
 
 	// Open the barrier once for the credential records and the key store.
-	defer func() { cfg.barrier, cfg.barrierFilePassword = nil, "" }()
+	defer func() { cfg.barrier, cfg.barrierFilePassword, cfg.barrierStdin = nil, "", nil }()
 	if cfg.StorageType == FIDO2StorageTypeBarrier {
 		barrier, err := openFIDO2Barrier(cfg)
 		if err != nil {
@@ -1993,18 +2018,29 @@ func openFIDO2Barrier(cfg *FIDO2Config) (xkms.StorageBackend, error) {
 func (c *FIDO2Config) lazyBarrierPassword() barrierPassword {
 	return barrierPassword{
 		resolve: c.resolveBarrierPassword,
-		given:   func() bool { return c.BarrierPassword != "" || c.BarrierPasswordFile != "" },
+		given: func() bool {
+			return c.BarrierPassword != "" || c.barrierStdin != nil || c.BarrierPasswordFile != ""
+		},
 	}
 }
 
 // resolveBarrierPassword returns the configured barrier password: the one
 // from standard input or the environment, or else the first line of the
-// password file. The file is read once, because a pipe gives its content only
-// once. It fails with ErrFIDO2BarrierPasswordRequired when no password is
-// configured, when the file cannot be read, and when its first line is blank.
+// password file. Standard input and the file are read once, because a pipe
+// gives its content only once. It fails with ErrFIDO2BarrierPasswordRequired
+// when no password is configured, when standard input or the file cannot be
+// read, and when what was read is empty. A failed read of standard input does
+// not fall back to the file.
 func (c *FIDO2Config) resolveBarrierPassword() (string, error) {
 	if c.BarrierPassword != "" {
 		return c.BarrierPassword, nil
+	}
+	if c.barrierStdin != nil {
+		password, err := c.barrierStdin()
+		if err != nil {
+			return "", &SentinelCauseError{Sentinel: ErrFIDO2BarrierPasswordRequired, Cause: err}
+		}
+		return password, nil
 	}
 	if c.barrierFilePassword == "" && c.BarrierPasswordFile != "" {
 		raw, err := os.ReadFile(c.BarrierPasswordFile)
@@ -2591,6 +2627,10 @@ var (
 	// ErrFIDO2PlatformSRKPINBothStdin indicates --pin-stdin and
 	// --set-pin-stdin were both given; only one can read standard input.
 	ErrFIDO2PlatformSRKPINBothStdin = errors.New("--pin-stdin and --set-pin-stdin cannot both read standard input; use --pin-file")
+
+	// ErrFIDO2BarrierPasswordOnStdin indicates a PIN was to be read from
+	// standard input while --barrier-password-stdin was given too.
+	ErrFIDO2BarrierPasswordOnStdin = errors.New("--barrier-password-stdin takes standard input, so no PIN can be read from it; use --barrier-password-file")
 )
 
 // promptFIDO2PlatformSRKPIN reads the Platform SRK user PIN at the
