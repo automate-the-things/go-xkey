@@ -94,11 +94,13 @@ func TestRunAuthRefresh_ServerNotRegistered(t *testing.T) {
 	require.NoError(t, storeAuthTokenPair(context.Background(), slog.Default(), loginServer{URL: serverURL}, tokenstore.SourcePIV,
 		&xkms.TokenPair{AccessToken: "at", RefreshToken: "rt"}))
 
-	// The token is stored, but the server was never registered, so the
-	// trust-path lookup for the refresh client fails.
+	// The server was never registered, which a refresh does not need. The
+	// session does not record its server, and that is what ends the command.
 	err := runAuthRefresh(authServerCmd(serverURL), nil)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrAuthServerLookupFailed)
+	var unknown *AuthServerUnknownError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, serverURL, unknown.URL)
+	assert.NotErrorIs(t, err, ErrAuthServerLookupFailed)
 }
 
 // sessionTestServer is a pinned TLS server speaking the session plane's
@@ -502,6 +504,151 @@ func TestAuthSession_UnknownIssuerIsRefused(t *testing.T) {
 	}
 }
 
+// TestAuthSession_NoRegistrationIsNeeded: a PIV login needs no entry in the
+// server registry, and neither do the commands for its session. The server is
+// verified the way that login verifies it.
+func TestAuthSession_NoRegistrationIsNeeded(t *testing.T) {
+	for verb, run := range sessionVerbs {
+		for _, trust := range []string{"trust store", "tls-ca"} {
+			t.Run(verb+"/"+trust, func(t *testing.T) {
+				t.Setenv("XKEY_HOME", t.TempDir())
+				srv, fixture := newPrivateCASessionTestServer(t)
+				caFile := ""
+				if trust == "tls-ca" {
+					caFile = fixture.writeCAFile(t)
+				} else {
+					seedAuthTrustStore(t, fixture.caCert)
+				}
+				issuer := serverid.Of(srv.Certificate())
+				storeOldSessionFrom(t, srv.URL, issuer)
+
+				cmd := authServerCACmd(srv.URL, caFile)
+				cmd.SetOut(io.Discard)
+				require.NoError(t, run(cmd, nil))
+
+				got := srv.received()
+				require.Len(t, got, 1)
+				assert.Equal(t, "/api/v1/auth/"+verb, got[0].path)
+				assert.Equal(t, "old-refresh-token", got[0].refreshToken)
+				session, err := loadStoredSession(t, srv.URL)
+				if verb == "logout" {
+					require.ErrorIs(t, err, tokenstore.ErrTokenNotFound)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, "rotated-access-token", session.Token)
+				assert.Equal(t, "rotated-refresh-token", session.RefreshToken)
+				assert.Equal(t, issuer, session.ServerID)
+			})
+		}
+	}
+}
+
+// TestAuthSession_UnregisteredServerRefusals: without a registry entry, a
+// server gets no token when it holds another key than the session records, when
+// the trust does not cover it, and when the session records no server.
+func TestAuthSession_UnregisteredServerRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		issuer    func(t *testing.T, srv *sessionTestServer) string
+		trusted   bool
+		refused   func(t *testing.T, err error, serverURL string)
+		connected bool
+	}{
+		"another trusted key": {
+			issuer: func(t *testing.T, _ *sessionTestServer) string {
+				return serverid.Of(newAuthTLSFixture(t).server.Certificate())
+			},
+			trusted: true,
+			refused: func(t *testing.T, err error, serverURL string) {
+				var changed *AuthServerChangedError
+				require.ErrorAs(t, err, &changed)
+				assert.Equal(t, serverURL, changed.URL)
+			},
+			connected: true,
+		},
+		"not trusted": {
+			issuer: func(_ *testing.T, srv *sessionTestServer) string { return serverid.Of(srv.Certificate()) },
+			refused: func(t *testing.T, err error, _ string) {
+				require.ErrorIs(t, err, ErrAuthConnectFailed)
+			},
+			connected: true,
+		},
+		"server not recorded": {
+			issuer:  func(*testing.T, *sessionTestServer) string { return "" },
+			trusted: true,
+			refused: func(t *testing.T, err error, serverURL string) {
+				var unknown *AuthServerUnknownError
+				require.ErrorAs(t, err, &unknown)
+				assert.Equal(t, serverURL, unknown.URL)
+			},
+		},
+	} {
+		for verb, run := range sessionVerbs {
+			t.Run(verb+"/"+name, func(t *testing.T) {
+				t.Setenv("XKEY_HOME", t.TempDir())
+				srv, fixture := newPrivateCASessionTestServer(t)
+				if tc.trusted {
+					seedAuthTrustStore(t, fixture.caCert)
+				}
+				srv.register(t, tlsServerPin(t, srv.Server))
+				removeRegistryEntry(t, srv.URL)
+				storeOldSessionFrom(t, srv.URL, tc.issuer(t, srv))
+				before, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+
+				err = run(authServerCmd(srv.URL), nil)
+				tc.refused(t, err, srv.URL)
+				assert.NotErrorIs(t, err, ErrAuthServerLookupFailed)
+				assert.Equal(t, verb == "logout", errors.Is(err, ErrAuthLogoutFailed))
+				assert.NotContains(t, err.Error(), "xkey auth register", "a registration is not what is missing")
+
+				assert.Empty(t, srv.received())
+				assert.Equal(t, tc.connected, fixture.conns.openedCount() > 0)
+				after, err := loadStoredSession(t, srv.URL)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			})
+		}
+	}
+}
+
+// TestAuthSession_UnreadableEntryIsNotPassedOver: an entry that cannot be read
+// may be the one of the server under another spelling of its URL, and it may
+// hold a pin. The commands end there, although the server is trusted.
+func TestAuthSession_UnreadableEntryIsNotPassedOver(t *testing.T) {
+	for name, breakEntry := range map[string]func(t *testing.T, serverURL string){
+		"corrupt":   damageRegistryEntry,
+		"truncated": truncateRegistryEntry,
+	} {
+		for verb, run := range sessionVerbs {
+			for _, recorded := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/recorded=%t", verb, name, recorded), func(t *testing.T) {
+					t.Setenv("XKEY_HOME", t.TempDir())
+					srv, fixture := newPrivateCASessionTestServer(t)
+					seedAuthTrustStore(t, fixture.caCert)
+					registerLoginServer(t, strings.Replace(srv.URL, "https", "Https", 1))
+					issuer := ""
+					if recorded {
+						issuer = serverid.Of(srv.Certificate())
+					}
+					storeOldSessionFrom(t, srv.URL, issuer)
+					breakEntry(t, srv.URL)
+
+					err := run(authServerCmd(srv.URL), nil)
+					require.ErrorIs(t, err, ErrAuthServerLookupFailed)
+					assert.NotErrorIs(t, err, serverregistry.ErrServerNotFound)
+					assert.Contains(t, err.Error(), "the server registry cannot be read completely")
+					var unknown *AuthServerUnknownError
+					assert.Equal(t, !recorded, errors.As(err, &unknown))
+
+					assert.Zero(t, fixture.conns.openedCount())
+					requireOldSession(t, srv.URL)
+				})
+			}
+		}
+	}
+}
+
 // TestAuthSession_PinDoesNotNameTheIssuer proves a pin in the registry does not
 // make up for a session stored without a server identity: the pin can be younger
 // than the session. The server matches the pin and still sees no connection.
@@ -537,8 +684,8 @@ func TestAuthSession_PinDoesNotNameTheIssuer(t *testing.T) {
 // session stays.
 func TestAuthSession_FailedLookupKeepsTheIssuerAdvice(t *testing.T) {
 	registries := map[string]func(t *testing.T, serverURL string){
-		"entry removed":    removeRegistryEntry,
-		"entry unreadable": damageRegistryEntry,
+		"entry corrupt":      damageRegistryEntry,
+		"entry not readable": blockRegistryEntry,
 	}
 	for verb, run := range sessionVerbs {
 		for name, breakRegistry := range registries {
@@ -558,7 +705,7 @@ func TestAuthSession_FailedLookupKeepsTheIssuerAdvice(t *testing.T) {
 
 					err = run(authServerCmd(srv.URL), nil)
 					require.ErrorIs(t, err, ErrAuthServerLookupFailed)
-					assert.Equal(t, name == "entry removed", errors.Is(err, serverregistry.ErrServerNotFound))
+					assert.NotErrorIs(t, err, serverregistry.ErrServerNotFound)
 
 					var unknown *AuthServerUnknownError
 					if recorded {
@@ -571,7 +718,8 @@ func TestAuthSession_FailedLookupKeepsTheIssuerAdvice(t *testing.T) {
 							assert.Contains(t, err.Error(), "nothing was revoked and the stored session may still be valid")
 							assert.NotContains(t, err.Error(), "xkey auth login")
 						} else {
-							assert.Contains(t, err.Error(), pivLoginAgain(srv.URL))
+							assert.Equal(t, name == "entry corrupt", strings.Contains(err.Error(), pivLoginAgain(srv.URL)),
+								"a storage error is fixed first, and the next run names the login")
 							assert.NotContains(t, err.Error(), "nothing was revoked")
 						}
 					}
@@ -639,6 +787,13 @@ func blockRegistryEntry(t *testing.T, _ string) {
 	require.NoError(t, os.Mkdir(file, 0o700))
 }
 
+// truncateRegistryEntry cuts the file of the one registry entry off before its
+// storage key, so nothing in it tells whose entry it is.
+func truncateRegistryEntry(t *testing.T, _ string) {
+	t.Helper()
+	require.NoError(t, os.Truncate(registryEntryFile(t), 2))
+}
+
 // requireInOrder checks that text holds every step, each after the one before.
 func requireInOrder(t *testing.T, text string, steps ...string) {
 	t.Helper()
@@ -651,7 +806,7 @@ func requireInOrder(t *testing.T, text string, steps ...string) {
 }
 
 // TestAuthSession_RegistryRepairComesBeforeTheLogin verifies the order of the
-// steps that refresh and logout give for a missing or corrupt registry entry:
+// steps that refresh and logout give for a corrupt registry entry:
 // what is still valid at the issuer, the check of the server's key, the good
 // copy of the entry, and only then the registration, which sends the email and
 // can replace the stored token, and the login.
@@ -661,58 +816,44 @@ func TestAuthSession_RegistryRepairComesBeforeTheLogin(t *testing.T) {
 		"logout":  "have it ended at the server that issued it before a new login or registration",
 	}
 	for verb, run := range sessionVerbs {
-		for name, tc := range map[string]struct {
-			breakEntry func(t *testing.T, serverURL string)
-			notFound   bool
-		}{
-			"missing": {breakEntry: removeRegistryEntry, notFound: true},
-			"corrupt": {breakEntry: damageRegistryEntry},
-		} {
-			t.Run(verb+"/"+name, func(t *testing.T) {
-				t.Setenv("XKEY_HOME", t.TempDir())
-				srv, fixture := newPrivateCASessionTestServer(t)
-				srv.register(t, tlsServerPin(t, srv.Server))
-				storeOldSession(t, srv.URL)
-				before, err := loadStoredSession(t, srv.URL)
-				require.NoError(t, err)
-				tc.breakEntry(t, srv.URL)
+		t.Run(verb, func(t *testing.T) {
+			t.Setenv("XKEY_HOME", t.TempDir())
+			srv, fixture := newPrivateCASessionTestServer(t)
+			srv.register(t, tlsServerPin(t, srv.Server))
+			storeOldSession(t, srv.URL)
+			before, err := loadStoredSession(t, srv.URL)
+			require.NoError(t, err)
+			damageRegistryEntry(t, srv.URL)
 
-				err = run(authServerCmd(srv.URL), nil)
-				require.ErrorIs(t, err, ErrAuthServerLookupFailed)
-				assert.Equal(t, tc.notFound, errors.Is(err, serverregistry.ErrServerNotFound))
-				var corrupt *serverregistry.CorruptEntryError
-				assert.Equal(t, !tc.notFound, errors.As(err, &corrupt))
-				var unknown *AuthServerUnknownError
-				require.ErrorAs(t, err, &unknown)
-				assert.ErrorIs(t, err, unknown)
-				assert.Equal(t, verb == "logout", errors.Is(err, ErrAuthLogoutFailed))
+			err = run(authServerCmd(srv.URL), nil)
+			require.ErrorIs(t, err, ErrAuthServerLookupFailed)
+			assert.NotErrorIs(t, err, serverregistry.ErrServerNotFound)
+			var corrupt *serverregistry.CorruptEntryError
+			assert.ErrorAs(t, err, &corrupt)
+			var unknown *AuthServerUnknownError
+			require.ErrorAs(t, err, &unknown)
+			assert.ErrorIs(t, err, unknown)
+			assert.Equal(t, verb == "logout", errors.Is(err, ErrAuthLogoutFailed))
 
-				steps := []string{stillValid[verb]}
-				if tc.notFound {
-					steps = append(steps, "use the exact URL the server was registered with")
-				}
-				steps = append(steps,
-					"check the server's key with its operator, not over this connection",
-					"put back a known good copy of the server's entry")
-				if !tc.notFound {
-					steps = append(steps, "move the damaged file away")
-				}
-				steps = append(steps,
-					"\"xkey auth register --server "+srv.URL+" --email LOGIN\"",
-					"sends the account's email and can replace the stored token")
-				if verb == "refresh" {
-					steps = append(steps, "log in again with \"xkey auth login --piv")
-				}
-				requireInOrder(t, err.Error(), steps...)
-				assert.Equal(t, !tc.notFound, strings.Contains(err.Error(), "damaged file"))
-				assert.NotContains(t, err.Error(), before.RefreshToken)
+			steps := []string{
+				stillValid[verb],
+				"check the server's key with its operator, not over this connection",
+				"put back a known good copy of the server's entry",
+				"move the damaged file away",
+				"\"xkey auth register --server " + srv.URL + " --email LOGIN\"",
+				"sends the account's email and can replace the stored token",
+			}
+			if verb == "refresh" {
+				steps = append(steps, "log in again with \"xkey auth login --piv")
+			}
+			requireInOrder(t, err.Error(), steps...)
+			assert.NotContains(t, err.Error(), before.RefreshToken)
 
-				assert.Zero(t, fixture.conns.openedCount())
-				after, err := loadStoredSession(t, srv.URL)
-				require.NoError(t, err)
-				assert.Equal(t, before, after)
-			})
-		}
+			assert.Zero(t, fixture.conns.openedCount())
+			after, err := loadStoredSession(t, srv.URL)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
 	}
 
 	// The command the advice names exists, with its options.
@@ -758,7 +899,10 @@ func TestAuthSession_MovingTheDamagedFileAwayFreesTheEntry(t *testing.T) {
 	requireOldSession(t, srv.URL)
 
 	require.NoError(t, os.Rename(registryEntryFile(t), filepath.Join(t.TempDir(), "damaged")))
-	require.ErrorIs(t, runAuthRefresh(authServerCmd(srv.URL), nil), serverregistry.ErrServerNotFound)
+	err := runAuthRefresh(authServerCmd(srv.URL), nil)
+	var unknown *AuthServerUnknownError
+	require.ErrorAs(t, err, &unknown, "the session records no server, and no entry is in the way any more")
+	assert.NotErrorIs(t, err, ErrAuthServerLookupFailed)
 
 	require.NoError(t, register())
 	registry, cleanup, err := openServerRegistry(slog.Default())
@@ -839,6 +983,7 @@ func TestAuthSession_OtherSpellingOfTheURLIsNamed(t *testing.T) {
 		"slash registered":       {registered: host + "/", given: host},
 		"upper case given":       {registered: host, given: "https://XKMS.example.com:8443/"},
 		"upper case registered":  {registered: "https://XKMS.example.com:8443", given: "https://XKMS.example.com:8443/"},
+		"mixed case registered":  {registered: "https://Xkms.example.com:8443/", given: host},
 		"registered and corrupt": {registered: host, given: host + "/", corrupt: true},
 	} {
 		for verb, run := range sessionVerbs {

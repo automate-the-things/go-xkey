@@ -144,19 +144,13 @@ func registryRepairAdvice(serverURL, registeredURL, afterRepair string, err erro
 	if registeredURL != "" {
 		return registeredURLAdvice(registeredURL)
 	}
-	first, moveAway := "", ""
 	var corrupt *serverregistry.CorruptEntryError
-	switch {
-	case errors.Is(err, serverregistry.ErrServerNotFound):
-		first = "use the exact URL the server was registered with (\"xkey auth status\" lists them); if it is not there, "
-	case errors.As(err, &corrupt):
-		moveAway = "move the damaged file away and "
-	default:
+	if !errors.As(err, &corrupt) {
 		return "fix the storage error of the server registry shown above and run the command again"
 	}
-	return first + registryKeyCheck + "; then put back a known good copy of the server's entry, " +
+	return registryKeyCheck + "; then put back a known good copy of the server's entry, " +
 		"the file in the auth directory of the xkey data directory that holds \"servers/\" and the server's host name; " +
-		"only without such a copy " + moveAway +
+		"only without such a copy move the damaged file away and " +
 		fmt.Sprintf("run \"xkey auth register --server %s --email LOGIN\" "+
 			"with the options of the first registration (--spki-pin, --tls-ca), which sends the account's email "+
 			"and can replace the stored token without ending its session", serverURL) + afterRepair
@@ -167,23 +161,68 @@ func registeredURLAdvice(registeredURL string) string {
 	return "the server is registered as " + registeredURL + "; run the command again with exactly that URL"
 }
 
-// otherRegisteredURL returns the spelling of serverURL that the registry has an
-// entry for when a lookup of serverURL itself gave lookupErr, or an empty
-// string. The token store ignores a trailing slash and the case of the URL, the
-// registry does not, so a session can be found without its server. An entry
-// that is there but cannot be read counts: it must not be registered again.
-func otherRegisteredURL(ctx context.Context, registry serverregistry.ServerRegistry, serverURL string, lookupErr error) string {
-	if !errors.Is(lookupErr, serverregistry.ErrServerNotFound) {
-		return ""
+// sessionServerEntry returns the registry's entry for serverURL, the URL of a
+// stored session. A PIV login needs no entry, so a server without one gets an
+// entry that holds its URL alone, as in that login: connectSession then
+// verifies it without a pin.
+//
+// Only a server that has no entry gets that. An entry that cannot be read can
+// hold a pin, and so can one under another spelling of the URL: both end the
+// command with an error, and registeredURL is then that other spelling, or
+// empty.
+func sessionServerEntry(ctx context.Context, registry serverregistry.ServerRegistry, serverURL string) (entry *serverregistry.ServerEntry, registeredURL string, err error) {
+	entry, err = registry.Lookup(ctx, serverURL)
+	if err == nil {
+		return entry, "", nil
 	}
+	lookupErr := errors.Join(ErrAuthServerLookupFailed, err)
+	if !errors.Is(err, serverregistry.ErrServerNotFound) {
+		return nil, "", lookupErr
+	}
+	registeredURL, err = otherRegisteredURL(ctx, registry, serverURL)
+	if err != nil {
+		return nil, "", &DetailError{Err: errors.Join(ErrAuthServerLookupFailed, err), Detail: unreadableEntryDetail}
+	}
+	if registeredURL != "" {
+		return nil, registeredURL, lookupErr
+	}
+	return &serverregistry.ServerEntry{URL: serverURL}, "", nil
+}
+
+// unreadableEntryDetail explains why an entry that is not found under the URL
+// of the session still ends the command.
+const unreadableEntryDetail = ": the server registry cannot be read completely, " +
+	"and it may have an entry for this server under another spelling of its URL"
+
+// otherRegisteredURL returns the spelling of serverURL that the registry has an
+// entry for when it has none for serverURL itself, or an empty string. The
+// token store ignores a trailing slash and the case of the URL, the registry
+// does not, so a session can be found without its server. An entry that is
+// there but cannot be read counts: it must not be registered again. When its
+// URL cannot be told either, the result is an error.
+func otherRegisteredURL(ctx context.Context, registry serverregistry.ServerRegistry, serverURL string) (string, error) {
 	trimmed := strings.TrimSuffix(serverURL, "/")
 	lower := strings.ToLower(trimmed)
 	for _, other := range []string{trimmed, trimmed + "/", lower, lower + "/"} {
 		if _, err := registry.Lookup(ctx, other); !errors.Is(err, serverregistry.ErrServerNotFound) {
-			return other
+			return other, nil
 		}
 	}
-	return ""
+
+	// Every other mix of cases is found only by going through the entries.
+	entries, err := registry.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if err := entry.Validate(); err != nil {
+			return "", err
+		}
+		if strings.TrimSuffix(strings.ToLower(entry.URL), "/") == lower {
+			return entry.URL, nil
+		}
+	}
+	return "", nil
 }
 
 // sessionRefusal is a refusal of connectSession to use the stored session.
@@ -272,7 +311,12 @@ the session must be re-established with a fresh login.
 
 The server is identified over its own TLS connection before the refresh token
 is sent, so a server that cannot be reached or verified leaves the stored pair
-as it was.
+as it was. It must hold the key that the session records.
+
+The server need not be registered: without a registration it is verified by the
+xKey trust store, the system pool and --tls-ca, as "xkey auth login --piv"
+verifies it. A registration is used when there is one, with its pin; give the
+URL as it was registered.
 
 Flags:
   --server  Server URL (required)
@@ -300,6 +344,12 @@ server still honors it. Sessions with no refresh token (WebAuthn) have
 nothing to revoke server-side — the access token simply expires on its own
 — so this command only removes the local entry for them.
 
+The refresh token goes only to a server that holds the key the session records.
+The server need not be registered: without a registration it is verified by the
+xKey trust store, the system pool and --tls-ca, as "xkey auth login --piv"
+verifies it. A registration is used when there is one, with its pin; give the
+URL as it was registered.
+
 Flags:
   --server  Server URL (required)
   --tls-ca  PEM bundle of CA certificates to trust, in addition to the xKey trust store
@@ -326,7 +376,7 @@ func init() {
 // connectSession identifies the server that session's tokens are about to go
 // to, and returns a login-plane client bound to that server's key. The server
 // is verified the way the logins verify it: by the pin the registry recorded,
-// or else by the xKey trust store, the system pool and tlsCAFile (--tls-ca,
+// or else, also when the registry has no entry for the server, by the xKey trust store, the system pool and tlsCAFile (--tls-ca,
 // may be empty); a tlsCAFile given for a pinned server is checked as well. It
 // must also be the server that issued the session: a different one gives an
 // *AuthServerChangedError. A session stored without a server identity is refused
@@ -480,9 +530,9 @@ func runAuthRefresh(cmd *cobra.Command, args []string) error {
 	}
 	defer registryCleanup()
 
-	serverEntry, err := registry.Lookup(ctx, serverURL)
+	serverEntry, registeredURL, err := sessionServerEntry(ctx, registry, serverURL)
 	if err != nil {
-		return refreshRegistryError(entry, serverURL, otherRegisteredURL(ctx, registry, serverURL, err), errors.Join(ErrAuthServerLookupFailed, err))
+		return refreshRegistryError(entry, serverURL, registeredURL, err)
 	}
 
 	// Identify the server before the refresh: the refresh uses up the stored
@@ -535,9 +585,9 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 		}
 		defer registryCleanup()
 
-		serverEntry, err := registry.Lookup(ctx, serverURL)
+		serverEntry, registeredURL, err := sessionServerEntry(ctx, registry, serverURL)
 		if err != nil {
-			return logoutRegistryError(entry, serverURL, otherRegisteredURL(ctx, registry, serverURL, err), errors.Join(ErrAuthServerLookupFailed, err))
+			return logoutRegistryError(entry, serverURL, registeredURL, err)
 		}
 
 		client, _, err := connectSession(ctx, entry, serverEntry, serverURL, cmdFlagString(cmd, "tls-ca"))
