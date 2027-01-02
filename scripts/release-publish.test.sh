@@ -400,7 +400,8 @@ faults() {
 	text=$(job "$file" publish | awk '/^    permissions:/ { on = 1; next } /^    [^ ]/ { on = 0 } on { print $1, $2 }')
 	[ "$text" = "contents: write" ] || echo "publish may do something else than write the release"
 	for name in build-binaries lookup-test; do
-		job "$file" "$name" | grep -q '^      fail-fast: false$' || echo "a failed leg of $name ends the others"
+		text=$(job "$file" "$name")
+		grep -q '^      fail-fast: false$' <<<"$text" || echo "a failed leg of $name ends the others"
 	done
 	[ "$(grep -c '^      matrix:' "$file")" = 2 ] || echo "there are not two matrices"
 }
