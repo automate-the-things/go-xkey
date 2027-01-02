@@ -10,6 +10,10 @@ page covers only the three verbs whose implementation is BLE-specific —
 most of the `device` group. Every other `device` verb (`attest`,
 `sync`, `share`, `enroll-phone`, ...) operates on an already-connected
 session and is documented in [phone-hsm/cli.md](../phone-hsm/cli.md).
+That includes the time `sync` and `sync-pull` wait for a password copy (120
+seconds without `--timeout`), the message when the phone user does not agree,
+and that xkey has no way around the phone's question: see
+[Password copies](../phone-hsm/cli.md#password-copies).
 
 ## The `ble` build-tag gate
 

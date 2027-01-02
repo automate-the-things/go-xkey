@@ -175,9 +175,9 @@ documented once, here.
 | `device share-policy list` | — |
 | `device share-policy remove <backend> <key-id>` | — |
 | `device share-policy set <backend> <key-id>` | `--allow` (default `false`), `--devices` (comma-separated fingerprints), `--share-public` (default `true`), `--share-private` (software keys only, default `false`), `--share-symmetric` (default `false`) |
-| `device sync` | `--all` (default `true`), `--oath`, `--passwords`, `--trust-store` (select specific stores instead of all), `--dry-run`, `--device`, `--barrier-password-stdin` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
+| `device sync` | `--all` (default `true`), `--oath`, `--passwords`, `--trust-store` (select specific stores instead of all), `--dry-run`, `--device`, `--barrier-password-stdin` / `--barrier-password-file`, `--timeout` (default `1m0s`; a password copy waits up to `2m0s`, see [Password copies](#password-copies)) |
 | `device sync-pull` | Same flags as `device sync`, pull direction only |
-| `device sync-push` | Same flags as `device sync`, push direction only |
+| `device sync-push` | Same flags as `device sync`, push direction only; `--timeout` is `1m0s` for every store |
 | `device sync-status` | `--device`, `--barrier-password-stdin` / `--barrier-password-file`, `--timeout` (default `1m0s`) |
 
 ```
@@ -189,6 +189,28 @@ xkey device share-policy set software my-key --allow --devices <fingerprint>
 xkey device sync --device "Pixel-8" --passwords --oath
 xkey device sync-status --device "Pixel-8"
 ```
+
+### Password copies
+
+A phone may ask its user before it gives this device all its passwords. A
+setting in the phone's xKey app, or its organization's policy, decides whether
+it asks. xkey has no flag or setting that skips the question or answers it for
+the user.
+
+`device sync` and `device sync-pull` print on standard error that the phone may
+be asking, and wait up to 120 seconds for the password copy when `--timeout` is
+not given. This is a limit: a copy that needs no answer ends as soon as the
+phone replies. A `--timeout` that is given limits the whole command, also when
+it is shorter.
+
+| Result | Message | Passwords |
+|---|---|---|
+| The user refuses, or the phone reports that they did not answer | `the phone user did not agree to the password copy, and no password was copied` | Nothing is stored on either side |
+| The phone sends nothing before the limit | `the phone user did not agree to the password copy in time, and no password was stored on this device` | Nothing is stored here. After `device sync` the phone may still store the entries it was sent, and the message says so |
+
+Both messages name the setting, and the command exits with an error. Passwords
+are the last store of `--all`: certificates and OATH credentials that were
+synced before stay synced, and the summary shows `failed` for the passwords.
 
 ## Connectivity
 
