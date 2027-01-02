@@ -1,0 +1,1 @@
+**browser-trust-warning**: the window shows a warning when the browsers could not be updated after a change of the trust store, and when a browser is opened without the current certificates ([#100](https://github.com/automate-the-things/go-xkey/issues/100)). The change stays saved and the browser still opens. Before, only the log said so.
