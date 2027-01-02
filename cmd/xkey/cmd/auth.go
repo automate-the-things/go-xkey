@@ -551,6 +551,9 @@ func runAuthRegister(cmd *cobra.Command, args []string) (err error) {
 	if serverURL == "" {
 		return ErrAuthServerRequired
 	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
+	}
 
 	spkiPin, _ := cmd.Flags().GetString("spki-pin")
 	setupToken, _ := cmd.Flags().GetString("setup-token")
@@ -726,6 +729,9 @@ func runAuthLogin(cmd *cobra.Command, args []string) (err error) {
 	serverURL, _ := cmd.Flags().GetString("server")
 	if serverURL == "" {
 		return ErrAuthServerRequired
+	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
 	}
 
 	// The PIV path presents a slot certificate over mTLS: possession of the
@@ -1010,6 +1016,9 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 	logger := slog.Default()
 
 	serverFilter, _ := cmd.Flags().GetString("server")
+	if err := refuseUSBURL(cmd, serverFilter); err != nil {
+		return err
+	}
 
 	// Open server registry
 	registry, registryCleanup, err := openServerRegistry(logger)
@@ -1102,6 +1111,9 @@ func runAuthToken(cmd *cobra.Command, args []string) error {
 	serverURL, _ := cmd.Flags().GetString("server")
 	if serverURL == "" {
 		return ErrAuthServerRequired
+	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
 	}
 
 	// Open token store

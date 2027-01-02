@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/automate-the-things/go-xkey/pkg/pairing"
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 	"github.com/stretchr/testify/assert"
@@ -50,7 +51,7 @@ func TestProveLivenessRefusesWhenTheVerifierIsMissing(t *testing.T) {
 		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	err := backend.proveLiveness(context.Background())
+	err := backend.proveLiveness(context.Background(), pairing.NewNoiseChannel(backend.transport, backend.session))
 
 	require.Error(t, err, "a required proof with no way to obtain it must refuse")
 	require.ErrorIs(t, err, ErrLiveAttestationUnavailable)
@@ -70,7 +71,7 @@ func TestProveLivenessSkipsWhenNotRequired(t *testing.T) {
 		log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	require.NoError(t, backend.proveLiveness(context.Background()))
+	require.NoError(t, backend.proveLiveness(context.Background(), pairing.NewNoiseChannel(backend.transport, backend.session)))
 }
 
 // TestProveLivenessPropagatesTheVerifiersRefusal proves the verdict is not
@@ -101,7 +102,7 @@ func TestProveLivenessPropagatesTheVerifiersRefusal(t *testing.T) {
 		log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	err = backend.proveLiveness(context.Background())
+	err = backend.proveLiveness(context.Background(), pairing.NewNoiseChannel(backend.transport, backend.session))
 
 	// The channel binding is unavailable before a handshake, so the refusal
 	// arrives from that guard rather than from the verifier — which is itself

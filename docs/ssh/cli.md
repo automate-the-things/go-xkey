@@ -179,14 +179,14 @@ Flags of `add`:
 |---|---|---|
 | `--name` | *(required)* | Profile name |
 | `--folder` | *(empty)* | Folder path, e.g. `work/prod` |
-| `--host` | *(required without `--ssh-config-alias`)* | Target host. With `--ssh-config-alias` too, `connect` uses the alias and `console` uses this host |
+| `--host` | *(required without `--ssh-config-alias`)* | Target host. With `--ssh-config-alias` too, `connect` uses the alias and `console` uses this host. The same value as `--ssh-config-alias` is refused (`ErrSSHProfileHostIsAlias`): leave `--host` out instead. For a profile of an older version that still has such a host, `console` uses the alias |
 | `--port` | `22` | Target port |
 | `--user` | *(empty)* | Remote user |
 | `--key` | *(empty)* | xkey-managed key name |
 | `--key-scope` | `user` | Key scope |
 | `--key-owner` | *(empty — none for a server profile, so the server uses the caller; `local` with `--key-source local`)* | Key owner |
 | `--key-source` | *(empty — xkey-managed)* | `""` or `local` |
-| `--ssh-config-alias` | *(empty)* | `ssh_config(5)` `Host` alias (implies `--key-source local`) |
+| `--ssh-config-alias` | *(empty)* | `ssh_config(5)` `Host` alias (implies `--key-source local`). It must differ from `--host` |
 | `--identity` | *(empty)* | Identity file path or `agent:<SHA256-fingerprint>` (implies `--key-source local`) |
 | `--persist-session` | `false` | Record embedded-console sessions from this profile in the persistent session store |
 | `--notes` | *(empty)* | Free-form notes |
@@ -272,8 +272,12 @@ What `console` does depends on the profile:
 - **Only an alias** (added without `--host`): `console` takes the host name,
   port and user from the local ssh configuration. `--port` and `--user` on the
   command line win. An alias not found there is an error; it is never used as a
-  host name. When the configuration names no user for the alias, `console` uses
-  the profile's user, or else your login name.
+  host name. The port saved in the profile is not used: when the configuration
+  names no port for the alias, the port is `22`. When the configuration names no
+  user for the alias, `console` uses the profile's user, or else your login name.
+- **A host equal to the alias**: `profile add` refuses this, but a profile made
+  by an older version may still have it. `console` treats it like a profile with
+  only an alias.
 - **A host that differs from the alias**: `console` connects to that host and
   does not use the alias.
 

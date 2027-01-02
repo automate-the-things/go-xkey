@@ -352,7 +352,9 @@ service exists to enforce — the SO can reset or unblock the user, but the
 user cannot reset the SO — so this command requires all three and refuses by
 name if one is missing, rather than reusing another. Standard input is one
 stream, so only one of the three flags above can read from it in a single
-call; give the other two as a file or an environment variable.
+call. Give the other two another way: a PIN as an environment variable, the
+barrier password as a file or an environment variable. This command cannot read
+a PIN from a file.
 
 Running it again against an already-provisioned home refuses unless you add
 `--force`, in which case it does whatever is still needed (PIN, FIDO2, PIV)

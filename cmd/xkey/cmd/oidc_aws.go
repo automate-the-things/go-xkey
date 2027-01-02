@@ -510,12 +510,7 @@ func runAWSAutoRefreshSaving(client *aws.Client, refreshToken, region, profile, 
 			LastError:    lastError,
 			IntervalSecs: intervalSecs,
 		}
-		// Use session store directory for status file
-		statusName := providerName
-		if statusName == "" {
-			statusName = fmt.Sprintf("aws-%s", region)
-		}
-		if err := saveRefreshStatus(sessionStore, statusName, status); err != nil {
+		if err := saveStatusFile(statusFileOf(getAWSPIDFile(sessionStore, region, providerName)), status); err != nil {
 			log("  Warning: failed to save status: %v\n", err)
 		}
 	}
@@ -633,8 +628,14 @@ func startAWSBackgroundRefresh(parentCmd *cobra.Command, out io.Writer, region, 
 	} else {
 		displayName = fmt.Sprintf("'%s'", displayName)
 	}
-	if pid, running := isAWSProcessRunning(pidFile); running {
-		return &MessageError{Msg: fmt.Sprintf("background refresh for %s is already running (PID %d)", displayName, pid)}
+	alreadyRunning := func() error {
+		if pid, running := isAWSProcessRunning(pidFile); running {
+			return &MessageError{Msg: fmt.Sprintf("background refresh for %s is already running (PID %d)", displayName, pid)}
+		}
+		return nil
+	}
+	if err := alreadyRunning(); err != nil {
+		return err
 	}
 
 	// Load session to get refresh token and DPoP key
@@ -694,6 +695,17 @@ func startAWSBackgroundRefresh(parentCmd *cobra.Command, out io.Writer, region, 
 	cmd.Stdout = logFileHandle
 	cmd.Stderr = logFileHandle
 
+	// A login of the same name can use this PID file too. The session is loaded
+	// before the lock is taken, as that can ask for a password.
+	release, err := lockWorkerPIDFile(pidFile, os.O_CREATE)
+	if err != nil {
+		return errors.Join(err, logFileHandle.Close())
+	}
+	defer release()
+	if err := alreadyRunning(); err != nil {
+		return errors.Join(err, logFileHandle.Close())
+	}
+
 	// Start the process
 	if err := cmd.Start(); err != nil {
 		return &WrappedError{Msg: "failed to start background process", Err: errors.Join(err, logFileHandle.Close())}
@@ -715,9 +727,7 @@ func startAWSBackgroundRefresh(parentCmd *cobra.Command, out io.Writer, region, 
 		if closeErr := logFileHandle.Close(); closeErr != nil {
 			slog.Warn("oidc aws: failed to close background worker log file", "error", closeErr)
 		}
-		if rmErr := os.Remove(pidFile); rmErr != nil {
-			slog.Warn("oidc aws: failed to remove PID file", "error", rmErr)
-		}
+		removeEndedWorker(pidFile, cmd.Process.Pid)
 	}()
 
 	stopName := providerName

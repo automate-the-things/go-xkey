@@ -43,7 +43,7 @@ import (
 // ===========================================================================
 
 // TestPhoneService_PerformAttestation_BothNil verifies that performAttestation
-// returns ErrPhoneNotConnected when both activeTransport and activeSession
+// returns ErrPhoneNotConnected when both activeTransport and activeChannel
 // are nil.
 func TestPhoneService_PerformAttestation_BothNil(t *testing.T) {
 	svc := NewPhoneService()
@@ -106,19 +106,19 @@ func TestPhoneService_EnforceAttestationPolicy_PolicyMismatchFields(t *testing.T
 // ===========================================================================
 
 // TestPhoneService_CloseActiveConnectionLocked_ClearsSession verifies
-// that closeActiveConnectionLocked sets activeSession to nil even when
+// that closeActiveConnectionLocked sets activeChannel to nil even when
 // no transport is present.
 func TestPhoneService_CloseActiveConnectionLocked_ClearsSession(t *testing.T) {
 	svc := NewPhoneService()
 
 	// Set session without transport.
 	svc.connMu.Lock()
-	svc.activeSession = nil
+	svc.activeChannel = nil
 	svc.activeTransport = nil
 	svc.closeActiveConnectionLocked()
 	svc.connMu.Unlock()
 
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 	assert.Nil(t, svc.activeTransport)
 }
 
@@ -252,7 +252,7 @@ func TestPhoneService_Unpair_ConnectedDeviceDisconnectsAndClears(t *testing.T) {
 	assert.False(t, svc.IsConnected())
 	assert.Empty(t, svc.ConnectedDeviceName())
 	assert.Nil(t, svc.activeTransport)
-	assert.Nil(t, svc.activeSession)
+	assert.Nil(t, svc.activeChannel)
 
 	// Unpair's teardown records the transition and returns; delivery to the
 	// sinks happens on the drainer goroutine. Asserting straight after Unpair

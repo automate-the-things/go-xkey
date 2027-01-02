@@ -14,6 +14,7 @@
 package phone
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -766,12 +767,7 @@ func (s *TCPPairingServer) requestLoop(conn net.Conn, channel pairing.Channel, r
 			return
 		}
 
-		// The request and response plaintexts can carry key material (a
-		// decrypted plaintext, a derived shared secret), so both are wiped:
-		// the response by the channel as soon as it is encrypted, and the
-		// request after that, in case the handler returned a slice of it.
-		err = channel.Send(context.Background(), response)
-		secure.Wipe(plaintext)
+		err = sendResponse(context.Background(), channel, plaintext, response)
 		var unsealed *pairing.SealError
 		if errors.As(err, &unsealed) {
 			s.log.Error("failed to encrypt response", "remote", remoteAddr, "error", unsealed.Err)
@@ -782,6 +778,19 @@ func (s *TCPPairingServer) requestLoop(conn net.Conn, channel pairing.Channel, r
 			return
 		}
 	}
+}
+
+// sendResponse answers request with response over channel. Both can carry key
+// material (a decrypted plaintext, a derived shared secret), and the transport
+// can wait long for the peer, so neither outlives the start of the write: the
+// request and the handler's response are wiped here, and the channel wipes the
+// copy it is given as soon as that is protected. The copy is what lets the
+// handler return a part of the request as its response.
+func sendResponse(ctx context.Context, channel pairing.Channel, request, response []byte) error {
+	message := bytes.Clone(response)
+	secure.Wipe(response)
+	secure.Wipe(request)
+	return channel.Send(ctx, message)
 }
 
 // tcpConnTransport carries the messages of a channel over one connection of
