@@ -197,6 +197,8 @@ Go-side, not called by the frontend: `SetAuditStore`, `SetKeyCounters`, `SetConn
 - `VerifyFileSignature(source, backend, keyID, algorithm, dataPath, sigPath, sigEncoding string) (bool, error)`
 - `GetKeyCount(source string) int`
 
+`GetSupportedKeyTypes` takes the post-quantum algorithms (`ML-DSA-*`, `ML-KEM-*`) from the server's `GetSupportedAlgorithms` and returns their names unchanged. When the server does not answer or names none, it returns only the classical algorithms and logs the cause. `GenerateKey` takes the same names in `algorithm`.
+
 Go-side, not called by the frontend: `SetContext`, `SetClientFunc`, `SetAuditLogger`, `SetLocalClient`, `SetTPMPolicyService`, `SetRegistry`.
 
 ### `ClipboardService`

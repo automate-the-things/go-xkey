@@ -268,7 +268,9 @@ func (s *KeyService) ListKeyProviders(source string) ([]RemoteBackendInfo, error
 }
 
 // GetSupportedKeyTypes returns the key types supported by a specific backend.
-// This maps backend capabilities to available algorithms and purposes.
+// The backend type and capabilities give the classical algorithms and the
+// purposes; the post-quantum algorithms are those the server names, spelled as
+// it spells them.
 func (s *KeyService) GetSupportedKeyTypes(source, backendID string) (*SupportedKeyTypes, error) {
 	backend, err := s.GetBackend(source, backendID)
 	if err != nil {
@@ -289,12 +291,6 @@ func (s *KeyService) GetSupportedKeyTypes(source, backendID string) (*SupportedK
 	switch backendType {
 	case "software":
 		result.Algorithms = append(result.Algorithms, "rsa", "ecdsa", "ed25519", "aes")
-		if caps.QuantumSigning {
-			result.Algorithms = append(result.Algorithms, "ml-dsa-44", "ml-dsa-65", "ml-dsa-87")
-		}
-		if caps.KeyEncapsulation {
-			result.Algorithms = append(result.Algorithms, "ml-kem-512", "ml-kem-768", "ml-kem-1024")
-		}
 	case "tpm2":
 		result.Algorithms = append(result.Algorithms, "rsa", "ecdsa")
 		result.Curves = []string{"P-256", "P-384"} // TPM typically limits curves
@@ -306,6 +302,7 @@ func (s *KeyService) GetSupportedKeyTypes(source, backendID string) (*SupportedK
 	default:
 		result.Algorithms = append(result.Algorithms, "rsa", "ecdsa", "ed25519")
 	}
+	result.Algorithms = append(result.Algorithms, s.postQuantumAlgorithms(source, backendID)...)
 
 	// Add purposes based on capabilities.
 	if caps.Signing {
@@ -330,6 +327,36 @@ func (s *KeyService) GetSupportedKeyTypes(source, backendID string) (*SupportedK
 	}
 
 	return result, nil
+}
+
+// postQuantumAlgorithms returns the ML-DSA and ML-KEM algorithms the server
+// names for a backend, unchanged. It returns none, and logs why, when the
+// server does not answer or names none: the capability flags do not say which
+// parameter sets the server accepts.
+func (s *KeyService) postQuantumAlgorithms(source, backendID string) []string {
+	client, err := s.getClient(source)
+	if err != nil {
+		s.log.Warn("no post-quantum algorithms offered: no client", "backend", backendID, "error", err)
+		return nil
+	}
+	resp, err := client.GetSupportedAlgorithms(s.ctx, &transport.BackendRequest{Backend: backendID})
+	if err != nil {
+		s.log.Warn("no post-quantum algorithms offered: the server did not name its algorithms", "backend", backendID, "error", err)
+		return nil
+	}
+	var names []string
+	if resp != nil {
+		for _, algorithm := range resp.Algorithms {
+			name := string(algorithm)
+			if strings.HasPrefix(name, "ML-DSA-") || strings.HasPrefix(name, "ML-KEM-") {
+				names = append(names, name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		s.log.Info("no post-quantum algorithms offered: the server names none", "backend", backendID)
+	}
+	return names
 }
 
 // GetBackend returns information about a specific backend.
