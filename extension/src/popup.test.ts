@@ -28,8 +28,8 @@ class FakeElement {
     if (!known.includes(listener)) known.push(listener);
   }
 
-  dispatch(type: string): void {
-    for (const listener of this.listeners[type] ?? []) listener({});
+  dispatch(type: string, event: unknown = {}): void {
+    for (const listener of this.listeners[type] ?? []) listener(event);
   }
 
   focus(): void {}
@@ -107,12 +107,54 @@ test('pairing section enables the input', async () => {
   popup.el('pairing-submit').dispatch('click');
   await popup.settle();
   assert.equal(input.disabled, true, 'a successful pairing disables the input');
+  assert.equal(popup.el('pairing-success').style.display, 'block');
 
   // The popup starts again after the pairing and is asked to pair once more.
   await popup.runTimeouts();
   assert.equal(popup.el('pairing-section').style.display, 'block');
+  assert.equal(popup.el('pairing-success').style.display, 'none');
   assert.equal(input.disabled, false);
   assert.equal(input.value, '');
+});
+
+test('one press sends one request after a second start', async () => {
+  let locked = false;
+  const sent: string[] = [];
+  const popup = new Popup((msg) => {
+    sent.push(msg.type);
+    if (msg.type === 'pairing_submit') return { type: 'pairing_ok' };
+    if (msg.type === 'unlock') return { type: 'unlock_result', success: false };
+    return locked
+      ? { type: 'status_result', data: { available: true, app_locked: true } }
+      : { type: 'pairing_status', required: true };
+  });
+  const count = (type: string): number => sent.filter((name) => name === type).length;
+  await popup.open();
+  const input = popup.el('pairing-code');
+
+  for (const press of [
+    () => input.dispatch('keydown', { key: 'Enter' }),
+    () => popup.el('pairing-submit').dispatch('click'),
+  ]) {
+    sent.length = 0;
+    input.value = '123456';
+    press();
+    await popup.settle();
+    assert.equal(count('pairing_submit'), 1);
+    await popup.runTimeouts(); // starts the popup again
+  }
+  sent.length = 0;
+  input.value = '123456';
+  input.dispatch('keydown', { key: 'Enter' });
+  await popup.settle();
+  assert.equal(count('pairing_submit'), 1);
+
+  locked = true;
+  await popup.runTimeouts();
+  popup.el('unlock-pin').value = '0000';
+  popup.el('unlock-pin').dispatch('keydown', { key: 'Enter' });
+  await popup.settle();
+  assert.equal(count('unlock'), 1);
 });
 
 const oldCode = { code: '123456', time_left: 1, period: 30, account_id: 'a1', issuer: 'Example' };
@@ -150,6 +192,7 @@ test('failed refresh clears the code', async () => {
     await popup.tick();
     assert.equal(popup.el('totp-code').textContent, '');
     assert.equal(popup.el('totp-timer').textContent, 'Could not refresh the code');
+    assert.equal(popup.el('totp-copy').disabled, true);
     assert.equal(popup.activeIntervals, 0);
   }
 });
@@ -169,6 +212,66 @@ test('a late failed refresh leaves the code of another account', async () => {
   await popup.settle();
   assert.equal(popup.el('totp-code').textContent, '777 888');
   assert.equal(popup.activeIntervals, 1);
+});
+
+test('an expired code is gone while its refresh is open', async () => {
+  let requests = 0;
+  let answer: (reply: unknown) => void = () => {};
+  const popup = await openWithCode(() => {
+    requests++;
+    return new Promise((resolve) => {
+      answer = resolve;
+    });
+  });
+  assert.equal(popup.el('totp-copy').disabled, false);
+  for (let second = 0; second < 3; second++) {
+    await popup.tick();
+    assert.equal(popup.el('totp-code').textContent, '');
+    assert.equal(popup.el('totp-timer').textContent, 'Refreshing the code');
+    assert.equal(popup.el('totp-copy').disabled, true);
+  }
+  assert.equal(requests, 1);
+
+  answer({ type: 'totp_result', data: { ...oldCode, code: '654321', time_left: 30 } });
+  await popup.settle();
+  assert.equal(popup.el('totp-code').textContent, '654 321');
+  assert.equal(popup.el('totp-copy').disabled, false);
+});
+
+test('a late successful refresh leaves the code of another account', async () => {
+  let answer: (reply: unknown) => void = () => {};
+  const popup = await openWithCode((msg) =>
+    msg.id === 'a1'
+      ? new Promise((resolve) => {
+          answer = resolve;
+        })
+      : { type: 'totp_result', data: { ...oldCode, code: '777888', time_left: 20, account_id: 'b2' } },
+  );
+  await popup.tick();
+  await popup.page.handleTOTP('b2');
+  answer({ type: 'totp_result', data: { ...oldCode, code: '654321', time_left: 30 } });
+  await popup.settle();
+  assert.equal(popup.el('totp-code').textContent, '777 888');
+  assert.equal(popup.el('totp-timer').textContent, '20s remaining');
+  assert.equal(popup.el('totp-copy').disabled, false);
+  assert.equal(popup.activeIntervals, 1);
+});
+
+test('a refresh does not discard the account chosen before it', async () => {
+  let answer: (reply: unknown) => void = () => {};
+  const popup = await openWithCode((msg) =>
+    msg.id === 'b2'
+      ? new Promise((resolve) => {
+          answer = resolve;
+        })
+      : { type: 'totp_result', data: { ...oldCode, code: '654321', time_left: 30 } },
+  );
+  const chosen = popup.page.handleTOTP('b2');
+  await popup.tick();
+  assert.equal(popup.el('totp-code').textContent, '654 321');
+  answer({ type: 'totp_result', data: { ...oldCode, code: '777888', time_left: 20, account_id: 'b2' } });
+  await chosen;
+  assert.equal(popup.el('totp-code').textContent, '777 888');
 });
 
 test('successful refresh shows the next code', async () => {

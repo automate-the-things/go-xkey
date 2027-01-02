@@ -453,6 +453,9 @@ func runAuthRefresh(cmd *cobra.Command, args []string) error {
 	if serverURL == "" {
 		return ErrAuthServerRequired
 	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
+	}
 
 	tokens, tokenCleanup, err := openTokenStore(logger)
 	if err != nil {
@@ -506,6 +509,9 @@ func runAuthLogout(cmd *cobra.Command, args []string) error {
 	serverURL, _ := cmd.Flags().GetString("server")
 	if serverURL == "" {
 		return ErrAuthServerRequired
+	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
 	}
 
 	tokens, tokenCleanup, err := openTokenStore(logger)

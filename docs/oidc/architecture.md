@@ -184,10 +184,26 @@ again. A barrier password prompt or `--barrier-password-file` read happens
 once per process lifetime, not once per refresh interval.
 
 The loop refreshes only the session of its own login. When the store holds the
-session of another login, or none, the loop sends nothing and ends with
-`ErrOIDCSessionChanged`. The background worker reads the client secret from the
-saved provider, so `xkey oidc login` refuses `--background` with a secret that
-is not saved there (`ErrOIDCBackgroundSecretNotSaved`).
+session of another login, or none, at the start of a refresh, the loop sends
+nothing and ends with `ErrOIDCSessionChanged`. The background worker reads the
+client secret from the saved provider, so `xkey oidc login` refuses
+`--background` with a secret that is not saved there
+(`ErrOIDCBackgroundSecretNotSaved`).
+
+Refreshed tokens are saved only when the stored session is still the one that
+the refresh loaded. They are not saved in these cases:
+
+- **Another login replaced the session during the refresh, or the session was
+  removed.** The loop ends with `ErrOIDCSessionChanged`.
+- **The session is still of this login, but its stored record changed during the
+  refresh**, for example by `xkey oidc refresh`. The changed record stays, and
+  the loop goes on.
+- **The tokens cannot be put into protected memory, or the store returns an
+  error.** The loop goes on.
+
+When the loop goes on, it writes the error to its log and its status. The next
+refresh loads the session from the store again. The `--exec` script does not run
+for tokens that were not saved.
 
 The detached background process is a separate `os/exec` invocation with no
 controlling terminal, so it cannot satisfy an interactive barrier password
