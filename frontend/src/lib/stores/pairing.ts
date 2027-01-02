@@ -295,7 +295,19 @@ export function updateDevicePolicy(ref: DeviceRef, policy: AttestationPolicy | n
   }));
 }
 
+let backendChanges = 0;
+
+/**
+ * Counts the changes of the key backend switch this process has stored. A
+ * caller that reads the phone list compares the count before and after the
+ * read: a change in between is newer than the list.
+ */
+export function backendChangeCount(): number {
+  return backendChanges;
+}
+
 export function updateDeviceBackend(ref: DeviceRef, isBackend: boolean): void {
+  backendChanges++;
   pairingState.update((s) => ({
     ...s,
     devices: s.devices.map((d) =>

@@ -1,14 +1,16 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup, fireEvent, within } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import Pairing from './Pairing.svelte';
 import { setupEventListeners } from '$lib/stores/events';
-import { pairedDevices, setDevices } from '$lib/stores/pairing';
+import { pairedDevices, setDevices, updateDeviceBackend } from '$lib/stores/pairing';
 import { notifications, notificationsState } from '$lib/stores/notifications';
 import type { PairedDevice } from '$lib/stores/pairing';
 import type { BackendPairedDevice } from '$lib/api/backend';
+import { emitPhoneConnected, installBackend, removeBackend } from './pairingHarness';
+import type { FakeServices } from './pairingHarness';
 
 /**
  * The pairing store keeps one record per browser-extension origin:
@@ -280,5 +282,147 @@ describe('Pairing view row actions and refresh in the desktop app', () => {
 
     await vi.waitFor(() => expect(view.queryByText('Pixel')).not.toBeInTheDocument());
     expect(get(notifications).some((n) => n.type === 'error')).toBe(false);
+  });
+});
+
+describe('Pairing view key backend switch', () => {
+  const origin = 'chrome-extension://abcdefghijklmnop';
+  const address = 'AA:BB:CC:DD:EE:FF';
+  let stored: BackendPairedDevice[];
+  let svc: FakeServices;
+
+  function listed(name: string, addr: string, isBackend = false): BackendPairedDevice {
+    return {
+      name,
+      address: addr,
+      security_level: 'TEE',
+      paired_at: '2026-01-01T00:00:00Z',
+      last_seen: '2026-01-02T00:00:00Z',
+      connected: false,
+      is_backend: isBackend,
+      type: 'phone',
+    };
+  }
+
+  beforeEach(async () => {
+    svc = await installBackend([origin]);
+    stored = [listed('Pixel', address)];
+    svc.PhoneService.ListDevices = vi.fn(async () => stored.map((d) => ({ ...d })));
+    svc.PhoneService.SetDeviceAsBackend = vi.fn(async (name: string, enabled: boolean) => {
+      stored = stored.map((d) => (d.name === name ? { ...d, is_backend: enabled } : d));
+      return null;
+    });
+    svc.AgentService.ListAgents = vi.fn(async () => [{
+      id: 'agent-1', name: 'Builder', address: 'builder:7443', enrolled_at: '', last_seen: '', status: 'active', connected: false,
+    }]);
+  });
+
+  afterEach(() => {
+    cleanup();
+    removeBackend();
+  });
+
+  async function findSwitch(name = 'Pixel'): Promise<HTMLElement> {
+    return screen.findByRole('switch', { name: `Use ${name} as a key backend` });
+  }
+
+  function errors(): string[] {
+    return get(notifications).filter((n) => n.type === 'error').map((n) => n.message);
+  }
+
+  it('makes the phone a key backend by its name and takes that back', async () => {
+    render(Pairing);
+    const sw = await findSwitch();
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+
+    await fireEvent.click(sw);
+    expect(svc.PhoneService.SetDeviceAsBackend).toHaveBeenLastCalledWith('Pixel', true);
+    await vi.waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'));
+
+    await fireEvent.click(sw);
+    expect(svc.PhoneService.SetDeviceAsBackend).toHaveBeenLastCalledWith('Pixel', false);
+    await vi.waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'));
+    expect(errors()).toEqual([]);
+  });
+
+  it('leaves the switch and shows the error when the service refuses', async () => {
+    svc.PhoneService.SetDeviceAsBackend = vi.fn(async () => {
+      throw new Error('config is read-only');
+    });
+    render(Pairing);
+    const sw = await findSwitch();
+    await fireEvent.click(sw);
+
+    await vi.waitFor(() => expect(errors()).toHaveLength(1));
+    expect(errors()[0]).toContain('config is read-only');
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+    expect(sw).toBeEnabled();
+  });
+
+  it('keeps the switch unchanged and unusable while the call runs', async () => {
+    let finish: () => void = () => {};
+    svc.PhoneService.SetDeviceAsBackend = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(Pairing);
+    const sw = await findSwitch();
+    await fireEvent.click(sw);
+
+    expect(sw).toBeDisabled();
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+    await fireEvent.click(sw);
+    expect(svc.PhoneService.SetDeviceAsBackend).toHaveBeenCalledTimes(1);
+
+    finish();
+    await vi.waitFor(() => expect(sw).toBeEnabled());
+    expect(sw).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('gives an extension and an agent no switch', async () => {
+    const view = render(Pairing);
+    await findSwitch();
+    await vi.waitFor(() => expect(view.getByText('Builder')).toBeInTheDocument());
+    await vi.waitFor(() => expect(view.getByText(`Extension (${origin})`)).toBeInTheDocument());
+    expect(view.getAllByRole('switch')).toHaveLength(1);
+  });
+
+  it('reads the list again when it was read before the change was stored', async () => {
+    setDevices([phone(address)]);
+    const old = stored.map((d) => ({ ...d }));
+    let finishRead: () => void = () => {};
+    svc.PhoneService.ListDevices = vi.fn(async () => stored.map((d) => ({ ...d })))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRead = () => resolve(old); }));
+    render(Pairing);
+    await vi.waitFor(() => expect(svc.PhoneService.ListDevices).toHaveBeenCalledTimes(1));
+    stored = [listed('Pixel', address, true)];
+    updateDeviceBackend({ type: 'phone', address }, true);
+    finishRead();
+
+    await vi.waitFor(() => expect(svc.PhoneService.ListDevices).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(get(pairedDevices).find((d) => d.type === 'phone')?.lastAttestation).toBe('2026-01-02T00:00:00Z'));
+    expect(get(pairedDevices).find((d) => d.type === 'phone')?.isBackend).toBe(true);
+  });
+
+  it('refuses the change when two phones have one name', async () => {
+    stored = [listed('Pixel', address), listed('Pixel', '11:22:33:44:55:66')];
+    const view = render(Pairing);
+    const switches = await view.findAllByRole('switch');
+    expect(switches).toHaveLength(2);
+    await fireEvent.click(switches[1]);
+
+    await vi.waitFor(() => expect(errors()).toHaveLength(1));
+    expect(svc.PhoneService.SetDeviceAsBackend).not.toHaveBeenCalled();
+  });
+
+  it('keeps the stored value when the phone connects and when the view opens again', async () => {
+    stored = [listed('Pixel', address, true)];
+    render(Pairing);
+    expect(await findSwitch()).toHaveAttribute('aria-checked', 'true');
+
+    emitPhoneConnected('Pixel', address);
+    await tick();
+    expect(await findSwitch()).toHaveAttribute('aria-checked', 'true');
+
+    cleanup();
+    render(Pairing);
+    expect(await findSwitch()).toHaveAttribute('aria-checked', 'true');
   });
 });
