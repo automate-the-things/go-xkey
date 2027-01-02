@@ -12,20 +12,23 @@
 #   release-build.sh tags VARIANT             print the build tags
 #
 # VARIANT:
-#   standard, fips   desktop app and command line. Linked dynamically, since
-#                    GTK and WebKitGTK cannot be linked statically, and built
-#                    on the architecture they are for.
-#   cli, cli-fips    command line only (make build-cli). Linked statically;
-#                    arm64 is cross-compiled when the image is amd64.
+#   standard, fips   desktop app and command line, built on the architecture
+#                    they are for.
+#   cli, cli-fips    command line only (make build-cli); arm64 is
+#                    cross-compiled when the image is amd64.
 #
-# A desktop binary names no library outside DESKTOP_LIBRARIES. Everything else
-# is linked statically, so one binary runs on distributions with different
-# versions of, say, ICU or OpenSSL.
+# Every variant loads glibc of the system when it starts, so the C library that
+# looks up a host name is the one whose modules the system has. A command-line
+# binary names no other library (GLIBC_LIBRARIES); a desktop binary names
+# libusb, GTK and WebKitGTK as well, and none outside DESKTOP_LIBRARIES.
+# Everything else is linked statically, so one binary runs on distributions
+# with different versions of, say, ICU or OpenSSL. No binary asks for a newer
+# glibc than GLIBC_LIMIT.
 #
 # build also writes OUTPUT.map, the linker's own map of the binary, and
 # OUTPUT.libraries, which scripts/release-sbom.sh reads (#54): one line per
 # static library or start file the linker took code from (static), and per
-# shared library a desktop binary names (external), tab separated:
+# shared library the binary names (external), tab separated:
 #
 #   static|external  file  package  version  architecture  source-package
 #   source-version  distribution  licence
@@ -46,11 +49,28 @@ DESKTOP_TAGS=production,webkit2_41,usb,codec_json
 # The library that shows that a binary holds the desktop app.
 WEBKIT_LIBRARY=libwebkit2gtk-4.1.so.0
 
-# Every library a desktop binary may name (readelf -d, NEEDED). A name with
-# the version of one distribution's release in it does not belong here.
-DESKTOP_LIBRARIES="
+# The newest glibc a binary may ask for (readelf -V): the glibc of the pinned
+# Go image, Debian 12. docs/release.md and README.md name it as what a machine
+# must have. A newer image that raises the need stops the build here; raise the
+# limit and the two pages together.
+GLIBC_LIMIT=2.36
+
+# The library of glibc that every binary names, and the one of libusb that
+# every desktop binary names: a binary without it has the library built in.
+GLIBC_LIBRARY=libc.so.6
+USB_LIBRARY=libusb-1.0.so.0
+
+# Every library a command-line binary may name (readelf -d, NEEDED): glibc's.
+GLIBC_LIBRARIES="
 	ld-linux-x86-64.so.2 ld-linux-aarch64.so.1
-	libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 libresolv.so.2 librt.so.1
+	$GLIBC_LIBRARY libm.so.6 libdl.so.2 libpthread.so.0 libresolv.so.2 librt.so.1
+"
+
+# Every library a desktop binary may name. A name with the version of one
+# distribution's release in it does not belong here.
+DESKTOP_LIBRARIES="
+	$GLIBC_LIBRARIES
+	$USB_LIBRARY
 	libgcc_s.so.1
 	$WEBKIT_LIBRARY libjavascriptcoregtk-4.1.so.0 libsoup-3.0.so.0
 	libgtk-3.so.0 libgdk-3.so.0 libgdk_pixbuf-2.0.so.0
@@ -89,7 +109,6 @@ packages() {
 	local list=(ca-certificates file git build-essential pkg-config)
 	local arch='' dev
 	if desktop "$1"; then
-		# libusb-1.0-0-dev holds the static libusb.
 		list+=(libgtk-3-dev libwebkit2gtk-4.1-dev libusb-1.0-0-dev)
 	else
 		if cross; then
@@ -108,36 +127,24 @@ packages() {
 	apt-get install -y --no-install-recommends "${list[@]}" </dev/null
 }
 
-# build_desktop VARIANT OUTPUT. The first directory the linker searches holds
-# only the static libusb, so -lusb-1.0 takes that one. libusb itself needs
-# libudev, which has no static library and comes with systemd; WebKitGTK's own
-# libraries need it as well.
+# build_desktop VARIANT OUTPUT. The linker takes the shared glibc, libusb, GTK
+# and WebKitGTK, which pkg-config names.
 build_desktop() {
-	local variant=$1 output=$2 archive package ldflags
+	local variant=$1 output=$2 package ldflags
 	if cross; then
 		die "$variant is built on its own architecture, not cross-compiled for $GOARCH"
 	fi
-	archive=$("${CC:-gcc}" -print-file-name=libusb-1.0.a) || die "cannot ask the compiler for libusb-1.0.a"
-	# The compiler answers with the bare name when it has no such file.
-	case $archive in
-	/*) ;;
-	*) die "no static libusb (libusb-1.0-0-dev)" ;;
-	esac
-	STATIC=$(mktemp -d) || die "cannot make a directory for the static libraries"
-	trap 'rm -rf "${STATIC:?}"' EXIT
-	ln -s "$archive" "${STATIC:?}/libusb-1.0.a"
-
 	package=$(cd "$ROOT" && go list -m) || die "go list -m failed"
 	package="$package/cmd/xkey/cmd"
 	ldflags="-X $package.Version=$VERSION -X $package.Commit=$COMMIT -X $package.Date=$DATE"
-	ldflags="$ldflags -s -w -linkmode external -extldflags '-L$STATIC -l:libudev.so.1 -Wl,-Map=$output.map'"
+	ldflags="$ldflags -s -w -linkmode external -extldflags '-Wl,-Map=$output.map'"
 	if fips "$variant"; then export GOFIPS140=latest; fi
 	(cd "$ROOT" && CGO_ENABLED=1 go build -buildvcs=false -tags "$(build_tags "$variant")" \
 		-ldflags "$ldflags" -o "$output" ./cmd/xkey)
 }
 
-# build_cli VARIANT OUTPUT: the Makefile's CLI-only build, linked statically.
-# It adds the nogui tag, and for XKEY_FIPS=1 GOFIPS140=latest and the fips tag.
+# build_cli VARIANT OUTPUT: the Makefile's CLI-only build. Only glibc is loaded
+# at start, so the compiler's own runtime library is linked statically. It adds the nogui tag, and for XKEY_FIPS=1 GOFIPS140=latest and the fips tag.
 build_cli() {
 	local variant=$1 output=$2 fips=0
 	if fips "$variant"; then fips=1; fi
@@ -148,7 +155,7 @@ build_cli() {
 		esac
 	fi
 	make -C "$ROOT" build-cli XKEY_FIPS="$fips" CLI_TAGS="$TAGS" CLI_BIN="$output" \
-		CLI_LDFLAGS="-s -w -linkmode external -extldflags '-static -Wl,-Map=$output.map'" \
+		CLI_LDFLAGS="-s -w -linkmode external -extldflags '-static-libgcc -Wl,-Map=$output.map'" \
 		VERSION="$VERSION" GIT_COMMIT="$COMMIT" BUILD_DATE="$DATE"
 }
 
@@ -178,11 +185,12 @@ build() {
 licence() {
 	local id text words
 	case $1 in
-	# Contained in the binary.
+	# The start files of glibc are in the binary; its libraries are loaded.
 	glibc | cross-toolchain-base*) id=LGPL-2.1-or-later words='lesser general public license' ;;
+	# Contained in the binary.
 	gcc-[0-9]*) id='GPL-3.0-or-later WITH GCC-exception-3.1' words='gcc runtime library exception' ;;
-	libusb-1.0) id=LGPL-2.1-or-later words='lgpl-2.1' ;;
 	# Loaded from the user's system by the desktop variants.
+	libusb-1.0) id=LGPL-2.1-or-later words='lgpl-2.1' ;;
 	webkit2gtk) id='LGPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause AND BSD-3-Clause' words='lgpl-2+' ;;
 	gtk+3.0 | libsoup3 | pango1.0 | at-spi2-core) id=LGPL-2.0-or-later words='lgpl-2+' ;;
 	gdk-pixbuf | glib2.0 | systemd) id=LGPL-2.1-or-later words='lgpl-2.1+' ;;
@@ -224,7 +232,9 @@ library() {
 
 # record VARIANT BINARY writes BINARY.libraries. The map names every member
 # the linker took from a static library at the start of a line, and every file
-# it opened after LOAD; an object file it opened is part of the binary.
+# it opened after LOAD; an object file it opened is part of the binary. A
+# binary can name a library and hold code of its archive as well, which check
+# cannot see: the map shows it.
 record() {
 	local variant=$1 binary=$2 files file libraries first rest path n=0
 	local -A loaded=()
@@ -235,22 +245,36 @@ record() {
 	while IFS= read -r file; do
 		# The objects of the Go packages themselves.
 		case $file in '' | */go-link-*/*) continue ;; esac
+		case ${file##*/} in
+		libc.a | libm.a | libm-*.a | libmvec.a | libpthread.a | libdl.a | librt.a | libresolv.a | libanl.a | libnss_*.a)
+			die "the $variant build has glibc built in: the linker took code from $file"
+			;;
+		libusb-1.0.a) die "the $variant build has libusb built in: the linker took code from $file" ;;
+		esac
 		library static "${file##*/}" "$file" >>"${binary:?}.libraries"
 		n=$((n + 1))
 	done <<<"$files"
 	[ "$n" -gt 0 ] || die "$binary.map names no static library"
-	desktop "$variant" || return 0
 
-	libraries=$(LC_ALL=C ldd "$binary") || die "cannot resolve the libraries of $binary"
-	while read -r first rest; do
-		case $rest in
-		'=> /'*) path=${rest#=> } && loaded[$first]=${path%% (*} ;;
-		*) case $first in /*) loaded[${first##*/}]=$first ;; esac ;;
-		esac
-	done <<<"$libraries"
+	if desktop "$variant"; then
+		libraries=$(LC_ALL=C ldd "$binary") || die "cannot resolve the libraries of $binary"
+		while read -r first rest; do
+			case $rest in
+			'=> /'*) path=${rest#=> } && loaded[$first]=${path%% (*} ;;
+			*) case $first in /*) loaded[${first##*/}]=$first ;; esac ;;
+			esac
+		done <<<"$libraries"
+	fi
 	libraries=$(needed "$binary") || die "cannot read the libraries of $binary"
 	while IFS= read -r file; do
-		[ -n "${loaded[$file]:-}" ] || die "the loader does not find $file"
+		# The loader of this machine cannot answer for a cross-compiled
+		# binary, so for a command-line build the compiler does. It answers
+		# with the bare name when it has no such file.
+		if ! desktop "$variant"; then
+			path=$("${CC:-gcc}" -print-file-name="$file") || die "cannot ask the compiler for $file"
+			case $path in /*) loaded[$file]=$path ;; esac
+		fi
+		[ -n "${loaded[$file]:-}" ] || die "the build image does not have $file"
 		library external "$file" "${loaded[$file]}" >>"${binary:?}.libraries"
 	done <<<"$libraries"
 }
@@ -260,6 +284,35 @@ needed() {
 	local out
 	out=$(LC_ALL=C readelf -d "$1") || return 1
 	printf '%s\n' "$out" | sed -n 's/^.*(NEEDED).*\[\(.*\)\].*$/\1/p'
+}
+
+# glibc_needed BINARY prints the highest glibc version it asks for. A version
+# that is not a number, such as GLIBC_PRIVATE, is no promise of any release.
+glibc_needed() {
+	local out name highest=''
+	out=$(LC_ALL=C readelf -V "$1") || return 1
+	while IFS= read -r name; do
+		case $name in
+		'') continue ;;
+		*[!0-9.]*)
+			echo "release-build: $1 asks for GLIBC_$name, which names no version" >&2
+			return 1
+			;;
+		esac
+		if newer "$name" "$highest"; then highest=$name; fi
+	done <<<"$(printf '%s\n' "$out" | sed -n 's/^.*Name: GLIBC_\([^ ]*\).*$/\1/p')"
+	[ -n "$highest" ] || return 1
+	printf '%s\n' "$highest"
+}
+
+# newer A B: version A is higher than version B, or B is empty.
+newer() {
+	[ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | LC_ALL=C sort -V | tail -n 1)" = "$1" ]
+}
+
+# named LIBRARY LIBRARIES: the library is one of them, which has one per line.
+named() {
+	case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; *) return 1 ;; esac
 }
 
 # starts_desktop BINARY starts the app without a display. It cannot open a
@@ -280,7 +333,8 @@ starts_desktop() {
 }
 
 check() {
-	local variant=$1 binary=$2 info tags='' line arch='' libraries library known want
+	local variant=$1 binary=$2 info tags='' line arch='' libraries library known want glibc summary
+	local allowed=$DESKTOP_LIBRARIES allowed_name=DESKTOP_LIBRARIES
 	info=$(go version -m "$binary") || die "cannot read the build information of $binary"
 	while IFS= read -r line; do
 		case $line in
@@ -312,27 +366,37 @@ check() {
 		case ${info,,} in
 		*wails* | *webkit*) die "the $variant build links the desktop app" ;;
 		esac
-		[ -z "$libraries" ] || die "the $variant build is not static; it names: ${libraries//$'\n'/ }"
-		echo "$variant: checked (tags: $tags; static)"
-		return
+		allowed=$GLIBC_LIBRARIES allowed_name=GLIBC_LIBRARIES
 	fi
 
-	known=" ${DESKTOP_LIBRARIES//[[:space:]]/ } "
+	known=" ${allowed//[[:space:]]/ } "
 	while IFS= read -r library; do
 		[ -n "$library" ] || continue
 		case $known in
 		*" $library "*) ;;
-		*) die "the $variant build names $library, which is not in DESKTOP_LIBRARIES: link it statically" ;;
+		*) die "the $variant build names $library, which is not in $allowed_name: link it statically" ;;
 		esac
 	done <<<"$libraries"
-	case $'\n'"$libraries"$'\n' in
-	*$'\n'"$WEBKIT_LIBRARY"$'\n'*) ;;
-	*) die "the $variant build does not name $WEBKIT_LIBRARY: it has no desktop app" ;;
-	esac
+	named "$GLIBC_LIBRARY" "$libraries" ||
+		die "the $variant build does not name $GLIBC_LIBRARY: it has glibc built in"
+	glibc=$(glibc_needed "$binary") || die "cannot read the glibc versions that $binary asks for"
+	if newer "$glibc" "$GLIBC_LIMIT"; then
+		die "the $variant build asks for glibc $glibc, newer than the limit $GLIBC_LIMIT (GLIBC_LIMIT)"
+	fi
+	summary="$variant: checked (tags: $tags; glibc: $glibc or newer; libraries: ${libraries//$'\n'/ })"
+	if ! desktop "$variant"; then
+		echo "$summary"
+		return
+	fi
+
+	named "$WEBKIT_LIBRARY" "$libraries" ||
+		die "the $variant build does not name $WEBKIT_LIBRARY: it has no desktop app"
+	named "$USB_LIBRARY" "$libraries" ||
+		die "the $variant build does not name $USB_LIBRARY: it has libusb built in"
 
 	[ "$arch" = "$(go env GOHOSTARCH)" ] || die "cannot start the $variant build for ${arch:-an unknown architecture} here"
 	starts_desktop "$binary"
-	echo "$variant: checked (tags: $tags; libraries: ${libraries//$'\n'/ })"
+	echo "$summary"
 }
 
 usage() {

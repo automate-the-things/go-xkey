@@ -4,7 +4,8 @@
 # v0.67.18-alpha shipped `xkey` without the desktop app, and nothing failed):
 #   - its checks, on stand-in binaries whose build information, libraries and
 #     --gui output each case sets: what a good binary of each variant passes,
-#     and each defect that must stop the release;
+#     and each defect that must stop the release, glibc or libusb built in and
+#     a need for a newer glibc among them;
 #   - what it installs and builds for each variant, with stand-ins for apt-get,
 #     dpkg, go, gcc and make that record their arguments;
 #   - the C libraries it records from the linker's map and the loader;
@@ -83,11 +84,20 @@ case "$1 ${2:-}" in
 esac
 EOF
 must stand_in readelf <<'EOF'
-cat "$WORK/dynamic"
+case $1 in
+-d) cat "$WORK/dynamic" ;;
+-V) cat "$WORK/versions" ;;
+*) echo "unexpected: readelf $*" >&2; exit 1 ;;
+esac
 EOF
-must stand_in gcc <<'EOF'
-cat "$WORK/archive"
+# The compilers answer with a path for a library they have, and as gcc does
+# with the bare name for one they do not have ($WORK/absent).
+for tool in gcc aarch64-linux-gnu-gcc; do
+	must stand_in "$tool" <<'EOF'
+name=${1#-print-file-name=}
+if [ "$name" = "$(cat "$WORK/absent" 2>/dev/null)" ]; then echo "$name"; else echo "$WORK/lib/$name"; fi
 EOF
+done
 must stand_in make <<'EOF'
 { echo "CC=${CC:-}"; printf '%s\n' "$@"; } >"$WORK/calls"
 map "$*"
@@ -95,7 +105,7 @@ for arg; do
 	case $arg in CLI_BIN=*) cp "$WORK/app" "${arg#CLI_BIN=}" ;; esac
 done
 EOF
-# ldd answers with $WORK/loaded. For dpkg-query, libusb-1.0.a is from its own
+# ldd answers with $WORK/loaded. For dpkg-query, libusb is from its own
 # package, no package has unowned.a, every other file is from libc6-dev, and
 # $WORK/fields and $WORK/usb-fields are the versions of the two.
 must stand_in ldd <<'EOF'
@@ -103,7 +113,7 @@ cat "$WORK/loaded"
 EOF
 must stand_in dpkg-query <<'EOF'
 case $1 in
--S) case $2 in */unowned.a) exit 1 ;; */libusb-1.0.a) echo "libusb-1.0-0-dev:amd64: $2" ;; *) echo "libc6-dev:amd64: $2" ;; esac ;;
+-S) case $2 in */unowned.a) exit 1 ;; */libusb-1.0.so.0) echo "libusb-1.0-0:amd64: $2" ;; *) echo "libc6-dev:amd64: $2" ;; esac ;;
 -W) case $4 in libusb*) cat "$WORK/usb-fields" ;; *) cat "$WORK/fields" ;; esac ;;
 esac
 EOF
@@ -123,7 +133,9 @@ calls() { cat "$WORK/calls"; }
 
 BACKENDS=pkcs8,tpm2,ble
 DESKTOP=production,webkit2_41,usb,codec_json
-GTK="libwebkit2gtk-4.1.so.0 libgtk-3.so.0 libglib-2.0.so.0 libudev.so.1 libc.so.6"
+GTK="libwebkit2gtk-4.1.so.0 libgtk-3.so.0 libglib-2.0.so.0 libusb-1.0.so.0 libc.so.6"
+GLIBC="libresolv.so.2 libc.so.6"
+LIMIT=$(sed -n 's/^GLIBC_LIMIT=//p' "$SCRIPT")
 
 # info TAGS [SETTING]: the build information, as `go version -m` prints it.
 # shellcheck disable=SC2329 # must calls it
@@ -146,6 +158,15 @@ libraries() {
 		printf ' 0x000000000000000c (INIT)               0x406000\n'
 	fi >"$WORK/dynamic"
 }
+# versions NAME...: the versions the binary asks for, as readelf prints them.
+versions() {
+	{
+		printf "\nVersion needs section '.gnu.version_r' contains 1 entry:\n"
+		printf ' Addr: 0x0000000000400a10  Offset: 0x000a10  Link: 7 (.dynstr)\n'
+		printf '  000000: Version: 1  File: libc.so.6  Cnt: %d\n' $#
+		printf '  0x0010:   Name: %s  Flags: none  Version: 3\n' "$@"
+	} >"$WORK/versions" || { echo "error: cannot make a fixture: versions" >&2; exit 1; }
+}
 # app EXIT LINE...: a binary that prints the lines and exits.
 # shellcheck disable=SC2329 # must calls it
 app() {
@@ -164,9 +185,10 @@ good() {
 	case $1 in
 	standard) must info "$BACKENDS,$DESKTOP"; must libraries $GTK ;;
 	fips) must info "$BACKENDS,$DESKTOP,fips" GOFIPS140=latest; must libraries $GTK ;;
-	cli) must info "nogui,$BACKENDS"; must libraries ;;
-	cli-fips) must info "nogui,$BACKENDS,fips" GOFIPS140=latest; must libraries ;;
+	cli) must info "nogui,$BACKENDS"; must libraries $GLIBC ;;
+	cli-fips) must info "nogui,$BACKENDS,fips" GOFIPS140=latest; must libraries $GLIBC ;;
 	esac
+	versions GLIBC_2.9 GLIBC_2.34 GLIBC_2.2.5
 	must app 2 '{"level":"INFO","msg":"backend registry populated","component":"gui"}' 'panic: failed to init GTK'
 }
 # refused TEXT: the check failed, and said why.
@@ -184,6 +206,43 @@ for variant in standard fips cli cli-fips; do
 	run check "$variant" "$WORK/app"
 	eq "passes" 0 "$RC"
 	has "says so" "$variant: checked"
+	case $variant in *cli*) libraries=$GLIBC ;; *) libraries=$GTK ;; esac
+	has "prints the glibc it needs, and every library it loads at start" "glibc: 2.34 or newer; libraries: $libraries)"
+done
+
+for variant in standard fips cli cli-fips; do
+	section "check: a $variant binary with glibc built in"
+	good "$variant"
+	must libraries
+	run check "$variant" "$WORK/app"
+	refused "the $variant build does not name libc.so.6: it has glibc built in"
+
+	section "check: the glibc that a $variant binary asks for"
+	good "$variant"
+	versions GLIBC_2.2.5 "GLIBC_$LIMIT"
+	run check "$variant" "$WORK/app"
+	eq "passes at the limit" 0 "$RC"
+	versions GLIBC_2.2.5 "GLIBC_${LIMIT%.*}.$((${LIMIT#*.} + 1))" GLIBC_2.34
+	run check "$variant" "$WORK/app"
+	refused "the $variant build asks for glibc ${LIMIT%.*}.$((${LIMIT#*.} + 1)), newer than the limit $LIMIT"
+	versions GLIBC_2.34 GLIBC_PRIVATE
+	run check "$variant" "$WORK/app"
+	refused "asks for GLIBC_PRIVATE, which names no version"
+	versions OPENSSL_3.0.0
+	run check "$variant" "$WORK/app"
+	refused "cannot read the glibc versions"
+done
+
+section "the limit is a version"
+case $LIMIT in 2.[0-9]*) ok "GLIBC_LIMIT is $LIMIT" ;; *) no "GLIBC_LIMIT" "2.N" "$LIMIT" ;; esac
+
+for variant in standard fips; do
+	section "check: a $variant binary with libusb built in"
+	good "$variant"
+	read -r -a names <<<"${GTK/libusb-1.0.so.0/libudev.so.1}"
+	must libraries "${names[@]}"
+	run check "$variant" "$WORK/app"
+	refused "the $variant build does not name libusb-1.0.so.0: it has libusb built in"
 done
 
 for tag in production webkit2_41 usb codec_json ble; do
@@ -239,9 +298,9 @@ section "check: a static desktop binary"
 good standard
 must libraries
 run check standard "$WORK/app"
-refused "does not name libwebkit2gtk-4.1.so.0"
+refused "does not name libc.so.6"
 
-for library in libicuuc.so.72 libcrypto.so.3 libtss2-esys.so.0 libusb-1.0.so.0 libwebkit2gtk-4.0.so.37 libc.so; do
+for library in libicuuc.so.72 libcrypto.so.3 libtss2-esys.so.0 libwebkit2gtk-4.0.so.37 libc.so; do
 	section "check: a desktop binary that names $library"
 	good standard
 	# shellcheck disable=SC2086 # one argument per library
@@ -276,11 +335,18 @@ for module in github.com/wailsapp/wails/v2 example.test/WebKit; do
 	refused "the cli build links the desktop app"
 done
 
-section "check: a CLI binary that is not static, and one without nogui"
-good cli
-must libraries libc.so.6
-run check cli "$WORK/app"
-refused "the cli build is not static; it names: libc.so.6"
+for variant in cli cli-fips; do
+	for library in libusb-1.0.so.0 libudev.so.1 libgcc_s.so.1 libcrypto.so.3 libtss2-esys.so.0 libgtk-3.so.0; do
+		section "check: a $variant binary that names $library"
+		good "$variant"
+		read -r -a names <<<"$GLIBC $library"
+		must libraries "${names[@]}"
+		run check "$variant" "$WORK/app"
+		refused "the $variant build names $library, which is not in GLIBC_LIBRARIES"
+	done
+done
+
+section "check: a CLI binary without nogui"
 good cli
 must info "$BACKENDS"
 run check cli "$WORK/app"
@@ -312,10 +378,10 @@ recorded() {
 		for library in $GTK; do printf '\t%s => %s (0x00007f00)\n' "$library" "$WORK/lib/$library"; done
 	} >"$WORK/loaded"
 	printf 'libc6-dev\t2.36-9\tamd64\tglibc\t2.36-9\n' >"$WORK/fields"
-	printf 'libusb-1.0-0-dev\t2:1.0.26-1\tamd64\tlibusb-1.0\t2:1.0.26-1\n' >"$WORK/usb-fields"
-	mkdir -p "$WORK/doc/libc6-dev" "$WORK/doc/libusb-1.0-0-dev" "$WORK/lib"
+	printf 'libusb-1.0-0\t2:1.0.26-1\tamd64\tlibusb-1.0\t2:1.0.26-1\n' >"$WORK/usb-fields"
+	mkdir -p "$WORK/doc/libc6-dev" "$WORK/doc/libusb-1.0-0" "$WORK/lib"
 	printf 'GNU Lesser General\n Public License\n' >"$WORK/doc/libc6-dev/copyright"
-	printf 'License: LGPL-2.1+\n' >"$WORK/doc/libusb-1.0-0-dev/copyright"
+	printf 'License: LGPL-2.1+\n' >"$WORK/doc/libusb-1.0-0/copyright"
 }
 # unrecorded stops the self-test when recorded fails, as must does.
 unrecorded() {
@@ -326,11 +392,20 @@ export XKEY_DOC_DIR="$WORK/doc"
 # shellcheck source=/dev/null
 distribution=$(. /etc/os-release && printf '%s-%s' "$ID" "$VERSION_ID")
 LIBC=$'\tlibc6-dev\t2.36-9\tamd64\tglibc\t2.36-9\t'"$distribution"$'\tLGPL-2.1-or-later'
-LIBUSB=$'\tlibusb-1.0-0-dev\t2:1.0.26-1\tamd64\tlibusb-1.0\t2:1.0.26-1\t'"$distribution"$'\tLGPL-2.1-or-later'
-recorded libc.a libusb-1.0.a || unrecorded
-must touch "$WORK/libusb-1.0.a"
+LIBUSB=$'\tlibusb-1.0-0\t2:1.0.26-1\tamd64\tlibusb-1.0\t2:1.0.26-1\t'"$distribution"$'\tLGPL-2.1-or-later'
+recorded libc_nonshared.a libgcc.a || unrecorded
 must cp /dev/null "$WORK/calls"
-echo "$WORK/libusb-1.0.a" >"$WORK/archive"
+# external NAMES prints the records of the libraries a binary loads.
+external() {
+	local library
+	for library in $1; do
+		case $library in
+		libusb*) printf '\nexternal\t%s%s' "$library" "$LIBUSB" ;;
+		*) printf '\nexternal\t%s%s' "$library" "$LIBC" ;;
+		esac
+	done
+}
+BUILT_IN=$'static\tcrt1.o'"$LIBC"$'\nstatic\tlibc_nonshared.a'"$LIBC"$'\nstatic\tlibgcc.a'"$LIBC"
 
 for variant in standard fips; do
 	section "build: $variant"
@@ -345,13 +420,10 @@ for variant in standard fips; do
 	has "with the desktop tags" $'\n'"-tags"$'\n'"$want"$'\n'
 	has "with the right GOFIPS140, and cgo" "${setting}CGO_ENABLED=1"
 	has "with the version" "-X example.test/m/cmd/xkey/cmd.Version=1.2.3 -X example.test/m/cmd/xkey/cmd.Commit=abc -X example.test/m/cmd/xkey/cmd.Date=2026-12-25T00:00:00Z"
-	has "links externally" "-linkmode external -extldflags '-L"
+	has "links externally" "-linkmode external -extldflags '-Wl,-Map=$WORK/out/$variant.map'"
 	hasnt "does not link statically" "-static"
-	has "with a map" "-Wl,-Map=$WORK/out/$variant.map'"
 	OUT=$(cat "$WORK/out/$variant.libraries")
-	want=$'static\tcrt1.o'"$LIBC"$'\nstatic\tlibc.a'"$LIBC"$'\nstatic\tlibusb-1.0.a'"$LIBUSB"
-	for library in $GTK; do want="$want"$'\nexternal\t'"$library$LIBC"; done
-	eq "records the static and the shared libraries" "$want" "$OUT"
+	eq "records the static and the shared libraries" "$BUILT_IN$(external "$GTK")" "$OUT"
 done
 
 section "build: a C library that cannot be recorded"
@@ -362,29 +434,51 @@ refused "the linker wrote no map"
 echo "LOAD /tmp/go-link-1/go.o" >"$WORK/map"
 run build cli "$WORK/out/none"
 refused "names no static library"
+for file in libc.a libm-2.36.a libresolv.a libnss_files.a; do
+	recorded "$file" || unrecorded
+	run build cli "$WORK/out/none"
+	refused "the cli build has glibc built in: the linker took code from $WORK/lib/$file"
+done
 recorded unowned.a || unrecorded
 run build cli "$WORK/out/none"
 refused "no Debian package holds $WORK/lib/unowned.a"
-recorded libc.a || unrecorded
+recorded libgcc.a || unrecorded
 printf 'libother-dev\t1\tamd64\tother\t1\n' >"$WORK/fields"
 run build cli "$WORK/out/none"
 refused "no licence is recorded for the Debian source package other"
-recorded libc.a || unrecorded
+recorded libgcc.a || unrecorded
 echo "License: something else" >"$WORK/doc/libc6-dev/copyright"
 run build cli "$WORK/out/none"
 refused "does not name 'lesser general public license'"
-recorded libc.a || unrecorded
+recorded libgcc.a || unrecorded
 must rm -f "${WORK:?}/doc/libc6-dev/copyright"
 run build cli "$WORK/out/none"
 refused "crt1.o (libc6-dev) has no licence"
 
+section "build: a desktop binary with libusb or glibc built in, whatever it names"
+good standard
+for file in libusb-1.0.a libc.a; do
+	recorded "$file" || unrecorded
+	run build standard "$WORK/out/none"
+	case $file in libusb*) name=libusb ;; *) name=glibc ;; esac
+	refused "the standard build has $name built in: the linker took code from $WORK/lib/$file"
+done
+
+section "build: a CLI binary with a library the compiler does not have"
+good cli
+recorded libgcc.a || unrecorded
+echo libresolv.so.2 >"$WORK/absent"
+run build cli "$WORK/out/none"
+refused "the build image does not have libresolv.so.2"
+must rm -f "${WORK:?}/absent"
+
 section "build: a desktop binary with a library that is not installed"
 good standard
-recorded libc.a libusb-1.0.a || unrecorded
+recorded libgcc.a || unrecorded
 printf '\tlibgtk-3.so.0 => not found\n' >"$WORK/loaded"
 run build standard "$WORK/out/none"
-refused "the loader does not find libwebkit2gtk-4.1.so.0"
-recorded libc.a libusb-1.0.a || unrecorded
+refused "the build image does not have libwebkit2gtk-4.1.so.0"
+recorded libgcc.a || unrecorded
 
 section "build: a desktop binary that fails its check"
 good standard
@@ -392,17 +486,12 @@ must info "$BACKENDS"
 run build standard "$WORK/out/bad"
 refused "lacks the production tag"
 
-section "build: no static libusb"
-good standard
-echo libusb-1.0.a >"$WORK/archive"
-run build standard "$WORK/out/none"
-refused "no static libusb"
-
 section "build: a desktop binary for another architecture"
 good standard
 GOARCH=arm64 run build standard "$WORK/out/cross"
 refused "not cross-compiled for arm64"
 
+recorded libc_nonshared.a libgcc.a || unrecorded
 for arch in amd64 arm64; do
 	for variant in cli cli-fips; do
 		section "build: $variant for $arch"
@@ -415,9 +504,9 @@ for arch in amd64 arm64; do
 		case $arch in arm64) cc=aarch64-linux-gnu-gcc ;; esac
 		has "with the compiler for it" "CC=$cc"$'\n'
 		has "with make build-cli" $'\n'"build-cli"$'\n'"XKEY_FIPS=$fips"$'\n'"CLI_TAGS=$BACKENDS"$'\n'
-		has "statically, with a map" "-extldflags '-static -Wl,-Map=$WORK/out/$variant-$arch.map'"
+		has "with glibc loaded at start, and a map" "-extldflags '-static-libgcc -Wl,-Map=$WORK/out/$variant-$arch.map'"
 		OUT=$(cat "$WORK/out/$variant-$arch.libraries")
-		eq "records the static libraries" $'static\tcrt1.o'"$LIBC"$'\nstatic\tlibc.a'"$LIBC"$'\nstatic\tlibusb-1.0.a'"$LIBUSB" "$OUT"
+		eq "records the static and the shared libraries" "$BUILT_IN$(external "$GLIBC")" "$OUT"
 	done
 done
 
