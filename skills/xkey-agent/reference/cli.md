@@ -904,7 +904,7 @@ Usage: `xkey device sync [flags]`
 | `--dry-run` | bool | false | Show what would be synced without applying |
 | `--oath` | bool | false | Sync OATH credentials |
 | `--passwords` | bool | false | Sync password entries |
-| `--timeout` | duration | 1m0s | Operation timeout |
+| `--timeout` | duration | 1m0s | Operation timeout; when not given, a password copy waits up to 2m0s for the phone, which may ask its user: xkey cannot skip that question, and without a yes no password is copied |
 | `--trust-store` | bool | false | Sync trust store certificates |
 
 ## xkey device sync-pull
@@ -922,7 +922,7 @@ Usage: `xkey device sync-pull [flags]`
 | `--dry-run` | bool | false | Show what would be pulled without applying |
 | `--oath` | bool | false | Pull OATH credentials |
 | `--passwords` | bool | false | Pull password entries |
-| `--timeout` | duration | 1m0s | Operation timeout |
+| `--timeout` | duration | 1m0s | Operation timeout; when not given, a password copy waits up to 2m0s for the phone, which may ask its user: xkey cannot skip that question, and without a yes no password is copied |
 | `--trust-store` | bool | false | Pull trust store certificates |
 
 ## xkey device sync-push
