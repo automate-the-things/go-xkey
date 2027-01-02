@@ -540,17 +540,15 @@ func (s *AutoFillService) SaveCredential(domain, username, password, title strin
 		entryTitle = domain
 	}
 
-	if err := s.addCredential(staticpw.StaticPassword{
-		Name:     domain + " (" + username + ")",
-		Title:    entryTitle,
-		Username: username,
-		Password: password,
-		URL:      "https://" + domain,
-	}, len(entries)); err != nil {
-		return nil, err
-	}
-
-	if err := s.auditCredentialWrite(opAutoFillSave, domain, username); err != nil {
+	if err := s.writeAudited(opAutoFillSave, domain, username, func() error {
+		return s.addCredential(staticpw.StaticPassword{
+			Name:     domain + " (" + username + ")",
+			Title:    entryTitle,
+			Username: username,
+			Password: password,
+			URL:      "https://" + domain,
+		}, len(entries))
+	}); err != nil {
 		return nil, err
 	}
 
@@ -613,11 +611,9 @@ func (s *AutoFillService) UpdateCredential(id, version, domain, username, passwo
 		return nil, ErrStaticPWReadOnly
 	}
 	pw.Password = password
-	if err := s.passwordSvc.store.Update(pw); err != nil {
-		return nil, err
-	}
-
-	if err := s.auditCredentialWrite(opAutoFillUpdate, domain, username); err != nil {
+	if err := s.writeAudited(opAutoFillUpdate, domain, username, func() error {
+		return s.passwordSvc.store.Update(pw)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -644,7 +640,7 @@ func (s *AutoFillService) CheckCredential(domain, username, password string) (*i
 	if login, differs := findLogin(entries, domain, username, password); login != nil {
 		result = &ipc.AutofillResult{Exists: true, PasswordDiffers: differs, ExistingID: login.ID, ExistingVersion: login.UpdatedAt}
 	}
-	if err := s.auditCredentialWrite(opAutoFillCheck, domain, username); err != nil {
+	if err := s.auditCredentialEvent(opAutoFillCheck, domain, username, nil); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -690,8 +686,9 @@ func (s *AutoFillService) checkDomainPolicy(domain string) error {
 	return nil
 }
 
-// auditCredentialWrite records a completed save or update.
-func (s *AutoFillService) auditCredentialWrite(op audit.OperationType, domain, username string) error {
+// auditCredentialEvent records a save, an update or a check, and the error of a
+// change that failed.
+func (s *AutoFillService) auditCredentialEvent(op audit.OperationType, domain, username string, failure error) error {
 	auditEnabled := s.policy.Load().AuditEnabled
 	if ep := s.enterprisePolicy.Load(); ep != nil && ep.ForceAudit {
 		auditEnabled = true
@@ -699,10 +696,27 @@ func (s *AutoFillService) auditCredentialWrite(op audit.OperationType, domain, u
 	if s.auditStore == nil || !auditEnabled {
 		return nil
 	}
-	return s.auditStore.LogServiceEvent(op, map[string]any{
+	details := map[string]any{
 		"domain":   domain,
 		"username": username,
-	})
+	}
+	if failure != nil {
+		details["error"] = failure.Error()
+	}
+	return s.auditStore.LogServiceEvent(op, details)
+}
+
+// writeAudited records the event of a change of the store and then makes the
+// change, so a change that cannot be recorded is not made. A change that fails
+// after its event is recorded a second time, with its error.
+func (s *AutoFillService) writeAudited(op audit.OperationType, domain, username string, write func() error) error {
+	if err := s.auditCredentialEvent(op, domain, username, nil); err != nil {
+		return err
+	}
+	if err := write(); err != nil {
+		return errors.Join(err, s.auditCredentialEvent(op, domain, username, err))
+	}
+	return nil
 }
 
 // addCredential stores pw under its name. The store derives an entry's ID from
