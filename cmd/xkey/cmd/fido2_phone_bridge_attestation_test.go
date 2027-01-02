@@ -60,7 +60,7 @@ func TestNewPhoneBridge_AttestDeviceAnswers(t *testing.T) {
 			isolatedListenHome(t)
 			if tt.fakeTPM {
 				original := resolvePhoneBridgeEnroller
-				resolvePhoneBridgeEnroller = func(bool, xkms.TrustedPlatformModule, string, string, *slog.Logger) (pairing.TPMEnroller, io.Closer, error) {
+				resolvePhoneBridgeEnroller = func(bool, xkms.TrustedPlatformModule, error, string, string, *slog.Logger) (pairing.TPMEnroller, io.Closer, error) {
 					return attestQuoteTPM{}, nil, nil
 				}
 				t.Cleanup(func() { resolvePhoneBridgeEnroller = original })

@@ -189,7 +189,7 @@ secrets. It is not a parallel implementation of any of those ceremonies.
 | `--force` | `false` | provision an already-initialized home |
 | `--pin-stdin` | `false` | user PIN, via `addPINFlags`/`resolvePINInput`, same as everywhere else in this feature |
 | `--so-pin-stdin` | `false` | SO PIN, via `addSOPINFlags`/`resolveSOPINInput`, same as `extension serve` |
-| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve` and fido2's `--storage barrier` mode |
+| `--barrier-password-stdin` / `--barrier-password-file` | `false` / `""` | barrier password, then `XKEY_BARRIER_PASSWORD`, then a terminal prompt, via `addBarrierPasswordFlags`/`resolveBarrierPassword`, same as `extension serve`. Both prompt on a terminal; `xkey fido2 --storage barrier` has the same flag names but no prompt |
 | `--chrome-profile-dir` | `""` | also calls `nativemsg.InstallProfileManifest` |
 | `--json` | `false` | machine-readable report |
 

@@ -15,11 +15,15 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -162,7 +166,7 @@ func TestStartBackgroundRefresh_SpawnsTheLoginWorker(t *testing.T) {
 
 	assert.Contains(t, out.String(), "Background refresh started for 'corp'")
 	assert.Contains(t, out.String(), "Log file: "+logFile)
-	assert.Contains(t, out.String(), "Use 'xkey oidc stop corp' to stop")
+	assert.Contains(t, out.String(), "xkey oidc stop corp --token-store "+shellQuote(tokenStore)+"\n")
 	waitForWorkerExit(t, getPIDFile(tokenStore, "corp"), logFile)
 
 	target, worker := parseWorkerArgs(t, *got)
@@ -237,6 +241,194 @@ func TestRunBackgroundWorker_RunsWhatTheLoginHandedIt(t *testing.T) {
 	status, err := loadRefreshStatus(tokenStore, "corp")
 	require.NoError(t, err)
 	assert.Equal(t, "no refresh token available", status.LastError)
+}
+
+// TestBackgroundWorkers_ALoginKeepsTheAWSRecord proves that a login named
+// "default" and the AWS provider of that name, whose PID files have the same
+// path, both keep their worker: each is listed, replaced and stopped alone.
+func TestBackgroundWorkers_ALoginKeepsTheAWSRecord(t *testing.T) {
+	type fixture struct {
+		awsFile, awsLog  string
+		awsPID, loginPID int
+		awsExited        <-chan error
+		newPID           func() int
+	}
+	login := func(t *testing.T) string {
+		t.Helper()
+		out, err := startNamedOIDCRefresh(t, "default", defaultOIDCTokenStorePath, filepath.Join(t.TempDir(), "login.log"))
+		require.NoError(t, err)
+		return out
+	}
+	start := func(t *testing.T) fixture {
+		t.Helper()
+		storesInOneDirectory(t)
+		f := fixture{newPID: longStandInWorker(t), awsFile: getAWSPIDFile("~/.xkey/aws-session", "us-east-1", "default"),
+			awsLog: filepath.Join(t.TempDir(), "aws.log")}
+		f.awsPID, f.awsExited = startWorkerProcess(t, withShellAsWorker(t), f.awsFile, "",
+			"oidc", "aws", "--background-worker", "--region", "us-east-1", "--log-file", f.awsLog, "--provider-name", "default")
+		login(t)
+		f.loginPID = f.newPID()
+		return f
+	}
+	keepsItsRecord := func(t *testing.T, f fixture) {
+		t.Helper()
+		assertStillRuns(t, f.awsExited)
+		recorded, err := os.ReadFile(f.awsFile)
+		require.NoError(t, err)
+		assert.Equal(t, strconv.Itoa(f.awsPID), string(recorded))
+	}
+
+	t.Run("status and stop", func(t *testing.T) {
+		f := start(t)
+		keepsItsRecord(t, f)
+		status := statusOfStore(t, defaultOIDCTokenStorePath)
+		assert.Contains(t, status, "Background Refresh Processes (2):")
+		assert.Contains(t, status, pidLine(f.awsPID))
+		assert.Contains(t, status, pidLine(f.loginPID))
+		assert.Contains(t, status, f.awsLog)
+		assert.Contains(t, status, "login.log")
+
+		cmd, out := storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, runOIDCStop(cmd, []string{"default"}))
+		assert.Contains(t, out.String(), "Stopped background refresh for 'default' (PID "+strconv.Itoa(f.loginPID)+")")
+		assert.Contains(t, out.String(), "the worker of 'xkey oidc aws' (PID "+strconv.Itoa(f.awsPID)+")")
+		keepsItsRecord(t, f)
+		cmd, out = storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, runOIDCStop(cmd, []string{"default"}))
+		assert.Contains(t, out.String(), "Stopped background refresh for 'default' (PID "+strconv.Itoa(f.awsPID)+")")
+		assertEnds(t, f.awsExited)
+		assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), "No background refresh processes running.")
+	})
+	t.Run("stop all", func(t *testing.T) {
+		f := start(t)
+		cmd, out := storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, cmd.Flags().Set("all", "true"))
+		require.NoError(t, runOIDCStop(cmd, nil))
+		assert.Contains(t, out.String(), "(PID "+strconv.Itoa(f.loginPID)+")")
+		assert.Contains(t, out.String(), "(PID "+strconv.Itoa(f.awsPID)+")")
+		assert.Contains(t, out.String(), "Stopped 2 background refresh process(es).")
+		assertEnds(t, f.awsExited)
+	})
+	t.Run("next login", func(t *testing.T) {
+		f := start(t)
+		assert.Contains(t, login(t), "Stopped the worker of the previous login (PID "+strconv.Itoa(f.loginPID)+")")
+		keepsItsRecord(t, f)
+		assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), pidLine(f.newPID()))
+	})
+	t.Run("removal of the AWS provider", func(t *testing.T) {
+		f := start(t)
+		require.NoError(t, saveOIDCConfig(getConfigPath(defaultOIDCTokenStorePath),
+			OIDCConfig{Providers: []OIDCProvider{{Name: "default", Type: OIDCProviderTypeAWS, AWSRegion: "us-east-1"}}}))
+		cmd, _ := storeCommand(t, defaultOIDCTokenStorePath)
+		require.NoError(t, runOIDCProvidersRemove(cmd, []string{"default"}))
+		assertEnds(t, f.awsExited)
+		assert.Contains(t, statusOfStore(t, defaultOIDCTokenStorePath), pidLine(f.loginPID))
+	})
+}
+
+// TestBackgroundWorkers_EachStoreHasItsOwnStatus runs the workers of two
+// stores in one directory. One refresh succeeds and the other fails, and
+// `oidc status` shows each store the result of its own worker.
+func TestBackgroundWorkers_EachStoreHasItsOwnStatus(t *testing.T) {
+	workers := runningWorkers(t)
+	ticks := withRefreshTicks(t)
+	stores := storesInOneDirectory(t)
+	session := oidcSession{issuer: "https://idp.example.com", clientID: "client"}
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("refresh_token") != "valid" {
+			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"next","expires_in":3600}`))
+	}))
+	defer idp.Close()
+	for i, refreshToken := range []string{"valid", "expired"} {
+		tokenStore := stores[i+1]
+		cmd, _ := storeCommand(t, tokenStore)
+		store, err := openOIDCTokenStore(cmd, tokenStore)
+		require.NoError(t, err)
+		seed := mustOIDCStoredToken(t, "", session.issuer, session.clientID, "access", refreshToken, "", time.Now().Add(time.Hour), nil)
+		defer seed.Destroy()
+		require.NoError(t, store.Save(seed))
+		require.NoError(t, startBackgroundRefresh(&bytes.Buffer{}, oidcBackgroundRefresh{
+			name: "corp", session: session, store: store, tokenEndpoint: idp.URL,
+			tokenStore: tokenStore, tokenStoreSet: true, logFile: filepath.Join(t.TempDir(), "refresh.log"), autoRefresh: 60,
+		}))
+
+		// One refresh of this worker, done here with the arguments it got.
+		_, worker := parseWorkerArgs(t, workers()[i].Args[1:])
+		stop := withRefreshLoopStop(t)
+		done := make(chan error, 1)
+		go func() { done <- runBackgroundWorker(worker, nil) }()
+		ticks <- time.Now()
+		stop()
+		require.NoError(t, <-done)
+	}
+
+	assert.Contains(t, statusOfStore(t, stores[1]), "Refreshes:    1 successful")
+	assert.Contains(t, statusOfStore(t, stores[2]), "(last error: refresh failed:")
+}
+
+// writeStatusFile writes the status file of an older version, which every
+// store of a directory shared.
+func writeStatusFile(t *testing.T, tokenStore string, refreshes int) {
+	t.Helper()
+	data, err := json.Marshal(&OIDCRefreshStatus{LastRefresh: time.Now(), RefreshCount: refreshes, LastStatus: "success"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(getPIDDir(tokenStore), "corp.status.json"), data, 0600))
+}
+
+// TestBackgroundWorkers_StatusOfAnOlderVersionIsRead proves that the status
+// an older worker writes is shown for its store, until the worker of the
+// default store, which still has that file, runs beside it.
+func TestBackgroundWorkers_StatusOfAnOlderVersionIsRead(t *testing.T) {
+	newPID := longStandInWorker(t)
+	stores := storesInOneDirectory(t)
+	pid, _ := startOldWorker(t, filepath.Join(getPIDDir(stores[1]), "corp.pid"), stores[1], "corp", "")
+	writeStatusFile(t, stores[1], 4)
+	assert.Contains(t, statusOfStore(t, stores[1]), "Refreshes:    4 successful")
+
+	_, err := startOIDCRefresh(t, stores[0], filepath.Join(t.TempDir(), "refresh.log"))
+	require.NoError(t, err)
+	writeStatusFile(t, stores[0], 7)
+	status := statusOfStore(t, stores[1])
+	assert.Contains(t, status, pidLine(pid))
+	assert.NotContains(t, status, "Refreshes:    7")
+	status = statusOfStore(t, stores[0])
+	assert.Contains(t, status, pidLine(newPID()))
+	assert.Contains(t, status, "Refreshes:    7 successful")
+}
+
+// TestStartBackgroundRefresh_NamesTheStoreInItsCommands runs the commands a
+// login prints through a shell: they name the store the login used, unless it
+// is the default one.
+func TestStartBackgroundRefresh_NamesTheStoreInItsCommands(t *testing.T) {
+	longStandInWorker(t)
+	stores := storesInOneDirectory(t)
+	spaced := filepath.Join(t.TempDir(), "my token's store")
+	for store, flag := range map[string][]string{
+		stores[0]: nil,
+		stores[2]: {"--token-store", stores[2]},
+		spaced:    {"--token-store", spaced},
+	} {
+		out, err := startOIDCRefresh(t, store, filepath.Join(t.TempDir(), "refresh.log"))
+		require.NoError(t, err)
+		var commands [][]string
+		for line := range strings.Lines(out) {
+			_, command, ok := strings.Cut(line, "xkey oidc ")
+			if !ok {
+				continue
+			}
+			words, err := exec.Command("sh", "-c", "printf '%s\\n' "+command).Output()
+			require.NoError(t, err, line)
+			commands = append(commands, strings.Split(strings.TrimSpace(string(words)), "\n"))
+		}
+		assert.Equal(t, [][]string{
+			append([]string{"status"}, flag...),
+			append([]string{"stop", "corp"}, flag...),
+		}, commands)
+	}
 }
 
 func TestRunBackgroundWorker_Refusals(t *testing.T) {

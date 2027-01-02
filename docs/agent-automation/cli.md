@@ -236,7 +236,9 @@ error (`ErrProvisionUserPINRequired`, `ErrProvisionSOPINRequired`,
 `ErrProvisionBarrierPasswordRequired`) naming which one — never a fallback
 to one of the other two. Standard input is one stream, so only one of the
 three flags above may read from it in a single invocation; supply the other
-two via file or environment variable.
+two another way: a PIN by its environment variable, the barrier password by
+file or environment variable. `xkey provision` has no flag that reads a PIN
+from a file.
 
 `--force` provisions an already-initialized home instead of refusing. It
 completes every step that still can run (PIN, FIDO2, PIV) and reports SSH key

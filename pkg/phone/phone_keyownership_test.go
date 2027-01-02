@@ -189,11 +189,11 @@ func TestClose_WaitsForInFlightRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneKeyBackendWithTransport: %v", err)
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
 	// Take a lease directly: that is precisely the window SendRequest holds
 	// open across its round trip, without needing a live phone to answer.
-	_, release, ok := backend.acquireSession()
+	_, release, ok := backend.acquireSession(backend.currentSession())
 	if !ok {
 		t.Fatal("acquireSession refused on a connected backend")
 	}
@@ -253,7 +253,7 @@ func TestAcquireSession_RefusedAfterClose(t *testing.T) {
 	if err := backend.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, _, ok := backend.acquireSession(); ok {
+	if _, _, ok := backend.acquireSession(backend.currentSession()); ok {
 		t.Fatal("acquireSession handed out a lease after Close")
 	}
 }
@@ -323,7 +323,7 @@ func TestClose_UnblocksRouterBeforeJoining(t *testing.T) {
 	}
 
 	// Enabling routing is only valid after Connect, which is what sets this.
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 	if err := backend.EnableBidirectional(nopRequestHandler{}); err != nil {
 		t.Fatalf("EnableBidirectional: %v", err)
 	}
@@ -459,7 +459,7 @@ func TestEnableBidirectional_IdempotentAndRefusedAfterClose(t *testing.T) {
 	if err := backend.EnableBidirectional(nopRequestHandler{}); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("EnableBidirectional before Connect: expected ErrNotConnected, got %v", err)
 	}
-	backend.connected.Store(true)
+	beginTestSession(t, backend, backend.transport)
 
 	if err := backend.EnableBidirectional(nopRequestHandler{}); err != nil {
 		t.Fatalf("first EnableBidirectional: %v", err)
@@ -526,6 +526,8 @@ func TestReusedConfigDoesNotShareAnOwnedKey(t *testing.T) {
 		t.Fatal("both backends own the same key: the config was mutated and the key leaked into the next construction")
 	}
 
+	beginTestSession(t, second, t2)
+
 	// Closing the first must not touch the second's key.
 	if err := first.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
@@ -538,7 +540,7 @@ func TestReusedConfigDoesNotShareAnOwnedKey(t *testing.T) {
 	}
 
 	// The second is still usable, which is the property that matters.
-	if _, release, ok := second.acquireSession(); !ok {
+	if _, release, ok := second.acquireSession(second.currentSession()); !ok {
 		t.Fatal("second backend unusable after the first was closed")
 	} else {
 		release()
