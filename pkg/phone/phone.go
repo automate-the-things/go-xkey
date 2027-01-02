@@ -800,9 +800,9 @@ const (
 // pairedPhoneScanner is implemented by a BLECapableTransport whose scan can go
 // on after the first phone. A transport without it is scanned with Scan.
 type pairedPhoneScanner interface {
-	// ScanUntil returns every phone found within the scan time. It ends early
+	// scanUntil returns every phone found within the scan time. It ends early
 	// when it finds the phone at address, and an empty address is none.
-	ScanUntil(ctx context.Context, address string) ([]ScanResult, error)
+	scanUntil(ctx context.Context, address string) ([]ScanResult, error)
 }
 
 // phoneCandidate is a phone to connect to.
@@ -1257,7 +1257,7 @@ func (b *PhoneKeyBackend) scanDevices(ctx context.Context, bleTransport BLECapab
 		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
 		defer cancel()
 	}
-	devices, err = scanner.ScanUntil(ctx, saved)
+	devices, err = scanner.scanUntil(ctx, saved)
 	endedEarly := saved != "" && slices.ContainsFunc(devices, func(device ScanResult) bool {
 		return strings.EqualFold(device.Address, saved)
 	})

@@ -359,9 +359,9 @@ func (t *BLETransport) ScanAll(ctx context.Context) ([]ScanResult, error) {
 	return t.ScanWithOptions(ctx, false)
 }
 
-// ScanUntil searches for all xKey devices until timeout, or until the one with
+// scanUntil searches for all xKey devices until timeout, or until the one with
 // address is found. With an empty address it does what ScanAll does.
-func (t *BLETransport) ScanUntil(ctx context.Context, address string) ([]ScanResult, error) {
+func (t *BLETransport) scanUntil(ctx context.Context, address string) ([]ScanResult, error) {
 	return t.scan(ctx, func(device ScanResult) bool {
 		return address != "" && strings.EqualFold(device.Address, address)
 	})
