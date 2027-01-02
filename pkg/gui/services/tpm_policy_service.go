@@ -393,7 +393,9 @@ func (s *TPMPolicyService) UpdatePolicy(name string) (retVal *TPMPolicyInfo, ret
 // the PCR values referenceValues, a signed CoRIM, predicts the platform will
 // hold once the images it describes are booted, and re-approves the policy.
 // The CoRIM must verify under the reference signer the TPM policy service is
-// configured with.
+// configured with: xkmsd's, or for the local TPM the one
+// localtpm.ReferenceSignerFile names in xKey's data directory. Without a
+// signer the update is refused and changes nothing.
 func (s *TPMPolicyService) UpdateBranch(name, branch string, referenceValues []byte) (retVal *TPMPolicyInfo, retErr error) {
 	defer s.recoverPanic("UpdateBranch", &retErr)
 	return s.changePolicy(name, func(b tpmPolicyBackend, ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
