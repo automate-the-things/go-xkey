@@ -1,6 +1,6 @@
 # SSH — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ssh` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -62,6 +62,12 @@ directly — only the SDK.
   `ErrSSHConsoleNotConfigured`, `ErrSSHConsoleProfileNotFound`,
   `ErrSSHConsoleMissingAlias`, `ErrSSHConsoleInvalidToken`,
   `ErrSSHConsoleSessionStoreNotSet`.
+- `SSHHostKeyService` — lists and removes the host keys the app has pinned
+  in the local store (`ListHostKeys`, `RemoveHostKey`).
+  `NewSSHHostKeyService(embedded sshclient.Client) *SSHHostKeyService`.
+  Types: `SSHHostKeyInfo`. Errors: `SSHHostKeyMissingHostError`,
+  `ErrSSHUnavailable`. It is not bound to the window, so the app does
+  not show it.
 - `SSHLocalService` — thin Wails wrapper over `pkg/sshlocal`.
   `NewSSHLocalService() *SSHLocalService`. Types: `SSHConfigHostEntry`,
   `SSHLocalKeyInfo`.
@@ -87,10 +93,15 @@ directly — only the SDK.
   barrier-routed and plain-engine forms — see
   [architecture.md](architecture.md#shape-chosen-one-shared-storage-resolver-routed-by-barrier-state).
 - Once a barrier root key exists, the CLI opens the SSH store only inside
-  the barrier, with the barrier password; a missing password or a
+  the barrier; a needed password that is missing or a
   barrier that does not open is `ErrBarrierStoreOpenFailed`, never a plain
   store (`xkeySSHBackend`,
-  `ssh.go`). The password is read once per command (`sshBarrierPassword`).
+  `ssh.go`). The password is read once per command (`sshBarrierPassword`),
+  and for a `tpm2` barrier only when it was made with one and no TPM
+  auto-unseal policy opens it (`openBarrier`, `barrier_store.go`).
+- `connect`, `console` and `keys import` of an encrypted key off a terminal
+  refuse `--barrier-password-stdin` for every kind of barrier, without one,
+  and with a server (`refuseSSHStdinConflict`, `ssh.go`).
 - `connect` and `console` take a target for a plain hostname only when no
   profile has that name; a store that cannot be opened or read is an error
   (`lookupSSHProfile`, `ssh_connect.go`).
@@ -111,8 +122,9 @@ directly — only the SDK.
   A key-less invocation always falls through to local/passthrough rather
   than erroring.
 - `SSHConsoleService`'s issued tickets are **single-use**: `resolve`
-  deletes the ticket from its map on first lookup, and unclaimed tickets
-  are purged after `consoleTicketTTL` (2 minutes).
+  deletes the ticket from its map on first lookup. It refuses a ticket
+  older than `consoleTicketTTL` (2 minutes), and `issueTicket` removes such
+  tickets when it issues the next one.
 - `SSHConsoleService.hostKeyPolicy` and `SSHConnectService.strictPolicy`
   both default to `"ask"`; `knownHostsPolicy` on both defaults to
   `"barrier"` — chosen so a fresh install's first connection raises a
@@ -129,7 +141,7 @@ directly — only the SDK.
 | Environment | `XKMSD_TLS_CA`, `XKMSD_TLS_CERT`, `XKMSD_TLS_KEY` | `sshClient` (CLI) — server trust and mTLS client credential on TLS transports |
 | Environment / config file | `XKMSD_SERVER_NAME`, then `xkmsd.server_name` | `resolveXKMSdServerName` (CLI) — names a server reached without TLS, so the login `xkey auth login` stored for it is found |
 | Config file | `xkmsd.tls_ca_file` | `resolveXKMSdTLSCAFile` (CLI) — CA bundle used when neither `--tls-ca` nor `XKMSD_TLS_CA` is set |
-| Config file | `xkmsd.address` | `sshClient` (CLI) — same effect as `XKMSD_URL`, lower precedence. A config file has no `xkmsd_url` key: the global viper's `xkmsd_url` is bound only to `--xkmsd-url` (`cmd/xkey/cmd/root.go:250`) |
+| Config file | `xkmsd.address` | `sshClient` (CLI) — same effect as `XKMSD_URL`, lower precedence. A config file has no `xkmsd_url` key: the global viper's `xkmsd_url` is bound only to `--xkmsd-url` (`cmd/xkey/cmd/root.go:251`) |
 | Config file | `State.StorageEngine` (`pkg/config`) | `xkeySSHStorageEngineKind` — selects `file`/`pebble`/`memory` for the plain-engine store; defaults to `file` |
 | Environment | `SSH_AUTH_SOCK` | `sshlocal.ListLocalKeys`, `ResolveLocalSigners` (via the SDK) — system agent socket |
 | Environment | `TERM` | `runSSHConsole` (CLI) — terminal type sent to the remote PTY; falls back to `xterm-256color` |
@@ -148,12 +160,12 @@ restore a choice across restarts happens entirely on the frontend side,
 outside this module's Go surface.
 
 ## Known gaps
-- **Local, encrypted PEM import is CLI/embedded-only.** Root docs note
-  encrypted PEM import over remote transports is not supported (no
-  passphrase channel); the xkey CLI's `ssh keys import` reads the
-  passphrase via `sshPassphraseProvider` (terminal, no echo, or stdin) but
-  this only works against the embedded transport, not a `--server`
-  target.
+- **Encrypted PEM import does not work over every transport.** The xkey
+  CLI's `ssh keys import` reads the passphrase via `sshPassphraseProvider`
+  (terminal, no echo, or stdin). The local store, `http(s)://` and
+  `quic://` servers take it. The `grpc(s)://`, `unix://` and `mcp(s)://`
+  clients have no passphrase field and do not send it, so an encrypted PEM
+  is refused there.
 
 ## Tests
 
@@ -171,12 +183,16 @@ outside this module's Go surface.
   bookkeeping (register/watch/`StopAll`).
 - `pkg/gui/services/ssh_console_service_test.go` — ticket issuance,
   policy defaults, session save/list/delete, and token resolution.
+- `pkg/gui/services/ssh_hostkey_service_test.go` — host-key list and
+  remove, an empty list, missing client, empty host, a host without a pin,
+  store errors, and a removed pin that is asked for again.
 - `pkg/gui/services/ssh_console_e2e_test.go` — a fresh
   `SSHConsoleService` (default policies, empty pin store) driven through a
   real WebSocket client and an in-process SSH server, so it covers first
   contact on a fresh install, which a test that pre-pins the host does not.
 - `cmd/xkey/cmd/ssh_cmds_test.go` — every `keys`/`host-keys`/
-  `authorized-keys` verb, success and error cases.
+  `authorized-keys` verb, success and error cases. A successful
+  `keys import` is in `ssh_import_test.go`.
 - `cmd/xkey/cmd/ssh_connect_test.go` — `resolveSSHConnect` /
   `buildLocalSSHArgs` resolution logic (profile merge, `--local`
   inference, target parsing).

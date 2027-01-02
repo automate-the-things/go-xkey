@@ -18,6 +18,9 @@
 package xkey
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,10 +252,10 @@ func TestCLI_PasswordAdd(t *testing.T) {
 	dataDir := SetupCleanEnvironment(t)
 	storePath := filepath.Join(dataDir, "passwords")
 
-	stdout := RunXKeyExpectSuccess(t, binary, "",
+	stdout := RunXKeyExpectSuccess(t, binary, "s3cret!",
 		"password", "add",
 		"--name", "TestPW",
-		"--password", "s3cret!",
+		"--password-stdin",
 		"--store", storePath)
 
 	if !strings.Contains(stdout, "Added password: TestPW") {
@@ -268,10 +271,10 @@ func TestCLI_PasswordGet(t *testing.T) {
 	storePath := filepath.Join(dataDir, "passwords")
 
 	// Add password.
-	RunXKeyExpectSuccess(t, binary, "",
+	RunXKeyExpectSuccess(t, binary, "s3cret!",
 		"password", "add",
 		"--name", "TestPW",
-		"--password", "s3cret!",
+		"--password-stdin",
 		"--store", storePath)
 
 	// Get password.
@@ -292,10 +295,10 @@ func TestCLI_PasswordList(t *testing.T) {
 	storePath := filepath.Join(dataDir, "passwords")
 
 	// Add password.
-	RunXKeyExpectSuccess(t, binary, "",
+	RunXKeyExpectSuccess(t, binary, "s3cret!",
 		"password", "add",
 		"--name", "TestPW",
-		"--password", "s3cret!",
+		"--password-stdin",
 		"--store", storePath)
 
 	// List passwords.
@@ -316,10 +319,10 @@ func TestCLI_PasswordDelete(t *testing.T) {
 	storePath := filepath.Join(dataDir, "passwords")
 
 	// Add password.
-	RunXKeyExpectSuccess(t, binary, "",
+	RunXKeyExpectSuccess(t, binary, "s3cret!",
 		"password", "add",
 		"--name", "TestPW",
-		"--password", "s3cret!",
+		"--password-stdin",
 		"--store", storePath)
 
 	// Remove password.
@@ -341,14 +344,20 @@ func TestCLI_PasswordDelete(t *testing.T) {
 	}
 }
 
-// TestCLI_Password_EncryptionVerified documents the storage behavior of the
+// storedRecord is a record in a file of the store. The store keeps the entry as
+// base64 text in the body, which encoding/json decodes.
+type storedRecord struct {
+	Body []byte `json:"body"`
+}
+
+// TestCLI_Password_StorageFormat documents the storage behavior of the
 // static password store. The default BackendStore serializes passwords as
 // JSON. This test verifies that the raw file on disk reflects the expected
 // behavior: without a barrier protecting the store, the password value is
 // present in cleartext in the JSON file. At-rest confidentiality comes from
 // the xkey barrier (`xkey barrier init`), the same mechanism the OATH and
 // FIDO2 stores use -- there is no separate field-level encryption wrapper.
-func TestCLI_Password_EncryptionVerified(t *testing.T) {
+func TestCLI_Password_StorageFormat(t *testing.T) {
 	binary := getOrBuildBinary(t)
 	dataDir := SetupCleanEnvironment(t)
 	storePath := filepath.Join(dataDir, "passwords")
@@ -356,10 +365,10 @@ func TestCLI_Password_EncryptionVerified(t *testing.T) {
 	secretValue := "s3cret!TopSecret"
 
 	// Add a password with a known value.
-	RunXKeyExpectSuccess(t, binary, "",
+	RunXKeyExpectSuccess(t, binary, secretValue,
 		"password", "add",
 		"--name", "EncTest",
-		"--password", secretValue,
+		"--password-stdin",
 		"--store", storePath)
 
 	// Walk the store directory to find JSON files containing the password data.
@@ -381,6 +390,15 @@ func TestCLI_Password_EncryptionVerified(t *testing.T) {
 			return readErr
 		}
 		content := string(data)
+		// A file of a record has the key of the record before its JSON object.
+		// The other files of the store have no object.
+		if start := bytes.IndexByte(data, '{'); start >= 0 {
+			var record storedRecord
+			if decodeErr := json.NewDecoder(bytes.NewReader(data[start:])).Decode(&record); decodeErr != nil {
+				return fmt.Errorf("record in %s: %w", path, decodeErr)
+			}
+			content += string(record.Body)
+		}
 		if strings.Contains(content, "EncTest") {
 			found = true
 			if strings.Contains(content, secretValue) {

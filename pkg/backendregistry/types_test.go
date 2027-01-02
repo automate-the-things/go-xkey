@@ -193,6 +193,32 @@ func TestRegisteredBackend_State_ConcurrentAccess(t *testing.T) {
 		"expected ready or sealed, got %s", state.String())
 }
 
+func TestRegisteredBackend_Metadata(t *testing.T) {
+	t.Parallel()
+
+	b := &RegisteredBackend{ID: "token"}
+	assert.Nil(t, b.MetadataSnapshot())
+	b.UpdateMetadata(map[string]string{"module_id": "module"})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			b.UpdateMetadata(map[string]string{"slot": "0", "label": "a"})
+			b.UpdateMetadata(map[string]string{"slot": "1", "label": "b"})
+		}
+	}()
+	labels := map[string]string{"": "", "0": "a", "1": "b"}
+	for range 1000 {
+		snapshot := b.MetadataSnapshot()
+		assert.Equal(t, labels[snapshot["slot"]], snapshot["label"])
+		snapshot["module_id"] = "changed"
+	}
+	<-done
+
+	assert.Equal(t, map[string]string{"module_id": "module", "slot": "1", "label": "b"}, b.MetadataSnapshot())
+}
+
 func TestRegisteredBackend_HasCapability(t *testing.T) {
 	t.Parallel()
 

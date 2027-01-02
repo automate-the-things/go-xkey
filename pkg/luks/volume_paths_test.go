@@ -107,7 +107,7 @@ func TestCopyDir_NestedTreeAndFailurePropagation(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a", "b", "leaf.txt"), []byte("leaf"), 0640))
 	require.NoError(t, os.MkdirAll(dst, 0700))
 
-	require.NoError(t, copyDir(src, dst))
+	require.NoError(t, copyDir(src, dst, nil))
 
 	for path, want := range map[string]string{
 		"top.txt":      "top",
@@ -125,7 +125,7 @@ func TestCopyDir_NestedTreeAndFailurePropagation(t *testing.T) {
 
 	// A missing nested source directory must surface as an error rather than
 	// silently copying a partial tree.
-	assert.Error(t, copyDir(filepath.Join(src, "does-not-exist"), dst))
+	assert.Error(t, copyDir(filepath.Join(src, "does-not-exist"), dst, nil))
 }
 
 func TestWrappedAndMessageErrors(t *testing.T) {
@@ -156,7 +156,7 @@ func TestCopyDir_DestinationBlockedByFile(t *testing.T) {
 	// A regular file occupies the path where the sub-directory must go.
 	require.NoError(t, os.WriteFile(filepath.Join(dst, "sub"), []byte("blocker"), 0600))
 
-	assert.Error(t, copyDir(src, dst), "a blocked destination directory must abort the copy")
+	assert.Error(t, copyDir(src, dst, nil), "a blocked destination directory must abort the copy")
 }
 
 func TestCopyDir_FileCopyFailurePropagates(t *testing.T) {
@@ -170,7 +170,7 @@ func TestCopyDir_FileCopyFailurePropagates(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "entry"), []byte("payload"), 0600))
 	require.NoError(t, os.MkdirAll(filepath.Join(dst, "entry"), 0700))
 
-	assert.Error(t, copyDir(src, dst), "a file that cannot be written must abort the copy")
+	assert.Error(t, copyDir(src, dst, nil), "a file that cannot be written must abort the copy")
 }
 
 // TestChownHelpers_NoopWhenNotElevated verifies the best-effort ownership

@@ -183,7 +183,7 @@ func TestNewMessageRouter_NilLogger(t *testing.T) {
 	transport, _ := newPipeTransports()
 	initiator, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(transport, initiator, nil, nil)
+	router := NewMessageRouter(NewNoiseChannel(transport, initiator), nil, nil)
 	require.NotNil(t, router)
 	assert.NotNil(t, router.logger)
 	assert.NotNil(t, router.pending)
@@ -201,7 +201,7 @@ func TestNewMessageRouter_WithLogger(t *testing.T) {
 	initiator, _ := setupHandshakedNoiseSessions(t)
 	logger := testLogger()
 
-	router := NewMessageRouter(transport, initiator, nil, logger)
+	router := NewMessageRouter(NewNoiseChannel(transport, initiator), nil, logger)
 	require.NotNil(t, router)
 	assert.NotNil(t, router.logger)
 }
@@ -218,7 +218,7 @@ func TestMessageRouter_SendRequest_Response(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -293,7 +293,7 @@ func TestMessageRouter_InboundRequest(t *testing.T) {
 		},
 	}
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, handler, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), handler, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -360,7 +360,7 @@ func TestMessageRouter_InboundRequest_WipesEncodedResult(t *testing.T) {
 		},
 	}
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, handler, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), handler, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -395,7 +395,7 @@ func TestMessageRouter_Stop_CancelsPending(t *testing.T) {
 	initiatorTransport, _ := newPipeTransports()
 	initiatorSession, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 
 	// Send a request that will never get a response because nobody is
@@ -444,7 +444,7 @@ func TestMessageRouter_NilHandler_InboundRequest(t *testing.T) {
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
 	// No handler: nil.
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -510,7 +510,7 @@ func TestMessageRouter_InvalidDecrypt(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -563,7 +563,7 @@ func TestMessageRouter_ContextCancel(t *testing.T) {
 	initiatorTransport, _ := newPipeTransports()
 	initiatorSession, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -589,7 +589,7 @@ func TestMessageRouter_SendRequest_Closed(t *testing.T) {
 	transport, _ := newPipeTransports()
 	session, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(transport, session, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, testLogger())
 	router.Start()
 	router.Stop()
 
@@ -611,7 +611,7 @@ func TestMessageRouter_Stop_Idempotent(t *testing.T) {
 	transport, _ := newPipeTransports()
 	session, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(transport, session, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, testLogger())
 	router.Start()
 
 	// Stop multiple times; should not panic.
@@ -633,7 +633,7 @@ func TestMessageRouter_UnknownResponseID(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -695,7 +695,7 @@ func TestMessageRouter_InvalidJSON(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -758,7 +758,7 @@ func TestMessageRouter_InboundRequest_NilResponse(t *testing.T) {
 		},
 	}
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, handler, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), handler, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -881,7 +881,7 @@ func TestMessageRouter_TransportError(t *testing.T) {
 	// Set the transport to return an error on Receive.
 	initiatorTransport.recvErr = errMockRecv
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, slog.Default())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, slog.Default())
 	router.Start()
 	defer router.Stop()
 
@@ -899,6 +899,78 @@ func TestMessageRouter_TransportError(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// failingPipe is a mockPipeTransport whose blocked read fails on demand.
+type failingPipe struct {
+	*mockPipeTransport
+	fail chan error
+}
+
+func (f *failingPipe) Receive(context.Context) ([]byte, error) {
+	select {
+	case msg := <-f.recvCh:
+		return msg, nil
+	case err := <-f.fail:
+		return nil, err
+	}
+}
+
+// TestMessageRouter_ReceiveFailureFailsEveryRequest proves a transport that
+// can no longer be read fails the pending request and every later one with
+// its cause, without waiting for their contexts.
+func TestMessageRouter_ReceiveFailureFailsEveryRequest(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	desktop, remote := newPipeTransports()
+	session, _ := setupHandshakedNoiseSessions(t)
+	transport := &failingPipe{mockPipeTransport: desktop, fail: make(chan error, 1)}
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, testLogger())
+	router.Start()
+
+	pending := make(chan error, 1)
+	go func() {
+		_, err := router.SendRequest(context.Background(), pairingproto.NewRequest(pairingproto.MethodPing, nil))
+		pending <- err
+	}()
+	<-remote.recvCh
+	transport.fail <- errMockRecv
+
+	select {
+	case err := <-pending:
+		require.ErrorIs(t, err, errMockRecv)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pending request still waits on a dead transport")
+	}
+	_, err := router.SendRequest(context.Background(), pairingproto.NewRequest(pairingproto.MethodPing, nil))
+	require.ErrorIs(t, err, errMockRecv)
+	assert.Empty(t, remote.recvCh, "nothing may be sent on a dead transport")
+	require.True(t, router.StopAndJoin(time.Second))
+}
+
+// TestMessageRouter_StopIsNotAFailure proves the read error a plain Stop
+// causes is not the cause a later request gets.
+func TestMessageRouter_StopIsNotAFailure(t *testing.T) {
+	if !noiseOutsideFIPS(t) {
+		return
+	}
+	t.Parallel()
+
+	desktop, _ := newPipeTransports()
+	session, _ := setupHandshakedNoiseSessions(t)
+	transport := &failingPipe{mockPipeTransport: desktop, fail: make(chan error, 1)}
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, testLogger())
+	router.Start()
+
+	router.Stop()
+	transport.fail <- errMockRecv
+	require.True(t, router.StopAndJoin(5*time.Second))
+
+	_, err := router.SendRequest(context.Background(), pairingproto.NewRequest(pairingproto.MethodPing, nil))
+	require.ErrorIs(t, err, pairingproto.ErrBackendClosed)
+}
+
 // TestMessageRouter_ConcurrentSendRequests verifies that multiple concurrent
 // SendRequest calls are correctly multiplexed and each gets the right response.
 func TestMessageRouter_ConcurrentSendRequests(t *testing.T) {
@@ -910,7 +982,7 @@ func TestMessageRouter_ConcurrentSendRequests(t *testing.T) {
 	initiatorTransport, remoteTransport := newPipeTransports()
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -1024,7 +1096,7 @@ func TestNewMessageRouterWithNotifier(t *testing.T) {
 	session, _ := setupHandshakedNoiseSessions(t)
 	notifier := &testNotifier{}
 
-	router := NewMessageRouterWithNotifier(transport, session, nil, notifier, nil)
+	router := NewMessageRouterWithNotifier(NewNoiseChannel(transport, session), nil, notifier, nil)
 	require.NotNil(t, router)
 	assert.NotNil(t, router.biometricHandler)
 }
@@ -1040,7 +1112,7 @@ func TestNewMessageRouterWithNotifier_NilNotifier(t *testing.T) {
 	transport, _ := newPipeTransports()
 	session, _ := setupHandshakedNoiseSessions(t)
 
-	router := NewMessageRouterWithNotifier(transport, session, nil, nil, nil)
+	router := NewMessageRouterWithNotifier(NewNoiseChannel(transport, session), nil, nil, nil)
 	require.NotNil(t, router)
 	assert.Nil(t, router.biometricHandler)
 }
@@ -1056,7 +1128,7 @@ func TestMessageRouter_SetBiometricHandler(t *testing.T) {
 	session, _ := setupHandshakedNoiseSessions(t)
 	notifier := &testNotifier{}
 
-	router := NewMessageRouter(transport, session, nil, nil)
+	router := NewMessageRouter(NewNoiseChannel(transport, session), nil, nil)
 	assert.Nil(t, router.biometricHandler)
 
 	handler := NewBiometricPendingHandler(notifier, nil)
@@ -1076,7 +1148,7 @@ func TestMessageRouter_BiometricPendingNotification(t *testing.T) {
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
 	notifier := &testNotifier{}
-	router := NewMessageRouterWithNotifier(initiatorTransport, initiatorSession, nil, notifier, testLogger())
+	router := NewMessageRouterWithNotifier(NewNoiseChannel(initiatorTransport, initiatorSession), nil, notifier, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -1129,7 +1201,7 @@ func TestMessageRouter_BiometricPendingNotification_NoHandler(t *testing.T) {
 	initiatorSession, remoteSession := setupHandshakedNoiseSessions(t)
 
 	// No biometric handler.
-	router := NewMessageRouter(initiatorTransport, initiatorSession, nil, testLogger())
+	router := NewMessageRouter(NewNoiseChannel(initiatorTransport, initiatorSession), nil, testLogger())
 	router.Start()
 	defer router.Stop()
 
@@ -1212,7 +1284,7 @@ func TestMessageRouter_BiometricPendingNotification_RequestHandlerNotCalled(t *t
 		},
 	}
 
-	router := NewMessageRouterWithNotifier(initiatorTransport, initiatorSession, handler, notifier, testLogger())
+	router := NewMessageRouterWithNotifier(NewNoiseChannel(initiatorTransport, initiatorSession), handler, notifier, testLogger())
 	router.Start()
 	defer router.Stop()
 

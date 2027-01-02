@@ -37,6 +37,19 @@ func (e *SSHHostKeyMissingHostError) Error() string {
 	return "ssh_hostkey_service: host is required"
 }
 
+// SSHAuthorizedKeyInvalidError indicates the line that is to be added is not a
+// public key in the authorized_keys format. It does not repeat the line.
+type SSHAuthorizedKeyInvalidError struct {
+	Err error
+}
+
+func (e *SSHAuthorizedKeyInvalidError) Error() string {
+	return "ssh_authorizedkey_service: not a valid SSH public key: " + e.Err.Error()
+}
+
+// Unwrap returns why the line was refused.
+func (e *SSHAuthorizedKeyInvalidError) Unwrap() error { return e.Err }
+
 // renameInterruptedError refuses the rename of a password folder, because an
 // earlier rename may have stopped halfway and this process has no record of what
 // that one has moved. It matches errStaticPWRenameInterrupted.
@@ -290,6 +303,14 @@ var (
 	// required region.
 	ErrOIDCAWSRegionRequired = errors.New("oidc_service: aws_region is required")
 
+	// errOIDCAWSNoTokens indicates that an action needs stored OIDC tokens, which
+	// an AWS provider does not have.
+	errOIDCAWSNoTokens = errors.New("oidc_service: an AWS sign-in has no OIDC tokens")
+
+	// errOIDCAWSSignInRequired indicates that the auto-refresh of an AWS
+	// provider starts only with a sign-in.
+	errOIDCAWSSignInRequired = errors.New("oidc_service: sign in to AWS again to start auto-refresh")
+
 	// ErrOIDCCallbackFailed indicates the OAuth2 callback failed.
 	ErrOIDCCallbackFailed = errors.New("oidc_service: callback failed")
 
@@ -532,6 +553,16 @@ var (
 	// ErrBarrierSealed reports that start-up work was refused because the
 	// barrier is sealed.
 	ErrBarrierSealed = errors.New("barrier_service: barrier is sealed")
+
+	// ErrBarrierCredentialNotVerified reports that a credential change was
+	// stopped because the barrier is bound to the user PIN and the current
+	// credential does not open it.
+	ErrBarrierCredentialNotVerified = errors.New("barrier_service: current credential does not open the barrier")
+
+	// ErrBarrierBindingUnreadable reports that the barrier's record of its
+	// binding to the user PIN cannot be read or holds an unknown value. It
+	// is not the same as a barrier with no record.
+	ErrBarrierBindingUnreadable = errors.New("barrier_service: PIN binding record is unreadable")
 )
 
 // ErrBarrierStrategyUnavailable indicates the selected barrier strategy
@@ -599,6 +630,11 @@ var (
 	// invalid PIN both contradicts them and hides storage corruption behind
 	// credential retries.
 	ErrAppLockStorageCorrupt = errors.New("app_lock: encrypted storage is corrupt - the PIN was not checked")
+
+	// ErrAppLockBarrierUnknown reports that it cannot be found out whether a
+	// barrier exists, so there is no knowing which credential opens the app.
+	// The app stays locked and no unlock attempt is spent.
+	ErrAppLockBarrierUnknown = errors.New("app_lock: encrypted storage cannot be read - the app stays locked")
 
 	// ErrAppLockPostUnsealFailed reports that the PIN unsealed the barrier
 	// but the services behind it (e.g. the audit sink) failed to start, so

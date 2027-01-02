@@ -20,10 +20,8 @@
 // again. Run it with XKMS_SRC=<go-xkms checkout> make
 // integration-test-xkmsd-live-pairing.
 //
-// Unlike the other suites under test/xkmsd, this one never skips: a missing
-// XKMS_SRC, SoftHSM or binary, a failed unseal, and the upstream
-// ErrBarrierUninitialized fault of go-xkms v0.67.0-alpha all fail it, with
-// the reason.
+// Like the other suites under test/xkmsd, this one never skips: a missing
+// XKMS_SRC, SoftHSM or binary, or a failed unseal, fails it with the reason.
 package livepairing
 
 import (
@@ -108,11 +106,20 @@ func run(m *testing.M) (code int, err error) {
 		}
 	}
 
+	// xkmsd keeps sign-up closed by default: go-xkms pkg/config
+	// WebAuthnConfig.AllowPublicRegistration unset means false, so the server
+	// refuses to register an unknown email (403 registration_refused), and the
+	// config xkmsdtest writes does not set it. This suite signs up its own user with `xkey auth register`; the
+	// restarts start xkmsd from this process too and inherit the setting, so open
+	// registration for this test daemon only, through the XKMS_ override
+	// xkmsd's config loader reads from the environment it inherits from this
+	// process.
+	if err := os.Setenv("XKMS_WEBAUTHN_ALLOW_PUBLIC_REGISTRATION", "true"); err != nil {
+		return 0, err
+	}
+
 	server, err := startDaemon(xkmsd, filepath.Join(work, "xkmsd"))
 	if err != nil {
-		if errors.Is(err, xkmsdtest.ErrBarrierUninitialized) {
-			return 0, fmt.Errorf("%s: %w", upstreamUnsealFault, err)
-		}
 		return 0, err
 	}
 	suite.server = server
@@ -131,11 +138,3 @@ func run(m *testing.M) (code int, err error) {
 	}
 	return code, nil
 }
-
-// upstreamUnsealFault names the known go-xkms v0.67.0-alpha fault the suite
-// fails on, where the other suites skip: xkmsd's sealed window answers
-// barrier status with "initialized":true but no "initialized_at", so
-// xkmsdtest.OpenBarrier reports ErrBarrierUninitialized and xkmsdtest.Start
-// fails before any test runs. row/18-pin-bump moves go.mod to a go-xkms
-// expected to fix it.
-const upstreamUnsealFault = "upstream go-xkms fault (v0.67.0-alpha): the sealed window reports barrier status without initialized_at, so xkmsdtest cannot unseal xkmsd; this suite fails on it and never skips"

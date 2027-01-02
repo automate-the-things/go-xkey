@@ -28,9 +28,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 )
 
-// newGeneration builds the transport, session and protected key a completed
+// newGeneration builds the transport, channel and protected key a completed
 // Connect would hand to publishConnection.
-func newGeneration(t *testing.T) (*phone.BLETransport, *bootstrap.NoiseSession, *bootstrap.NoiseStaticKey) {
+func newGeneration(t *testing.T) (*phone.BLETransport, pairing.Channel, *bootstrap.NoiseStaticKey) {
 	t.Helper()
 
 	key, err := bootstrap.GenerateNoiseStaticKey()
@@ -44,7 +44,8 @@ func newGeneration(t *testing.T) (*phone.BLETransport, *bootstrap.NoiseSession, 
 	if err != nil {
 		t.Fatalf("NewNoiseSession: %v", err)
 	}
-	return &phone.BLETransport{}, session, key
+	transport := &phone.BLETransport{}
+	return transport, pairing.NewNoiseChannel(transport, session), key
 }
 
 // publishGeneration drives Connect's own publication step and returns the
@@ -52,12 +53,45 @@ func newGeneration(t *testing.T) (*phone.BLETransport, *bootstrap.NoiseSession, 
 func publishGeneration(t *testing.T, svc *PhoneService, device string) *bootstrap.NoiseStaticKey {
 	t.Helper()
 
-	transport, session, key := newGeneration(t)
-	if err := svc.publishConnection(device, transport, session, key); err != nil {
+	transport, channel, key := newGeneration(t)
+	if err := svc.publishConnection(device, transport, channel, key); err != nil {
 		t.Fatalf("publishConnection(%q): %v", device, err)
 	}
 	svc.awaitNoticesDelivered()
 	return key
+}
+
+// leaseActiveChannel takes the active connection's channel the way a request
+// does, and gives the lease back.
+func leaseActiveChannel(t *testing.T, svc *PhoneService) pairing.Channel {
+	t.Helper()
+
+	channel, release, ok := svc.acquireActiveConnection()
+	if !ok {
+		t.Fatal("acquireActiveConnection refused a service with a live connection")
+	}
+	release()
+	return channel
+}
+
+// TestEveryUseOfAConnectionGetsItsChannel proves the window hands out the
+// channel it was connected with, and the new one after a reconnect.
+func TestEveryUseOfAConnectionGetsItsChannel(t *testing.T) {
+	svc := NewPhoneService()
+	for _, connection := range []string{"first connection", "reconnect"} {
+		transport, channel, key := newGeneration(t)
+		t.Cleanup(key.Destroy)
+		if err := svc.publishConnection("Pixel 9", transport, channel, key); err != nil {
+			t.Fatalf("%s: publishConnection: %v", connection, err)
+		}
+		svc.awaitNoticesDelivered()
+
+		for use := 1; use <= 2; use++ {
+			if got := leaseActiveChannel(t, svc); got != channel {
+				t.Fatalf("%s: use %d did not get the channel of the connection", connection, use)
+			}
+		}
+	}
 }
 
 // publishFromInsideTheDrain publishes a generation the way a Connect that is
@@ -71,10 +105,10 @@ func publishGeneration(t *testing.T, svc *PhoneService, device string) *bootstra
 func publishFromInsideTheDrain(t *testing.T, svc *PhoneService, device string) *bootstrap.NoiseStaticKey {
 	t.Helper()
 
-	transport, session, key := newGeneration(t)
+	transport, channel, key := newGeneration(t)
 
 	svc.connMu.Lock()
-	svc.publishConnectionLocked(device, transport, session, key)
+	svc.publishConnectionLocked(device, transport, channel, key)
 	svc.connMu.Unlock()
 
 	svc.awaitNoticesDelivered()
@@ -95,7 +129,7 @@ func awaitDrain(t *testing.T, svc *PhoneService) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		svc.connMu.Lock()
-		empty := svc.activeTransport == nil && svc.activeSession == nil
+		empty := svc.activeTransport == nil && svc.activeChannel == nil
 		svc.connMu.Unlock()
 		if empty {
 			return
@@ -129,7 +163,7 @@ func TestTeardownLeavesAConnectionPublishedDuringItsDrainReportedConnected(t *te
 	svc := NewPhoneService()
 	oldKey := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -247,7 +281,7 @@ func TestTeardownAndPublicationNeverDisagreeAboutTheConnection(t *testing.T) {
 		contenders.Wait()
 
 		svc.connMu.Lock()
-		live := svc.activeTransport != nil || svc.activeSession != nil
+		live := svc.activeTransport != nil || svc.activeChannel != nil
 		reported := svc.connState.connected.Load()
 		device := svc.activeDevice
 		svc.connMu.Unlock()
@@ -329,7 +363,7 @@ func TestUnpairReportsTheRecordRemovalAndSurfacesRetentionInServiceState(t *test
 	key := publishGeneration(t, svc, "Pixel 9")
 
 	// A lease nobody releases: the drain times out and the key is retained.
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -426,7 +460,7 @@ func TestUnpairMarksTheDeviceForTheWholeOfItsTeardown(t *testing.T) {
 	svc := NewPhoneService()
 	key := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -461,7 +495,7 @@ func TestUnpairMarksTheDeviceForTheWholeOfItsTeardown(t *testing.T) {
 	// The mark is released once Unpair is done, and nothing is left published.
 	svc.connMu.Lock()
 	stillMarked := svc.unpairing["Pixel 9"] > 0
-	stillPublished := svc.activeTransport != nil || svc.activeSession != nil
+	stillPublished := svc.activeTransport != nil || svc.activeChannel != nil
 	svc.connMu.Unlock()
 	if stillMarked {
 		t.Fatal("the unpairing mark outlived the Unpair that took it")
@@ -487,16 +521,16 @@ func TestPublishConnectionRefusesWhileTheDeviceIsBeingUnpaired(t *testing.T) {
 	svc := NewPhoneService()
 	svc.beginUnpair("Pixel 9")
 
-	transport, session, key := newGeneration(t)
+	transport, channel, key := newGeneration(t)
 	t.Cleanup(key.Destroy)
 
-	if err := svc.publishConnection("Pixel 9", transport, session, key); !errors.Is(err, ErrPhoneDeviceNotFound) {
+	if err := svc.publishConnection("Pixel 9", transport, channel, key); !errors.Is(err, ErrPhoneDeviceNotFound) {
 		t.Fatalf("publishConnection returned %v while the device was being "+
 			"unpaired, want ErrPhoneDeviceNotFound", err)
 	}
 
 	svc.connMu.Lock()
-	published := svc.activeTransport != nil || svc.activeSession != nil || svc.activeStaticKey != nil
+	published := svc.activeTransport != nil || svc.activeChannel != nil || svc.activeStaticKey != nil
 	svc.connMu.Unlock()
 	if published {
 		t.Fatal("a connection to a device being unpaired was published")
@@ -547,16 +581,16 @@ func TestPublishConnectionRefusesAnUnpairThatBeganDuringItsDrain(t *testing.T) {
 
 	previous := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
 
-	transport, session, arriving := newGeneration(t)
+	transport, channel, arriving := newGeneration(t)
 	t.Cleanup(arriving.Destroy)
 
 	refused := make(chan error, 1)
-	go func() { refused <- svc.publishConnection("Pixel 9", transport, session, arriving) }()
+	go func() { refused <- svc.publishConnection("Pixel 9", transport, channel, arriving) }()
 
 	// Inside the drain — the window the first check cannot see into — an Unpair
 	// for this device begins.
@@ -576,7 +610,7 @@ func TestPublishConnectionRefusesAnUnpairThatBeganDuringItsDrain(t *testing.T) {
 	}
 
 	svc.connMu.Lock()
-	published := svc.activeTransport != nil || svc.activeSession != nil || svc.activeStaticKey != nil
+	published := svc.activeTransport != nil || svc.activeChannel != nil || svc.activeStaticKey != nil
 	svc.connMu.Unlock()
 	if published {
 		t.Fatal("a refused publication installed its connection anyway")
@@ -785,16 +819,16 @@ func TestARefusedPublicationLeavesAnotherDevicesConnectionAlone(t *testing.T) {
 	svc.beginUnpair("Pixel 9")
 	t.Cleanup(func() { svc.endUnpair("Pixel 9") })
 
-	transport, session, stale := newGeneration(t)
+	transport, channel, stale := newGeneration(t)
 	t.Cleanup(stale.Destroy)
 
-	if err := svc.publishConnection("Pixel 9", transport, session, stale); !errors.Is(err, ErrPhoneDeviceNotFound) {
+	if err := svc.publishConnection("Pixel 9", transport, channel, stale); !errors.Is(err, ErrPhoneDeviceNotFound) {
 		t.Fatalf("publishConnection returned %v, want ErrPhoneDeviceNotFound", err)
 	}
 
 	svc.connMu.Lock()
 	device := svc.activeDevice
-	stillLive := svc.activeTransport != nil && svc.activeSession != nil && svc.activeStaticKey == live
+	stillLive := svc.activeTransport != nil && svc.activeChannel != nil && svc.activeStaticKey == live
 	svc.connMu.Unlock()
 
 	if !stillLive || device != "Galaxy S25" {
@@ -834,7 +868,7 @@ func TestATimedOutDrainOverAnEmptySlotRecordsNoRetainedKey(t *testing.T) {
 	svc := NewPhoneService()
 	key := publishGeneration(t, svc, "Pixel 9")
 
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}
@@ -853,9 +887,9 @@ func TestATimedOutDrainOverAnEmptySlotRecordsNoRetainedKey(t *testing.T) {
 
 	// Second: the slot is empty, the lease is still out, so the drain times out
 	// again — with no key to retain.
-	transport, session, unpublished := newGeneration(t)
+	transport, channel, unpublished := newGeneration(t)
 	t.Cleanup(unpublished.Destroy)
-	if err := svc.publishConnection("Galaxy S25", transport, session, unpublished); err != nil {
+	if err := svc.publishConnection("Galaxy S25", transport, channel, unpublished); err != nil {
 		t.Fatalf("publishConnection over an empty slot: %v", err)
 	}
 	if n := svc.RetainedKeyCount(); n != 1 {
@@ -886,7 +920,7 @@ func TestAutoAttestPropagatesTheTeardownItForces(t *testing.T) {
 
 	// A lease nobody releases, so the teardown the violation forces cannot
 	// confirm its drain.
-	_, _, release, ok := svc.acquireActiveConnection()
+	_, release, ok := svc.acquireActiveConnection()
 	if !ok {
 		t.Fatal("acquireActiveConnection refused a service with a live connection")
 	}

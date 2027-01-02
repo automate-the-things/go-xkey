@@ -1,6 +1,6 @@
 # ACME Client Namespace — API
 
-> **Status: NORMATIVE** · Feature: `acme` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 xkey serves no ACME transport of its own: it is an ACME client of a
@@ -27,14 +27,16 @@ HMAC key, never the key).
 | Renew a certificate | `RenewCertificate(conn ACMEConnection, req ACMERenewRequest) (out string, err error)` |
 | Enroll this device | `EnrollDevice(conn ACMEConnection, req ACMEEnrollRequest) (info *ACMEEnrollmentInfo, err error)` |
 | Endorse this device | `EndorseDevice(conn ACMEConnection, req ACMEEnrollRequest) (out string, err error)` |
-| Wiring (Go-side) | `SetContext`, `SetTPMSource` |
+| Wiring (Go-side) | `NewACMEService`, `SetContext`, `SetTPMSource` |
 
 `ShutdownACMEService(s *ACMEService, timeout time.Duration) error` is
 called by `App` on shutdown and waits for running operations.
 
 ## Package API
 
-Exported from `pkg/gui/services` and used by `cmd/xkey/cmd/acme*.go`:
+Exported from `pkg/gui/services`. The commands in `cmd/xkey/cmd/acme*.go` use
+all of them except `NewACMETPMSource`; they reach `LoadACMEEABKey` through
+`LoadACMEEAB`:
 
 | Function | Use |
 |---|---|
@@ -43,13 +45,17 @@ Exported from `pkg/gui/services` and used by `cmd/xkey/cmd/acme*.go`:
 | `ACMEEnrollContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc)`, `ACMERenewContext(...)` | Bounded contexts for enroll/endorse and renew |
 | `ACMERenewInputsMissing(challenge, csrPath, challengeName, csrName string) error` | Renew input check |
 | `SetACMERenewSolver(req *sdkacme.ACMECertificateRequest, httpAddr string) error` | Attach the http-01 solver |
-| `ParseACMERevocationReason(s string) (acme.CRLReasonCode, error)` | Revocation reason by name |
+| `ParseACMERevocationReason(s string) (acme.CRLReasonCode, error)` | Revocation reason by name or number |
 | `LoadACMEAccountKey(path string) (crypto.Signer, error)`, `LoadCertificatePEM(path string) (*x509.Certificate, error)`, `LoadACMECSR(path string) ([]byte, error)`, `LoadACMEEABKey(path string) ([]byte, error)`, `LoadACMEEAB(kid, path, kidName, pathName string) (string, []byte, error)` | File loaders |
 | `NewACMETPMSource(accessor *TPMAccessor, keys func() xkms.TPMKeyBackend) func() (sdkacme.ACMETPMModule, func(), error)` | The TPM source `App` hands to `SetTPMSource` |
 
 ## Errors
 
-`ErrACMEShutDown` is returned once the service is shut down. Every other
+`ErrACMEShutDown` is returned once the service is shut down. `EnrollDevice`
+and `EndorseDevice` return `ErrTPMNotAvailable` when there is no TPM or no TPM
+key backend, and `ErrTPMShuttingDown` when the shared TPM is closing; both
+start with `tpm_service:`. A panic in a bound method is returned as an
+`acme_service:` error. Every other
 failure is an `acme:`-prefixed error: an input check (a missing directory
 URL, account key path, certificate path or domain; an unconfirmed
 deactivation; dns-01 with no DNS provider) is a plain error, and an SDK

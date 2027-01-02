@@ -225,6 +225,9 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 	if serverURL == "" {
 		return ErrCertServerRequired
 	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
+	}
 
 	cn, _ := cmd.Flags().GetString("cn")
 	if cn == "" {
@@ -237,7 +240,12 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 		return err
 	}
 
+	// Checked with the other flags: PIV setup and the CSR touch the key store.
 	spkiPin, _ := cmd.Flags().GetString("spki-pin")
+	if spkiPin == "" {
+		return ErrCertTrustRequired
+	}
+
 	profile, _ := cmd.Flags().GetString("profile")
 	validityDays, _ := cmd.Flags().GetInt("validity-days")
 
@@ -269,10 +277,6 @@ func runCertRequest(cmd *cobra.Command, args []string) (err error) {
 	)
 
 	// Step 3: Create SDK client with SPKI pin (required for trust establishment)
-	if spkiPin == "" {
-		return ErrCertTrustRequired
-	}
-
 	sdkOpts := []xkms.Option{
 		xkms.WithProtocol(xkms.ProtocolREST),
 		xkms.WithAddress(serverURL),

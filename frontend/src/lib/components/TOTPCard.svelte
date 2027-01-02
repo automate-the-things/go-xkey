@@ -1,16 +1,24 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Card from './Card.svelte';
   import Icon from './Icon.svelte';
   import ProgressRing from './ProgressRing.svelte';
+  import Button from './Button.svelte';
   import { mdiContentCopy, mdiCheckCircle, mdiDelete } from '$lib/utils/icons';
   import { formatTOTPCode } from '$lib/utils/format';
+  import { isHOTP } from '$lib/stores/oath';
   import type { OATHAccount } from '$lib/stores/oath';
 
   export let account: OATHAccount;
   export let code: string = '';
   export let timeRemaining: number = 30;
   export let period: number = 30;
-  export let onCopy: ((code: string) => void) | null = null;
+  /** Asks for the next code of an HOTP account. Each call uses up a counter. */
+  export let onNextCode: ((accountId: string) => void) | null = null;
+  /** True while the next HOTP code is being made. */
+  export let busy: boolean = false;
+  /** Copies the code, and answers whether that worked. */
+  export let onCopy: ((code: string) => Promise<boolean>) | null = null;
   export let onDelete: ((accountId: string) => void) | null = null;
 
   let copied = false;
@@ -19,16 +27,45 @@
 
   $: progress = timeRemaining / period;
   $: displayCode = code ? formatTOTPCode(code) : '--- ---';
-  $: isLow = timeRemaining <= 5;
+  $: hotp = isHOTP(account);
+  $: isLow = !hotp && timeRemaining <= 5;
   $: initial = account.issuer ? account.issuer.charAt(0).toUpperCase() : '?';
 
-  function handleCopy(): void {
-    if (!code) return;
-    onCopy?.(code);
-    copied = true;
+  // The number of the newest copy. An answer to an older one is dropped.
+  let lastCopy = 0;
+
+  /** Takes back the confirmation, and drops the answer of a running copy. */
+  function resetCopy(): void {
+    lastCopy++;
+    copied = false;
     if (copyTimeout) clearTimeout(copyTimeout);
+    copyTimeout = null;
+  }
+
+  async function handleCopy(): Promise<void> {
+    if (!code || !onCopy) return;
+    resetCopy();
+    const copy = lastCopy;
+    const ok = await onCopy(code);
+    if (!ok || copy !== lastCopy) return;
+    copied = true;
     copyTimeout = setTimeout(() => { copied = false; }, 2000);
   }
+
+  // The code the card showed last. The statement below can also run when only
+  // another property was updated, so the values are compared.
+  let shownCode = code;
+
+  /** Ends the copy of a code that the card no longer shows. */
+  function handleCode(next: string): void {
+    if (next === shownCode) return;
+    shownCode = next;
+    resetCopy();
+  }
+
+  $: handleCode(code);
+
+  onDestroy(resetCopy);
 
   function handleDelete(): void {
     if (!confirmDelete) {
@@ -57,20 +94,26 @@
       <div class="totp-code-container">
         <span class="totp-code" class:totp-code-low={isLow}>{displayCode}</span>
       </div>
-      <div class="totp-timer">
-        <ProgressRing progress={progress} size={44} strokeWidth={3}>
-          <text
-            x="22"
-            y="22"
-            text-anchor="middle"
-            dominant-baseline="central"
-            class="timer-text"
-            fill={isLow ? 'var(--color-error)' : 'var(--color-on-surface-variant)'}
-          >
-            {timeRemaining}
-          </text>
-        </ProgressRing>
-      </div>
+      {#if hotp}
+        <Button variant="secondary" size="sm" disabled={busy} on:click={() => onNextCode?.(account.id)}>
+          Next code
+        </Button>
+      {:else}
+        <div class="totp-timer">
+          <ProgressRing progress={progress} size={44} strokeWidth={3}>
+            <text
+              x="22"
+              y="22"
+              text-anchor="middle"
+              dominant-baseline="central"
+              class="timer-text"
+              fill={isLow ? 'var(--color-error)' : 'var(--color-on-surface-variant)'}
+            >
+              {timeRemaining}
+            </text>
+          </ProgressRing>
+        </div>
+      {/if}
     </div>
 
     <div class="totp-actions">

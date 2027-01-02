@@ -1,6 +1,6 @@
 # FIDO2 Daemon and GUI Device Host — CLI
 
-> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `fido2` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Binary: `xkey`. This page covers the verbs this folder owns: `xkey touch`,
@@ -30,7 +30,7 @@ register` / `login` are [`headless-webauthn/cli.md`](../headless-webauthn/cli.md
 | `xkey fido2 status` | `fido2_status.go:63` | [below](#xkey-fido2-status) |
 | `xkey fido2 policy`, `profile` | `fido2_policy.go:62`, `:123` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
 | `xkey fido2 init-token`, `change-so-pin` | `fido2_init_token.go:90`, `:125` | [virtual-authenticator/cli.md](../virtual-authenticator/cli.md) |
-| `xkey fido2 provision-attestation` | `fido2_provision_attestation.go:137` | [below](#xkey-fido2-provision-attestation) |
+| `xkey fido2 provision-attestation` | `fido2_provision_attestation.go:142` | [below](#xkey-fido2-provision-attestation) |
 | `xkey touch` | `touch.go:32` | [below](#xkey-touch) |
 | `xkey unlock` | `unlock.go:64` | [below](#xkey-unlock) |
 
@@ -62,6 +62,10 @@ daemon's `--default-password` if one is configured, otherwise reports "No
 pending request". A daemon that is not running fails with
 `ErrTouchDaemonNotRunning` rather than a generic connection error; any other
 IPC failure is `ErrTouchFailed`.
+
+The daemon writes a record of the touch to its log before it approves the
+request, at every `--log-level`. If it cannot write the record, it refuses the
+touch: the request fails and `xkey touch` ends with `ErrTouchFailed`.
 
 ```bash
 xkey touch
@@ -103,9 +107,12 @@ On success the command names the subsystems it released — for example
 daemon's own status query rather than trusting the unlock response alone.
 It exits non-zero when:
 
-- no PIN was supplied (`ErrUnlockMissingPIN`);
+- no PIN was supplied (`ErrUnlockMissingPIN`), or `--pin-stdin` was given and
+  standard input is empty (`ErrPINInputStdinEmpty`) or cannot be read
+  (`ErrPINInputStdinRead`);
 - no daemon is listening (`ErrUnlockDaemonNotRunning`);
-- the daemon rejects the PIN (`ErrUnlockFailed`);
+- the daemon rejects the PIN, or the unlock or the status query after it fails
+  for another reason (`ErrUnlockFailed`);
 - the unlock opened some subsystems but left others locked
   (`ErrUnlockIncomplete`, naming both sets);
 - the daemon still reports itself locked after a reported-successful unlock
@@ -152,9 +159,9 @@ lost when the daemon exits`. Exits non-zero when no daemon is listening
 Provisions the device's attestation identity so registrations stop reporting
 `fmt: none` and start carrying a WebAuthn Level 2 packed statement with an
 x5c chain. This is a Security Officer operation: the SO PIN gates
-provisioning the identity, not using it, and the command prompts for it on
-the terminal (`Enter SO PIN: `). It has no `--so-pin-stdin` flag and does not
-read `XKEY_SO_PIN`.
+provisioning the identity, not using it. The command reads it from standard
+input with `--so-pin-stdin`, else from `XKEY_SO_PIN`, and else prompts for it
+on the terminal (`Enter SO PIN: `).
 
 Before you run it:
 
@@ -178,6 +185,7 @@ Before you run it:
 | `--validity-days` | `0` | Certificate validity in days (default: the CA's own default) |
 | `--socket` | auto-detect | IPC socket used only for the daemon-liveness check |
 | `--tls-ca` | `""` | CA bundle used to verify TLS transports to xkmsd |
+| `--so-pin-stdin` | `false` | Read the SO PIN from standard input |
 
 ```bash
 xkey fido2 provision-attestation
@@ -190,21 +198,29 @@ only the request is sent to the xkms enterprise CA, and the issued chain is
 installed back onto the device — the private key never leaves it. The
 daemon owns the device state while it runs, so `provision-attestation`
 refuses while `xkey fido2 status` reports one listening
-(`ErrFIDO2DaemonRunning`), and refuses on
-`--storage memory` (`ErrAttestProvisionVolatileStorage`), where a
-provisioned identity cannot survive the process exiting. Start the daemon
-with `--attestation packed` or set `XKEY_FIDO2_ATTESTATION=packed` so it
-actually presents the identity once installed (the daemon reads
-`fido2.attestation` from `~/.config/xkey/xkey.yaml`, else
-`/etc/xkey/xkey.yaml`, never from `--config` or the home's `config.yaml`) — the command names this when the current setting
-would leave it unused.
+(`ErrFIDO2DaemonRunning`) or when that check fails
+(`ErrFIDO2DaemonCheckFailed`), and refuses on
+`memory` storage (`ErrAttestProvisionVolatileStorage`), where a
+provisioned identity cannot survive the process exiting. The daemon
+presents the installed identity only when its attestation format is
+`packed`. That is the format in effect when nothing sets one, although
+`--help` shows `none`. If `--attestation`, `XKEY_FIDO2_ATTESTATION` or
+`fido2.attestation` names another format, set it back to `packed`. The
+daemon reads `fido2.attestation` from the `--config` file. Without that flag it
+reads `~/.config/xkey/xkey.yaml`, else `/etc/xkey/xkey.yaml`, never the home's
+`config.yaml`.
+The command says so when the current setting would leave the identity
+unused.
 
 An unreachable CA (`ErrAttestProvisionCAUnreachable`) leaves the device
 exactly as it was: the CA is reached before the device generates a key. A
-request the CA refuses (`ErrAttestProvisionCARefused`) does not: the device
+request the CA refuses (`ErrAttestProvisionCARefused`) comes later: the device
 has already generated its new attestation key, which stays without a
-certificate, and with `--rotate` the certificate installed before is lost, so
-the device has no attestation certificate until a later run succeeds.
+certificate until a later run succeeds. With `--rotate` a failure at this point
+puts the old identity back, and the command says that the device keeps it. If
+the old identity cannot be written back
+(`ErrAttestProvisionRestoreFailed`), the device may have no attestation
+certificate: correct the cause and run the command with `--rotate` again.
 
 The other failures it names: an identity already present without `--rotate`
 (`ErrAttestProvisionAlreadyProvisioned`), a device with no SO PIN

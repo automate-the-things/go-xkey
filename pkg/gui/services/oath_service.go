@@ -152,6 +152,12 @@ func (s *OATHService) ListAccounts() ([]OATHAccount, error) {
 
 // AddAccount parses an otpauth:// URI and adds the credential to the store.
 func (s *OATHService) AddAccount(uri string) (*OATHAccount, error) {
+	return s.addURI(uri, "")
+}
+
+// addURI parses an otpauth:// URI and adds the credential to the backend that
+// backendID names; empty means the default backend.
+func (s *OATHService) addURI(uri, backendID string) (*OATHAccount, error) {
 	if s.store == nil {
 		return nil, ErrOATHStoreNotSet
 	}
@@ -164,6 +170,7 @@ func (s *OATHService) AddAccount(uri string) (*OATHAccount, error) {
 		return nil, err
 	}
 	defer cred.Destroy()
+	cred.BackendID = backendID
 
 	if err := s.store.Add(cred); err != nil {
 		if auditErr := s.logOATHEvent(audit.OpOATHCredentialCreated, false, err, map[string]any{"issuer": cred.Issuer, "account": cred.AccountName}); auditErr != nil {
@@ -315,8 +322,10 @@ func (s *OATHService) ScanQR(displayIndex int) (*QRScanResult, error) {
 
 // AddAccountManual creates and stores an OATH TOTP credential from manually
 // entered parameters. This is the fallback when QR code scanning is unavailable.
-// Standard TOTP defaults are applied (SHA1, 6 digits, 30-second period).
-func (s *OATHService) AddAccountManual(accountName, issuer, secret string) (*OATHAccount, error) {
+// The algorithm is the TOTP default, SHA1. backendID names the backend that
+// stores the account; empty means the default backend. The store refuses digits,
+// a period or a backend that it does not support.
+func (s *OATHService) AddAccountManual(accountName, issuer, secret string, digits, period int, backendID string) (*OATHAccount, error) {
 	if s.store == nil {
 		return nil, ErrOATHStoreNotSet
 	}
@@ -329,6 +338,9 @@ func (s *OATHService) AddAccountManual(accountName, issuer, secret string) (*OAT
 		return nil, err
 	}
 	defer cred.Destroy()
+	cred.Digits = digits
+	cred.Period = period
+	cred.BackendID = backendID
 
 	if err := s.store.Add(cred); err != nil {
 		if auditErr := s.logOATHEvent(audit.OpOATHCredentialCreated, false, err, map[string]any{"issuer": issuer, "account": accountName}); auditErr != nil {
@@ -345,16 +357,22 @@ func (s *OATHService) AddAccountManual(accountName, issuer, secret string) (*OAT
 }
 
 // AddAccountFromURI validates the URI scheme and adds the credential to the
-// store. This is a convenience wrapper around AddAccount for use with URIs
-// obtained from QR code scanning.
+// default backend.
 func (s *OATHService) AddAccountFromURI(uri string) (*OATHAccount, error) {
+	return s.AddScannedAccount(uri, "")
+}
+
+// AddScannedAccount validates the scheme of a URI from a QR code and adds the
+// credential to the backend that backendID names; empty means the default
+// backend.
+func (s *OATHService) AddScannedAccount(uri, backendID string) (*OATHAccount, error) {
 	if uri == "" {
 		return nil, ErrOATHInvalidURI
 	}
 	if !strings.HasPrefix(strings.ToLower(uri), "otpauth://") {
 		return nil, ErrOATHQRInvalidURI
 	}
-	return s.AddAccount(uri)
+	return s.addURI(uri, backendID)
 }
 
 // credentialToAccount maps an oath.Credential to the frontend OATHAccount type.

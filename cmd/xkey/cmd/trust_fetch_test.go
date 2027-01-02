@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +68,14 @@ func makeFetchCA(t *testing.T) (*x509.Certificate, []byte) {
 // bundle endpoint at the fetcher's canonical bootstrap path.
 func startFetchServer(t *testing.T, bundlePEM []byte) *httptest.Server {
 	t.Helper()
+	srv, _ := startCountingFetchServer(t, bundlePEM)
+	return srv
+}
+
+// startCountingFetchServer is startFetchServer with a count of the requests
+// that reach the HTTP handler, whatever their path.
+func startCountingFetchServer(t *testing.T, bundlePEM []byte) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
 	mux := http.NewServeMux()
 	// Registered from the constant the client actually requests, not a literal.
 	// These two drifted apart once already: the fetcher moved to the PUBLIC
@@ -79,9 +88,13 @@ func startFetchServer(t *testing.T, bundlePEM []byte) *httptest.Server {
 		_ = r // keep linter happy
 		_, _ = w.Write(bundlePEM)
 	})
-	srv := httptest.NewTLSServer(mux)
+	requests := new(atomic.Int32)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, requests
 }
 
 // newFetchTestCmd returns a fresh command with the trust-fetch flag set
@@ -253,6 +266,61 @@ func TestTrustImportPlatform_HappyPath(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestTrustFetch_ExplicitPurposeIsStored verifies that a purpose given with
+// --purpose, and not the bootstrap-ca default, is stored with the fetched
+// certificate by both commands that share the fetch flags.
+func TestTrustFetch_ExplicitPurposeIsStored(t *testing.T) {
+	tests := []struct {
+		name   string
+		newCmd func() *cobra.Command
+		run    func(*cobra.Command, []string) error
+		target func(serverURL string) string
+	}{
+		{
+			name:   "fetch",
+			newCmd: newFetchTestCmd,
+			run:    runTrustFetch,
+			target: func(serverURL string) string {
+				return serverURL + xkms.TrustFetcherDefaultBundlePath
+			},
+		},
+		{
+			name:   "import-platform",
+			newCmd: newImportPlatformTestCmd,
+			run:    runTrustImportPlatform,
+			target: func(serverURL string) string {
+				return strings.TrimPrefix(serverURL, "https://")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ca, bundlePEM := makeFetchCA(t)
+			srv := startFetchServer(t, bundlePEM)
+			storeDir := configureTrustStorePath(t)
+
+			fcmd := tt.newCmd()
+			errOut := &bytes.Buffer{}
+			fcmd.SetOut(&bytes.Buffer{})
+			fcmd.SetErr(errOut)
+			require.NoError(t, setFlagForTest(t, fcmd.Flags(), "spki-pin", tlsServerPin(t, srv)))
+			require.NoError(t, setFlagForTest(t, fcmd.Flags(), "purpose", "user-ca"))
+
+			require.NoError(t, tt.run(fcmd, []string{tt.target(srv.URL)}), "stderr=%s", errOut)
+
+			store, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
+			require.NoError(t, err)
+			defer store.Close()
+
+			meta, err := store.Metadata(truststore.Fingerprint(ca))
+			require.NoError(t, err)
+			require.NotNil(t, meta)
+			assert.Equal(t, truststore.PurposeUserCA, meta.Purpose)
+		})
+	}
+}
+
 func TestTrustImportPlatform_StripsScheme(t *testing.T) {
 	_, bundlePEM := makeFetchCA(t)
 	srv := startFetchServer(t, bundlePEM)
@@ -347,6 +415,7 @@ func TestTrustFetch_RefetchSkipsKnownCertificates(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, meta)
 	assert.Equal(t, "corp-ca-portal", meta.Source)
+	assert.FileExists(t, filepath.Join(storeDir, ".lock"), "fetch must write under the shared lock")
 }
 
 // TestTrustImportPlatform_WrapsFailures proves import-platform reports every
@@ -370,7 +439,8 @@ func TestTrustImportPlatform_WrapsFailures(t *testing.T) {
 }
 
 // TestTrustFetch_PinMismatchKeepsStore checks that a well-formed pin of another
-// key stops both commands, and that the trust store keeps what it held.
+// key stops both commands before they send a request, and that the trust store
+// keeps what it held.
 func TestTrustFetch_PinMismatchKeepsStore(t *testing.T) {
 	tests := []struct {
 		name string
@@ -395,7 +465,7 @@ func TestTrustFetch_PinMismatchKeepsStore(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			held, _ := makeFetchCA(t)
 			_, bundlePEM := makeFetchCA(t)
-			srv := startFetchServer(t, bundlePEM)
+			srv, requests := startCountingFetchServer(t, bundlePEM)
 			storeDir := configureTrustStorePath(t)
 
 			before, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
@@ -408,22 +478,31 @@ func TestTrustFetch_PinMismatchKeepsStore(t *testing.T) {
 			require.Len(t, pin, 64)
 			require.NotEqual(t, tlsServerPin(t, srv), pin)
 
-			tcmd := tt.cmd()
-			tcmd.SetOut(&bytes.Buffer{})
-			tcmd.SetErr(&bytes.Buffer{})
-			require.NoError(t, setFlagForTest(t, tcmd.Flags(), "spki-pin", pin))
+			run := func(pin string) error {
+				tcmd := tt.cmd()
+				tcmd.SetOut(&bytes.Buffer{})
+				tcmd.SetErr(&bytes.Buffer{})
+				require.NoError(t, setFlagForTest(t, tcmd.Flags(), "spki-pin", pin))
+				return tcmd.RunE(tcmd, []string{tt.arg(srv)})
+			}
 
-			err = tcmd.RunE(tcmd, []string{tt.arg(srv)})
+			err = run(pin)
 			require.ErrorIs(t, err, tt.want)
 			assert.Contains(t, err.Error(), "mismatch")
+			assert.Zero(t, requests.Load(), "the pin must be checked before anything is requested")
 
 			after, err := truststore.NewFileStore(&truststore.FileStoreConfig{BaseDir: storeDir})
 			require.NoError(t, err)
-			defer after.Close()
 			certs, err := after.Certificates()
 			require.NoError(t, err)
+			require.NoError(t, after.Close())
 			require.Len(t, certs, 1)
 			assert.Equal(t, truststore.Fingerprint(held), truststore.Fingerprint(certs[0]))
+
+			// The right pin shows that the server counts the requests.
+			counted := requests.Load()
+			require.NoError(t, run(tlsServerPin(t, srv)))
+			assert.Equal(t, counted+1, requests.Load())
 		})
 	}
 }

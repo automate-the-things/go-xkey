@@ -26,7 +26,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -60,7 +59,7 @@ import (
 //     both without inventing a fourth input.
 //   - The barrier password: addBarrierPasswordFlags/resolveBarrierPassword,
 //     the same pair "xkey extension serve" and fido2's "--storage barrier"
-//     mode already use (--barrier-password, --barrier-password-file, then
+//     mode already use (--barrier-password-stdin, --barrier-password-file, then
 //     XKEY_BARRIER_PASSWORD, then an interactive terminal prompt as a last
 //     resort).
 //
@@ -75,14 +74,11 @@ import (
 // file or environment-variable form.
 //
 // Ordering is deliberate, not the order the steps are listed in the issue.
-// SSH key generation runs BEFORE the barrier is initialized: once a barrier
-// root key exists, xkeySSHBackend (ssh.go) refuses with
-// ErrSSHStoreBarrierEncrypted, because the CLI has no barrier-unlock flow of
-// its own. Running SSH key generation first is not a workaround that skips a
-// check — it is the only order in which every step this command performs can
-// actually complete non-interactively today, and both the barrier and the
-// SSH store hold the same plaintext-then-encrypted semantics they would in
-// either order for what is a brand-new home.
+// SSH key generation runs BEFORE the barrier is initialized, so on a new home
+// that step opens the SSH store without unsealing anything. Once a barrier
+// root key exists, xkeySSHBackend (ssh.go) opens the store inside the barrier:
+// with the barrier password, or with the TPM alone when a tpm2 barrier was made
+// without one.
 //
 // FIDO2 token initialization normally waits on an interactive user-presence
 // prompt (see pkg/authenticator/token.go, requestUserPresence). It uses
@@ -143,7 +139,7 @@ xkey already uses elsewhere for it -- never one standing in for another:
 
   User PIN            --pin-stdin, then XKEY_PIN
   SO PIN              --so-pin-stdin, then XKEY_SO_PIN
-  Barrier password     --barrier-password, --barrier-password-file, then
+  Barrier password     --barrier-password-stdin, --barrier-password-file, then
                         XKEY_BARRIER_PASSWORD, then an interactive prompt
 
 The user PIN becomes the host PIN service's User PIN. The SO PIN becomes
@@ -212,7 +208,7 @@ func init() {
 	// stands in for another.
 	addPINFlags(provisionCmd)             // user PIN: --pin-stdin, XKEY_PIN
 	addSOPINFlags(provisionCmd)           // SO PIN: --so-pin-stdin, XKEY_SO_PIN
-	addBarrierPasswordFlags(provisionCmd) // barrier password: --barrier-password[-file], XKEY_BARRIER_PASSWORD
+	addBarrierPasswordFlags(provisionCmd) // barrier password: --barrier-password-stdin, --barrier-password-file, XKEY_BARRIER_PASSWORD
 }
 
 // runProvisionPersistentPreRun resolves --home/XKEY_HOME and exports it as
@@ -225,6 +221,11 @@ func init() {
 // reads them, like the SSH command group's data directory resolution --
 // agree with --home rather than whatever XKEY_HOME happened to be before
 // this command ran.
+//
+// Without --config, provisioning reads the FIDO2 settings from the user's xkey
+// config, which RootCmd's pre-run does not load. It is checked here because
+// that pre-run opens the log: a refused run must not create the log file, and
+// a log that cannot be opened must not hide the config error.
 func runProvisionPersistentPreRun(cmd *cobra.Command, args []string) error {
 	home, err := resolveProvisionHome()
 	if err != nil {
@@ -232,6 +233,11 @@ func runProvisionPersistentPreRun(cmd *cobra.Command, args []string) error {
 	}
 	if err := os.Setenv(xhome.EnvHome, home); err != nil {
 		return &ProvisionError{Step: "resolve_home", Err: err}
+	}
+	if cfgFile == "" {
+		if _, err := selectedConfig(); err != nil {
+			return &ProvisionError{Step: "fido2", Err: err}
+		}
 	}
 	return RootCmd.PersistentPreRunE(cmd, args)
 }
@@ -254,6 +260,12 @@ func resolveProvisionHome() (string, error) {
 	}
 	return abs, nil
 }
+
+// The scope and the name of the SSH key provisioning makes for the agent.
+const (
+	provisionSSHKeyScope = "service"
+	provisionSSHKeyName  = "default"
+)
 
 // AgentProvisionResult is the shape of "xkey provision"'s report, in both its
 // human-readable and --json forms. No field ever carries a secret.
@@ -336,6 +348,29 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		return &SentinelCauseError{Sentinel: ErrProvisionBarrierPasswordRequired, Cause: err}
 	}
 
+	// Resolve the FIDO2 config before the first step that stores anything; the
+	// look for an existing barrier below already opens its store. A
+	// config refused after the barrier exists would make the retry end with
+	// ErrProvisionAlreadyInitialized.
+	fido2Cfg, err := buildFIDO2Config()
+	if err != nil {
+		return &ProvisionError{Step: "fido2", Err: err}
+	}
+	ensureFIDO2PersistentStorage(fido2Cfg)
+	// This password seals the barrier below, so it also opens a FIDO2 store
+	// behind it, whichever source it came from.
+	fido2Cfg.BarrierPassword = barrierPassword
+
+	// A PIV backend that cannot generate keys is refused here for the same
+	// reason.
+	pivCfg, err := buildPIVConfig(cmd)
+	if err != nil {
+		return &ProvisionError{Step: "piv", Err: err}
+	}
+	if err := checkPIVKeyGeneration(pivCfg.Backend); err != nil {
+		return &ProvisionError{Step: "piv", Err: err}
+	}
+
 	// resolveBarrierDataDir/createBarrier read these barrier.go package
 	// vars; resetting them here keeps provisioning's barrier identical to a
 	// bare "xkey barrier init" regardless of what an earlier command in
@@ -360,20 +395,23 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		SocketPath: resolvedSocketPath(cmd),
 	}
 
-	// The SSH store refuses every operation, including reads, once a
-	// barrier root key exists (xkeySSHBackend, ssh.go): the CLI has no
-	// barrier-unlock flow of its own. On a fresh home that has not happened
-	// yet, so the key is generated first, before the barrier step below
-	// creates it. On a --force re-provision of an already-initialized home,
-	// generating (or even inspecting) an SSH key through this command is
-	// simply not possible today; that is reported as a skipped step rather
-	// than failing the whole run, so PIN/display-name/FIDO2/PIV still
-	// complete.
+	// On a fresh home the SSH key is generated first, before the barrier step
+	// below creates the root key. A --force re-provision of an
+	// already-initialized home makes no SSH key: that is reported as a skipped
+	// step, with the command that makes one in the barrier-encrypted store,
+	// and PIN/display-name/FIDO2/PIV still complete.
 	if alreadyInitialized {
 		result.BarrierStrategy = "already initialized (--force)"
-		result.SSHNote = "skipped: the local SSH store is barrier-encrypted once the barrier exists, and the CLI has no unlock flow of its own; " +
-			"generate one through the xkey app, or provision a fresh home"
+		result.SSHNote = "skipped: --force makes no SSH key on a home that already has a barrier; " +
+			"to make one, run this command, which takes the barrier password if the barrier has one: " +
+			sshKeyRecoveryCommand(home.Root, agent)
 	} else {
+		// As in "xkey barrier init", before a step puts anything in the
+		// directory: the login store may be there already, nothing else.
+		if err := makeBarrierStorage(dataDir); err != nil {
+			return &ProvisionError{Step: "barrier", Err: err}
+		}
+
 		sshKey, err := provisionSSHKey(cmd, agent)
 		if err != nil {
 			return &ProvisionError{Step: "ssh", Err: err}
@@ -397,13 +435,13 @@ func runProvision(cmd *cobra.Command, _ []string) error {
 		return &ProvisionError{Step: "display_name", Err: err}
 	}
 
-	fido2Result, err := provisionFIDO2(cmd, soPIN)
+	fido2Result, err := provisionFIDO2(cmd, fido2Cfg, soPIN)
 	if err != nil {
 		return &ProvisionError{Step: "fido2", Err: err}
 	}
 	result.FIDO2 = fido2Result
 
-	pivResult, err := provisionPIV(cmd, agent)
+	pivResult, err := provisionPIV(cmd, pivCfg, agent)
 	if err != nil {
 		return &ProvisionError{Step: "piv", Err: err}
 	}
@@ -447,9 +485,9 @@ func provisionSSHKey(cmd *cobra.Command, agent string) (*AgentProvisionSSHKey, e
 	// plain string precisely so callers like this one never need to import
 	// that package themselves (see sdk/go/client/ssh/console.go).
 	key, err := client.Keys().Generate(cmd.Context(), sshsdk.GenerateRequest{
-		Scope:     "service",
+		Scope:     provisionSSHKeyScope,
 		Owner:     agent,
-		Name:      "default",
+		Name:      provisionSSHKeyName,
 		Algorithm: "ed25519",
 		Comment:   fmt.Sprintf("xkey-agent:%s", agent),
 	})
@@ -465,6 +503,28 @@ func provisionSSHKey(cmd *cobra.Command, agent string) (*AgentProvisionSSHKey, e
 		Fingerprint: key.Fingerprint,
 		PublicKey:   key.PublicKey,
 	}, nil
+}
+
+// sshKeyRecoveryCommand is the shell command that makes the SSH key
+// provisionSSHKey makes for agent, in the store of the xkey home at root.
+func sshKeyRecoveryCommand(root, agent string) string {
+	return xhome.EnvHome + "=" + shellQuote(root) +
+		" xkey ssh keys generate --local --scope " + provisionSSHKeyScope +
+		" --owner " + shellQuote(agent) + " --name " + provisionSSHKeyName
+}
+
+// shellQuote returns value as one word of a POSIX shell command: unchanged
+// when the shell takes every character of it literally, otherwise in single
+// quotes.
+func shellQuote(value string) string {
+	special := func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') &&
+			!strings.ContainsRune("_-./:@%+,", r)
+	}
+	if value != "" && !strings.ContainsFunc(value, special) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // provisionBarrier initializes the barrier from the operator's barrier
@@ -519,6 +579,7 @@ func provisionPIN(soPIN, userPIN string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer svc.Close()
 
 	if svc.SOPINSet() {
 		return "already set", nil
@@ -557,38 +618,31 @@ func provisionDisplayName(agent string) error {
 	return xkeyconfig.SaveToPath(cfg, home.ConfigPath())
 }
 
-// ensureFIDO2PersistentStorage forces the FIDO2 storage type away from its
-// default of "memory" for the duration of provisioning. A Security Officer
-// PIN established in memory storage vanishes the moment this process exits,
-// which "xkey fido2 init-token" already refuses outright
-// (ErrTokenVolatileStorage): provisioning wants a persistent credential, so
-// it makes the same choice an operator configuring a persistent instance
-// would make, rather than surfacing that refusal to the caller. An operator
-// who already configured "file" or "barrier" storage is left alone. The
-// returned func restores the previous viper value; it is always safe to
-// call, whether or not this function changed anything.
-func ensureFIDO2PersistentStorage() func() {
-	previous := viper.GetString("fido2.storage")
-	if previous == "" || previous == string(FIDO2StorageTypeMemory) {
-		viper.Set("fido2.storage", string(FIDO2StorageTypeFile))
+// ensureFIDO2PersistentStorage moves cfg away from the default storage type
+// "memory". A Security Officer PIN established in memory storage vanishes the
+// moment this process exits, which "xkey fido2 init-token" already refuses
+// outright (ErrTokenVolatileStorage): provisioning wants a persistent
+// credential, so it makes the same choice an operator configuring a persistent
+// instance would make, rather than surfacing that refusal to the caller. cfg is
+// the resolved config, so "file" or "barrier" from any source is left alone.
+func ensureFIDO2PersistentStorage(cfg *FIDO2Config) {
+	if cfg.StorageType == "" || cfg.StorageType == FIDO2StorageTypeMemory {
+		cfg.StorageType = FIDO2StorageTypeFile
 	}
-	return func() { viper.Set("fido2.storage", previous) }
 }
 
 // provisionFIDO2 establishes the FIDO2 authenticator's Security Officer PIN
 // from soPIN -- the same SO PIN input that sets the host PIN service's SO
 // PIN, an unrelated credential over an unrelated store that happens to share
 // the name (see the file-level comment) -- using the same offline
-// device-storage path "xkey fido2 init-token" uses (openTokenDevice,
+// device-storage path "xkey fido2 init-token" uses (openTokenStorage,
 // tokenInitialized), substituting authenticator.NewAutoGrantHandler() for
 // the interactive user-presence handler that command installs. If the token
 // is already initialized (a --force re-provision), it reports the existing
-// state rather than failing.
-func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFIDO2Result, err error) {
-	restoreStorage := ensureFIDO2PersistentStorage()
-	defer restoreStorage()
-
-	storage, err := openTokenDevice(cmd)
+// state rather than failing. cfg is the config runProvision resolved before
+// its first step.
+func provisionFIDO2(cmd *cobra.Command, cfg *FIDO2Config, soPIN string) (result *AgentProvisionFIDO2Result, err error) {
+	storage, err := openTokenStorage(cmd, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -598,10 +652,12 @@ func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFID
 		}
 	}()
 
-	cfg := buildFIDO2Config()
-	storagePath, err := resolveFIDO2StoragePath(cfg)
-	if err != nil {
-		return nil, err
+	// A barrier store lives in the barrier's directory, not in the file store's.
+	storagePath := cfg.barrierStoreDir
+	if storagePath == "" {
+		if storagePath, err = resolveFIDO2StoragePath(cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	initialized, err := tokenInitialized(storage)
@@ -644,13 +700,8 @@ func provisionFIDO2(cmd *cobra.Command, soPIN string) (result *AgentProvisionFID
 // 9c, 9d, 9e), exactly as "xkey piv generate <slot>" does for each slot in
 // turn. The default software backend prompts for nothing, so unlike FIDO2
 // this needs no presence-handler substitution.
-func provisionPIV(cmd *cobra.Command, agent string) ([]AgentProvisionPIVSlot, error) {
+func provisionPIV(cmd *cobra.Command, pivCfg *PIVConfig, agent string) ([]AgentProvisionPIVSlot, error) {
 	logger := slog.Default()
-	pivCfg, err := buildPIVConfig(cmd)
-	if err != nil {
-		return nil, err
-	}
-
 	if err := ensurePIVInitialized(cmd, pivCfg, logger); err != nil {
 		return nil, err
 	}

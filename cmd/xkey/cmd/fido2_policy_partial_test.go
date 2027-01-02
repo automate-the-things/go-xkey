@@ -53,7 +53,7 @@ func TestRPPolicySet_PartialUpdatePreservesStoredSettings(t *testing.T) {
 
 	runRPPolicySetArgs(t, "--rpid", "rp.example", "--blocked")
 
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestRPPolicySet_BlockSurvivesUnrelatedSet(t *testing.T) {
 	runRPPolicySetArgs(t, "--rpid", "blocked.example", "--blocked")
 	runRPPolicySetArgs(t, "--rpid", "blocked.example", "--uv", "required")
 
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestRPPolicySet_ExplicitBlockedFalseUnblocks(t *testing.T) {
 	runRPPolicySetArgs(t, "--rpid", "unblock.example", "--uv", "required", "--blocked")
 	runRPPolicySetArgs(t, "--rpid", "unblock.example", "--blocked=false")
 
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}

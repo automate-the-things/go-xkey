@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/automate-the-things/go-xkey/pkg/xhome"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
@@ -239,7 +240,7 @@ func TestRPPolicyList_WithPolicies(t *testing.T) {
 	defer resetFIDO2Viper()
 
 	// Pre-populate policies using the store directly.
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store: %v", err)
 	}
@@ -276,6 +277,61 @@ func TestRPPolicyList_WithPolicies(t *testing.T) {
 	}
 }
 
+// countingBackend counts the calls of its Close.
+type countingBackend struct {
+	xkms.StorageBackend
+	closed *int
+}
+
+func (b countingBackend) Close() error {
+	*b.closed++
+	return b.StorageBackend.Close()
+}
+
+// TestRunRPPolicyList_ClosesStore pins that each policy command closes the
+// storage backend it opened, exactly once, whether it succeeds or not.
+func TestRunRPPolicyList_ClosesStore(t *testing.T) {
+	resetCommandFlagsForTest(t, RootCmd)
+	storePath := newRPPolicyTestDir(t, "rp-policy-close-*")
+	defer resetFIDO2Viper()
+
+	var opened, closed int
+	previous := openRPPolicyBackend
+	openRPPolicyBackend = func(dir string) (xkms.StorageBackend, error) {
+		backend, err := previous(dir)
+		if err != nil {
+			return nil, err
+		}
+		opened++
+		return countingBackend{StorageBackend: backend, closed: &closed}, nil
+	}
+	defer func() { openRPPolicyBackend = previous }()
+
+	for _, tc := range []struct {
+		args    []string
+		wantErr error
+	}{
+		{args: []string{"list"}},
+		{args: []string{"set", "--rpid", "example.com", "--uv", "required"}},
+		{args: []string{"get", "--rpid", "example.com"}},
+		{args: []string{"delete", "--rpid", "example.com"}},
+		{args: []string{"get", "--rpid", "example.com"}, wantErr: ErrRPPolicyGetFailed},
+	} {
+		opened, closed = 0, 0
+		resetFIDO2PolicyFlags()
+		setFIDO2ViperFile(storePath)
+		captureRPPolicyStdout(t, func() {
+			RootCmd.SetArgs(append([]string{"fido2", "policy"}, tc.args...))
+			if err := RootCmd.Execute(); !errors.Is(err, tc.wantErr) {
+				t.Errorf("fido2 policy %v: got error %v, want %v", tc.args, err, tc.wantErr)
+			}
+		})
+		if opened != 1 || closed != 1 {
+			t.Errorf("fido2 policy %v: opened %d and closed %d backends, want one each", tc.args, opened, closed)
+		}
+	}
+}
+
 // --- Set subcommand tests ---
 
 func TestRPPolicySet_Success(t *testing.T) {
@@ -301,7 +357,7 @@ func TestRPPolicySet_Success(t *testing.T) {
 	}
 
 	// Verify the policy was persisted by reading from the store.
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}
@@ -388,7 +444,7 @@ func TestRPPolicySet_ValidUPTrue(t *testing.T) {
 	}
 
 	// Verify UP override was set.
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}
@@ -426,7 +482,7 @@ func TestRPPolicySet_ValidUPFalse(t *testing.T) {
 		t.Errorf("unexpected output: %q", output)
 	}
 
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}
@@ -464,7 +520,7 @@ func TestRPPolicySet_BlockedRP(t *testing.T) {
 		t.Errorf("unexpected output: %q", output)
 	}
 
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}
@@ -487,7 +543,7 @@ func TestRPPolicyGet_Success(t *testing.T) {
 	defer resetFIDO2Viper()
 
 	// Pre-populate a policy.
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store: %v", err)
 	}
@@ -564,7 +620,7 @@ func TestRPPolicyDelete_Success(t *testing.T) {
 	defer resetFIDO2Viper()
 
 	// Pre-populate a policy.
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store: %v", err)
 	}
@@ -589,7 +645,7 @@ func TestRPPolicyDelete_Success(t *testing.T) {
 	}
 
 	// Verify the policy was deleted.
-	store2, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store2, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}
@@ -682,7 +738,7 @@ func TestFIDO2ProfileSet_PersistsTransports(t *testing.T) {
 		t.Errorf("profile set output missing save confirmation, got: %s", output)
 	}
 
-	stored, err := loadFIDO2Profile(context.Background(), buildFIDO2Config())
+	stored, err := loadFIDO2Profile(context.Background(), mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("loadFIDO2Profile: %v", err)
 	}
@@ -691,7 +747,7 @@ func TestFIDO2ProfileSet_PersistsTransports(t *testing.T) {
 	}
 
 	// The document really landed on disk under the configured storage path.
-	profilePath, pathErr := fido2ProfileStorePath(buildFIDO2Config())
+	profilePath, pathErr := fido2ProfileStorePath(mustFIDO2Config(t))
 	if pathErr != nil {
 		t.Fatalf("fido2ProfileStorePath: %v", pathErr)
 	}
@@ -713,7 +769,7 @@ func TestFIDO2ProfileSet_AllTransports(t *testing.T) {
 
 	runFIDO2ProfileCommand(t, "fido2", "profile", "set", "--transports", "usb,nfc,ble,internal,hybrid")
 
-	stored, err := loadFIDO2Profile(context.Background(), buildFIDO2Config())
+	stored, err := loadFIDO2Profile(context.Background(), mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("loadFIDO2Profile: %v", err)
 	}
@@ -739,7 +795,7 @@ func TestFIDO2ProfileSet_EnterpriseAttestation(t *testing.T) {
 		t.Error("profile set output missing 'Enterprise Attestation'")
 	}
 
-	stored, err := loadFIDO2Profile(context.Background(), buildFIDO2Config())
+	stored, err := loadFIDO2Profile(context.Background(), mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("loadFIDO2Profile: %v", err)
 	}
@@ -756,7 +812,7 @@ func TestFIDO2ProfileSet_PartialUpdatePreservesStoredSettings(t *testing.T) {
 	runFIDO2ProfileCommand(t, "fido2", "profile", "set", "--transports", "nfc")
 	runFIDO2ProfileCommand(t, "fido2", "profile", "set", "--enterprise-attestation")
 
-	stored, err := loadFIDO2Profile(context.Background(), buildFIDO2Config())
+	stored, err := loadFIDO2Profile(context.Background(), mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("loadFIDO2Profile: %v", err)
 	}
@@ -780,7 +836,7 @@ func TestFIDO2ProfileSet_ClearsTransports(t *testing.T) {
 		t.Errorf("cleared profile should report the authenticator default, got: %s", output)
 	}
 
-	stored, err := loadFIDO2Profile(context.Background(), buildFIDO2Config())
+	stored, err := loadFIDO2Profile(context.Background(), mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("loadFIDO2Profile: %v", err)
 	}
@@ -805,7 +861,7 @@ func TestFIDO2ProfileSet_NoSettings(t *testing.T) {
 		t.Errorf("error = %v, want %v", err, ErrFIDO2ProfileNoSettings)
 	}
 
-	stored, loadErr := loadFIDO2Profile(context.Background(), buildFIDO2Config())
+	stored, loadErr := loadFIDO2Profile(context.Background(), mustFIDO2Config(t))
 	if loadErr != nil {
 		t.Fatalf("loadFIDO2Profile: %v", loadErr)
 	}
@@ -834,7 +890,7 @@ func TestFIDO2ProfileSet_InvalidTransport(t *testing.T) {
 		t.Errorf("error should mention the invalid transport, got: %v", err)
 	}
 
-	stored, loadErr := loadFIDO2Profile(context.Background(), buildFIDO2Config())
+	stored, loadErr := loadFIDO2Profile(context.Background(), mustFIDO2Config(t))
 	if loadErr != nil {
 		t.Fatalf("loadFIDO2Profile: %v", loadErr)
 	}
@@ -865,7 +921,7 @@ func TestFIDO2ProfileShow_Default(t *testing.T) {
 // reported rather than silently treated as the default.
 func TestLoadFIDO2Profile_CorruptDocument(t *testing.T) {
 	newFIDO2ProfileTestDir(t)
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 
 	backend, err := openFIDO2ProfileStore(cfg)
 	if err != nil {
@@ -887,7 +943,7 @@ func TestLoadFIDO2Profile_CorruptDocument(t *testing.T) {
 // the profile before writing anything.
 func TestSaveFIDO2Profile_InvalidTransport(t *testing.T) {
 	newFIDO2ProfileTestDir(t)
-	cfg := buildFIDO2Config()
+	cfg := mustFIDO2Config(t)
 
 	err := saveFIDO2Profile(context.Background(), cfg, &FIDO2Profile{Transports: []string{"telepathy"}})
 	if !errors.Is(err, ErrFIDO2ProfileInvalidTransport) {
@@ -914,7 +970,7 @@ func TestOpenFIDO2ProfileStore_UnusableStoragePath(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	if _, err := openFIDO2ProfileStore(buildFIDO2Config()); !errors.Is(err, ErrFIDO2ProfileStoreOpenFailed) {
+	if _, err := openFIDO2ProfileStore(mustFIDO2Config(t)); !errors.Is(err, ErrFIDO2ProfileStoreOpenFailed) {
 		t.Errorf("error = %v, want %v", err, ErrFIDO2ProfileStoreOpenFailed)
 	}
 }
@@ -1074,7 +1130,7 @@ func TestRPPolicySet_ValidAttestationOverride(t *testing.T) {
 		t.Errorf("unexpected output: %q", output)
 	}
 
-	store, err := createFIDO2RPPolicyStore(buildFIDO2Config())
+	store, err := createFIDO2RPPolicyStore(mustFIDO2Config(t))
 	if err != nil {
 		t.Fatalf("failed to create store for verification: %v", err)
 	}

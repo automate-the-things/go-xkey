@@ -1,6 +1,6 @@
 # Platform Trust — Architecture
 
-> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `platform-trust` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -32,6 +32,8 @@ client of that library, which is the architecture rule between the modules.
 | `user-ca` | user and client certificates |
 | `bootstrap-ca` | the trust-bootstrap path |
 | `idevid-issuer` | IDevID issuance |
+| `image-signer` | anchoring the signer chains of platform images |
+| `vm-vendor` | anchoring confidential-VM evidence (AMD SEV-SNP, Intel TDX) |
 | `synced` | nothing — received from a paired device by sync, quarantined until reclassified |
 
 `xkey trust classify <fingerprint> --purpose <purpose>` sets it, and
@@ -112,7 +114,7 @@ Rejected alternatives:
 | Bootstrap dispatch | `go-xkms/pkg/trust/bootstrap` |
 | SPKI-pinned direct fetch | `go-xkms/pkg/trust/fetcher` |
 | Local truststore | `go-xkms/pkg/attestation/truststore` |
-| OS/NSS trust integration | `pkg/nssdb` |
+| OS trust store integration | `go-xkms/pkg/attestation/truststore` (`NewOSCertStore`) |
 | CLI | `cmd/xkey/cmd/trust.go`, `cmd/xkey/cmd/trust_fetch.go` |
 | Platform CA import | `xkey trust fetch`/`import-platform`, over SPKI-pinned TLS |
 | Attestation anchors | `go-xkms/pkg/attestation/truststore` |
@@ -131,7 +133,8 @@ between xkey and any server it bootstraps trust from, in either direction.
 
 ```
 xkey trust bootstrap --method dane,noise,spki --timeout 60s
-   → go-xkms/pkg/trust/bootstrap.Fetch  (first configured method that verifies)
+   → settings from trust.bootstrap in the configuration file; server URLs must be https with a host name
+   → go-xkms/pkg/trust/bootstrap.Fetch, once for each method  (first configured method that verifies; stops at an identity mismatch)
    ← CA bundle
    → go-xkms/pkg/attestation/truststore (or xkmsd's TrustRootImport): stored under bootstrap-ca, source platform:<host>
 
@@ -139,7 +142,7 @@ xkey trust classify <fingerprint> --purpose tpm-manufacturer
    → the certificate becomes an anchor for that purpose only
 
 xkey trust install <fingerprint>
-   → pkg/nssdb + OS trust store: the system and browsers now trust it
+   → OS trust store: applications that use it now trust the certificate
 
 xkey trust fetch https://kms.example.com:8443/v1/ca/bootstrap --spki-pin <hex>
 xkey trust import-platform kms.example.com:8443 --spki-pin <hex>
@@ -154,12 +157,16 @@ it also reaches a non-canonical bundle endpoint an operator has configured.
 
 - **The anchor is out of band.** DANE needs a validating resolver; `spki` and
   `noise` need a value handed to you through a channel you already trust;
-  `direct` trusts the public web PKI and nothing more.
+  `direct` trusts the public web PKI and nothing more. For that reason every
+  server URL of `trust bootstrap` must be `https`; any other scheme is refused
+  before a connection is made, and a redirect to `http` ends the command.
+- **A mismatch is final.** A server that contradicts the pin, the TLSA record or
+  the Noise key ends `trust bootstrap`. A weaker method must not vouch for it.
 - **Purpose is enforcement, not a label.** A `general` certificate is not an
   attestation anchor. Classifying broadly to make something work is how
   attestation stops meaning anything.
-- **`trust install` reaches outside xkey.** It writes into the OS and NSS trust
-  stores, so it affects every application on the machine, not just xkey.
+- **`trust install` reaches outside xkey.** It writes into the OS trust
+  store, so it affects every application that uses that store, not just xkey.
   `uninstall` is the reverse.
 - **`import-platform` does not TOFU.** It verifies by pin before storing.
 - **Fingerprints are the identity.** `remove`, `show`, `classify`, `install` and

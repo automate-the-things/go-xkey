@@ -490,7 +490,8 @@ var authTokenCmd = &cobra.Command{
 
 Outputs the raw JWT token to stdout, suitable for piping to other
 commands or setting as an environment variable. Returns an error if
-no token exists or the token has expired.
+no token exists. An expired token is still printed, with exit status 0
+and a warning on standard error.
 
 Flags:
   --server  Server URL (required)
@@ -549,6 +550,9 @@ func runAuthRegister(cmd *cobra.Command, args []string) (err error) {
 	serverURL, _ := cmd.Flags().GetString("server")
 	if serverURL == "" {
 		return ErrAuthServerRequired
+	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
 	}
 
 	spkiPin, _ := cmd.Flags().GetString("spki-pin")
@@ -725,6 +729,9 @@ func runAuthLogin(cmd *cobra.Command, args []string) (err error) {
 	serverURL, _ := cmd.Flags().GetString("server")
 	if serverURL == "" {
 		return ErrAuthServerRequired
+	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
 	}
 
 	// The PIV path presents a slot certificate over mTLS: possession of the
@@ -1009,6 +1016,9 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 	logger := slog.Default()
 
 	serverFilter, _ := cmd.Flags().GetString("server")
+	if err := refuseUSBURL(cmd, serverFilter); err != nil {
+		return err
+	}
 
 	// Open server registry
 	registry, registryCleanup, err := openServerRegistry(logger)
@@ -1064,6 +1074,8 @@ func runAuthStatus(cmd *cobra.Command, args []string) error {
 		case token.IsExpired():
 			_, _ = fmt.Fprintf(out, "  Token:          expired (was: %s, expired: %s)\n",
 				token.Source, token.ExpiresAt.Format(time.RFC3339))
+		case token.ExpiresAt.IsZero():
+			_, _ = fmt.Fprintf(out, "  Token:          valid (%s, expiry not known)\n", token.Source)
 		default:
 			remaining := time.Until(token.ExpiresAt)
 			_, _ = fmt.Fprintf(out, "  Token:          valid (%s, expires in %s)\n",
@@ -1099,6 +1111,9 @@ func runAuthToken(cmd *cobra.Command, args []string) error {
 	serverURL, _ := cmd.Flags().GetString("server")
 	if serverURL == "" {
 		return ErrAuthServerRequired
+	}
+	if err := refuseUSBURL(cmd, serverURL); err != nil {
+		return err
 	}
 
 	// Open token store

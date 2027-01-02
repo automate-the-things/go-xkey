@@ -1,6 +1,6 @@
 # Virtual FIDO2 Authenticator — Architecture
 
-> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `virtual-authenticator` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## The problem
@@ -33,7 +33,7 @@ implements the CTAP2 side of that wire:
 | `authenticatorConfig` | `cmd_config.go` |
 | `authenticatorReset` | `cmd_reset.go` |
 | `authenticatorGetNextAssertion` | `cmd_getassertion.go` |
-| `authenticatorSelection` | `authenticator.go` |
+| `authenticatorSelection` | `authenticator.go`, `selection_presence.go` |
 | `authenticatorLargeBlobs` | `cmd_largeblobs.go` |
 
 Extensions: `ext_hmac_secret.go` (the derived-key extension) and
@@ -95,16 +95,17 @@ bridge, for driving browser tests without a real device on the bus.
 
 - **The authenticator is only as strong as its `--backend`.** `software` keeps
   credentials in xkey's own store; `tpm2` binds them to the machine; `phone`
-  puts them in a paired device's TEE. The CTAP2 surface is identical, so a
+  puts them in a paired device's TEE or StrongBox. The CTAP2 surface is identical, so a
   relying party cannot tell — which is what makes the choice yours to make
   honestly.
 - **User presence is the security property, and the presence handler is
   where it lives.** The authenticator refuses to construct without one; the
   daemon installs a socket handler answered by a dialog or `xkey touch`, or a
   terminal handler under `--interactive`. Programmatic devices
-  (`go-xkms/pkg/fido2/virtualdevice`, the CDP bridge) name an auto-grant handler at
+  (`go-xkms/pkg/fido2/virtualdevice`) name an auto-grant handler at
   their own construction site, so the decision to drop the human is visible
-  in the code that made it, never a default.
+  in the code that made it, never a default. The CDP bridge has no handler: it
+  asks the browser's virtual authenticator to simulate presence.
 - **User verification is never asserted, only performed.** The UV flag is set
   when a PIN was verified in the ceremony or the key backend verified a human
   itself (a paired phone's biometric). No flag asserts it: holding key material is not a

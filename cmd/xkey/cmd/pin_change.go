@@ -75,6 +75,7 @@ func runPINChangeSO(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer svc.Close()
 
 	// Prompt for current SO PIN.
 	currentPIN, err := readPIN(out, "Enter current SO PIN: ")
@@ -115,6 +116,7 @@ func runPINChangeUser(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer svc.Close()
 
 	// Prompt for current user PIN.
 	currentPIN, err := readPIN(out, "Enter current User PIN: ")

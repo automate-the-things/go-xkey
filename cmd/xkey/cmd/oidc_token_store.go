@@ -38,11 +38,25 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
+
+	"github.com/automate-the-things/go-xkey/pkg/oidc/refreshkey"
 )
 
 // ErrOIDCProtectedMemory reports that the mlocked allocation for a token
 // field failed. The token is never kept as a plain Go string as a fallback.
 var ErrOIDCProtectedMemory = errors.New("oidc: protected memory allocation failed")
+
+var (
+	// ErrOIDCSessionRefused reports a session whose refresh key and refresh
+	// token do not fit together. It is neither stored nor used.
+	ErrOIDCSessionRefused = errors.New("oidc: session refused")
+	// ErrOIDCClearRefreshToken reports a refresh token in the clear in a
+	// session whose token is kept by a phone.
+	ErrOIDCClearRefreshToken = errors.New("the refresh token of a phone session is not sealed")
+	// ErrOIDCUnusedRefreshSeal reports a sealed refresh token in a session
+	// whose token is kept by the store.
+	ErrOIDCUnusedRefreshSeal = errors.New("the refresh token of a store session is sealed")
+)
 
 // OIDCStoredToken represents an OIDC RP session persisted by "xkey oidc
 // login" and its subsidiary commands. AccessToken, RefreshToken, and IDToken
@@ -65,6 +79,15 @@ type OIDCStoredToken struct {
 	ExpiresAt time.Time
 	// Scopes lists the OAuth2 scopes granted to the token.
 	Scopes []string
+	// SessionID names the login the tokens came from. It is not secret. A
+	// refresh keeps it, and it is empty for a session stored without one.
+	SessionID string
+	// RefreshKey says what holds the refresh token. The zero value is
+	// refreshkey.KindStore.
+	RefreshKey refreshkey.Kind
+	// RefreshSeal is the sealed refresh token of a refreshkey.KindPhone
+	// session, which has no other, and nil for every other session.
+	RefreshSeal *refreshkey.Seal
 
 	accessToken  *secure.Buffer
 	refreshToken *secure.Buffer
@@ -205,6 +228,40 @@ type oidcStoredTokenJSON struct {
 	IDToken      xkms.SecretBytes `json:"id_token,omitempty"`
 	ExpiresAt    time.Time        `json:"expires_at"`
 	Scopes       []string         `json:"scopes,omitempty"`
+	SessionID    string           `json:"session_id,omitempty"`
+	// RefreshKey is absent for a store session, as in a session stored
+	// before there was a choice. A stored empty value is not the same.
+	RefreshKey  *string          `json:"refresh_key,omitempty"`
+	RefreshSeal *refreshkey.Seal `json:"refresh_seal,omitempty"`
+}
+
+// refreshKind returns the kind of the session the wire form holds. A session
+// whose kind is unknown, or whose refresh token is not kept as its kind says,
+// is ErrOIDCSessionRefused.
+func (j *oidcStoredTokenJSON) refreshKind() (refreshkey.Kind, error) {
+	refuse := func(cause error) (refreshkey.Kind, error) {
+		return "", &SentinelCauseError{Sentinel: ErrOIDCSessionRefused, Cause: cause}
+	}
+	kind := refreshkey.KindStore
+	if j.RefreshKey != nil {
+		var err error
+		if kind, err = refreshkey.ParseKind(*j.RefreshKey); err != nil {
+			return refuse(err)
+		}
+	}
+	if kind == refreshkey.KindPhone {
+		if len(j.RefreshToken) > 0 {
+			return refuse(ErrOIDCClearRefreshToken)
+		}
+		if err := j.RefreshSeal.Validate(); err != nil {
+			return refuse(err)
+		}
+		return kind, nil
+	}
+	if j.RefreshSeal != nil {
+		return refuse(ErrOIDCUnusedRefreshSeal)
+	}
+	return kind, nil
 }
 
 // wipe zeroes every token the wire form carries.
@@ -215,7 +272,8 @@ func (j *oidcStoredTokenJSON) wipe() {
 }
 
 // MarshalJSON implements json.Marshaler, materializing the protected fields
-// at this serialization boundary.
+// at this serialization boundary. A session that UnmarshalJSON would refuse is
+// refused here too.
 func (t *OIDCStoredToken) MarshalJSON() ([]byte, error) {
 	accessToken := t.AccessToken()
 	defer secure.Wipe(accessToken)
@@ -223,7 +281,7 @@ func (t *OIDCStoredToken) MarshalJSON() ([]byte, error) {
 	defer secure.Wipe(refreshToken)
 	idToken := t.IDToken()
 	defer secure.Wipe(idToken)
-	return json.Marshal(oidcStoredTokenJSON{
+	wire := oidcStoredTokenJSON{
 		Provider:     t.Provider,
 		Issuer:       t.Issuer,
 		ClientID:     t.ClientID,
@@ -232,22 +290,40 @@ func (t *OIDCStoredToken) MarshalJSON() ([]byte, error) {
 		IDToken:      idToken,
 		ExpiresAt:    t.ExpiresAt,
 		Scopes:       t.Scopes,
-	})
+		SessionID:    t.SessionID,
+		RefreshSeal:  t.RefreshSeal,
+	}
+	if t.RefreshKey != "" && t.RefreshKey != refreshkey.KindStore {
+		kind := string(t.RefreshKey)
+		wire.RefreshKey = &kind
+	}
+	if _, err := wire.refreshKind(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(wire)
 }
 
 // UnmarshalJSON implements json.Unmarshaler, adopting the access/refresh/ID
-// token strings into protected memory.
+// token strings into protected memory. The error is ErrOIDCSessionRefused when
+// the session's refresh token is not kept as its refresh key says.
 func (t *OIDCStoredToken) UnmarshalJSON(data []byte) error {
 	var aux oidcStoredTokenJSON
 	defer aux.wipe()
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
+	kind, err := aux.refreshKind()
+	if err != nil {
+		return err
+	}
+	t.RefreshKey = kind
+	t.RefreshSeal = aux.RefreshSeal
 	t.Provider = aux.Provider
 	t.Issuer = aux.Issuer
 	t.ClientID = aux.ClientID
 	t.ExpiresAt = aux.ExpiresAt
 	t.Scopes = aux.Scopes
+	t.SessionID = aux.SessionID
 	if err := t.SetAccessToken(aux.AccessToken); err != nil {
 		return err
 	}
@@ -268,6 +344,26 @@ const oidcCLITokenStoreKey = "oidc/tokens.json"
 // reduces to Put/Get/Delete on a xkms.StorageBackend, exactly like
 // xkey/pkg/oath's BackendStore and FileStore -- there is one storage
 // primitive in this CLI, not a second one invented for OIDC tokens.
+// oidcStoredSessionError returns what a reader of the store reports when a
+// stored session does not decode: the refusal of a session that must not be
+// used, and ErrOIDCNoTokensFound for everything else.
+func oidcStoredSessionError(err error) error {
+	if errors.Is(err, ErrOIDCSessionRefused) {
+		return err
+	}
+	return ErrOIDCNoTokensFound
+}
+
+// refreshKeyUnavailable returns the *refreshkey.UnavailableError of a stored
+// session whose refresh token only a phone can open, and nil for a session
+// whose token is in the store.
+func (t *OIDCStoredToken) refreshKeyUnavailable() error {
+	if t.RefreshKey != refreshkey.KindPhone {
+		return nil
+	}
+	return &refreshkey.UnavailableError{Device: t.RefreshSeal.Device, Err: refreshkey.ErrOpenNotSupported}
+}
+
 type oidcCLITokenStore struct {
 	backend xkms.StorageBackend
 	key     string
@@ -286,7 +382,8 @@ func (s *oidcCLITokenStore) Save(token *OIDCStoredToken) error {
 // nothing is stored and when what is stored does not parse as the current
 // format: go-xkms#4 removes the pre-barrier plaintext format outright, with
 // no migration, so a leftover file in that old shape is "nothing to read,"
-// not a hard failure -- the operator logs in again.
+// not a hard failure -- the operator logs in again. A session in the current
+// format that must not be used is ErrOIDCSessionRefused.
 func (s *oidcCLITokenStore) Load() (*OIDCStoredToken, error) {
 	data, err := s.backend.Get(context.Background(), s.key)
 	if err != nil {
@@ -298,7 +395,7 @@ func (s *oidcCLITokenStore) Load() (*OIDCStoredToken, error) {
 
 	var token OIDCStoredToken
 	if err := json.Unmarshal(data, &token); err != nil {
-		return nil, ErrOIDCNoTokensFound
+		return nil, oidcStoredSessionError(err)
 	}
 	if token.Issuer == "" {
 		return nil, ErrOIDCNoTokensFound

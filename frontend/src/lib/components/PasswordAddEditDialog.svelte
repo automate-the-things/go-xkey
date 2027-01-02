@@ -22,6 +22,10 @@
   let notes = '';
   let folderPath = '';
   let expiresAt = '';
+  // The expiry as stored, and as the field first showed it. The field has no
+  // seconds, so an expiry the user did not change is saved from storedExpiry.
+  let storedExpiry = '';
+  let shownExpiry = '';
   let genLength = 32;
   let genCharset = 'all';
   let showPassword = false;
@@ -41,7 +45,7 @@
       matchPatternsText = (entry.match_patterns || []).join('\n');
       notes = entry.notes || '';
       folderPath = entry.folder_path || '';
-      expiresAt = entry.expires_at ? formatDateForInput(entry.expires_at) : '';
+      storedExpiry = entry.expires_at || '';
     } else {
       name = '';
       username = '';
@@ -50,8 +54,10 @@
       matchPatternsText = '';
       notes = '';
       folderPath = '';
-      expiresAt = '';
+      storedExpiry = '';
     }
+    shownExpiry = formatDateForInput(storedExpiry);
+    expiresAt = shownExpiry;
     genLength = 32;
     genCharset = 'all';
     showPassword = false;
@@ -59,11 +65,12 @@
     newFolderName = '';
   }
 
+  // formatDateForInput gives the local time, which a datetime-local field needs.
   function formatDateForInput(dateStr: string): string {
     if (!dateStr) return '';
     try {
       const d = new Date(dateStr);
-      return d.toISOString().slice(0, 16);
+      return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
     } catch {
       return '';
     }
@@ -95,9 +102,15 @@
     return patterns.length > 0 ? patterns : undefined;
   }
 
+  function resolveExpiry(): string {
+    if (expiresAt === shownExpiry) return storedExpiry;
+    // A date and time without a zone is read as local time.
+    return expiresAt ? new Date(expiresAt).toISOString() : '';
+  }
+
   function handleSave(): void {
     const resolvedFolder = showNewFolder ? newFolderName : folderPath;
-    const resolvedExpiry = expiresAt ? new Date(expiresAt).toISOString() : '';
+    const resolvedExpiry = resolveExpiry();
     const patterns = parseMatchPatterns(matchPatternsText);
 
     if (mode === 'edit' && entry) {

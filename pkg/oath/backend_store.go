@@ -120,6 +120,12 @@ func (s *BackendStore) lockEntry() (func(), error) {
 
 // Add adds a new credential to the store.
 func (s *BackendStore) Add(cred *Credential) error {
+	return s.addContext(context.Background(), cred)
+}
+
+// addContext is Add for a credential that must not be written once ctx has
+// ended.
+func (s *BackendStore) addContext(ctx context.Context, cred *Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -137,14 +143,15 @@ func (s *BackendStore) Add(cred *Credential) error {
 	}
 	defer unlock()
 
-	return s.add(cred)
+	return s.add(ctx, cred)
 }
 
-// add writes a new entry for cred. Must be called with the store locked for a
+// add writes a new entry for cred, unless ctx has ended by then: it then writes
+// nothing and returns an error. Must be called with the store locked for a
 // change.
-func (s *BackendStore) add(cred *Credential) error {
+func (s *BackendStore) add(ctx context.Context, cred *Credential) error {
 	// Check for duplicate by ID
-	exists, err := s.backend.Exists(context.Background(), s.credKey(cred.ID))
+	exists, err := s.backend.Exists(ctx, s.credKey(cred.ID))
 	if err != nil {
 		return err
 	}
@@ -153,7 +160,7 @@ func (s *BackendStore) add(cred *Credential) error {
 	}
 
 	// Check for duplicate by name (case-insensitive)
-	if err := s.checkDuplicateName(cred.Name, ""); err != nil {
+	if err := s.checkDuplicateName(ctx, cred.Name, ""); err != nil {
 		return err
 	}
 
@@ -162,9 +169,13 @@ func (s *BackendStore) add(cred *Credential) error {
 		return err
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// A store that does not take the same lock may have added the ID since the
-	// check.
-	stored, err := s.backend.PutIfAbsent(context.Background(), s.credKey(cred.ID), data)
+	// check. A write that has begun is not cut off: the caller could not tell
+	// whether the entry is there.
+	stored, err := s.backend.PutIfAbsent(context.WithoutCancel(ctx), s.credKey(cred.ID), data)
 	if err != nil {
 		return err
 	}
@@ -176,19 +187,24 @@ func (s *BackendStore) add(cred *Credential) error {
 
 // Get retrieves a credential by ID or name (case-insensitive).
 func (s *BackendStore) Get(idOrName string) (*Credential, error) {
+	return s.getContext(context.Background(), idOrName)
+}
+
+// getContext is Get for a lookup that ends with ctx.
+func (s *BackendStore) getContext(ctx context.Context, idOrName string) (*Credential, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	if s.closed {
 		return nil, ErrBackendStoreClosed
 	}
-	return s.get(idOrName)
+	return s.get(ctx, idOrName)
 }
 
 // get is Get for a caller that holds the lock.
-func (s *BackendStore) get(idOrName string) (*Credential, error) {
+func (s *BackendStore) get(ctx context.Context, idOrName string) (*Credential, error) {
 	// Try direct lookup by ID
-	data, err := s.backend.Get(context.Background(), s.credKey(idOrName))
+	data, err := s.backend.Get(ctx, s.credKey(idOrName))
 	if err == nil {
 		var cred Credential
 		if unmarshalErr := json.Unmarshal(data, &cred); unmarshalErr != nil {
@@ -203,7 +219,7 @@ func (s *BackendStore) get(idOrName string) (*Credential, error) {
 	}
 
 	// Scan all credentials to find by name or case-insensitive ID
-	return s.findByNameOrID(idOrName)
+	return s.findByNameOrID(ctx, idOrName)
 }
 
 // List returns all credentials sorted by name.
@@ -395,7 +411,7 @@ func (s *BackendStore) Delete(idOrName string) error {
 	}
 
 	// Scan to find by name or case-insensitive ID
-	cred, findErr := s.findByNameOrID(idOrName)
+	cred, findErr := s.findByNameOrID(context.Background(), idOrName)
 	if findErr != nil {
 		return findErr
 	}
@@ -421,15 +437,15 @@ func (s *BackendStore) Close() error {
 // findByNameOrID scans all credentials to find one matching the given
 // string by case-insensitive name or ID. Must be called with at least
 // a read lock held.
-func (s *BackendStore) findByNameOrID(idOrName string) (*Credential, error) {
-	keys, err := s.backend.List(context.Background(), s.prefix)
+func (s *BackendStore) findByNameOrID(ctx context.Context, idOrName string) (*Credential, error) {
+	keys, err := s.backend.List(ctx, s.prefix)
 	if err != nil {
 		return nil, err
 	}
 
 	lower := strings.ToLower(idOrName)
 	for _, key := range keys {
-		data, err := s.backend.Get(context.Background(), key)
+		data, err := s.backend.Get(ctx, key)
 		if err != nil {
 			if errors.Is(err, xkms.ErrStorageNotFound) {
 				continue
@@ -460,15 +476,15 @@ func (s *BackendStore) findByNameOrID(idOrName string) (*Credential, error) {
 // (case-insensitive). The excludeID parameter allows excluding a specific
 // credential from the check (used during updates). Must be called with the
 // write lock held.
-func (s *BackendStore) checkDuplicateName(name, excludeID string) error {
-	keys, err := s.backend.List(context.Background(), s.prefix)
+func (s *BackendStore) checkDuplicateName(ctx context.Context, name, excludeID string) error {
+	keys, err := s.backend.List(ctx, s.prefix)
 	if err != nil {
 		return err
 	}
 
 	lowerName := strings.ToLower(name)
 	for _, key := range keys {
-		data, err := s.backend.Get(context.Background(), key)
+		data, err := s.backend.Get(ctx, key)
 		if err != nil {
 			if errors.Is(err, xkms.ErrStorageNotFound) {
 				continue

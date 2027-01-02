@@ -101,18 +101,28 @@ func mustOIDCStoredToken(t *testing.T, provider, issuer, clientID, access, refre
 
 // --- path helpers ---
 
+// getPIDFile returns the PID file of the worker for providerName. Only the
+// default token store is one the user did not set.
+func getPIDFile(tokenStore, providerName string) string {
+	return oidcLoginWorker{
+		name:          providerName,
+		tokenStore:    tokenStore,
+		tokenStoreSet: tokenStore != defaultOIDCTokenStorePath,
+	}.pidFile()
+}
+
 func TestOIDCPathHelpers_DeriveFromTokenStore(t *testing.T) {
 	store := "/var/lib/xkey/tokens.json"
 
 	assert.Equal(t, "/var/lib/xkey/pids", getPIDDir(store))
-	assert.Equal(t, "/var/lib/xkey/pids/okta.pid", getPIDFile(store, "okta"))
-	assert.Equal(t, "/var/lib/xkey/pids/okta.status.json", getStatusFile(store, "okta"))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/okta.pid", getPIDFile(store, "okta"))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/okta.status.json", getStatusFile(store, "okta"))
 	assert.Equal(t, "/var/lib/xkey/logs/okta.log", getDefaultLogFile(store, "okta"))
 
 	// An unnamed provider falls back to "default" so the files never collide
 	// with the PID directory itself.
-	assert.Equal(t, "/var/lib/xkey/pids/default.pid", getPIDFile(store, ""))
-	assert.Equal(t, "/var/lib/xkey/pids/default.status.json", getStatusFile(store, ""))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/default.pid", getPIDFile(store, ""))
+	assert.Equal(t, "/var/lib/xkey/pids/tokens.json.store/default.status.json", getStatusFile(store, ""))
 	assert.Equal(t, "/var/lib/xkey/logs/default.log", getDefaultLogFile(store, ""))
 }
 
@@ -121,6 +131,8 @@ func TestOIDCPathHelpers_ExpandTilde(t *testing.T) {
 	t.Setenv("HOME", home)
 
 	assert.Equal(t, filepath.Join(home, "xkey", "pids"), getPIDDir("~/xkey/tokens.json"))
+	assert.Equal(t, filepath.Join(home, ".xkey", "pids", "okta.pid"), getPIDFile(defaultOIDCTokenStorePath, "okta"),
+		"the default store keeps its path")
 	assert.Equal(t, filepath.Join(home, "xkey", "logs", "okta.log"),
 		getDefaultLogFile("~/xkey/tokens.json", "okta"))
 }
@@ -137,7 +149,7 @@ func TestSaveAndLoadRefreshStatus(t *testing.T) {
 		LastStatus:   "success",
 		IntervalSecs: 3600,
 	}
-	require.NoError(t, saveRefreshStatus(store, "okta", want))
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), want))
 
 	got, err := loadRefreshStatus(store, "okta")
 	require.NoError(t, err)
@@ -216,10 +228,9 @@ func TestRunOIDCStatus_ReportsLiveProcessWithStatus(t *testing.T) {
 	cmd, buf, store := oidcTestCmd(t)
 
 	pidFile := getPIDFile(store, "okta")
-	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
-	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600))
+	pid, _ := startOldWorker(t, pidFile, store, "okta", "")
 
-	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-5 * time.Minute),
 		NextRefresh:  time.Now().Add(10 * time.Minute),
 		RefreshCount: 4,
@@ -231,7 +242,7 @@ func TestRunOIDCStatus_ReportsLiveProcessWithStatus(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "Background Refresh Processes (1):")
 	assert.Contains(t, out, "Provider:     okta")
-	assert.Contains(t, out, "PID:          "+strconv.Itoa(os.Getpid()))
+	assert.Contains(t, out, "PID:          "+strconv.Itoa(pid))
 	assert.Contains(t, out, "Refreshes:    4 successful")
 	assert.Contains(t, out, "Next Refresh: in")
 	assert.Contains(t, out, "Log file:     "+getDefaultLogFile(store, "okta"))
@@ -241,10 +252,9 @@ func TestRunOIDCStatus_ShowsLastErrorFromStatusFile(t *testing.T) {
 	cmd, buf, store := oidcTestCmd(t)
 
 	pidFile := getPIDFile(store, "okta")
-	require.NoError(t, os.MkdirAll(filepath.Dir(pidFile), 0700))
-	require.NoError(t, os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600))
+	startOldWorker(t, pidFile, store, "okta", "")
 
-	require.NoError(t, saveRefreshStatus(store, "okta", &OIDCRefreshStatus{
+	require.NoError(t, saveStatusFile(getStatusFile(store, "okta"), &OIDCRefreshStatus{
 		LastRefresh:  time.Now().Add(-time.Minute),
 		RefreshCount: 2,
 		LastStatus:   "error",
@@ -915,6 +925,119 @@ func TestRunOIDCRefresh_UnknownProviderReturnsTypedError(t *testing.T) {
 	assert.ErrorIs(t, err, ErrOIDCProviderNotFound)
 }
 
+// seedRefreshableToken stores a session of clientID at issuer.
+func seedRefreshableToken(t *testing.T, cmd *cobra.Command, store, issuer, clientID string) {
+	t.Helper()
+	seed := mustOIDCStoredToken(t, "", issuer, clientID, "old-access", "old-refresh", "", time.Now().Add(-time.Minute), nil)
+	defer seed.Destroy()
+	require.NoError(t, storeToken(cmd, store, seed))
+}
+
+func TestRunOIDCRefresh_WithProviderSendsItsClientSecret(t *testing.T) {
+	idp := newConfidentialOIDCTestIdP(t)
+	cmd, _, store := oidcTestCmd(t)
+	seedRefreshableToken(t, cmd, store, idp.URL, "client")
+	// A name that differs only in case is another provider.
+	addStandardProvider(t, store, map[string]string{
+		"name": "Corp", "issuer": idp.URL, "client-id": "client", "client-secret": "another-made-up-value",
+	})
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+	})
+
+	setOIDCFlags(t, cmd, map[string]string{"provider": "corp"})
+	require.NoError(t, runOIDCRefresh(cmd, nil))
+
+	token, err := loadToken(cmd, store)
+	require.NoError(t, err)
+	defer token.Destroy()
+	assert.Equal(t, "access-1", string(token.AccessToken()))
+	assert.Equal(t, "refresh-1", string(token.RefreshToken()))
+}
+
+// TestRunOIDCRefresh_RefusesTheProviderOfAnotherClient proves that a saved
+// provider of another issuer or client than the session's is refused, and
+// that no endpoint, discovered or entered by hand, gets a request.
+func TestRunOIDCRefresh_RefusesTheProviderOfAnotherClient(t *testing.T) {
+	tests := []struct {
+		name        string
+		otherIssuer bool
+		clientID    string
+		manual      bool
+	}{
+		{name: "issuer", otherIssuer: true, clientID: "client"},
+		{name: "client ID", clientID: "other-client"},
+		{name: "issuer with manual endpoints", otherIssuer: true, clientID: "client", manual: true},
+		{name: "client ID with manual endpoints", clientID: "other-client", manual: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reply := replyWithTokens(OIDCTokenResponse{AccessToken: xkms.SecretBytes("new-access")})
+			idp, other := newOIDCTestIdP(t, reply), newOIDCTestIdP(t, reply)
+			cmd, _, store := oidcTestCmd(t)
+			seedRefreshableToken(t, cmd, store, idp.URL, "client")
+			values := map[string]string{
+				"name": "corp", "issuer": idp.URL, "client-id": tt.clientID, "client-secret": testClientSecret,
+			}
+			if tt.otherIssuer {
+				values["issuer"] = other.URL
+			}
+			if tt.manual {
+				values["authorization-endpoint"] = other.URL + "/authorize"
+				values["token-endpoint"] = other.URL + "/token"
+				values["jwks-uri"] = other.URL + "/jwks"
+			}
+			addStandardProvider(t, store, values)
+
+			setOIDCFlags(t, cmd, map[string]string{"provider": "corp"})
+			require.ErrorIs(t, runOIDCRefresh(cmd, nil), ErrOIDCProviderMismatch)
+			assert.Empty(t, idp.tokenRequests())
+			assert.Empty(t, other.tokenRequests())
+		})
+	}
+}
+
+func TestRunOIDCRefresh_PublicClientSendsNoSecretField(t *testing.T) {
+	idp := newOIDCTestIdP(t, replyWithTokens(OIDCTokenResponse{AccessToken: xkms.SecretBytes("new-access")}))
+	cmd, buf, store := oidcTestCmd(t)
+	seedRefreshableToken(t, cmd, store, idp.URL, "client")
+
+	require.NoError(t, runOIDCRefresh(cmd, nil))
+	assert.Contains(t, buf.String(), "Token refreshed successfully!")
+	requests := idp.tokenRequests()
+	require.Len(t, requests, 1)
+	assert.NotContains(t, requests[0], "client_secret")
+}
+
+func TestRunOIDCRefresh_RefusalSaysHowToSupplyASecret(t *testing.T) {
+	idp := newConfidentialOIDCTestIdP(t)
+	cmd, _, store := oidcTestCmd(t)
+	seedRefreshableToken(t, cmd, store, idp.URL, "client")
+	addStandardProvider(t, store, map[string]string{
+		"name": "corp", "issuer": idp.URL, "client-id": "client", "client-secret": testClientSecret,
+	})
+
+	err := runOIDCRefresh(cmd, nil)
+	require.ErrorIs(t, err, ErrOIDCRefreshRefused)
+	require.ErrorIs(t, err, ErrOIDCTokenRefreshFailed)
+	assert.ErrorContains(t, err, "status 401")
+	assert.ErrorContains(t, err, "xkey oidc providers add --client-secret")
+	assert.ErrorContains(t, err, "--provider NAME --token-store "+store)
+	for _, secret := range []string{testClientSecret, "old-access", "old-refresh"} {
+		assert.NotContains(t, err.Error(), secret)
+	}
+}
+
+func TestRunOIDCRefresh_ServerFailureIsNotARefusal(t *testing.T) {
+	idp := newOIDCTestIdP(t, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+	cmd, _, store := oidcTestCmd(t)
+	seedRefreshableToken(t, cmd, store, idp.URL, "client")
+
+	err := runOIDCRefresh(cmd, nil)
+	require.ErrorIs(t, err, ErrOIDCTokenRefreshFailed)
+	assert.NotErrorIs(t, err, ErrOIDCRefreshRefused)
+}
+
 // --- executeOIDCScript ---
 
 func TestExecuteOIDCScript_PassesTokenThroughEnvironment(t *testing.T) {
@@ -975,7 +1098,7 @@ func TestRunAutoRefresh_MalformedIDToken_SkipsExecHook(t *testing.T) {
 	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- runAutoRefresh(server.URL, "client", store, storePath, execCmd, "", 10*time.Millisecond, &buf, oidc.TokenEncodingForm, stop)
+		done <- runAutoRefresh(server.URL, "client", "", nil, store, storePath, execCmd, "", 10*time.Millisecond, &buf, oidc.TokenEncodingForm, stop)
 	}()
 
 	require.Eventually(t, func() bool {
@@ -1006,7 +1129,7 @@ func autoRefreshUntil(t *testing.T, tokenEndpoint string, store *oidcCLITokenSto
 	stop := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- runAutoRefresh(tokenEndpoint, "client", store, storePath, execCmd, "corp", 10*time.Millisecond, log, oidc.TokenEncodingForm, stop)
+		done <- runAutoRefresh(tokenEndpoint, "client", "", nil, store, storePath, execCmd, "corp", 10*time.Millisecond, log, oidc.TokenEncodingForm, stop)
 	}()
 
 	var result error

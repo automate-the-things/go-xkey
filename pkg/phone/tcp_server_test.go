@@ -799,6 +799,16 @@ func TestTCPPairingServer_DefaultTimeouts(t *testing.T) {
 	}
 }
 
+func TestNewTCPServer_NegativeMaxConnections(t *testing.T) {
+	srv, err := NewTCPPairingServer(&TCPPairingConfig{TCPEnabled: true, MaxConnections: -1})
+	if !errors.Is(err, ErrTCPServerInvalidMaxConnections) {
+		t.Fatalf("want ErrTCPServerInvalidMaxConnections, got %v", err)
+	}
+	if srv != nil {
+		t.Fatal("a refused configuration must not return a server")
+	}
+}
+
 func TestTCPPairingServer_MaxConnections(t *testing.T) {
 	if !noiseOutsideFIPS(t) {
 		return

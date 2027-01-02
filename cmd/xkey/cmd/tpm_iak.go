@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/google/go-tpm/tpm2"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/spf13/cobra"
 )
@@ -42,6 +44,15 @@ type IAKInfo struct {
 // ErrIAKAlreadyExists is returned by 'tpm iak create' without --force when
 // the device already has an IAK.
 var ErrIAKAlreadyExists = errors.New("tpm: IAK already exists")
+
+// ErrIAKCertRemove is returned by 'tpm iak create --force' when the new IAK
+// was created but the certificate of the old one could not be removed.
+var ErrIAKCertRemove = errors.New("tpm: failed to remove the existing IAK certificate")
+
+// ErrCSRSubjectUnsupported is returned by 'tpm iak csr' and 'tpm idevid csr'
+// for --subject: a TCG-CSR-IDEVID (TCG "TPM 2.0 Keys for Device Identity and
+// Attestation" section 13.1) has no subject field.
+var ErrCSRSubjectUnsupported = errors.New("tpm: --subject is not supported: a TCG-CSR-IDEVID has no subject")
 
 var (
 	iakExportOutput   string
@@ -149,10 +160,7 @@ The CSR follows TCG-CSR-IDEVID format and includes:
 
 Examples:
   # Generate IAK CSR
-  xkey tpm iak csr --output iak.csr
-
-  # Generate IAK CSR with custom subject
-  xkey tpm iak csr --output iak.csr --subject "CN=device-001,O=Example"`,
+  xkey tpm iak csr --output iak.csr`,
 	RunE: runIAKCSR,
 }
 
@@ -178,7 +186,7 @@ func init() {
 	tpmIAKCSRCmd.Flags().StringVar(&iakCSROutput, "output", "",
 		"Output file path for CSR")
 	tpmIAKCSRCmd.Flags().StringVar(&iakCSRSubject, "subject", "",
-		"CSR subject (e.g., 'CN=device-001,O=Example')")
+		"Not supported: a TCG-CSR-IDEVID has no subject, so a value is refused")
 	_ = tpmIAKCSRCmd.MarkFlagRequired("output")
 }
 
@@ -302,7 +310,7 @@ func runIAKCreate(cmd *cobra.Command, args []string) (err error) {
 	// --force replaces the IAK: the persistent handle has to be free before
 	// CreateIAK can persist the new key there.
 	if iakCreateForce {
-		if err := tpm.DeleteIAK(ekAttrs); err != nil {
+		if err := evictIAK(tpm, ekAttrs); err != nil {
 			return &WrappedError{Msg: "failed to remove the existing IAK", Err: err}
 		}
 	}
@@ -319,8 +327,62 @@ func runIAKCreate(cmd *cobra.Command, args []string) (err error) {
 		return &WrappedError{Msg: "failed to create IAK", Err: err}
 	}
 
+	// The certificate of the replaced IAK goes last: the key can be derived
+	// again, the certificate cannot, so a failed create must leave it.
+	if iakCreateForce {
+		if err := removeReplacedCert(tpm.IAKCertificate, tpm.DeleteIAKCertificate); err != nil {
+			return &SentinelCauseError{Sentinel: ErrIAKCertRemove, Cause: err}
+		}
+	}
+
 	_, _ = fmt.Fprintln(out, "IAK created successfully")
 	return nil
+}
+
+// removeReplacedCert removes the certificate of a replaced IAK or IDevID. Only
+// a lookup that confirms there is no certificate skips the removal; any other
+// lookup error is returned, because the old certificate may still be there.
+func removeReplacedCert(lookup func() (*x509.Certificate, error), remove func(hierarchyAuth []byte) error) error {
+	_, err := lookup()
+	if isNoCertificate(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return remove([]byte(tpmCfg.hierarchyAuth))
+}
+
+// isNoCertificate reports whether err, from the IAK or IDevID certificate
+// lookup, says that the device has no such certificate: the NV index is not
+// defined (TPM_RC_HANDLE), the certificate store has no entry, or neither an
+// index nor a store is configured.
+func isNoCertificate(err error) bool {
+	return errors.Is(err, tpm2.TPMRCHandle) ||
+		errors.Is(err, xkms.ErrTPMIAKCertNotFound) ||
+		errors.Is(err, xkms.ErrTPMIDevIDCertNotFound) ||
+		errors.Is(err, xkms.ErrTPMCertStoreNotConfigured) ||
+		errors.Is(err, xkms.ErrTPMNotConfigured)
+}
+
+// evictIAK frees the persistent handle of the IAK and leaves the IAK
+// certificate in place, which tpm.DeleteIAK would remove too. A device
+// without an IAK has nothing to evict.
+func evictIAK(tpm xkms.TrustedPlatformModule, ekAttrs *xkms.KeyAttributes) error {
+	iakAttrs, err := tpm.IAKAttributes()
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	// Copies: the TPM caches the attributes it returned.
+	key, tpmAttrs := *iakAttrs, *iakAttrs.TPMAttributes
+	tpmAttrs.HandleType = tpm2.TPMHTPersistent
+	tpmAttrs.HierarchyAuth = ekAttrs.TPMAttributes.HierarchyAuth
+	key.TPMAttributes = &tpmAttrs
+	return tpm.DeleteKey(&key, nil)
 }
 
 func runIAKExport(cmd *cobra.Command, args []string) (err error) {
@@ -363,6 +425,10 @@ func runIAKExport(cmd *cobra.Command, args []string) (err error) {
 }
 
 func runIAKCSR(cmd *cobra.Command, args []string) (err error) {
+	if iakCSRSubject != "" {
+		return ErrCSRSubjectUnsupported
+	}
+
 	out := cmd.OutOrStdout()
 	tpm, err := openTPM()
 	if err != nil {

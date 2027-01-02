@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,10 +45,9 @@ var validSetupModes = map[string]struct{}{
 	"both":       {},
 }
 
-// pinCharset defines the character set used for random PIN generation.
-// Includes uppercase, lowercase, digits, and special characters for
-// maximum entropy per character in alignment with CTAP2 UTF-8 PIN support.
-const pinCharset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+[]{}|;:,.<>?"
+// generatePIN makes a random PIN. It is a variable so that a test can make it
+// fail.
+var generatePIN = xkms.GeneratePIN
 
 // EnvironmentProbe describes the capabilities detected on the system.
 type EnvironmentProbe struct {
@@ -182,6 +180,7 @@ type SetupWizardService struct {
 	configSave      func(*GUIConfigData) error
 	eventEmitter    func(events.Event)
 	initDataDirFunc func() error
+	pinPreparer     func() error // see SetOnboardingPreparer
 	configDir       string
 
 	// storagePassKey and storagePassTag are the keyed hash of the passphrase
@@ -219,70 +218,6 @@ func NewSetupWizardService(pinSvc *PINService) (*SetupWizardService, error) {
 	return &SetupWizardService{pinSvc: pinSvc}, nil
 }
 
-// generateRandomPIN generates a cryptographically random string of the
-// specified length using crypto/rand, sampling uniformly from pinCharset.
-// The generated PIN is guaranteed to contain at least one character from
-// each class (uppercase, lowercase, digit, special) when length >= 4.
-//
-// Candidates are drawn by rejection sampling: each candidate is uniform
-// over pinCharset^length, and one that fails the complexity check is
-// discarded and redrawn. This keeps the result uniformly distributed over
-// the set of complexity-satisfying PINs, and the loop has no attempt cap
-// -- a bounded cap can fail outright, however rarely, and for length 4 the
-// per-attempt acceptance rate is only ~7% (a 4-character PIN must place a
-// distinct character class in each of its 4 positions), so a 100-attempt
-// cap failed with probability on the order of 1 in 1,300 calls, which is
-// exactly the flake observed in CI (#1210). Every accepted length has a
-// strictly positive per-attempt success probability, so the loop below
-// terminates with certainty; the only error path left is a genuine
-// crypto/rand failure.
-func generateRandomPIN(length int) (string, error) {
-	if length <= 0 {
-		return "", nil
-	}
-
-	charsetLen := big.NewInt(int64(len(pinCharset)))
-
-	for {
-		b := make([]byte, length)
-		for i := range b {
-			idx, err := rand.Int(rand.Reader, charsetLen)
-			if err != nil {
-				return "", err
-			}
-			b[i] = pinCharset[idx.Int64()]
-		}
-
-		pin := string(b)
-
-		// For PINs >= 4 chars, enforce all character classes are present.
-		if length >= 4 && !pinMeetsComplexity(pin) {
-			continue
-		}
-
-		return pin, nil
-	}
-}
-
-// pinMeetsComplexity checks that the PIN contains at least one character
-// from each class: uppercase, lowercase, digit, and special character.
-func pinMeetsComplexity(pin string) bool {
-	var hasUpper, hasLower, hasDigit, hasSpecial bool
-	for _, c := range pin {
-		switch {
-		case c >= 'A' && c <= 'Z':
-			hasUpper = true
-		case c >= 'a' && c <= 'z':
-			hasLower = true
-		case c >= '0' && c <= '9':
-			hasDigit = true
-		default:
-			hasSpecial = true
-		}
-	}
-	return hasUpper && hasLower && hasDigit && hasSpecial
-}
-
 // GenerateSetupPINs generates cryptographically random PINs for quick setup.
 // SO PIN: 16 characters with full complexity (uppercase, lowercase, digits,
 // special characters). User PIN: 12 characters with full complexity.
@@ -292,12 +227,12 @@ func pinMeetsComplexity(pin string) bool {
 // displays it once and the device never keeps a retrievable copy (#290).
 // ApplySetup only persists what verification needs, through the PIN service.
 func (s *SetupWizardService) GenerateSetupPINs() (*GeneratedPINs, error) {
-	soPin, err := generateRandomPIN(16)
+	soPin, err := generatePIN(16, xkms.PINPolicyAll)
 	if err != nil {
 		return nil, ErrSetupPINGenerationFailed
 	}
 
-	userPin, err := generateRandomPIN(12)
+	userPin, err := generatePIN(12, xkms.PINPolicyAll)
 	if err != nil {
 		return nil, ErrSetupPINGenerationFailed
 	}
@@ -393,6 +328,16 @@ func (s *SetupWizardService) SetInitDataDirFunc(fn func() error) {
 	s.initDataDirFunc = fn
 }
 
+// SetOnboardingPreparer registers fn to run in user onboarding before the SO
+// PIN is verified. fn opens the PIN service when startup could not; an error
+// stops the onboarding, and no PIN is checked.
+//
+// It is a function, not a method of SetupWizardService: Wails binds every
+// exported method of the service to the window.
+func SetOnboardingPreparer(svc *SetupWizardService, fn func() error) {
+	svc.pinPreparer = fn
+}
+
 // SetConfigDir sets the configuration directory path used for enterprise
 // mode detection and policy HMAC file operations.
 func (s *SetupWizardService) SetConfigDir(dir string) {
@@ -462,7 +407,8 @@ func (s *SetupWizardService) ProbeEnvironment() (*EnvironmentProbe, error) {
 		probe.BarrierStrategies = s.barrierSvc.ProbeStrategies()
 	}
 
-	// Probe available sealers.
+	// Probe available sealers. A failed check is an entry with its error, so
+	// the results above are kept.
 	if s.sealSvc != nil {
 		probe.AvailableSealers = s.sealSvc.AvailableSealers()
 	}
@@ -611,6 +557,16 @@ func (s *SetupWizardService) runSetupTPMProvisioning(
 		"TPM not in use: %s failed (%v); setup goes on with the Passphrase barrier you chose",
 		provErr.Step, provErr.Cause))
 	return nil
+}
+
+// checkVolumeStorage returns the error of the first storage check that fails
+// when storageType is the encrypted volume. Every phase of the setup calls it
+// before it changes anything.
+func (s *SetupWizardService) checkVolumeStorage(storageType string) error {
+	if storageType != "luks" || s.storageSvc == nil {
+		return nil
+	}
+	return s.storageSvc.runChecks()
 }
 
 // setupMount is the file system that is mounted at a path.
@@ -859,6 +815,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 		return nil, ErrSetupSOPINNotRecorded
 	}
 
+	// A refused volume stops the setup before anything is made: the data would
+	// be stored outside it, on what then counts as plain storage.
+	if choices.EnableStorage {
+		if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+			return nil, err
+		}
+	}
+
 	result := &SetupResult{
 		Success:  true,
 		Errors:   make([]string, 0),
@@ -875,6 +839,14 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 	volumeExists, err := s.openExistingStorage(choices)
 	if err != nil {
 		return nil, err
+	}
+
+	// A data directory that cannot hold the barrier stops the setup before
+	// anything is made. That of a volume is looked at once the volume is there.
+	if !choices.wantsVolume() {
+		if err := s.checkBarrierStorage(); err != nil {
+			return stopSetup(result, err), nil
+		}
 	}
 
 	// Steps 1-2: Provision TPM keys (EK, Shared SRK, IAK, IDevID), then
@@ -1066,6 +1038,11 @@ func (s *SetupWizardService) ApplySetup(choices *SetupChoices) (*SetupResult, er
 						"error", err)
 				}
 			}
+		}
+
+		// After the fallback, which drops what the hardware attempt reported.
+		if barrierInitialized {
+			s.recordBarrierBinding(barrierPW == choices.UserPin, result)
 		}
 
 		// Detect a silent hardware->passphrase downgrade. This happens when the
@@ -1483,6 +1460,58 @@ func (s *SetupWizardService) initBarrier(
 	}
 }
 
+// recordBarrierBinding records, in the barrier that setup has just opened,
+// whether the value that opened it is the user PIN. It replaces any record
+// there. A barrier sealed by hardware has no password to bind and gets no
+// record, so the barrier's own strategy decides, not the requested one. A
+// record that cannot be written fails the setup; the next run opens the
+// barrier again and writes it.
+func (s *SetupWizardService) recordBarrierBinding(userPIN bool, result *SetupResult) {
+	var err error
+	switch s.barrierSvc.persistedStrategy() {
+	case string(xkms.StrategyPassphrase):
+		binding := BarrierPINBindingOwnPassword
+		if userPIN {
+			binding = BarrierPINBindingUserPIN
+		}
+		err = s.barrierSvc.writePINBinding(binding)
+	case "":
+		err = &ErrBarrierStrategyUnavailable{Strategy: ""}
+	}
+	if err != nil {
+		slog.Error("wizard: barrier password record not written", "error", err)
+		result.Errors = append(result.Errors,
+			fmt.Sprintf("barrier password record could not be written: %v", err))
+		result.Success = false
+	}
+}
+
+// checkBarrierStorage refuses a data directory that prepareBarrierStorage would
+// refuse, and changes nothing.
+func (s *SetupWizardService) checkBarrierStorage() error {
+	if s.barrierSvc == nil {
+		return nil
+	}
+	return barrierStorageError(s.barrierSvc.checkStorage())
+}
+
+// prepareBarrierStorage makes the data directory the barrier's storage, also
+// when it holds the login store, and refuses one that holds anything else.
+func (s *SetupWizardService) prepareBarrierStorage() error {
+	if s.barrierSvc == nil {
+		return nil
+	}
+	return barrierStorageError(s.barrierSvc.prepareStorage())
+}
+
+// barrierStorageError says what err, when there is one, means for setup.
+func barrierStorageError(err error) error {
+	if err != nil {
+		return &WrappedError{Msg: "setup_wizard: the data directory cannot be used for built-in encryption", Err: err}
+	}
+	return nil
+}
+
 // findBarrier points the barrier service at the storage of this run and
 // reports whether a barrier exists there. An error means that the storage
 // could not be asked; setup must then write no PIN, because a barrier with
@@ -1505,11 +1534,14 @@ func (s *SetupWizardService) findBarrier(choices *SetupChoices) (bool, error) {
 			})
 		}
 	}
-	exists, err := s.barrierSvc.rootKeyExists(s.barrierSvc.storageDir())
+	if err := s.prepareBarrierStorage(); err != nil {
+		return false, err
+	}
+	dir, err := s.barrierSvc.lookUpRootKey()
 	if err != nil {
 		return false, &WrappedError{Msg: "setup_wizard: could not look for built-in encryption of an earlier setup run", Err: err}
 	}
-	return exists, nil
+	return dir != "", nil
 }
 
 // setSOPIN sets the SO PIN, or accepts the one that an earlier run set when it
@@ -1720,6 +1752,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if _, ok := validSetupModes[choices.Mode]; !ok {
 		return nil, ErrSetupInvalidDeploymentMode
 	}
+	// The storage type alone decides: it goes into the policy as it is.
+	if err := s.checkVolumeStorage(choices.StorageType); err != nil {
+		return nil, err
+	}
 
 	result = &SetupResult{
 		Success:  true,
@@ -1731,6 +1767,12 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	// xKey home, and all that is written while it is locked is hidden later.
 	if _, err := s.openExistingStorage(choices); err != nil {
 		return nil, err
+	}
+
+	// A data directory that cannot hold the barrier stops the setup before
+	// anything is made.
+	if err := s.checkBarrierStorage(); err != nil {
+		return stopSetup(result, err), nil
 	}
 
 	// Steps 1-2: Provision TPM keys, then initialize the Platform Key Store,
@@ -1775,6 +1817,10 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 	if s.barrierSvc != nil {
 		barrierPW := choices.BarrierPassword
 		barrierInitialized, _, _ = s.initBarrier(barrierPW, barrierStrategyForSealer(choices.SealerBackend), result)
+		if barrierInitialized {
+			// There is no user PIN yet: onboarding sets it.
+			s.recordBarrierBinding(false, result)
+		}
 	} else {
 		result.Warnings = append(result.Warnings, "barrier service unavailable")
 	}
@@ -1849,17 +1895,12 @@ func (s *SetupWizardService) ApplySOProvisioning(choices *SetupChoices) (result 
 		policy.UserCanConfigureExtension = choices.AllowConfigureExtension
 	}
 
-	// Load the unified config, set the policy section, and save.
-	cfg, loadErr := config.Load()
-	if loadErr != nil {
-		result.Errors = append(result.Errors,
-			fmt.Sprintf("config load failed: %v", loadErr))
-		return provisioningStopped(result, soPINSet, barrierInitialized), nil
-	}
-	cfg.Policy = *policy
-	if saveErr := config.Save(cfg); saveErr != nil {
-		result.Errors = append(result.Errors,
-			fmt.Sprintf("config save failed: %v", saveErr))
+	// Load the unified config without the environment, set the policy section,
+	// and save.
+	// Stop when that fails: the HMAC file alone turns enterprise mode on, so
+	// it is written only for a policy that was saved.
+	if err := saveUnifiedPolicy(policy); err != nil {
+		result.Errors = append(result.Errors, err.Error())
 		return provisioningStopped(result, soPINSet, barrierInitialized), nil
 	}
 
@@ -1913,6 +1954,16 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 		}
 	}
 
+	// The security officer chose the storage type in the phase before. A
+	// choice that cannot be read can be the volume.
+	storageType := "luks"
+	if provisioned, err := config.Load(); err == nil {
+		storageType = provisioned.Policy.StorageType
+	}
+	if err := s.checkVolumeStorage(storageType); err != nil {
+		return nil, err
+	}
+
 	// Onboarding asks for no storage password, so it cannot open a locked
 	// volume. Stop before the PIN and the barrier are written beneath it.
 	if _, err := s.openExistingStorage(&SetupChoices{}); errors.Is(err, errSetupStoragePassword) {
@@ -1931,6 +1982,11 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	s.emitUserOnboardingProgress(1, "Verifying SO PIN")
 	if s.pinSvc == nil {
 		return nil, ErrPINServiceNotConfigured
+	}
+	if s.pinPreparer != nil {
+		if err := s.pinPreparer(); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.pinSvc.VerifySOPIN(choices.SOPIN); err != nil {
 		return nil, ErrSetupSOPINVerifyFailed
@@ -1999,6 +2055,9 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 			}
 		} else {
 			barrierInitialized = true
+		}
+		if barrierInitialized {
+			s.recordBarrierBinding(barrierPW == choices.UserPIN, result)
 		}
 	}
 
@@ -2098,10 +2157,29 @@ func (s *SetupWizardService) ApplyUserOnboarding(choices *UserOnboardingChoices)
 	return result, nil
 }
 
+// saveUnifiedPolicy stores the policy section in the unified config.
+func saveUnifiedPolicy(policy *config.PolicySection) error {
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
+	cfg, err := config.LoadForEdit()
+	if err != nil {
+		return &WrappedError{Msg: "config load failed", Err: err}
+	}
+	cfg.Policy = *policy
+	if err := config.Save(cfg); err != nil {
+		return &WrappedError{Msg: "config save failed", Err: err}
+	}
+	return nil
+}
+
 // saveUnifiedOnboarding records the outcome of an onboarding run in the
 // unified config. The barrier fields are written only when the barrier is open.
 func saveUnifiedOnboarding(complete, barrierInitialized bool, barrierStrategy string) error {
-	cfg, err := config.Load()
+	backendConfigMu.Lock()
+	defer backendConfigMu.Unlock()
+
+	cfg, err := config.LoadForEdit()
 	if err != nil {
 		return &WrappedError{Msg: "unified config load failed", Err: err}
 	}

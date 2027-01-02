@@ -907,6 +907,62 @@ func TestSetupCompletion_ApplySetup_BarrierOnVolumeFoundFirst(t *testing.T) {
 	assert.True(t, exists)
 }
 
+// resolveBarrierDir gives the wizard a barrier service that asks resolve for
+// its directory, as the application does.
+func (h *provisioningHarness) resolveBarrierDir(t *testing.T, resolve func() (string, error)) {
+	t.Helper()
+	barrierSvc := NewBarrierService(h.barrierDir, slog.Default(), resolve)
+	barrierSvc.SetContext(t.Context())
+	h.svc.SetBarrierService(barrierSvc)
+}
+
+// The barrier of an earlier run is looked for in the directory that the
+// application finds, and nothing is written while that is not known.
+func TestSetupCompletion_ApplySetup_BarrierInResolvedDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	var resolveErr error
+	resolve := func() (string, error) { return dir, resolveErr }
+	h := newProvisioningHarness(t, nil)
+	h.resolveBarrierDir(t, resolve)
+	h.recordSaves(func(n int) bool { return n == 1 })
+	res, err := h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	require.False(t, res.SetupComplete)
+
+	h.restart(t, &volumeElevator{t: t})
+	h.resolveBarrierDir(t, resolve)
+	exists, err := h.svc.findBarrier(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.True(t, exists)
+	assert.Equal(t, "passphrase", h.svc.barrierSvc.persistedStrategy())
+
+	pinSvc := scNewPINServiceWithManager(t)
+	h.svc.SetPINService(pinSvc)
+	resolveErr = errFakeDiskFull
+	res, err = h.svc.ApplySetup(provisioningChoices("passphrase"))
+	require.NoError(t, err)
+	assert.False(t, res.Success)
+	assert.True(t, containsSubstring(res.Errors, errFakeDiskFull.Error()), "errors: %v", res.Errors)
+	status, err := pinSvc.GetPINStatus()
+	require.NoError(t, err)
+	assert.False(t, status.SOPINSet)
+	assert.False(t, status.UserPINSet)
+}
+
+// The data directory of the application lies on the new volume.
+func TestSetupCompletion_ApplySetup_ResolvedDirectoryOnVolume(t *testing.T) {
+	h, _ := newVolumeHarness(t)
+	vol, err := luks.NewVolume()
+	require.NoError(t, err)
+	h.resolveBarrierDir(t, func() (string, error) {
+		dir := filepath.Join(vol.MountPoint, "data")
+		return dir, os.MkdirAll(dir, 0700)
+	})
+	res, err := h.svc.ApplySetup(volumeChoices(testVolumePass))
+	require.NoError(t, err)
+	assert.True(t, res.SetupComplete, "errors: %v", res.Errors)
+}
+
 func TestSetupCompletion_ApplySetup_RunAgainOtherUserPIN(t *testing.T) {
 	const otherPIN = testUserPin + "9"
 	for _, tc := range []struct {

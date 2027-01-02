@@ -18,7 +18,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -410,6 +412,94 @@ func TestListener_StopsWithItsContext(t *testing.T) {
 	require.Error(t, err)
 }
 
+// gatedListener is a listener whose Accept returns what the test gives it, and
+// whose Close does not finish until the test lets it.
+type gatedListener struct {
+	net.Listener
+
+	accept  func() (net.Conn, error)
+	release chan struct{}
+	closed  atomic.Bool
+}
+
+func (g *gatedListener) Accept() (net.Conn, error) { return g.accept() }
+
+func (g *gatedListener) Close() error {
+	<-g.release
+	g.closed.Store(true)
+	return nil
+}
+
+// The accept loop reports that it stopped only after its socket is closed,
+// whichever way it leaves. Close is held back here, so a loop that does not
+// wait for it reports first, every time.
+func TestListener_ClosesItsSocketBeforeItReportsStopped(t *testing.T) {
+	tests := []struct {
+		name   string
+		cancel bool
+		accept func(ctx context.Context, conn net.Conn) (net.Conn, error)
+	}{
+		{
+			name:   "a connection accepted after the cancel",
+			cancel: true,
+			accept: func(ctx context.Context, conn net.Conn) (net.Conn, error) {
+				<-ctx.Done()
+				return conn, nil
+			},
+		},
+		{
+			name:   "an accept that fails while the socket is closing",
+			cancel: true,
+			accept: func(ctx context.Context, _ net.Conn) (net.Conn, error) {
+				<-ctx.Done()
+				return nil, net.ErrClosed
+			},
+		},
+		{
+			name: "an accept that fails with no cancel",
+			accept: func(context.Context, net.Conn) (net.Conn, error) {
+				return nil, io.ErrUnexpectedEOF
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				near, far := net.Pipe()
+				defer near.Close()
+				defer far.Close()
+
+				ln := &gatedListener{
+					accept:  func() (net.Conn, error) { return tt.accept(ctx, near) },
+					release: make(chan struct{}),
+				}
+				l := &Listener{ln: ln, cancel: cancel, done: make(chan struct{})}
+				go l.acceptLoop(ctx)
+				if tt.cancel {
+					cancel()
+				}
+
+				// Every goroutine has now gone as far as it can with Close held.
+				synctest.Wait()
+				select {
+				case <-l.done:
+					t.Error("the listener reported stopped with its socket open")
+				default:
+				}
+
+				close(ln.release)
+				<-l.done
+				require.True(t, ln.closed.Load(), "the socket was never closed")
+				l.Stop()
+				require.NoError(t, l.Err())
+				require.Zero(t, l.Sessions())
+			})
+		})
+	}
+}
+
 // TestFrameConn_UsesTheDesktopFraming: what the listener writes is what
 // pairing.TCPTransport reads, and an oversized frame is refused before it is
 // written.
@@ -458,4 +548,47 @@ func TestFrameConn_ReadsReplyAndReportsBrokenFrames(t *testing.T) {
 	require.Error(t, err)
 	_, err = c.SendAndReceive(context.Background(), []byte{0x01})
 	require.Error(t, err)
+}
+
+func TestFrameConn_TellsACutFrameFromACleanClose(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sent []byte
+		want error
+	}{
+		{"closed before a header", nil, io.EOF},
+		{"closed inside the header", []byte{0x00}, io.ErrUnexpectedEOF},
+		{"closed after the header", []byte{0x00, 0x05}, io.ErrUnexpectedEOF},
+		{"closed inside the payload", []byte{0x00, 0x05, 0xAA}, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			near, far := tcpConnPair(t)
+			c := &frameConn{conn: near}
+			defer func() { require.NoError(t, c.Close()) }()
+			// The peer is done before Receive starts, so nothing here
+			// depends on the scheduler.
+			_, err := far.Write(tc.sent)
+			require.NoError(t, err)
+			require.NoError(t, far.Close())
+
+			payload, err := c.Receive(context.Background())
+			require.Equal(t, tc.want, err)
+			require.Nil(t, payload)
+		})
+	}
+}
+
+// tcpConnPair returns the two ends of a loopback TCP connection. Unlike an end
+// of net.Pipe, an end of it still takes a read deadline after its peer closed,
+// and reads what the peer sent before the end of the stream.
+func tcpConnPair(t *testing.T) (near, far net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, ln.Close()) }()
+	far, err = net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	near, err = ln.Accept()
+	require.NoError(t, err)
+	return near, far
 }

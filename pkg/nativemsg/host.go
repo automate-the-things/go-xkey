@@ -61,6 +61,47 @@ type Host struct {
 	auditLog        atomic.Pointer[audit.Logger]
 }
 
+// contextReader is a reader whose Read returns when its context is cancelled,
+// although the read of the underlying reader (stdin) cannot be interrupted.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+// readResult is the outcome of one read of the underlying reader.
+type readResult struct {
+	data []byte
+	err  error
+}
+
+// Read reads from the underlying reader in a goroutine, into a buffer of its
+// own: a read abandoned at cancellation never writes to p. After a
+// cancellation it starts no further read.
+func (c *contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		buf := make([]byte, len(p))
+		n, err := c.r.Read(buf)
+		done <- readResult{data: buf[:n], err: err}
+	}()
+	select {
+	case <-c.ctx.Done():
+		// select picks at random when both are ready: a read that ended
+		// before the cancellation still counts, above all a failed one.
+		select {
+		case res := <-done:
+			return copy(p, res.data), res.err
+		default:
+			return 0, c.ctx.Err()
+		}
+	case res := <-done:
+		return copy(p, res.data), res.err
+	}
+}
+
 // NewHost creates a new native messaging host using os.Stdin and os.Stdout.
 // If pairing is nil, identity verification is skipped (--no-pairing mode).
 func NewHost(ipcSocketPath string, logger *slog.Logger, pairing *PairingVerifier) *Host {
@@ -88,8 +129,19 @@ func NewHostWithIO(ipcSocketPath string, logger *slog.Logger, stdin io.Reader, s
 // Run performs the handshake and then enters the message relay loop.
 // It blocks until stdin is closed (browser closes extension), context is
 // cancelled, or an error occurs.
+//
+// A cancelled context ends Run even while it waits for the next message; the
+// read of stdin that is still pending then is abandoned, so a Host runs once.
+// Run then returns the error of the context, which is a clean end and not a
+// failure: a handshake cut off by it leaves no failed audit entry.
 func (h *Host) Run(ctx context.Context) error {
+	h.stdin = &contextReader{ctx: ctx, r: h.stdin}
+
 	if err := h.handshake(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			h.logger.Info("native messaging host stopped before the end of the handshake")
+			return ctxErr
+		}
 		if auditErr := h.logHostEvent(audit.OpExtensionHandshake, false, err, nil); auditErr != nil {
 			return auditErr
 		}
@@ -431,6 +483,10 @@ func (h *Host) relayLoop(ctx context.Context) error {
 					return auditErr
 				}
 				return nil
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+				h.logger.Info("native messaging host stopped while idle")
+				return ctxErr
 			}
 			h.logger.Error("failed to read message", "error", err)
 			return err

@@ -16,13 +16,17 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/automate-the-things/go-xkey/internal/datadir"
 )
 
 // extractStagingPath pulls the staging directory path out of the
@@ -88,6 +92,15 @@ func writeTestFile(t *testing.T, path, content string) {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 }
 
+// outsideContainer returns the path of a stand-in container that is not in the
+// directory a test moves.
+func outsideContainer(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "xkey.luks")
+	writeTestFile(t, path, "container")
+	return path
+}
+
 // TestMigrateExistingData_Success verifies the happy path: the source is
 // staged, "copied" into the volume, verified, the volume is locked, and
 // only then is the plaintext source removed along with the now-redundant
@@ -99,15 +112,58 @@ func TestMigrateExistingData_Success(t *testing.T) {
 	fake := &fakeMigrateVolume{mountPoint: dataDir}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, fake.unlockCalls)
 	assert.Equal(t, 1, fake.copyCalls)
 	assert.Equal(t, 1, fake.lockCalls)
 
-	assert.NoDirExists(t, dataDir, "plaintext source must be removed after a verified migration")
+	assert.DirExists(t, dataDir, "the data directory must stay")
+	assert.Empty(t, filesBelow(t, dataDir), "the plaintext must be gone after a verified migration")
+	left, err := os.ReadDir(dataDir)
+	require.NoError(t, err)
+	assert.Empty(t, left, "no subdirectory of the plaintext may be left")
 	assert.Contains(t, out.String(), "Data migration complete.")
+}
+
+// TestMigrateExistingData_LocksTheSource saves a file to the source while the
+// migration waits, as the running app does, and checks that nothing more can be
+// saved until the source is removed.
+func TestMigrateExistingData_LocksTheSource(t *testing.T) {
+	dataDir := t.TempDir()
+	writeTestFile(t, filepath.Join(dataDir, "secret.txt"), "top secret")
+	saving, err := datadir.Shared(dataDir)
+	require.NoError(t, err)
+	requireLocked := func() {
+		_, err := datadir.Shared(dataDir)
+		assert.ErrorIs(t, err, datadir.ErrLocked)
+	}
+	fake := &fakeMigrateVolume{
+		mountPoint: dataDir,
+		unlockFn:   func(string) error { requireLocked(); return nil },
+		copyFn: func(staged string) error {
+			assert.FileExists(t, filepath.Join(staged, "late"))
+			return nil
+		},
+		lockFn: func() error { requireLocked(); return nil },
+	}
+	saved := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		saved <- errors.Join(os.WriteFile(filepath.Join(dataDir, "late"), nil, 0600), saving.Close())
+	}()
+
+	source, err := lockMigrationSource(t.Context(), io.Discard, dataDir)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, source.Close()) }()
+	require.NoError(t, migrateExistingData(io.Discard, fake, outsideContainer(t), "correct-horse"))
+	require.NoError(t, <-saved)
+	assert.DirExists(t, dataDir, "the locked directory must stay")
+	assert.Empty(t, filesBelow(t, dataDir), "the plaintext must be gone after a verified migration")
+	left, err := os.ReadDir(dataDir)
+	require.NoError(t, err)
+	assert.Empty(t, left, "no subdirectory of the plaintext may be left")
 }
 
 // TestMigrateExistingData_UnlockFailure_PreservesSourceAndStaging verifies
@@ -124,7 +180,7 @@ func TestMigrateExistingData_UnlockFailure_PreservesSourceAndStaging(t *testing.
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, "wrong-passphrase")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "wrong-passphrase")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, unlockErr)
 
@@ -160,7 +216,7 @@ func TestMigrateExistingData_CopyFailure_PreservesSourceAndStaging(t *testing.T)
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, copyErr)
 
@@ -193,7 +249,7 @@ func TestMigrateExistingData_CopyToTempFailure(t *testing.T) {
 	fake := &fakeMigrateVolume{mountPoint: dataDir}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 
 	var sealErr *SealError
@@ -225,7 +281,7 @@ func TestMigrateExistingData_CopyToTempFailure_CleanupAlsoFails(t *testing.T) {
 	fake := &fakeMigrateVolume{mountPoint: dataDir}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, rmErr, "the cleanup failure must be reachable via errors.Is, not discarded")
 
@@ -252,7 +308,7 @@ func TestMigrateExistingData_LockFailure_PreservesSourceAndStaging(t *testing.T)
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, lockErr)
 
@@ -289,7 +345,7 @@ func TestMigrateExistingData_VerifyFailure_PreservesSourceAndStaging(t *testing.
 	}
 
 	var out bytes.Buffer
-	err := migrateExistingData(&out, fake, "correct-horse")
+	err := migrateExistingData(&out, fake, outsideContainer(t), "correct-horse")
 	require.Error(t, err)
 
 	var sealErr *SealError

@@ -1,6 +1,6 @@
 # BLE Transport — Engineering
 
-> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `ble` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Exported surface
@@ -10,16 +10,40 @@
 | Symbol | Kind | Notes |
 |---|---|---|
 | `phone.BLETransportConfig` | type | `DeviceAddress`, `ScanTimeout`, `ConnectTimeout`, `OperationTimeout`, `MTU`, `Logger` |
-| `phone.DefaultBLETransportConfig()` | func | `ScanTimeout=30s`, `ConnectTimeout=10s`, `OperationTimeout=60s`, `MTU=247` (`ble_transport.go:201`; the constants are in `phone.go:83-92`) |
+| `phone.DefaultBLETransportConfig()` | func | `ScanTimeout=30s`, `ConnectTimeout=10s`, `OperationTimeout=60s`, `MTU=247` (`ble_transport.go`; the constants are in `phone.go`) |
 | `phone.NewBLETransport(cfg)` | func | enables the default adapter; returns `ErrBLEUnavailable` if it can't |
-| `phone.BLETransport` | type | implements `pairingproto.Transport` and the package-local `BLECapableTransport` |
+| `phone.BLETransport` | type | implements `pairingproto.Transport` and `phone.BLECapableTransport` (`transport.go`) |
 | `(*BLETransport).Scan/ScanAll/ScanWithOptions(ctx, ...)` | methods | `Scan` stops on first match, `ScanAll` runs the full timeout |
 | `phone.ScanResult` | type | `Address`, `LocalName`, `RSSI`; `DisplayName()` falls back to `"xKey (<last 5 of address>)"` |
 | `(*BLETransport).Connect(ctx, address)` / `ConnectWithBondedAddress(ctx, address, bondedAddress)` | methods | see architecture.md "BlueZ integration quirks" |
 | `(*BLETransport).Send/Receive/SendAndReceive(ctx, ...)` | methods | fragment, write with a 10s per-fragment timeout, reassemble |
-| `(*BLETransport).Disconnect()` / `DisconnectAndRemove()` | methods | the latter also removes the BlueZ device object to clear stale GATT handles |
+| `(*BLETransport).Disconnect()` / `DisconnectAndRemove()` | methods | the latter also removes the BlueZ device object to clear stale GATT handles, but only when BlueZ reports the device as neither paired nor bonded, and never after `ConnectUnconfirmed`; otherwise it only disconnects the device |
 | `(*BLETransport).IsConnected/ConnectedAddress/StatusChannel/SetMTU/MTU/Close` | methods | nothing outside the tests calls `StatusChannel` or `SetMTU` |
-| `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry before a scan |
+| `(*BLETransport).CleanStaleBlueZEntry(address)` | method | removes a stale classic-BT cache entry; it has no result |
+| `(*BLETransport).RemoveStaleBlueZEntry(address)` | method | does the same and returns whether it removed the entry |
+| `(*BLETransport).ConnectUnconfirmed(ctx, address)` | method | connects to a saved address where no scan found the phone; a failure disconnects the BlueZ entry and never removes it |
+| `phone.StaleEntryRemover` | interface | optional for a `BLECapableTransport` (`transport.go`, no build tag): `RemoveStaleBlueZEntry(address) bool`; see "The saved BlueZ entry" below |
+| `phone.UnconfirmedConnector` | interface | optional for a `BLECapableTransport` (`transport.go`, no build tag): `ConnectUnconfirmed(ctx, address) error`; see "The saved BlueZ entry" below |
+| `(*BLETransport).KeepTrust()` | method | keeps the BlueZ trust granted for this connection; without it `Close` takes the trust back |
+| `phone.XKeyServiceUUID` / `ControlPointUUID` / `ResponseUUID` / `StatusUUID` | vars | the GATT UUIDs (architecture.md "Two roles, one GATT service") |
+
+#### The saved BlueZ entry
+
+`PhoneKeyBackend.Connect` scans first (`connectBLE`, `pkg/phone/phone.go`).
+
+- **The scan found the phone at the saved address.** The stale entry is cleaned
+  once for each connect, and the phone is scanned again. A transport that
+  implements `StaleEntryRemover` and reports that it removed nothing saves the
+  second scan.
+- **The scan failed or found no phone.** The saved address is the fallback, and
+  only a transport that implements `UnconfirmedConnector` connects to it. With
+  any other transport that attempt is skipped, and the connect ends with
+  `ErrDeviceNotFound` when no later scan finds the phone. The saved entry is
+  kept: a failed attempt only disconnects it.
+
+`BLETransport` implements both interfaces. A transport whose
+`CleanStaleBlueZEntry` returns a bool is accepted too; `boolCleanupAdapter`
+(`transport.go`) makes it a `StaleEntryRemover`.
 
 ### `pkg/phone` — peripheral (`ble_peripheral.go`, build tag `ble`)
 
@@ -30,13 +54,18 @@
 | `phone.NewBLEPeripheral(cfg)` | func | — |
 | `phone.BLEPeripheral` | type | GATT server; advertises `XKeyServiceUUID` |
 | `(*BLEPeripheral).Start(ctx)` / `Stop()` | methods | `Start` is exclusive — a second concurrent `Start` fails (`reserveStart`) |
-| `(*BLEPeripheral).AcceptConnection(ctx)` | method | performs the Noise handshake, then serves requests until disconnect |
+| `(*BLEPeripheral).AcceptConnection(ctx)` | method | performs the Noise handshake, runs the live attestation, then serves requests until the context ends or `Stop` is called |
 | `(*BLEPeripheral).IsConnected()` / `LocalStaticPublicKey()` | methods | — |
 
 ### `pkg/phone` — stubs (`ble_transport_stub.go`, `ble_peripheral_stub.go`, build tag `!ble`)
 
-Same type and method signatures as above; every method returns
-`ErrBLEUnavailable` (transport) or the equivalent peripheral error. This is
+Same type and method signatures as above, but without `ScanWithOptions`,
+`ErrPeripheralInvalidPin` and the UUID variables. The constructors and the
+scan, connect, send, receive, `Start` and `AcceptConnection` methods return
+`ErrBLEUnavailable`. `Disconnect`, `DisconnectAndRemove`, `Close` and `Stop`
+return nil. The accessors return zero values, except `BLETransport.MTU`, which
+returns `DefaultMTU`. The `ErrPeripheral*` sentinels equal `ErrBLEUnavailable`
+here. This is
 what `make test` links against (architecture.md "Where BLE sits in the
 build").
 
@@ -55,7 +84,8 @@ build").
 
 ## Errors
 
-BLE-only sentinels, from `pkg/phone/errors.go`:
+BLE-only sentinels, from `pkg/phone/errors.go`, `ble_peripheral.go` and
+`ble_notify.go`:
 
 | Sentinel | Meaning |
 |---|---|
@@ -64,9 +94,10 @@ BLE-only sentinels, from `pkg/phone/errors.go`:
 | `phone.ErrAdapterDisabled` | Bluetooth adapter disabled |
 | `phone.ErrServiceNotFound` / `ErrCharacteristicNotFound` | xKey GATT service/characteristics not found on the remote device |
 | `phone.ErrDBusStaleObject` | BlueZ D-Bus cache conflict; caller should rescan |
-| `phone.ErrShutdownIncomplete` | `Stop`/`Close` could not confirm every in-flight handler finished — see `OwnsStaticKey` above |
+| `phone.ErrShutdownIncomplete` | `Stop`/`Close` could not confirm every in-flight handler finished, or `Stop` could not take the advertisement down — see `OwnsStaticKey` above |
 | `phone.ErrPeripheralAlreadyRunning` / `ErrPeripheralNotRunning` / `ErrPeripheralStartFailed` | peripheral lifecycle |
-| `phone.ErrClientDisconnected` | the connected phone disconnected mid-session |
+| `phone.ErrClientDisconnected` | declared for a client disconnect; nothing returns it today |
+| `phone.ErrPeripheralInvalidPin` | `ExpectedRemoteStatic` was supplied but is not exactly `NoiseKeySize` bytes |
 | `phone.ErrLiveAttestationUnavailable` | a peripheral or TCP session has no `LiveAttest` verifier, so it refuses the connection |
 | `phone.ErrNotifyUnavailable` | GATT service not registered, or the Response characteristic handle never bound (`ble_notify.go`) |
 | `pairingproto.ErrUSBUnavailable` | **not a BLE error** — "pairing: usb transport not built (build with `-tags usb`)"; the AOA transport's sentinel, listed here only to disambiguate it from BLE (architecture.md "Naming collision to avoid") |
@@ -83,9 +114,11 @@ identically regardless of transport (`pkg/phone/errors.go:55-124`); the full lis
 No dedicated config schema for BLE itself. There is no `--transport`
 selector for the phone pairing protocol (unlike `xkey usb device start`'s
 `--transport uhid|gadget`, a different feature): BLE is simply what
-`device pair`, `device scan`, and `device listen` construct directly
-(`newBLEPairingTransport`, `cmd/xkey/cmd/device_pair.go:136`;
-`phone.NewBLEPeripheral` in `device_listen.go:249`). The USB AOA and TCP
+`device pair`, `device scan`, and `device listen` use. In a release build
+`device pair` opens `phone.NewBLETransport` through `openPairingPhoneLink`
+(`cmd/xkey/cmd/device_pair.go`), `device scan` calls it directly, and
+`device listen` builds `phone.NewBLEPeripheral` through `newBLEPeripheral`
+(`device_listen.go`). The USB AOA and TCP
 relay alternatives are separate commands and flags documented in
 [phone-hsm](../phone-hsm/).
 
@@ -98,6 +131,8 @@ relay alternatives are separate commands and flags documented in
 | `pkg/phone` | `ble_peripheral_advertising_test.go`, `ble_peripheral_shutdown_test.go` | advertising lifecycle; shutdown / `OwnsStaticKey` release semantics |
 | `pkg/phone` | `ble_transport_central_test.go`, `ble_transport_seams_test.go` | central connect, trust/remove/disconnect `bluetoothctl` calls and notification epochs, against fakes |
 | `pkg/phone` | `phone_connect_ble_test.go` | central `Connect` retry logic: handshake retry, stale D-Bus recovery, scan-failure fallback to a saved address |
+| `pkg/phone` | `ble_cache_entry_test.go` | a transport without the optional interfaces is scanned again after the cleanup (`TestPhoneKeyBackend_ConnectBLE_PlainTransport`) and never connects to a saved address no scan confirmed (`TestPhoneKeyBackend_ConnectBLE_PlainTransportKeepsTheSavedEntry`); a skipped attempt leaves an existing link alone (`TestPhoneKeyBackend_ConnectBLE_SkippedConnectKeepsTheLink`); the saved entry is only disconnected when no scan found the phone (`TestPhoneKeyBackend_ConnectBLE_RecoveryFollowsTheScan`) |
+| `pkg/phone` | `ble_cleanup_test.go` | both forms of `CleanStaleBlueZEntry` are accepted (`TestNewPhoneKeyBackendWithTransport_CleanupForms`, `TestBoolCleanupAdapter_CleanStaleBlueZEntry`); the form with a bool keeps its optional methods (`TestNewPhoneKeyBackendWithTransport_BoolCleanupKeepsOptionalMethods`) |
 | `go-xkms/pkg/pairingproto`, `go-xkms/pkg/trust/bootstrap` | `fragmentation_test.go`; `noise_session_test.go`, `noise_session_android_test.go` | wire-format round-trips; Noise handshake compatibility with the Android app's expected byte sequences |
 | `test/integration/ble` | `ble_integration_test.go` (build tags `integration linux ble`) | a virtual-HCI harness (`TestVirtualHCIHarness`) and peripheral round-trip and repeated-request tests against it (`TestBLEPeripheral_VirtualHCIRoundTrip`, `TestBLEPeripheral_VirtualHCIRepeatedRequests`) — no physical hardware, but a real BlueZ stack |
 
@@ -113,7 +148,7 @@ Noise session are in go-xkms (`go-xkms/pkg/pairingproto`,
 `go-xkms/pkg/trust/bootstrap`), and their tests run in that repository.
 
 ```bash
-make test-phone                      # ./pkg/phone/... with TEST_TAGS (Makefile:550)
+make test-phone                      # ./pkg/phone/... with TEST_TAGS
 make test                            # every package, pkg/pairing included
 ```
 
@@ -149,9 +184,9 @@ go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # a go-xkms checkou
 
 ### Phone integration tests
 
-`make integration-test-phone` (`Makefile:638`) runs
+`make integration-test-phone` runs
 `./test/integration/phone/...` with `INTEGRATION_TEST_FLAGS` (the
-`integration` tag plus `BUILD_TAGS`). No BLE hardware is involved:
+`integration`, `linux` and `tpm_simulator` tags plus `BUILD_TAGS`). No BLE hardware is involved:
 
 | File | What it covers |
 |------|----------------|
@@ -160,7 +195,7 @@ go test -bench=. ./pkg/pairingproto/ ./pkg/trust/bootstrap/  # a go-xkms checkou
 | `android_e2e_test.go` | Emulator boot and TCP pairing; needs the additional `androidemu` tag |
 
 `mock_phone.go` and `mock_transport.go` simulate the phone and the transport
-in-process. `make integration-test-ble` is at `Makefile:758`.
+in-process. `make integration-test-ble` runs the virtual-HCI tests in Docker.
 
 ### Manual testing with a phone
 
@@ -170,9 +205,9 @@ Needs the xkey-android app and a desktop built with the `ble` tag
 `ErrBLEUnavailable` (`pkg/phone/errors.go:131`).
 
 ```bash
-xkey device pair                 # pair (prints the verification code, cmd/xkey/cmd/device_pair.go:386)
+xkey device pair                 # pair (prints the verification code)
 xkey device status               # print the stored pairing record (does not contact the phone)
-sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone       # then register/authenticate on a WebAuthn test site (fido2.go:423, --phone-device fido2.go:429)
+sudo --preserve-env=XKEY_BARRIER_PASSWORD xkey fido2 --backend phone       # then register/authenticate on a WebAuthn test site (--phone-device selects a phone)
 ```
 
 `xkey fido2` opens `/dev/uhid`, so it needs root or access to that device.

@@ -128,12 +128,15 @@ neither request. Each is a required step:
 The checks are of the methods, not of the stores: a complete answer passes
 whatever state it reports, a locked password store or an unavailable seal
 store included. An RPC error, an unknown method, a required field that is
-missing or null, or a field of the wrong type fails the step.
+missing or null, a null element in `secret_names`, or a field of the wrong
+type fails the step.
 
 ### USB device access
 
-No released build of xkey has USB support yet. The repository already ships
-the udev rule that a USB build will need, `deploy/udev/70-xkey-aoa.rules`.
+No xkey command opens a phone over USB yet. The release files with the desktop
+app are built with the `usb` tag, but nothing in them uses the transport. The
+repository already ships the udev rule that USB access will need,
+`deploy/udev/70-xkey-aoa.rules`.
 xkey does not install it, and no package contains it.
 
 The rule matches a phone in Android Open Accessory mode, `18d1:2d00` to
@@ -250,36 +253,49 @@ the package.
 
 | Source | Key | Meaning |
 |---|---|---|
-| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` (`fido2.go:473`), which only the flag sets: a config file's `fido2.phone_device` has no effect |
+| flag | `--phone-device` | Device name or address; falls back to the config's default device, then the first paired device (`fido2_device.go:40-73`); bound to `fido2.phone_device` (`fido2.go`), which only the flag sets: a config file's `fido2.phone_device` has no effect |
 | `devices.yaml` | shared with the CLI's `device` group | Paired-device records: name, address, static keys, stored fingerprint, attestation policy |
 
 ### Bidirectional xkmsd bridge
 
-`loadXKMSdBridgeConfig` (`cmd/xkey/cmd/dial_xkmsd.go:88-103`; defaults at
-`:36-41`) reads these keys from the CLI's global viper. No flag is bound to
-any of them, and the config file and the `XKEY_*` variables load into a
-separate viper instance (`pkg/config/load.go:169-177`), so nothing sets them:
-a config file or environment variable with an `xkmsd.*` key does not reach
-the bridge (`xkmsd.address` in the config file still names the server for
-the `--xkmsd-url` chain, `xkmsd_client.go:332-334`). `xkmsd.enabled` is
-always `false`, so the CLI cannot turn the bridge on:
-`xkey fido2 --backend phone` and `xkey device listen` skip it (`fido2_phone_bridge.go:105`,
-`device_listen_handler.go:467`). `xkey device share` dials xkmsd without
-checking `xkmsd.enabled` (`device_share.go:307`), always with the defaults
-below.
+`loadXKMSdBridgeConfig` (`cmd/xkey/cmd/dial_xkmsd.go`) builds the bridge's
+settings from the configuration the command has loaded: the `xkmsd` section of
+the config file, with the `XKEY_XKMSD_*` environment variables over it. No flag
+sets any of them. `applyDefaults` fills in the defaults below for settings that
+neither names. A config file that cannot be read or decoded stops the command.
+
+`xkey fido2 --backend phone`, `xkey device listen` and `xkey device relay`
+serve the bridge only when `xkmsd.enabled` is true. `xkey device share` dials
+xkmsd whether or not it is, with the same connection settings, timeouts and
+sharing lists. `xkmsd.address` also names the server for the `--xkmsd-url`
+chain (`xkmsd_client.go`), which has no default for it; the bridge accepts a
+socket path with or without `unix://`, and no other address.
+
+```yaml
+xkmsd:
+  enabled: true
+  address: /run/xkms/xkms.sock
+  request_timeout: 45s
+  sharing:
+    allowed_backends: [software, tpm2]
+```
+
+The variable of a key is its name in upper case with `_` for `.`:
+`XKEY_XKMSD_ENABLED=true`,
+`XKEY_XKMSD_SHARING_ALLOWED_BACKENDS=software,tpm2`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `xkmsd.enabled` | `false` | Bridge is a no-op unless set |
+| `xkmsd.enabled` | `false` | Turns the bridge on |
 | `xkmsd.protocol` | `unix` | `unix` only |
-| `xkmsd.address` | `xkms-data/xkms.sock` | Socket path or `host:port` |
-| `xkmsd.connect_timeout` | `10s` | |
-| `xkmsd.request_timeout` | `30s` | |
+| `xkmsd.address` | `xkms-data/xkms.sock` | Path of xkmsd's Unix socket |
+| `xkmsd.connect_timeout` | `10s` | Bound on connecting to xkmsd |
+| `xkmsd.request_timeout` | `30s` | Bound on each `remote.*` request, and on reading a key for `device share` |
 | `xkmsd.tls_ca_file` | system trust store | CA that verifies xkmsd's socket certificate |
 | `xkmsd.tls_cert_file` / `xkmsd.tls_key_file` | — | Client certificate and key that admit xkey on xkmsd's TLS socket |
-| `xkmsd.sharing.allowed_backends` / `xkmsd.sharing.denied_backends` | — | Restricts which xkmsd backends the phone's `remote.*` requests can reach |
-| `xkmsd.tpm.enrollment` | `false` | Offer this host's TPM to the phone acting as enterprise CA |
-| `xkmsd.tpm.device` / `xkmsd.tpm.pcr_bank` | `/dev/tpmrm0` / stack default | |
+| `xkmsd.sharing.allowed_backends` / `xkmsd.sharing.denied_backends` | — | Restricts which xkmsd backends the phone's `remote.*` requests can reach and `device share` can send from. A denied backend is refused even when it is also allowed |
+| `xkmsd.tpm.enrollment` | `false` | Offer this host's TPM to the phone acting as enterprise CA; separate from `phone.tpm_enrollment`. The `xkmsd.tpm.*` keys apply to `xkey fido2`; `device listen` and `device relay` have `--tpm-enrollment` |
+| `xkmsd.tpm.device` / `xkmsd.tpm.pcr_bank` | `/dev/tpmrm0` / stack default | TPM device and PCR bank used for enrollment |
 
 ## Exported surface — GUI `PhoneService`
 

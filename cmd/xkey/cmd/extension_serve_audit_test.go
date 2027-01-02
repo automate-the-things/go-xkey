@@ -52,7 +52,7 @@ func TestExtensionServeAuthenticator_SetPINEmitsAuditRecord(t *testing.T) {
 	require.NoError(t, err)
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(backend, pinSvc, logger)
+	auth, err := initHeadlessAuthenticator(backend, pinSvc, "", logger)
 	require.NoError(t, err)
 	defer func() { _ = auth.Close() }()
 
@@ -75,7 +75,7 @@ func TestExtensionServeAuthenticator_AuditWriteFailureRefusesPINSeed(t *testing.
 	require.NoError(t, err)
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(backend, pinSvc, discardLogger())
+	auth, err := initHeadlessAuthenticator(backend, pinSvc, "", discardLogger())
 	require.NoError(t, err)
 	defer func() { _ = auth.Close() }()
 
@@ -106,7 +106,7 @@ func TestExtensionServeAuthenticator_MakeCredentialEmitsAuditRecord(t *testing.T
 	require.NoError(t, err)
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(backend, pinSvc, logger)
+	auth, err := initHeadlessAuthenticator(backend, pinSvc, "", logger)
 	require.NoError(t, err)
 	defer func() { _ = auth.Close() }()
 
@@ -136,7 +136,7 @@ func TestExtensionServeAuthenticator_AuditWriteFailureRefusesCredentialCreation(
 	require.NoError(t, err)
 	pinSvc := services.NewPINService()
 
-	auth, err := initHeadlessAuthenticator(backend, pinSvc, discardLogger())
+	auth, err := initHeadlessAuthenticator(backend, pinSvc, "", discardLogger())
 	require.NoError(t, err)
 	defer func() { _ = auth.Close() }()
 

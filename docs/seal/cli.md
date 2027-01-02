@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — CLI
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Every flag below is verified against `xkey <group> <verb> --help` built from
@@ -18,7 +18,11 @@ is named by its socket path, which must end in `.sock`, for example
 
 ### `xkey barrier init [flags]`
 
-First-time setup: generates a root key and seals it.
+First-time setup: generates a root key and seals it. The data directory must
+be empty, hold xKey's own storage, or hold only the login store (`auth`).
+Otherwise the command names the other entries and changes nothing. A barrier
+that is already initialized is refused too, before any setting is saved or
+password asked for.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -37,10 +41,9 @@ First-time setup: generates a root key and seals it.
 | `--pkcs11-library string` | none | PKCS#11 module path for `--strategy pkcs11` |
 | `--pkcs11-token string` | none | PKCS#11 token label for `--strategy pkcs11` |
 
-`--strategy pkcs11` saves the module and token label to
-`~/.config/xkey/xkey.yaml` (`barrier.pkcs11`; see below for the file the
-CLI reads), then reads the token user PIN and seals it under
-this host's Platform SRK and the platform PCR policy. The PIN
+`--strategy pkcs11` reads the token user PIN and seals it under this host's
+Platform SRK and the platform PCR policy, then saves the module and token
+label to the config file the CLI reads (`barrier.pkcs11`; see below). The PIN
 is prompted for on a terminal, or read from the first line of piped
 standard input, before the barrier password. It is never a flag and never
 written to the config. Every later unseal releases the PIN from the TPM and
@@ -63,13 +66,15 @@ the AWS SDK default chain, GCP Application Default Credentials, Azure
 `DefaultAzureCredential`, or Vault's `VAULT_TOKEN` environment variable,
 depending on the strategy — or set an explicit `*SecretValue` reference by
 hand in the config file, under `barrier.cloud_kms.<provider>`.
-`xkey barrier init` saves the non-secret connection settings to
-`~/.config/xkey/xkey.yaml`, the desktop app's file. The CLI reads
-`$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), then
-`/etc/xkey/xkey.yaml`, so a later `xkey barrier unseal` or
-`xkey extension serve` finds them only when given
-`--config ~/.config/xkey/xkey.yaml` or after they are copied into the
-CLI's file (see [configuration](../configuration/app-configuration.md)). A
+`xkey barrier init` saves the non-secret connection settings to the `--config`
+file, else to `$XKEY_HOME/config.yaml` (or `~/.xkey/config.yaml`), so a later
+`xkey barrier unseal` or `xkey extension serve` finds them without a flag. The
+rest of the file keeps its values, and no `XKEY_*` value is written to it. A
+home without a `config.yaml` gets one that starts from `/etc/xkey/xkey.yaml` or
+the defaults. A file that cannot be loaded is an error and stays as it is. Only
+the settings whose flag is given change, so a credential reference set by hand
+stays; an empty flag value, or `=false`, clears a setting. See
+[configuration](../configuration/app-configuration.md). A
 binary built without the matching Go build tag (`awskms`, `gcpkms`,
 `azurekv`, `vault`) reports a typed error naming the tag rather than
 silently falling back to another strategy.
@@ -156,8 +161,8 @@ Persistent flags on the whole `tpm` group:
 | `tpm quote` | `--include-log` | `false` | Include the event log in the output, when one is available |
 | `tpm policy create` | `--branch string` | none | One policy branch, conditions joined by `;`: `pcr=[BANK:]LIST` (bank `sha256` when omitted), `auth_value`, `locality=LIST` (0-4), `name=NAME` (default `branch-N`). Repeatable; branches are tried in order. Mutually exclusive with `--pcrs` |
 | `tpm policy create` | `--description string` | empty | Free-text description of the policy (change it later with `tpm policy describe`) |
-| `tpm policy update` | `--branch string` | empty: every branch is re-captured from the TPM | Update only the named branch, e.g. `next`; needs `--reference-values` |
-| `tpm policy update` | `--reference-values string` | none | Signed CoRIM file the branch's PCR values are predicted from; it must verify under the reference signer xkmsd is configured with. Needs `--branch` |
+| `tpm policy update` | `--branch string` | empty: the policy is re-approved as it is; one with a `pcr` condition is refused | Update only the named branch, e.g. `next`; needs `--reference-values` |
+| `tpm policy update` | `--reference-values string` | none | Signed CoRIM file the branch's PCR values are predicted from; it must verify under the reference signer xkmsd is configured with; the local TPM of this host has none, so there the update is refused. Needs `--branch` |
 
 ```bash
 xkey tpm policy create boot --branch 'name=current;pcr=0,7' --branch 'name=next;pcr=0,7'
@@ -396,9 +401,7 @@ enrolled; on a `tpm2` barrier it does not use the value, so any non-empty value
 satisfies the check. For a cloud KMS strategy (`aws_kms`, `gcp_kms`,
 `azure_kv`, `vault`) `extension serve` rebuilds the backend from the
 connection settings in the config file the CLI loaded and unseals with it — no
-password. `xkey barrier init` saved those settings to
-`~/.config/xkey/xkey.yaml`, which the CLI does not read by default, so pass
-`--config ~/.config/xkey/xkey.yaml` or copy the settings into the CLI's file
+password. `xkey barrier init` saved those settings to that file
 (see `xkey barrier init`). For `pkcs11` `extension serve` releases the token
 PIN that `xkey barrier init` sealed to the TPM, logs in to the token named in
 the config file, and unseals, again with no password. `fido2` opens neither a
@@ -436,8 +439,9 @@ most other commands that keep state in the data directory (`resolveDataDir`):
 3. `data_dir` in the config file
 4. `XKEY_HOME`-relative (or default `~/.xkey/`) `data/` subdirectory
 
-`extension serve` uses only step 4, and so do `fido2`, `xkey device` pairing,
-software PIV keys and password vault key factors when they open the barrier.
+`extension serve` uses only step 4, and so do `fido2` and `xkey device` pairing
+when they open the barrier. Software PIV keys and password vault key factors
+use steps 2 to 4.
 `ssh` keeps its store in the step 4 directory, or in `~/.xkey-store` when no
 xKey home was resolved.
 
@@ -448,9 +452,12 @@ xKey home was resolved.
 | `initialized` | Whether the data directory's storage engine holds a sealed root key |
 | `sealed` | Whether the barrier is currently sealed |
 | `strategy` | Which sealing strategy protects the root key: `software` for a passphrase barrier, otherwise the raw ID (`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault`); the cloud KMS IDs differ from the `--strategy` names `aws_kms`, `gcp_kms`, `azure_kv` |
-| `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware |
-| `data_dir` | Path to the data directory (the go-qrdb file engine's root) |
-| `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir` |
+| `hardware_backed` | Whether the strategy uses dedicated cryptographic hardware or an external key-management service; true for `tpm2`, `pkcs11` and the cloud KMS strategies |
+| `data_dir` | Path to the data directory (the go-qrdb file engine's root); only set when the state is read from disk |
+| `root_key_entry` | Engine entry holding the sealed root key blob (`barrier/root_key`); not a file below `data_dir`; only set when the state is read from disk |
+| `source` | What answered: `daemon` or `data directory` |
+| `source_location` | The daemon's socket path, or the data directory |
+| `source_reason` | Why the data directory was read, for example `no daemon running`; omitted when empty |
 
 On a fresh data directory run `xkey barrier init` before `xkey tpm` or
 `xkey pin`: the file engine only claims an empty directory.
@@ -466,8 +473,10 @@ xkey barrier init --strategy tpm2
 
 ```bash
 # A human captures the current boot state as a named TPM policy and seals
-# the barrier password under it
-xkey tpm policy create boot-policy --pcrs 0,2,4,7 --bank sha256
+# the barrier password under it. Both branches start with the live PCR
+# values; "next" is the one a later update sets
+xkey tpm policy create boot-policy --branch 'name=current;pcr=sha256:0,2,4,7' \
+  --branch 'name=next;pcr=sha256:0,2,4,7'
 ```
 
 Type the barrier password; each `read -rs` line in this section waits for
@@ -483,7 +492,9 @@ printf '%s\n' "$BARRIER_PASSWORD" | xkey tpm policy auto-unseal boot-policy
 # From then on, an agent's unseal needs no password
 xkey barrier unseal --auto
 
-# ...and neither does a headless daemon
+# ...and neither does a headless daemon. It refuses to start until local app
+# access is on, which is off by default
+xkey app-access enable
 xkey extension serve --socket /run/xkey/xkey.sock
 ```
 
@@ -500,9 +511,28 @@ printf '%s\n%s\n%s\n' "$TOKEN_PIN" "$BARRIER_PASSWORD" "$BARRIER_PASSWORD" |
     --pkcs11-library /usr/lib/softhsm/libsofthsm2.so --pkcs11-token xkey-barrier
 ```
 
-After a firmware or kernel update changes the measured boot state:
+Before a firmware or kernel update changes the measured boot state, set the "next" branch from the update's signed CoRIM. A PCR policy is re-approved only from a signed CoRIM, never from the current PCR values. The update needs an xkmsd with a reference signer; the local TPM of this host has none and refuses it:
 
 ```bash
-xkey tpm policy verify boot-policy   # reports the change, non-zero exit
-xkey tpm policy update boot-policy   # re-captures and re-approves; nothing is re-sealed
+xkey tpm policy update boot-policy --branch next --reference-values kernel-v2.corim   # nothing is re-sealed
+xkey tpm policy verify boot-policy   # after the update: reports a change, non-zero exit
 ```
+
+A key or sealed object bound to a PCR policy cannot be used after the PCR values change, for example by a firmware update, unless a branch of the policy was set to the new values before. On a host without a reference signer no branch can be set, so there every such change ends the use of the policy's objects. `xkey tpm policy create --pcrs` prints this as a warning on stderr.
+
+The way back is a new policy over the new values, with each object created or sealed again under it. For the barrier, unseal with the password, then seal the password under the new policy. Run each command that asks for the password on its own:
+
+```bash
+xkey barrier unseal                                    # asks for the barrier password
+```
+
+```bash
+xkey tpm policy create boot-policy-2 --pcrs 0,2,4,7    # captures the new values
+xkey tpm policy auto-unseal boot-policy-2              # asks for the password and seals it again
+```
+
+```bash
+xkey tpm policy delete boot-policy                     # the old policy, when nothing else is bound to it
+```
+
+A sealed secret is sealed again from its original. A TPM key bound to the old policy cannot be moved to another one: create a new key under the new policy and enroll its public key again wherever the old one was used.

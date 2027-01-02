@@ -76,7 +76,7 @@ func (p *KDBXParser) Parse(ctx context.Context, filePath string, opts *ImportOpt
 		return nil, ErrNoEntriesFound
 	}
 
-	return entries, nil
+	return entries, stoppedParsing(ctx)
 }
 
 // parseGroup recursively parses a group and its subgroups.

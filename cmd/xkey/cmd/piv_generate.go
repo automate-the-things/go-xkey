@@ -14,6 +14,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -26,10 +27,12 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
+	pkgxkms "github.com/jeremyhahn/go-xkms/sdk/go/xkms"
 	"github.com/spf13/cobra"
 )
 
@@ -46,6 +49,18 @@ var (
 
 	// ErrPIVPublicKeyEncodeFailed indicates public key encoding failed.
 	ErrPIVPublicKeyEncodeFailed = errors.New("piv: failed to encode public key")
+
+	// ErrPIVReplaceNotConfirmed indicates an occupied slot and no answer to
+	// the question whether to replace what it holds.
+	ErrPIVReplaceNotConfirmed = errors.New("piv: the slot is not empty and no answer could be read; use --force to replace what it holds")
+
+	// ErrPIVCASignedUnsupported indicates the ca-signed output format, for
+	// which xkey has no certificate authority.
+	ErrPIVCASignedUnsupported = errors.New("piv: output format ca-signed is not supported; use csr and import the signed certificate")
+
+	// ErrPIVTPM2KeyGeneration indicates key generation for the tpm2 backend,
+	// which stores certificates only: the key would not be made in the TPM.
+	ErrPIVTPM2KeyGeneration = errors.New("piv: the tpm2 backend stores certificates only and cannot generate a key; use the software or pkcs11 backend")
 )
 
 // PIVAlgorithm represents a key algorithm for PIV key generation.
@@ -215,6 +230,12 @@ Touch policies:
   cached - Touch is cached for 15 seconds
   always - Touch is required for every operation
 
+If the slot already holds a key or a certificate, the command says what it
+holds and asks before it replaces it: a replaced key cannot be recovered. A
+script that has no answer to give needs --force.
+
+The tpm2 backend stores certificates only, so it cannot generate a key.
+
 Example:
   xkey piv generate 9a --algorithm ECCP256
   xkey piv generate 9c --algorithm RSA2048
@@ -232,8 +253,8 @@ func init() {
 	pivGenerateCmd.Flags().StringP("algorithm", "a", "ECCP256", "Key algorithm (ECCP256, ECCP384, Ed25519, RSA2048, RSA4096)")
 	pivGenerateCmd.Flags().String("pin-policy", "once", "PIN policy (never, once, always)")
 	pivGenerateCmd.Flags().String("touch-policy", "never", "Touch policy (never, cached, always)")
-	pivGenerateCmd.Flags().BoolP("force", "f", false, "Overwrite existing key without confirmation")
-	pivGenerateCmd.Flags().String("output-format", "self-signed", "Output format: self-signed, public-key, csr, ca-signed")
+	pivGenerateCmd.Flags().BoolP("force", "f", false, "Replace the key and certificate in the slot without confirmation")
+	pivGenerateCmd.Flags().String("output-format", "self-signed", "Output format: self-signed, public-key, csr")
 	pivGenerateCmd.Flags().String("subject", "", "Certificate subject CN (default: slot name)")
 	pivGenerateCmd.Flags().String("organization", "", "X.509 Organization for certificate subject")
 	pivGenerateCmd.Flags().String("country", "", "X.509 Country (2-letter ISO code) for certificate subject")
@@ -306,9 +327,48 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 		return ErrPIVInvalidAlgorithm
 	}
 
+	// The SDK refuses this format only after it has replaced the slot's key.
+	if outputFormat == "ca-signed" {
+		return ErrPIVCASignedUnsupported
+	}
+	if err := checkPIVKeyGeneration(pivCfg.Backend); err != nil {
+		return err
+	}
+
 	// Default subject to slot name.
 	if subjectCN == "" {
 		subjectCN = xkms.PIVSlotName(slot)
+	}
+
+	// Ensure PIV manager is initialized with file storage.
+	storage, err := initializePIV(cmd, pivCfg, logger)
+	if err != nil {
+		return err
+	}
+
+	// A command run without Execute (a direct RunE call) has no context;
+	// the PIV manager reads the caller's tenant from it, so default it as
+	// cobra's Execute does.
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// The lookup runs with --force too: a slot that cannot be read is left
+	// as it is.
+	held, err := lookUpPIVSlot(ctx, pivCfg.Backend, storage, slot)
+	if err != nil {
+		return err
+	}
+	if !held.empty() && !genCfg.Force {
+		replace, err := confirmPIVReplace(cmd, slot, held)
+		if err != nil {
+			return err
+		}
+		if !replace {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Key generation cancelled.")
+			return nil
+		}
 	}
 
 	logger.Info("generating PIV key",
@@ -321,18 +381,9 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 		slog.String("backend", string(pivCfg.Backend)),
 	)
 
-	// Ensure PIV manager is initialized with file storage.
-	if err := ensurePIVInitialized(cmd, pivCfg, logger); err != nil {
-		return err
-	}
-
 	// Generate key via xkms package-level function.
-	// A command run without Execute (a direct RunE call) has no context;
-	// the PIV manager reads the caller's tenant from it, so default it as
-	// cobra's Execute does.
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
+	if err := recordPIVGenerate(ctx, pivCfg.Backend, slot, outputFormat); err != nil {
+		return err
 	}
 	resp, err := xkms.GeneratePIVKey(ctx, &transport.GeneratePIVKeyRequest{
 		Backend:      string(pivCfg.Backend),
@@ -360,17 +411,6 @@ func runPivGenerate(cmd *cobra.Command, args []string) error {
 		return writePIVOutput(out, outputFile, resp.CSR, "CSR",
 			fmt.Sprintf("CSR generated for slot %s (%s)", slot, slotName))
 
-	case "ca-signed":
-		_, _ = fmt.Fprintf(out, "CA-signed certificate generated in slot %s (%s)\n", slot, slotName)
-		_, _ = fmt.Fprintf(out, "Algorithm: %s\n", algorithm)
-		_, _ = fmt.Fprintf(out, "Subject: %s\n", subjectCN)
-		if len(resp.Certificate) > 0 {
-			_, _ = fmt.Fprintf(out, "Certificate:\n%s", string(resp.Certificate))
-		}
-		if len(resp.ChainPEM) > 0 {
-			_, _ = fmt.Fprintf(out, "CA Chain:\n%s", string(resp.ChainPEM))
-		}
-
 	default: // self-signed
 		_, _ = fmt.Fprintf(out, "Key generated in slot %s (%s)\n", slot, slotName)
 		_, _ = fmt.Fprintf(out, "Algorithm: %s\n", algorithm)
@@ -395,13 +435,129 @@ func writePIVOutput(out io.Writer, outputFile string, data []byte, label, succes
 	return err
 }
 
+// checkPIVKeyGeneration refuses a backend for which no key backend is opened.
+// The PIV manager would make the key in the memory of this process, where it
+// is lost when the command ends, and store a certificate for it.
+func checkPIVKeyGeneration(backend PIVBackendType) error {
+	if backend == PIVBackendTPM2 {
+		return ErrPIVTPM2KeyGeneration
+	}
+	return nil
+}
+
+// pivSlotContents is what a PIV slot holds: a key, a certificate, or both.
+type pivSlotContents struct {
+	key  crypto.PublicKey
+	cert *x509.Certificate
+}
+
+func (c pivSlotContents) empty() bool {
+	return c.key == nil && c.cert == nil
+}
+
+// lookUpPIVSlot returns what the slot holds. It fails when the key backend or
+// the certificate storage does not say whether the slot is empty.
+func lookUpPIVSlot(ctx context.Context, backend PIVBackendType, storage xkms.PIVCertificateStorage, slot xkms.PIVSlot) (pivSlotContents, error) {
+	var held pivSlotContents
+	signer, err := pivSlotSigner(ctx, backend, slot)
+	switch {
+	case err == nil:
+		held.key = signer.Public()
+	case errors.Is(err, ErrPIVSlotKeyNotFound),
+		errors.Is(err, xkms.ErrBackendKeyNotFound) && pivTokenSlotEmpty(backend, slot):
+		if err := checkNoPIVSlotKeyName(ctx, backend, slot); err != nil {
+			return pivSlotContents{}, err
+		}
+	default:
+		return pivSlotContents{}, err
+	}
+
+	held.cert, err = storage.Retrieve(slot)
+	if err != nil && !errors.Is(err, xkms.ErrPIVCertificateNotFound) {
+		return pivSlotContents{}, err
+	}
+	return held, nil
+}
+
+// pivTokenSlotEmpty reports whether a token positively says that it has no PIV
+// slots or that the slot holds no key. Its "key not found" alone does not: the
+// SDK reports other failures to reach a key that way too.
+func pivTokenSlotEmpty(backendType PIVBackendType, slot xkms.PIVSlot) bool {
+	backend, err := xkms.GetBackend(string(backendType))
+	if err != nil {
+		return false
+	}
+	provider, ok := backend.KeyProvider().(interface{ SlotModel() xkms.PIVSlotModel })
+	if !ok {
+		return false
+	}
+	model := provider.SlotModel()
+	if model == nil {
+		return true
+	}
+	if err := model.Refresh(); err != nil {
+		return false
+	}
+	info, err := model.SlotOccupancy(slot)
+	return err == nil && info != nil && !info.Occupied
+}
+
+// checkNoPIVSlotKeyName refuses a slot without a key when a key of another slot
+// has its key name: generation deletes every key with that name.
+func checkNoPIVSlotKeyName(ctx context.Context, backendType PIVBackendType, slot xkms.PIVSlot) error {
+	backend, err := xkms.GetBackend(string(backendType))
+	if err != nil {
+		return err
+	}
+	keys, err := backend.ListKeys(ctx)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if key != nil && xkms.ScopeIsSystem(key.TenantID) && key.CN == pkgxkms.PivSlotCN(slot) {
+			return errPIVSlotKeyAmbiguous
+		}
+	}
+	return nil
+}
+
+// confirmPIVReplace says on standard error what the slot holds and asks whether
+// to replace it. Standard output can carry the CSR or the public key.
+func confirmPIVReplace(cmd *cobra.Command, slot xkms.PIVSlot, held pivSlotContents) (bool, error) {
+	errOut := cmd.ErrOrStderr()
+	_, _ = fmt.Fprintf(errOut, "Slot %s (%s) already holds:\n", slot, xkms.PIVSlotName(slot))
+	if held.key != nil {
+		_, _ = fmt.Fprintf(errOut, "  Key: %s\n", formatPublicKeyInfo(&x509.Certificate{PublicKey: held.key}))
+	}
+	if held.cert != nil {
+		_, _ = fmt.Fprintf(errOut, "  Certificate: %s\n", held.cert.Subject)
+		_, _ = fmt.Fprintf(errOut, "  Expires: %s\n", held.cert.NotAfter.Format(time.RFC3339))
+	}
+	_, _ = fmt.Fprint(errOut, "A replaced key cannot be recovered.\nReplace what the slot holds [y/N]: ")
+
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
+		_, _ = fmt.Fprintln(errOut)
+		return false, &SentinelCauseError{Sentinel: ErrPIVReplaceNotConfirmed, Cause: err}
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
+}
+
 // ensurePIVInitialized initializes the xkms PIV manager and registers the
 // certificate store for the configured backend.
 func ensurePIVInitialized(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) error {
+	_, err := initializePIV(cmd, pivCfg, logger)
+	return err
+}
+
+// initializePIV is ensurePIVInitialized for a caller that reads the certificate
+// store, which it returns.
+func initializePIV(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Logger) (xkms.PIVCertificateStorage, error) {
 	// Create storage backend.
 	storage, err := createPIVStorage(pivCfg, logger)
 	if err != nil {
-		return errors.Join(ErrPIVStorageCreationFailed, err)
+		return nil, errors.Join(ErrPIVStorageCreationFailed, err)
 	}
 
 	// Initialize PIV manager (idempotent via sync.Once internally).
@@ -410,13 +566,13 @@ func ensurePIVInitialized(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Lo
 			string(pivCfg.Backend): storage,
 		},
 	}); initErr != nil {
-		return initErr
+		return nil, initErr
 	}
 
 	// Register the store for the backend (handles the case where PIV was
 	// already initialized but this backend was not yet registered).
 	if err := xkms.RegisterPIVStore(string(pivCfg.Backend), storage); err != nil {
-		return err
+		return nil, err
 	}
 
 	// PKCS#11 and software keys persist in a key backend the PIV manager
@@ -424,15 +580,15 @@ func ensurePIVInitialized(cmd *cobra.Command, pivCfg *PIVConfig, logger *slog.Lo
 	switch pivCfg.Backend {
 	case PIVBackendPKCS11:
 		if err := ensurePKCS11Backend(pivCfg, logger); err != nil {
-			return err
+			return nil, err
 		}
 	case PIVBackendSoftware:
 		if err := ensureSoftwarePIVKeyStore(cmd, logger); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	return storage, nil
 }
 
 // parsePIVSlot parses a slot string into a PIVSlot.

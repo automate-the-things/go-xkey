@@ -840,11 +840,13 @@ func TestP5B_OIDCService_Login_StoreTokenSaveError(t *testing.T) {
 	})
 
 	result, err := svc.Login("test")
-	// Login reports the failure: tokens that were not stored are no sign-in.
+	// Login reports the failure with the store's cause: tokens that were not
+	// stored are no sign-in.
 	assert.NoError(t, err)
 	require.NotNil(t, result)
 	assert.False(t, result.Success)
-	assert.Contains(t, result.Error, "tokens could not be stored")
+	assert.Contains(t, result.Error, oidcTokenSaveContext)
+	assert.Contains(t, result.Error, "save fail")
 }
 
 // TestP5B_OIDCService_ApplyTemplate_NonAWSTypeDefault verifies that

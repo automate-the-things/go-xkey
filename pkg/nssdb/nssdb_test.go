@@ -356,6 +356,63 @@ func TestRemoveByPrefixCleansStaleTrustObjects(t *testing.T) {
 	assert.Equal(t, 1, trustCount, "exactly one trust object should remain (no stale duplicates)")
 }
 
+// TestRemoveByPrefix_CaseSensitive verifies the prefix is compared exactly: a
+// certificate of the user whose label differs from the prefix only in case
+// stays in the database, with its trust object and signatures.
+func TestRemoveByPrefix_CaseSensitive(t *testing.T) {
+	w, err := NewWriter(t.TempDir())
+	require.NoError(t, err)
+	defer w.Close()
+
+	require.NoError(t, w.AddTrustedCA(testCAWithSerial(t, 1), "xkey-managed"))
+	require.NoError(t, w.AddTrustedCA(testCAWithSerial(t, 2), "XKEY-other"))
+
+	require.NoError(t, w.RemoveByPrefix("xkey-"))
+
+	var label []byte
+	require.NoError(t, w.certDB.QueryRow("SELECT a3 FROM nssPublic WHERE hex(a0) = '00000001'").Scan(&label))
+	assert.Equal(t, "XKEY-other", string(label))
+	assert.Equal(t, 1, countRows(t, w.certDB, "nssPublic", "hex(a0) = 'CE534353'"))
+	assert.Equal(t, 7, countRows(t, w.keyDB, "metaData", "id LIKE 'sig_cert_%'"))
+}
+
+// TestRemoveByPrefix_WildcardsAreLiteral verifies "_" and "%" in a prefix
+// match only themselves.
+func TestRemoveByPrefix_WildcardsAreLiteral(t *testing.T) {
+	w, err := NewWriter(t.TempDir())
+	require.NoError(t, err)
+	defer w.Close()
+
+	require.NoError(t, w.AddTrustedCA(testCAWithSerial(t, 1), "a_%-managed"))
+	require.NoError(t, w.AddTrustedCA(testCAWithSerial(t, 2), "abc-other"))
+
+	require.NoError(t, w.RemoveByPrefix("a_%-"))
+
+	var label []byte
+	require.NoError(t, w.certDB.QueryRow("SELECT a3 FROM nssPublic WHERE hex(a0) = '00000001'").Scan(&label))
+	assert.Equal(t, "abc-other", string(label))
+}
+
+// TestRemoveByPrefix_KeepsSignaturesOfLongerID verifies that removing an
+// object leaves the signatures of an object whose hexadecimal id starts with
+// the same digits and has one more.
+func TestRemoveByPrefix_KeepsSignaturesOfLongerID(t *testing.T) {
+	w, err := NewWriter(t.TempDir())
+	require.NoError(t, err)
+	defer w.Close()
+
+	_, err = w.certDB.Exec("INSERT INTO nssPublic (id, a3) VALUES (?, ?)", 0x1a, []byte("xkey-managed"))
+	require.NoError(t, err)
+	_, err = w.keyDB.Exec("INSERT INTO metaData (id) VALUES ('sig_cert_1a_ce536358'), ('sig_cert_1a2_ce536358')")
+	require.NoError(t, err)
+
+	require.NoError(t, w.RemoveByPrefix("xkey-"))
+
+	var id string
+	require.NoError(t, w.keyDB.QueryRow("SELECT id FROM metaData WHERE id LIKE 'sig%'").Scan(&id))
+	assert.Equal(t, "sig_cert_1a2_ce536358", id)
+}
+
 func TestRemoveByPrefixEmptyPrefix(t *testing.T) {
 	dir := t.TempDir()
 	w, err := NewWriter(dir)

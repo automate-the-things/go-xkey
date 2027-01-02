@@ -57,7 +57,7 @@ var validProtocols = map[string]xkms.Protocol{
 type ConnectionService struct {
 	ctx     context.Context
 	log     *slog.Logger
-	mu      sync.RWMutex // protects client
+	mu      sync.RWMutex // protects client and connecting
 	client  xkms.Client
 	state   atomic.Value // stores *ConnectionInfo
 	emitter func(events.Event)
@@ -74,6 +74,13 @@ type ConnectionService struct {
 	// endpoint is the connected server's address and credentials, for the
 	// service APIs dialed on their own (SSH). Nil when disconnected.
 	endpoint atomic.Pointer[serverEndpoint]
+
+	// connecting is true while a Connect call contacts its server. The call
+	// does not hold mu then, so the status and Disconnect still answer.
+	connecting bool
+
+	// newClient creates the SDK client of a connection. Tests replace it.
+	newClient func(clientParams) (xkms.Client, error)
 }
 
 // serverEndpoint is a connected server's URL and the credentials its
@@ -84,11 +91,49 @@ type serverEndpoint struct {
 	token     string
 }
 
+// clientParams describes the SDK client of one connection.
+type clientParams struct {
+	protocol   xkms.Protocol
+	address    string
+	tlsEnabled bool
+	caFile     string
+	spkiPin    string
+	token      string
+}
+
+// newSDKClient creates the SDK client of a connection. It does not contact
+// the server.
+func newSDKClient(p clientParams) (xkms.Client, error) {
+	if p.spkiPin == "" {
+		return xkms.New(&xkms.BackendConfig{
+			Protocol:   p.protocol,
+			Address:    p.address,
+			TLSEnabled: p.tlsEnabled,
+			TLSCAFile:  p.caFile,
+			JWTToken:   p.token,
+		})
+	}
+	// Use functional options with SPKI pinning for trust-on-first-use.
+	opts := []xkms.Option{
+		xkms.WithProtocol(p.protocol),
+		xkms.WithAddress(p.address),
+		xkms.WithSPKIPin(p.spkiPin),
+	}
+	if p.caFile != "" {
+		opts = append(opts, xkms.WithTLSCAFile(p.caFile))
+	}
+	if p.token != "" {
+		opts = append(opts, xkms.WithJWTToken(p.token))
+	}
+	return xkms.NewWithOptions(opts...)
+}
+
 // NewConnectionService creates a new ConnectionService with a disconnected
 // initial state.
 func NewConnectionService() *ConnectionService {
 	s := &ConnectionService{
-		log: slog.Default().With("component", "connection_service"),
+		log:       slog.Default().With("component", "connection_service"),
+		newClient: newSDKClient,
 	}
 	info := &ConnectionInfo{State: "disconnected"}
 	s.state.Store(info)
@@ -230,23 +275,22 @@ func (s *ConnectionService) Connect(
 		return nil, ErrInvalidAddress
 	}
 
-	if s.IsConnected() {
-		return nil, ErrServerAlreadyConnected
-	}
-
 	// SPKI pin implies TLS is enabled.
 	if spkiPin != "" {
 		tlsEnabled = true
 	}
 
 	// Transition to connecting state.
-	s.state.Store(&ConnectionInfo{
+	if !s.beginConnect(&ConnectionInfo{
 		State:    "connecting",
 		Protocol: protocol,
 		Address:  address,
 		TLS:      tlsEnabled,
 		SPKIPin:  spkiPin,
-	})
+	}) {
+		return nil, ErrServerAlreadyConnected
+	}
+	defer s.endConnect()
 
 	endpoint, err := newServerEndpoint(protocol, address, tlsEnabled, caFile, spkiPin)
 	if err != nil {
@@ -258,50 +302,28 @@ func (s *ConnectionService) Connect(
 	}
 	endpoint.token = token
 
-	var client xkms.Client
-
-	if spkiPin != "" {
-		// Use functional options with SPKI pinning for trust-on-first-use.
-		opts := []xkms.Option{
-			xkms.WithProtocol(sdkProtocol),
-			xkms.WithAddress(address),
-			xkms.WithSPKIPin(spkiPin),
-		}
-		if caFile != "" {
-			opts = append(opts, xkms.WithTLSCAFile(caFile))
-		}
-		if token != "" {
-			opts = append(opts, xkms.WithJWTToken(token))
-		}
-		client, err = xkms.NewWithOptions(opts...)
-	} else {
-		cfg := &xkms.BackendConfig{
-			Protocol:   sdkProtocol,
-			Address:    address,
-			TLSEnabled: tlsEnabled,
-			TLSCAFile:  caFile,
-			JWTToken:   token,
-		}
-		client, err = xkms.New(cfg)
-	}
+	client, err := s.newClient(clientParams{
+		protocol:   sdkProtocol,
+		address:    address,
+		tlsEnabled: tlsEnabled,
+		caFile:     caFile,
+		spkiPin:    spkiPin,
+		token:      token,
+	})
 	if err != nil {
 		return s.setErrorState(protocol, address, tlsEnabled, "connect", err), err
 	}
 
 	if err := client.Connect(s.ctx); err != nil {
+		s.closeFailed(client)
 		return s.setErrorState(protocol, address, tlsEnabled, "connect", err), err
 	}
 
 	health, err := client.Health(s.ctx)
 	if err != nil {
+		s.closeFailed(client)
 		return s.setErrorState(protocol, address, tlsEnabled, "health_check", err), err
 	}
-
-	// Store the connected client.
-	s.mu.Lock()
-	s.client = client
-	s.mu.Unlock()
-	s.endpoint.Store(endpoint)
 
 	info := &ConnectionInfo{
 		State:    "connected",
@@ -311,7 +333,14 @@ func (s *ConnectionService) Connect(
 		SPKIPin:  spkiPin,
 		Version:  health.Version,
 	}
+
+	// Store the client and its status together: a Disconnect sees both or
+	// neither.
+	s.mu.Lock()
+	s.client = client
+	s.endpoint.Store(endpoint)
 	s.state.Store(info)
+	s.mu.Unlock()
 
 	s.emit(events.NewEvent(events.EventServerConnected, events.ServerConnectedPayload{
 		Protocol: protocol,
@@ -320,6 +349,35 @@ func (s *ConnectionService) Connect(
 	}))
 
 	return info, nil
+}
+
+// beginConnect claims the service for one Connect call and stores its
+// connecting status. It returns false when the service is connected or
+// another call is contacting a server.
+func (s *ConnectionService) beginConnect(info *ConnectionInfo) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.connecting || s.IsConnected() {
+		return false
+	}
+	s.connecting = true
+	s.state.Store(info)
+	return true
+}
+
+// endConnect releases the claim of beginConnect.
+func (s *ConnectionService) endConnect() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connecting = false
+}
+
+// closeFailed closes the client of a connect that failed. The caller reports
+// the failure of the connect, so a close error is only logged.
+func (s *ConnectionService) closeFailed(client xkms.Client) {
+	if err := client.Close(); err != nil {
+		s.log.Debug("closing the client of a failed connect", "error", err)
+	}
 }
 
 // Disconnect tears down the current server connection and resets state.
@@ -331,8 +389,8 @@ func (s *ConnectionService) Disconnect() error {
 		return ErrServerNotConnected
 	}
 	s.client = nil
-	s.mu.Unlock()
 	s.endpoint.Store(nil)
+	s.mu.Unlock()
 
 	closeErr := client.Close()
 

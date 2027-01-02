@@ -1,6 +1,6 @@
 # Setup Wizard — API
 
-> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `setup-wizard` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 One transport: Wails bindings, called from the frontend as
@@ -27,9 +27,17 @@ JSON forms of the Go types in `setup_wizard_service.go`.
 `enterprise_wizard_mode` is `""`, `"so_provisioning"` or `"user_onboarding"`.
 
 `SetupResult` is `{success, errors[], warnings[], setup_complete}`. A
-rejected pre-flight check and a TPM provisioning failure (see errors in
+rejected pre-flight check, encrypted storage of an earlier run that cannot be
+opened, encrypted storage that was created but does not open, a new volume
+chosen after a run in the same process created the barrier without one, a PIN
+store that cannot be opened for onboarding, an onboarding SO PIN that does not
+verify, and a TPM provisioning failure (see errors in
 [engineering.md](engineering.md#errors)) arrive as the binding's error, not
-as a result.
+as a result. Any other failure that stops setup is an entry in `errors`, with
+`success` false; then `setup_complete` is false too. A step that setup can go
+on without, such as auto-unseal, adds only an entry to `warnings` when it
+fails, and `success` stays true. `ApplySOProvisioning` always returns
+`setup_complete` false, because onboarding completes setup.
 
 `ApplySetup` and `ApplySOProvisioning` provision the TPM keys and the
 platform key store before they write any xkey state. When the host has a TPM
@@ -57,6 +65,9 @@ must send back, in `ApplySetup`:
 | `deployment_mode` | string | `"personal"` |
 | `so_pin_recorded` | bool | the operator's acknowledgement that the SO PIN is recorded outside this device |
 
+`ApplySetup` also needs `mode`, in quick setup too: `standalone`, `server` or
+`both`. Any other value is refused.
+
 With `quick_setup: true` and `so_pin_recorded: false` the binding returns
 the error `setup_wizard: generated SO PIN must be acknowledged as recorded
 out of band before setup can apply` and nothing has happened on the device.
@@ -79,6 +90,9 @@ and the `setup:completed` event carry `so_pin_set` booleans only.
 | `setup:user_onboarded` | `{barrier_initialized, barrier_strategy}` |
 | `setup:skipped` | `{reason}`; also sent by `FactoryReset` |
 
+`setup:completed`, `setup:so_provisioned` and `setup:user_onboarded` are sent
+only when the run succeeded.
+
 ## Frontend elements the contract depends on
 
 In `frontend/src/views/SetupWizard.svelte`, quick-setup step 4:
@@ -90,4 +104,12 @@ In `frontend/src/views/SetupWizard.svelte`, quick-setup step 4:
 | Acknowledgement checkbox | `wizard-so-pin-recorded` | bound to `choices.so_pin_recorded`; Continue is disabled until it is checked |
 
 Calling `GenerateSetupPINs` again (re-entering Quick Setup) resets
-`so_pin_recorded` to `false` and re-masks both values.
+`so_pin_recorded` to `false` and re-masks both values. Entering Quick Setup also
+clears the storage choice, the storage passphrase and the master and barrier
+passwords of the manual setup, with their confirmations, and resets
+`enable_auto_unseal`, `use_user_pin_as_master` and `save_pins_to_store`. It
+resets `server_address` and `server_protocol` in standalone mode, and
+`set_hierarchy_auth` when no TPM was found: the summary does not show them
+then. Choices that the summary shows are kept. When
+`GenerateSetupPINs` or `SkipSetup` fails, the Welcome step shows the error, the
+wizard stays open and the action can be tried again.

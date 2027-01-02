@@ -1,10 +1,11 @@
 # Phone Backend — API
 
-> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `phone` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `pkg/phone` has no network-facing API of its own — it is a Go library
-consumed by the `xkey fido2` daemon and by the GUI. The two surfaces below are
+consumed by the `xkey fido2` daemon, by the phone commands (`xkey device` and
+`xkey backup to-device`/`from-device`) and by the GUI. The two surfaces below are
 where it becomes reachable from outside a Go process.
 
 ## The wire protocol (JSON-RPC over Noise XX)
@@ -25,7 +26,7 @@ This document does not restate that catalog.
 ## GUI: `PhoneService` (Wails-bound)
 
 `pkg/gui/services/phone_service.go`'s `*PhoneService` is registered in
-the Wails `Bind` list (`bindings`, `pkg/gui/app.go:2875`), so every exported method
+the Wails `Bind` list (`bindings` in `pkg/gui/app.go`), so every exported method
 below is callable directly from the Svelte frontend
 (`frontend/wailsjs/go/services/PhoneService`) — backing the **Pairing**
 view (`frontend/src/views/Pairing.svelte`, `PairingDetail.svelte`,
@@ -40,7 +41,7 @@ view (`frontend/src/views/Pairing.svelte`, `PairingDetail.svelte`,
 | `Scan` | `(timeoutSeconds int) ([]DiscoveredDevice, error)` | `phone_service.go:595` |
 | `Pair` | `(address string) (*PairedDevice, error)` | `phone_service.go:666` |
 | `Unpair` | `(name string) error` | `phone_service.go:1008` |
-| `SetDeviceAsBackend` | `(name string, enabled bool) error`; no view calls it | `phone_service.go:1113` |
+| `SetDeviceAsBackend` | `(name string, enabled bool) error` | `phone_service.go:1113` |
 | `GetBackendDevices` | `() ([]PairedDevice, error)` | `phone_service.go:1140` |
 | `Connect` | `(name string) error` | `phone_service.go:1165` |
 | `Disconnect` | `(name string) error` | `phone_service.go:1381` |
@@ -51,6 +52,10 @@ view (`frontend/src/views/Pairing.svelte`, `PairingDetail.svelte`,
 | `RetainedKeyCount` | `() int` | `phone_service.go:1991` |
 | `ResolvedApplicationPolicy` | `(userPolicy pairing.ApplicationPolicy) (pairing.ApplicationPolicy, error)` | `phone_service.go:2331` |
 
+No view calls `IsConnected`, `ConnectedDeviceName`, `GetDeviceStatus`,
+`SetDeviceAsBackend`, `GetBackendDevices`, `RetainedKeyCount` or
+`ResolvedApplicationPolicy`.
+
 `ResolvedApplicationPolicy` reports which attestation allow-list governs
 pairing (the SO-verified policy, or `devices.yaml` in a personal deployment);
 its callers are Go code and tests.
@@ -58,7 +63,7 @@ its callers are Go code and tests.
 `SetPolicy`, `SetEnterpriseSealed`, `SetContext`, `SetEventEmitter`,
 `SetStatusChangeFunc`, `SetTrustStore`, and `SetBarrierService`
 (`phone_service.go:392-453`) are wiring calls the app makes during startup
-(`pkg/gui/app.go:844, 984, 996, 2046, 2532, 3010, 3055`) or, for
+(`pkg/gui/app.go`) or, for
 `SetPolicy`, after an SO login verifies the enterprise policy
 (`pkg/gui/enterprise_policy.go:240`), not part of the frontend-facing surface.
 
@@ -83,8 +88,9 @@ its callers are Go code and tests.
 ### Events
 
 `PhoneEventEmitter` (`phone_service.go:123`) pushes `events.Event` values to
-the frontend for pairing, connection, and attestation-policy-violation
-outcomes (`emitPolicyViolationEvent`, `emitAttestationEvent`,
+the frontend for scan results, connects and disconnects, attestation results
+(also those of a pairing) and attestation policy violations
+(`emitPolicyViolationEvent`, `emitAttestationEvent`,
 `phone_service.go:1525, 1733`). The event type itself is
 `pkg/gui/events`, shared across every GUI service — not phone-specific.
 
@@ -92,8 +98,9 @@ outcomes (`emitPolicyViolationEvent`, `emitAttestationEvent`,
 
 USB AOA and the TCP relay (`pairingproto.USBTransport`, `phone.TCPPairingServer`)
 have no `PhoneService` construction site — GUI pairing and connection are
-BLE-only. Reaching a phone over USB or TCP relay today requires the CLI
-(`xkey device relay`, or `NewPhoneKeyBackendWithTransport` from Go code).
+BLE-only. The TCP relay is a CLI command, `xkey device relay`. No xkey command
+opens a phone over USB; only Go code can, by passing a transport to
+`NewPhoneKeyBackendWithTransport`.
 
 ## xkmsd-side: `go-xkms/pkg/backend/phone`
 

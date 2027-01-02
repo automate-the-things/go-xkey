@@ -302,7 +302,7 @@ func (f *fakePIVToken) Signer(_ context.Context, attrs *xkms.KeyAttributes) (cry
 func useTokenForTest(t *testing.T, token *fakePIVToken) {
 	t.Helper()
 	t.Cleanup(newPIVProcess)
-	require.NoError(t, startLocalKeyStore(nil, nil))
+	require.NoError(t, startLocalKeyStore(nil, nil, logKeyUse(discardLogger())))
 	require.NoError(t, xkms.RegisterServiceBackend(string(PIVBackendPKCS11), token))
 }
 

@@ -14,6 +14,7 @@
 package oath
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -229,6 +230,67 @@ func TestFileStore_Add_SaveFails(t *testing.T) {
 	requireSaveError(t, f.store.Add(createTestCredential("new", "New")))
 
 	f.requireUnchanged(t)
+}
+
+// checkAddAfterEnd checks that an account added under an ended context changes
+// neither the store nor its file, and that it can be added later.
+func checkAddAfterEnd(t *testing.T, add func(context.Context, *Credential) error, list func() ([]*Credential, error), path string) {
+	t.Helper()
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := add(ctx, createTestCredential("c", "Gamma")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AddContext after the end = %v, want context.Canceled", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Error("the file was written")
+	}
+	if creds, err := list(); err != nil || len(creds) != 2 {
+		t.Errorf("List = %d accounts, %v, want 2", len(creds), err)
+	}
+	if err := add(t.Context(), createTestCredential("c", "Gamma")); err != nil {
+		t.Errorf("AddContext = %v", err)
+	}
+}
+
+func TestFileStore_AddContext_AfterTheEnd(t *testing.T) {
+	f := newUndoFixture(t)
+	add := func(ctx context.Context, cred *Credential) error {
+		unlock, err := f.store.lockForAdd(false)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return f.store.add(ctx, cred)
+	}
+	checkAddAfterEnd(t, add, f.store.List, f.path)
+}
+
+func TestCompositeStore_AddContext_AfterTheEnd(t *testing.T) {
+	f := newUndoFixture(t)
+	store := NewCompositeStore("files")
+	store.Register("files", f.store)
+	checkAddAfterEnd(t, store.AddContext, store.List, f.path)
+}
+
+func TestCompositeStore_AddContext_AfterTheEndWithAnotherStore(t *testing.T) {
+	store, first, _ := setupCompositeStore()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := store.AddContext(ctx, createTestCredential("c", "Gamma")); !errors.Is(err, context.Canceled) {
+		t.Errorf("AddContext after the end = %v, want context.Canceled", err)
+	}
+	if creds, err := first.List(); err != nil || len(creds) != 0 {
+		t.Errorf("List = %d accounts, %v, want none", len(creds), err)
+	}
 }
 
 func TestFileStore_Add_AgainAfterSaveFails(t *testing.T) {

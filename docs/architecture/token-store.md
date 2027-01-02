@@ -1,6 +1,6 @@
 # Token Store
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `tokenstore` package API for login tokens; cross-cutting, no feature folder.
 
 Unified JWT token storage for xkey. All tokens obtained from OIDC, FIDO2, PIV and bootstrap logins are persisted through a single interface, keyed by normalized server URL.
@@ -9,7 +9,7 @@ Unified JWT token storage for xkey. All tokens obtained from OIDC, FIDO2, PIV an
 
 ## Overview
 
-The token store decouples token acquisition (OIDC, FIDO2, bootstrap) from token consumption (API Explorer, CLI commands). Tokens are stored as JSON entries keyed by normalized server URL (lowercase, trailing slash stripped), so `https://KMS.Example.Com/` and `https://kms.example.com` resolve to the same entry (`pkg/tokenstore/dao_store.go:26`).
+The token store decouples token acquisition (OIDC, FIDO2, PIV, bootstrap) from token consumption (API Explorer, CLI commands). Tokens are stored as JSON entries keyed by normalized server URL (lowercase, trailing slash stripped), so `https://KMS.Example.Com/` and `https://kms.example.com` resolve to the same entry (`pkg/tokenstore/dao_store.go:26`).
 
 ## API
 
@@ -99,4 +99,4 @@ Errors are declared in `pkg/tokenstore/errors.go:22-100`.
 
 - [Barrier Architecture](../seal/architecture.md) - Encryption at rest
 - [Server Registry](server-registry.md) - Maps server URLs to CA fingerprints
-- API Explorer ([gui/](../gui/architecture.md)) - Reads tokens from the store (`pkg/gui/services/api_explorer_service.go:134`)
+- API Explorer ([gui/](../gui/architecture.md)) - Reads tokens from the store (`Execute` and `ListAvailableTokens` in `pkg/gui/services/api_explorer_service.go`)

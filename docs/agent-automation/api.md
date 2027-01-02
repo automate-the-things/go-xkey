@@ -1,6 +1,6 @@
 # Agent Automation — API
 
-> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `agent-automation` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Transport shapes:
@@ -23,7 +23,7 @@ the PIN was verified, and a ceremony with no PIN carries no UV.
 | Path | `--socket` / `XKEY_IPC_SOCKET` if set; else `<XKEY_HOME>/run/xkey.sock` when `XKEY_HOME` is set (a hashed runtime-dir path if that would exceed the `sun_path` limit); else `<runtime dir>/xkey/xkey.sock`, where the runtime dir is `$XDG_RUNTIME_DIR`, or under `sudo` `/run/user/$SUDO_UID` when that directory is the invoking user's own and mode `0700`, or on macOS `$TMPDIR` then `~/Library/Caches`, or elsewhere `~/.xkey/run` (`pkg/ipc/socket.go` `DefaultSocketPath`, `runtimeDirFor`). Never a shared directory such as `/tmp` |
 | Transport | Unix domain socket |
 | Access control | filesystem permissions, enforced on both ends: the socket directory must be yours, not a symlink, mode exactly `0700` (`pkg/ipc/socketdir.go` `validateSocketDir`); the client also checks the listener's kernel-reported uid (`pkg/ipc/peercred.go` `verifyPeer`) |
-| Clients | `xkey unlock`, `xkey touch`, `xkey fido2 status`, `xkey auth`, the browser extension's native-messaging host, `go-xkms/sdk/go` |
+| Clients | `xkey unlock`, `xkey touch`, `xkey fido2 status`, `xkey password type`, the live-state queries (`xkey pin status`, `xkey barrier status`, `xkey password list` and `status`), the check for a running daemon in `xkey fido2 init-token`, `change-so-pin` and `provision-attestation`, the PKCS#11 module, the browser extension's native-messaging host, `go-xkms/sdk/go`. `xkey auth` is not one: it reaches the authenticator as a FIDO2 device |
 | Implementation | `pkg/ipc` |
 
 There is no authentication on the socket itself. Anything that can open it while
@@ -49,7 +49,9 @@ clients then see a listener running as uid 0 (`pkg/ipc/socketdir.go`
 
 Handler failures reach the client as fixed text: `ipc: handler returned error`,
 or the bare sentinel for the few user-actionable classes (invalid message,
-barrier sealed, browser extension disabled). The detail is logged by the
+barrier sealed, browser extension disabled, and the PIV selection errors
+`ErrPIVNoBackend`, `ErrPIVKeyNotListed`, `ErrPIVTokenNotChosen`,
+`ErrPIVTPMNotChosen`, `ErrPIVSelectionOnServer` and `ErrPIVKeyChanged`). The detail is logged by the
 server, never echoed (`pkg/ipc/server.go` `clientErrorMessage`).
 
 Several instances can run side by side under one UID, one per `XKEY_HOME`. Each
@@ -73,6 +75,7 @@ func NewAutoGrantHandler() *AutoGrantHandler
 
 // pkg/presence
 func NewSocketHandler(notifier notify.Notifier, logger *slog.Logger) *SocketHandler
+func NewSocketHandlerWith(makeNotifier func(*SocketHandler) (notify.Notifier, error), logger *slog.Logger) (*SocketHandler, error)
 ```
 
 A programmatic device names `NewAutoGrantHandler()` at its own construction
@@ -104,7 +107,8 @@ credentials.
 
 The bridge registers a Chrome virtual authenticator with automatic presence
 simulation and user verification simulated by Chrome: a test device, by
-Chrome's definition. Anything that can reach that port can drive it. Bind it
+Chrome's definition. xkey connects to the port as a client; Chrome opens it.
+Anything that can reach that port can drive the authenticator. Bind it
 to loopback and leave it off outside test runs.
 
 ## What the relying party sees
@@ -130,7 +134,7 @@ Local, so these are process errors rather than status codes:
 | wrong PIN on a ceremony or on unlock | refused; retries counted |
 | presence timeout | a touch was required (no PIN on the ceremony, or `--require-touch` on) and nobody supplied it |
 | authenticator built without a handler | `ErrUserPresenceHandlerRequired` |
-| CDP port unreachable | the bridge is off or bound elsewhere |
+| CDP port unreachable | Chrome is not listening at `--cdp-host`/`--cdp-port`; the daemon logs a warning and runs without the bridge |
 
 ## Versioning
 

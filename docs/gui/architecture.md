@@ -1,6 +1,6 @@
 # xKey Desktop GUI — Architecture
 
-> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `gui` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The visual
@@ -72,13 +72,15 @@ The GUI is reachable two ways, and they are architecturally distinct:
    native-messaging host, and the PKCS#11 IPC transport (`xkey usb device
    start` with local app access on). `guiIPCHandler` (`app.go`)
    implements `ipc.Handler` (touch/password/status), `ipc.AutofillHandler`,
-   `ipc.PairingHandler`, `ipc.StateHandler` (`ipc_state.go`) and, through
+   `ipc.PairingHandler`, `ipc.StateHandler` (`ipc_state.go`),
+   `ipc.VaultHandler` (vault unlock for the browser extension),
+   `ipc.UnlockHandler` (app unlock) and, through
    its embedded `services.PKCS11IPCHandler`, the PKCS#11 operations. The state
    queries exist specifically so `xkey pin status`/`xkey barrier status`
    report this process's live (possibly unsealed) state instead of a fresh
    process's false-negative read of the sealed on-disk data directory
-   (comment in `ipc_state.go`). No PIN, password value, or key
-   material is ever returned over it; the socket's only authentication is
+   (comment in `ipc_state.go`). The state queries return no PIN,
+   password value, or key material; the socket's only authentication is
    filesystem permission — a `0600` socket in a `0700` directory the server
    refuses to reuse if it is a symlink or another user's. A socket already
    held by a live listener is taken over only when `ipc.ReclaimSocket`
@@ -115,19 +117,26 @@ rule and is called on every change to one of its inputs:
 | Lock or unlock | `AppLockService.SetLockStateHook` (`app.go`) |
 | Seal or unseal | `BarrierService.SetSealStateHook` (`app.go`) |
 
-`NewApp` locks the app for startup, so the socket first appears after the
+Once setup is complete, `startupReturningUser` (`app.go`) locks the app at
+startup, so the socket first appears after the
 unlock (auto-unlock or PIN), never during startup itself. A lock, seal or
 disable calls `stopIPCServer` (`app.go`): it closes the listener and
 removes the socket at once, but does not wait for in-flight handlers,
 because a lock transition can run underneath one (an IPC unlock request).
 The stopped server drains on a background goroutine counted by
-`ipcDrains`. Shutdown calls `closeIPCServer` (`app.go`) first, before
+`ipcDrains`. Shutdown first calls `services.StopPasswordImports`, so that no
+password import begins another write. It then calls `closeIPCServer`
+(`app.go`), before
 the barrier is sealed: it stops the live server, stops any later event from
 starting one, and waits on `ipcDrains`, so a handler from a server a lock or
 seal already stopped also finishes before the stores it uses close. That
 wait has no timeout, unlike the shutdown steps after it: key generation on
 hardware can take minutes and need not honour cancellation, and sealing
-under it would close its stores mid-operation.
+under it would close its stores mid-operation. After it,
+`services.ShutdownPasswordImports` waits up to one second for a write of a
+password import that is still in progress. When the write does not end in time,
+shutdown logs a warning and goes on with the steps that seal the barrier and lock
+the volume.
 
 Rejected alternative for the drain: keep the stopped server in a field for
 shutdown to close. A lock, an unlock and a second lock stop two servers
@@ -169,7 +178,11 @@ tamper detected), TPM, settings, audit, server connection, setup, storage,
 barrier, auth mode, app lock, tenant, autofill, agent, extension pairing and
 vault browser-unlock events (`pkg/gui/events/events.go`). Each domain service emits
 its own subset; there is no central event bus beyond the shared `EventType`
-vocabulary and the Wails runtime's own dispatch.
+vocabulary and the Wails runtime's own dispatch. Some names in `events.go` are
+defined but not sent yet, for example `key:created` and `tpm:provisioned`. Some
+events are sent under names that are not in `events.go`: `app:unlocked`,
+`app:shutting_down`, `password:expired`, `storage:auto_unseal_success`,
+`storage:auto_unseal_failed` and `tray:navigate` are examples.
 
 ## Configuration
 

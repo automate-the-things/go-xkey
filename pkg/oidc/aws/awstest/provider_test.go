@@ -498,27 +498,42 @@ func TestThumbprint_MatchesRFC9449(t *testing.T) {
 	assert.Equal(t, "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I", thumbprint)
 }
 
-// TestThumbprint_RefusesAKeyTheProviderCannotVerify covers another curve and
-// a P-256 key that has no point; no refresh token is issued for either. A point
-// off the curve can only come in a proof: see TestProvider_RefusesAProof.
+// TestThumbprint_RefusesAKeyTheProviderCannotVerify covers a missing key, a key
+// without a curve, another curve, a P-256 key that has no point and a point that
+// is not on P-256; no refresh token is issued for any of them.
 func TestThumbprint_RefusesAKeyTheProviderCannotVerify(t *testing.T) {
 	provider := awstest.NewProvider(t)
 	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	noCurve := p256.PublicKey
+	noCurve.Curve = nil
+	// The coordinates of a P-224 point do not solve the equation of P-256.
+	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+	offCurve := p224.PublicKey
+	offCurve.Curve = elliptic.P256()
 
 	tests := []struct {
 		name string
 		key  *ecdsa.PublicKey
+		want string
 	}{
-		{name: "P-384", key: &p384.PublicKey},
-		{name: "P-256 without a point", key: &ecdsa.PublicKey{Curve: elliptic.P256()}},
+		{name: "nil", key: nil, want: "the key is nil or has no curve"},
+		{name: "no curve", key: &noCurve, want: "the key is nil or has no curve"},
+		{name: "P-384", key: &p384.PublicKey, want: "key is on P-384, not P-256"},
+		{name: "P-224", key: &p224.PublicKey, want: "key is on P-224, not P-256"},
+		// The curve name is right and there is a point: only encoding it fails.
+		{name: "off the curve", key: &offCurve, want: "encoding the public key: P256 point not on curve"},
+		{name: "P-256 without a point", key: &ecdsa.PublicKey{Curve: elliptic.P256()}, want: "key has no point"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := awstest.Thumbprint(tt.key)
-			assert.Error(t, err)
+			assert.ErrorContains(t, err, tt.want)
 			token, err := provider.IssueRefreshToken(tt.key)
-			assert.Error(t, err)
+			assert.ErrorContains(t, err, tt.want)
 			assert.Empty(t, token)
 		})
 	}

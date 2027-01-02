@@ -1,6 +1,6 @@
 # Seal & Auto-Unseal — Architecture
 
-> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `seal` · Module: `go-xkey` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -59,7 +59,8 @@ a LUKS-mounted one when LUKS storage is chosen — so "is the barrier
 initialized" is the one question `barrier_store.go`'s
 `resolveSecretStoreBackend`/`openBarrierBackend` ask on behalf of every
 barrier-aware CLI command (`oath`, `backup`, `oath sync`, `fido2
---storage barrier`, the OIDC token store).
+--storage barrier`, `ssh`, the OIDC token store, AWS sessions, software PIV
+keys and password vault key factors).
 
 ## Barrier Auto-Unseal: the decision order
 
@@ -75,23 +76,32 @@ or `tpm2` with one) can auto-unseal this way.
 
 Both the GUI (`pkg/gui/app.go`, at Wails startup) and every headless CLI
 entry point (`xkey extension serve`, `xkey fido2` with `--storage barrier`,
-`xkey oath`/`xkey backup`/`xkey oath sync` against a tpm2-strategy barrier,
-and the explicit `xkey barrier unseal --auto`) drive the same decision
-through `services.BarrierAutoUnsealService`:
+`xkey oath`/`xkey backup`/`xkey oath sync` and the other barrier-aware
+commands above, each against a tpm2-strategy barrier, and the explicit
+`xkey barrier unseal --auto`) drive the same decision through `services.BarrierAutoUnsealService`:
 
 | Step | Condition | Outcome |
 |---|---|---|
 | 1. Policy auto-unseal | A policy carries the auto-unseal mark and the TPM releases the password sealed under it | Barrier unseals with no password; logged as success |
 | 2. Direct TPM unseal | A `tpm2` barrier created without a password | The TPM releases the root key on its own |
-| 3. Password | Anything else | Password is required (flag, file, environment, or interactive prompt, depending on the command) |
+| 3. Password | Anything else | Password is required (flag, file, environment, or interactive prompt, depending on the command; in the GUI, the unseal dialog of the dashboard) |
+
+Step 3 does not open a `tpm2` barrier in a headless command: only `xkey
+barrier unseal` and the GUI accept the password for it. On a `software`
+barrier only the GUI and `xkey barrier unseal --auto` try step 1; the other
+commands go straight to the password.
 
 Step 1 failing for any reason **other** than "no policy carries the mark"
 is always a logged `Warn` naming the cause before falling through. The
 important one is `services.ErrBarrierAutoUnsealRefused`: the TPM refused the
 policy session because the PCRs no longer hold the approved values (the
-platform's measured boot state changed) or the policy was revoked. The
-operator re-approves an intended change with `xkey tpm policy update
-<name>`; no re-seal is needed. `ErrBarrierAutoUnsealNotEnrolled` and
+platform's measured boot state changed) or the policy was revoked. An
+intended change is approved before it happens, from a signed CoRIM on an
+xkmsd with a reference signer: `xkey tpm policy update <name> --branch
+<branch> --reference-values <file>`; no re-seal is needed. The local TPM has
+no reference signer and refuses the update. Without an approved branch, the
+operator unseals with the password, creates a new policy and enables
+auto-unseal under it (see [cli.md](cli.md#examples)). `ErrBarrierAutoUnsealNotEnrolled` and
 `ErrBarrierAutoUnsealPolicyMoved` report a mark with no password sealed
 under it (the mark was set on the server API or moved); auto-unseal fails
 closed until it is enabled again. See [engineering.md](engineering.md) for
@@ -139,7 +149,8 @@ store; xkey builds it from its own barrier config:
   `xkey barrier init` sealed into the preseal store (`<data-dir>/preseal`)
   under the Platform SRK and the platform PCR policy, and
   `go-xkms/sdk/go.BuildPKCS11StrategyWithSealedPIN` releases it and logs in. That is
-  the same path `xkmsd` takes for a PKCS#11 node seal. `shamir` is still
+  the same path `xkmsd` takes for a PKCS#11 node seal. A barrier sealed with
+  the go-xkms `shamir` strategy, which `xkey barrier init` does not offer, is
   refused (see cli.md), because no headless process can collect an operator
   share quorum.
 
@@ -219,16 +230,19 @@ LUKS passphrase, a password master key) to a chosen backend through the SDK
 client — the connected server's, or the embedded local one — and persists
 each as an individual `{id}.sealed.json` file (in `<data dir>/sealed/`,
 mode `0600`, or through the barrier once it is
-open) that records its own `backend_id`. A blob's protection is:
+open) that records its own `backend_id`. The sealed passphrase of the LUKS
+volume is the exception: it stays in `sealed/` of the app's config directory,
+because it is read before the volume is mounted. A blob's protection is:
 
 - a **TPM policy** (tpm2 backend only): none, the built-in `platform`
   policy (the default), or a named policy — the TPM enforces it on every
   unseal; each tpm2 blob is sealed as its own object (`xkey-sealed-<id>`), so
   each keeps its own policy binding, and a blob sealed locally under a named
   policy is recorded against it, so the policy cannot be deleted while the
-  blob exists (deleting the blob removes the object and the record; when a
-  new blob cannot be saved, both are removed again; a blob whose record
-  cannot be read is not deleted);
+  blob exists. Deleting a blob removes its record first, then the object and
+  its policy assignment. If the record cannot be read or removed, the object
+  stays. If only the object cannot be removed, the error names it. When a new
+  blob cannot be saved, both are removed again in the same order;
 - plus an optional **password**: on the tpm2 backend the sealed object's
   TPM authorization value (with a policy, the policy's password branch,
   which still unseals after the PCRs change); on other backends a software
@@ -242,7 +256,10 @@ volume: `Enable(passphrase, tpmPolicy, backend)` seals the volume
 passphrase (the wizard uses the built-in `platform` policy);
 `TryAutoUnseal()` (called at GUI startup) retrieves and uses it; `Reseal()`
 re-seals under the same policy, which for the platform policy re-binds it to
-the current platform PCR. The first-run setup wizard wires all of this
+the current platform PCR. Before the mount the embedded key store is in memory
+only, because the stored one is on the volume. A passphrase sealed by the
+`software` backend, or under a named TPM policy, therefore cannot be unsealed at
+startup, and the app asks for it. The first-run setup wizard wires all of this
 together; see [setup-wizard/](../setup-wizard/).
 
 ## Transport surface

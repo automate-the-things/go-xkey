@@ -1,6 +1,6 @@
 # OIDC — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `xkey oidc` performs browser-based OIDC login against any OIDC-compliant
@@ -32,7 +32,11 @@ add`/`remove`; `providers list` takes `--tenant` only) address another owner's o
 Flags that only mean something to the local backend (`--exec`,
 `--auto-refresh`, `--background`, `--no-browser`, `--redirect-url`,
 `--jwks-uri`, the AWS flags, ...) are refused in server mode with a pointer
-to `--local`. The full server reference is
+to `--local`. `login` also refuses `--callback-host`, `--callback-port`,
+`--token-store`, `--barrier-password-stdin` and `--barrier-password-file`.
+`token` and `refresh` refuse the last three of these. `providers add` refuses
+the callback flags and `--token-store`, and `providers remove` refuses
+`--token-store`. The full server reference is
 [go-xkms/docs/oidc-credentials/cli.md](https://github.com/automate-the-things/go-xkms/blob/main/docs/oidc-credentials/cli.md).
 
 ## Session storage flags (login, token, refresh, logout)
@@ -81,22 +85,26 @@ xkey oidc login [flags]
 | `--no-browser` | `false` | Print the authorization URL instead of opening a browser |
 | `--exec` | | Execute a script after login (receives a JSON payload on stdin and as env vars) |
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds (0 disables) |
-| `--background` | `false` | Run auto-refresh as a detached process (requires `--auto-refresh`) |
+| `--background` | `false` | Run auto-refresh as a detached process (requires `--auto-refresh`); a `--client-secret` that no saved `--provider` holds is refused |
 | `--log-file` | `<parent of --token-store>/logs/<provider>.log` (`default.log` without a provider) | Log file for background refresh |
 | `--authorization-endpoint`, `--token-endpoint`, `--jwks-uri` | | Manual endpoints, supplied together, skip `.well-known` discovery entirely; `--userinfo-endpoint` is optional alongside them |
 | `--token-encoding` | `form` | Token request body encoding: `form` or `json` |
 | plus the session storage flags above | | |
 
 `--provider <name>` loads a saved provider's issuer/client/scopes/manual
-endpoints/token encoding/auto-refresh/background settings as defaults; any
-of the flags above still override them. A provider of type `aws` is
-delegated to the AWS DPoP flow automatically.
+endpoints/token encoding/exec/auto-refresh/background/log-file settings as
+defaults; the flags above override them, except that `--auto-refresh 0` and
+`--background=false` do not turn off a saved setting. A provider of type `aws`
+is delegated to the AWS DPoP flow automatically. It uses the saved AWS
+settings, and of the flags above only `--no-browser`, `--exec`,
+`--auto-refresh`, `--background`, `--log-file`, `--callback-host`,
+`--callback-port` and the barrier password flags apply.
 
 ## `xkey oidc aws`
 
 Direct AWS Console native login (DPoP). See `pkg/oidc`'s DPoP documentation
-for the mechanism; this command's session (the DPoP private key and refresh
-token) is stored separately from the standard OIDC session, in its own
+for the mechanism; this command's session (the refresh token, and the DPoP
+private key or the name of the key [in the TPM](#the-dpop-key-in-the-tpm)) is stored separately from the standard OIDC session, in its own
 barrier-or-fallback store — the same decision the session storage flags
 table above describes for `--token-store`, applied to `--session-store`
 instead (see [architecture.md](architecture.md) for the full "where the
@@ -116,9 +124,12 @@ store lives" table). In order:
 
 `--session-store`'s flag value is, in every case, also used to derive the
 default log-file and PID-file directories for `--background`/
-`--auto-refresh` — those are never secret, so they stay in
-`~/.xkey/logs`/`~/.xkey/pids` regardless of where the session data
-itself lands.
+`--auto-refresh`: `logs/` and `pids/` in its parent directory. Those are never
+secret, so with the default value they stay in `~/.xkey/logs`/`~/.xkey/pids`
+regardless of where the session data itself lands. `xkey oidc status` and
+`xkey oidc stop` look in the parent directory of `--token-store`: after a
+`--session-store` in another parent directory, give them a `--token-store`
+in that same parent directory.
 
 ```
 xkey oidc aws [flags]
@@ -132,9 +143,10 @@ xkey oidc aws [flags]
 | `--no-browser` | `false` | Print URL instead of opening a browser |
 | `--output`, `-o` | `aws-credentials` | `aws-credentials`, `json`, `exec`, or `none` |
 | `--credentials-file` | `~/.aws/credentials` | AWS credentials file path; replaced atomically with mode `0600`, other profiles kept |
-| `--exec` | | Execute a script after login |
+| `--exec` | | Script to run with `--output exec`, which requires it; the other output modes do not run it |
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds |
 | `--session-store` | `~/.xkey/aws-session` | Session store directory; see the barrier-or-fallback decision above |
+| `--dpop-key` | `software` | What holds the DPoP key: `software`, `tpm` or `phone` (not available yet); see [The DPoP key in the TPM](#the-dpop-key-in-the-tpm) |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
 | `--barrier-password-file <path>` | | Read the barrier password from the first line of this file |
 | `--background` | `false` | Run auto-refresh in background |
@@ -154,7 +166,7 @@ xkey oidc token [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--show-full` | `false` | Show full access/ID/refresh token values instead of truncating |
+| `--show-full` | `false` | Show full access/ID/refresh token values; without it the access and ID tokens are truncated and the refresh token is not shown |
 | plus the session storage flags above | | |
 
 ## `xkey oidc refresh`
@@ -167,14 +179,16 @@ xkey oidc refresh [flags]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--provider` | | Use a saved provider's manual endpoints and token encoding; required when the session was established with manual endpoints |
+| `--provider` | | Use a saved provider's manual endpoints, token encoding and client secret; required when the session was established with manual endpoints or a client secret |
 | plus the session storage flags above | | |
 
 Without `--provider`, refresh re-discovers the issuer's endpoints from
 `.well-known` and posts form-encoded, exactly as `login` would without a
-provider. With `--provider`, it reuses that provider's saved manual
-endpoints and token encoding, so a session that skipped discovery at login
-keeps working after refresh.
+provider, but sends no client secret. With `--provider`, it reuses that
+provider's saved manual endpoints, token encoding and client secret, so a
+session that skipped discovery at login keeps working after refresh. The
+provider's issuer and client ID must be those of the session, or the refresh
+is refused.
 
 ## `xkey oidc logout`
 
@@ -233,7 +247,8 @@ Standard-OIDC flags (`--type oidc`): `--issuer` (required), `--client-id`
 `--callback-port`, `--scopes`, `--authorization-endpoint`,
 `--token-endpoint`, `--jwks-uri`, `--userinfo-endpoint`, `--token-encoding`.
 AWS flags (`--type aws`): `--region`/`-r` (required), `--profile`,
-`--credentials-file`, `--output`/`-o`, `--cross-device`, `--session-store`.
+`--credentials-file`, `--output`/`-o`, `--cross-device`, `--session-store`,
+`--dpop-key`.
 `remove` (aliases `rm`, `delete`) also stops any running background refresh
 for that provider.
 
@@ -241,14 +256,16 @@ for that provider.
 
 ```bash
 # Save a provider, then log in by name
-xkey oidc providers add --name okta --issuer https://example.okta.com --client-id CLIENT_ID
+xkey oidc providers add --name okta --issuer https://example.okta.com --client-id CLIENT_ID \
+  --scopes openid,profile,email,offline_access
 xkey oidc login --provider okta
 
 # Barrier-encrypted session (barrier initialized via `xkey barrier init --strategy software`;
 # a tpm2 barrier opens here only through an enrolled `xkey tpm policy auto-unseal` policy)
-xkey oidc login --issuer https://example.okta.com --client-id CLIENT_ID --barrier-password-file ~/.xkey/barrier.pw
+xkey oidc login --issuer https://example.okta.com --client-id CLIENT_ID \
+  --scopes openid,profile,email,offline_access --barrier-password-file ~/.xkey/barrier.pw
 
-# Inspect and refresh
+# Inspect and refresh (a refresh needs a refresh token, which the `offline_access` scope asks for)
 xkey oidc token
 xkey oidc refresh
 
@@ -257,8 +274,9 @@ xkey oidc login --provider okta --auto-refresh 840 --background --barrier-passwo
 xkey oidc status
 xkey oidc stop okta
 
-# Explicit file, bypassing the barrier entirely
-xkey oidc login --provider okta --token-store /tmp/scratch-tokens
+# Explicit directory, bypassing the barrier entirely. The saved providers are read
+# from its parent directory, so --provider okta needs a directory directly in ~/.xkey
+xkey oidc login --provider okta --token-store ~/.xkey/scratch-tokens
 
 # Clear the session
 xkey oidc logout
@@ -282,9 +300,10 @@ xkey oidc aws [flags]
 | `--no-browser` | `false` | Print URL instead of opening browser |
 | `--output`, `-o` | `aws-credentials` | Output mode: aws-credentials, json, exec, none |
 | `--credentials-file` | `~/.aws/credentials` | Path to AWS credentials file |
-| `--exec` | | Execute script after login |
+| `--exec` | | Script to run with `--output exec`, which requires it; the other output modes do not run it |
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds |
 | `--session-store` | `~/.xkey/aws-session` | Directory of an unencrypted AWS session store (bypasses the barrier when set) |
+| `--dpop-key` | `software` | What holds the DPoP key: `software`, `tpm` or `phone` (not available yet) |
 | `--background` | `false` | Run auto-refresh in background |
 | `--log-file` | `~/.xkey/logs/aws-<region>.log` | Log file for background refresh |
 | `--barrier-password-stdin` | `false` | Read the barrier password from standard input |
@@ -368,7 +387,60 @@ AWS sessions are stored for refresh token management:
 }
 ```
 
-The DPoP key is stored with the session because refresh requests must be signed with the same key that was used for the initial token request.
+A software DPoP key is stored with the session because refresh requests must be signed with the same key that was used for the initial token request.
+
+The session of a DPoP key that is held by hardware has three other fields instead:
+
+| Field | Description |
+|---|---|
+| `dpop_key_kind` | What holds the key: `software`, `tpm` or `phone`. A session without this field is a software session, and the refresh stops at any other value |
+| `dpop_key_ref` | The reference the hardware finds the key by |
+| `dpop_key_thumbprint` | The RFC 7638 thumbprint of the public key. A key with another thumbprint is refused |
+
+A `tpm` or `phone` session has these three fields and no `dpop_key_pem`: it never holds a private key.
+
+### The DPoP key in the TPM
+
+`--dpop-key` chooses what holds the DPoP key of the login:
+
+| Value | The key |
+|---|---|
+| `software` (default) | Is made in memory, and its private key is stored in the session |
+| `tpm` | Is made in this machine's TPM and cannot leave it. The session holds its name |
+| `phone` | Not available yet. The login is refused |
+
+```bash
+# Once per machine: the key is made under the Platform SRK
+xkey tpm install
+xkey tpm srk enroll
+
+# Log in with a key in the TPM
+xkey oidc aws --region us-east-1 --dpop-key tpm
+
+# Save the choice with a provider (field aws_dpop_key of oidc-providers.json)
+xkey oidc providers add --name aws-prod --type aws --region us-east-1 --dpop-key tpm
+xkey oidc login --provider aws-prod
+```
+
+Any other value is refused before the command does anything, and is never saved. `xkey oidc providers list` shows the choice as `DPoP key` when it is not `software`.
+
+With `tpm`, xkey never uses a software key instead:
+
+- When the TPM does not open, or has no Platform SRK, the login fails before the browser opens. It also fails there when the session store does not open, because the key is of no use without its session. `--session-store` names another directory.
+- A refresh opens the key by its name. When the TPM cannot use the key, the refresh fails, sends no request to AWS, and writes no credentials.
+- A login that replaces a stored session tries to delete the TPM key of that session, and a login that fails, or that ends without a stored session, tries to delete its own key. When a deletion fails, xkey prints a warning with the name of the key. The next login tries again, with `--dpop-key tpm` or `software`, even while the earlier login still runs with `--auto-refresh`. It must use the same data directory (`XKEY_DATA_DIR`). The next login also tries to delete the key of a login that was stopped, once the process ID of that login is no longer in use. A login deletes its own key only while no session holds the key: after an error that comes later, the key stays with the stored session. A login that stops just before its session is stored can leave a key that no later login deletes, and xkey prints no message about it. The old session then stays stored and keeps its key.
+- `xkey oidc logout` does not remove an AWS session, so its key stays in the TPM until the next login replaces the session.
+
+**After an update of the firmware, the Secure Boot state or the kernel.** The TPM uses the key only while the machine boots as it did when the Platform SRK was enrolled. After a change, the session has ended, and the TPM also makes no new key until the Platform SRK is enrolled again. An enrolled Platform SRK is replaced only by these steps:
+
+```bash
+xkey tpm clear        # destroys every key in the TPM, not only the DPoP key
+xkey tpm install
+xkey tpm srk enroll
+xkey oidc aws --region us-east-1 --dpop-key tpm
+```
+
+To keep the other keys in the TPM, log in with `--dpop-key software` instead.
 
 ---
 
@@ -391,9 +463,9 @@ Any OpenID Connect-compliant identity provider, with or without a
 **Optional fields:**
 - `--client-secret` - For confidential clients
 - `--redirect-url` - Callback URL (default: `http://localhost:<oidc.callback_port>/callback`)
-- `--callback-host` - Host the local callback listener binds (default: `oidc.callback_host`, `localhost`: both loopback families)
+- `--callback-host` - Host of the default redirect URL (default: `oidc.callback_host`, `localhost`). It is not saved: `xkey oidc login` binds its own `--callback-host` or `oidc.callback_host`
 - `--callback-port` - Port of the default redirect URL (default: `oidc.callback_port`, `8085`)
-- `--scopes` - Scopes to request (default: `openid,profile,email`)
+- `--scopes` - Scopes to request, for example `openid,profile,email`; `providers add` has no default
 - `--authorization-endpoint`, `--token-endpoint`, `--jwks-uri`,
   `--userinfo-endpoint` - Manual endpoints; see
   [Manual Endpoints](#manual-endpoints-skipping-discovery)
@@ -415,6 +487,7 @@ xkey GUI and CLI both build on.
 xkey oidc providers add --name no-discovery \
   --issuer https://auth.example.com \
   --client-id YOUR_CLIENT_ID \
+  --scopes openid,profile,email \
   --authorization-endpoint https://auth.example.com/authorize \
   --token-endpoint https://auth.example.com/token \
   --jwks-uri https://auth.example.com/jwks
@@ -447,6 +520,7 @@ for a one-off, unsaved provider):
 xkey oidc providers add --name json-token-endpoint \
   --issuer https://auth.example.com \
   --client-id YOUR_CLIENT_ID \
+  --scopes openid,profile,email \
   --token-encoding json
 ```
 
@@ -474,7 +548,8 @@ otherwise, so the browser is always sent where the listener is. An explicit
 `--redirect-url` (or a saved provider's) must be plain `http`, because the
 listener does not serve TLS, and the callback host must be able to serve its
 host: a `localhost` redirect needs `localhost`, a loopback address or the
-empty host; an IP redirect needs that address or the empty host; any other
+empty host; an IP redirect needs that address or the empty host, and
+`localhost` also serves a loopback address; any other
 name needs an explicit address or the empty host, never loopback. A
 combination that cannot serve the redirect is refused before the browser
 opens, as is a `--callback-port` outside 1-65535. The listener answers on the
@@ -498,6 +573,7 @@ Direct AWS Console authentication using DPoP.
 - `--output` - Output mode (default: `aws-credentials`)
 - `--cross-device` - Enable cross-device authentication
 - `--session-store` - Session store directory
+- `--dpop-key` - What holds the DPoP key: `software` (default) or `tpm`; see [The DPoP key in the TPM](#the-dpop-key-in-the-tpm)
 
 ### Adding Providers
 
@@ -506,7 +582,8 @@ Direct AWS Console authentication using DPoP.
 xkey oidc providers add --name google \
   --type oidc \
   --issuer https://accounts.google.com \
-  --client-id YOUR_CLIENT_ID
+  --client-id YOUR_CLIENT_ID \
+  --scopes openid,profile,email
 
 # AWS provider with all settings
 xkey oidc providers add --name aws-prod \
@@ -547,6 +624,7 @@ OIDC Providers (3):
   Type:         oidc
   Issuer:       https://dev-123.okta.com
   Client ID:    0oa1234567
+  Redirect URL: http://localhost:8085/callback
   Scopes:       openid, profile, email, offline_access
   Exec:         ./scripts/aws-oidc-login.sh
   Auto-Refresh: 2700 seconds
@@ -603,11 +681,11 @@ xkey oidc login [flags]
 entirely — no request to `.well-known` is made. Supplying only some of the
 three required endpoints is refused with an error naming exactly which flags
 are still missing. See [Manual Endpoints](#manual-endpoints-skipping-discovery)
-below.
+above.
 
 ### oidc aws
 
-Direct AWS Console authentication with DPoP. See [AWS Console Native Login](architecture.md#aws-console-native-login) and [below](#aws-console-login-command-output-and-sessions) section.
+Direct AWS Console authentication with DPoP. See [AWS Console Native Login](architecture.md#aws-console-native-login) and the section [above](#aws-console-login-command-output-and-sessions).
 
 ### oidc token
 
@@ -633,12 +711,12 @@ xkey oidc refresh [flags]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--token-store` | `~/.xkey/tokens` | Directory of an unencrypted token store (bypasses the barrier when set) |
-| `--provider` | | Use a saved provider's manual endpoints and token encoding; required to refresh a provider added with manual endpoints |
+| `--provider` | | Use a saved provider's manual endpoints, token encoding and client secret; required to refresh a provider added with manual endpoints or a client secret |
 
 Without `--provider`, refresh re-discovers the issuer's endpoints from its
-`.well-known` document and posts a form-encoded request.
+`.well-known` document and posts a form-encoded request without a client secret.
 With `--provider`, it uses that provider's saved manual endpoints (skipping
-discovery, same as login) and token encoding, so a provider configured
+discovery, same as login), token encoding and client secret, so a provider configured
 without discovery keeps working after the initial login.
 
 ### oidc logout
@@ -669,12 +747,12 @@ Background Refresh Processes (2):
   Provider:     aws-us-east-1
   PID:          12345
   Started:      2025-02-01 17:30:00 (45 minutes ago)
-  Log file:     ~/.xkey/logs/aws-us-east-1.log
+  Log file:     /home/user/.xkey/logs/aws-us-east-1.log
 
   Provider:     okta-aws
   PID:          12346
   Started:      2025-02-01 17:00:00 (1 hours 15 minutes ago)
-  Log file:     ~/.xkey/logs/okta-aws.log
+  Log file:     /home/user/.xkey/logs/okta-aws.log
 ```
 
 Log and PID files default to `logs/` and `pids/` beside the token store
@@ -723,7 +801,7 @@ xkey oidc providers add [flags]
 |------|---------|-------------|
 | `--name` | (required) | Provider name |
 | `--type` | `oidc` | Provider type: `oidc` or `aws` |
-| `--exec` | | Script to execute after login |
+| `--exec` | | Script to execute after login (`--type aws`: only with `--output exec`) |
 | `--auto-refresh` | `0` | Auto-refresh interval in seconds |
 | `--background` | `false` | Run auto-refresh in background |
 | `--log-file` | | Log file for background refresh |
@@ -736,7 +814,7 @@ xkey oidc providers add [flags]
 | `--client-id` | (required) | OAuth2 client ID |
 | `--client-secret` | | OAuth2 client secret |
 | `--redirect-url` | `http://localhost:<oidc.callback_port>/callback` | Callback URL saved with the provider |
-| `--callback-host` | `oidc.callback_host` (`localhost`) | Host the local callback listener binds; `localhost` is both loopback families |
+| `--callback-host` | `oidc.callback_host` (`localhost`) | Host of the default redirect URL; not saved for the listener that `xkey oidc login` binds |
 | `--callback-port` | `oidc.callback_port` (`8085`) | Port of the default redirect URL |
 | `--scopes` | | Scopes to request |
 | `--authorization-endpoint` | | Manual authorization endpoint; skips discovery (requires `--token-endpoint` and `--jwks-uri`) |
@@ -755,6 +833,7 @@ xkey oidc providers add [flags]
 | `--output`, `-o` | `aws-credentials` | Output mode |
 | `--cross-device` | `false` | Enable cross-device authentication |
 | `--session-store` | `~/.xkey/aws-session` | Session store directory |
+| `--dpop-key` | `software` | What holds the DPoP key: `software`, `tpm` or `phone` (not available yet) |
 
 ### oidc providers remove
 

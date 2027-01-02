@@ -22,6 +22,8 @@ package tpmparams
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -233,16 +235,21 @@ func clonePtr[T any](p *T) *T {
 }
 
 // mergeFile merges the "tpm" section of the config file at path over config; a
-// missing file yields config. A file that exists and cannot be reached or read
-// is an error, so the defaults never stand in for the operator's settings.
+// missing file yields config. A file that exists and cannot be reached or read,
+// or a symbolic link whose target is missing, is an error, so the defaults
+// never stand in for the operator's settings.
 func mergeFile(config xkms.TPMConfig, path string, logger *slog.Logger) (xkms.TPMConfig, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	data, err := os.ReadFile(path) // #nosec G304 -- operator-selected config file
 	if errors.Is(err, fs.ErrNotExist) {
-		logger.Debug("no config file found, using TPM defaults", "path", path)
-		return config, nil
+		// A symbolic link whose target is missing gives the same error, but
+		// the operator did name a file: only an absent entry is no file.
+		if _, statErr := os.Lstat(path); errors.Is(statErr, fs.ErrNotExist) {
+			logger.Debug("no config file found, using TPM defaults", "path", path)
+			return config, nil
+		}
 	}
 	if err != nil {
 		return config, err
@@ -352,9 +359,10 @@ func Merge(defaults, file xkms.TPMConfig) xkms.TPMConfig {
 // EK read would fail computing the platform policy digest, before the EK
 // certificate's NV index is ever looked up.
 //
-// No certificate store is injected: the EK certificate is read from the
-// TPM's NV RAM, as the manufacturer provisioned it, and a TPM without one is
-// refused with ErrEKCertificateMissing.
+// No certificate store is injected here: OpenStored adds the host's
+// persistent one. The EK certificate is read from the TPM's NV RAM first, as
+// the manufacturer provisioned it, and a TPM with none in NV RAM or the store
+// is refused with ErrEKCertificateMissing.
 func Host(device, hash, pcrBank string, logger *slog.Logger) *xkms.TPMParams {
 	// The part of Build that reads no file, and so cannot fail.
 	config := configure(Inputs{Profile: ProfileSDK, PlatformPCRBank: pcrBank})
@@ -364,4 +372,58 @@ func Host(device, hash, pcrBank string, logger *slog.Logger) *xkms.TPMParams {
 		Config: &config,
 		Logger: logger,
 	}
+}
+
+// ErrStoreOpen marks an OpenStored failure to open the persistent TPM store
+// itself, before the TPM was opened at all. A caller that can use the TPM
+// without the store (attestation) tells it apart from a TPM that would not
+// open.
+var ErrStoreOpen = errors.New("tpmparams: open the persistent TPM store")
+
+// OpenStored opens the TPM params describes with open, over the host's
+// persistent TPM store under storeDir (<dataDir>/tpm, the store the GUI and
+// "xkey acme enroll" open the same TPM over): its key backend and the
+// certificate store built on it. A certificate whose profile names no NV
+// handle, as the IAK and IDevID certificates of the pkg/tpm2 defaults do, can
+// only be kept there, so a TPM opened without it cannot store the
+// certificates TCG device enrollment issues.
+//
+// An empty storeDir opens the TPM without a store. Otherwise the returned
+// TPM's Close also closes the store; when open fails and returns no TPM, the
+// store is closed here.
+func OpenStored(
+	params *xkms.TPMParams,
+	storeDir string,
+	open func(*xkms.TPMParams) (xkms.TrustedPlatformModule, error),
+) (xkms.TrustedPlatformModule, error) {
+	if storeDir == "" {
+		return open(params)
+	}
+	logger := params.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	factory, err := xkms.NewTPMStorageFactory(logger, storeDir)
+	if err != nil {
+		return nil, fmt.Errorf("%w %s: %w", ErrStoreOpen, storeDir, err)
+	}
+	keys := factory.KeyBackend()
+	params.Backend = keys
+	params.CertStore = xkms.NewTPMBlobCertStore(logger, keys)
+	tpm, err := open(params)
+	if tpm == nil {
+		return nil, errors.Join(err, factory.Close())
+	}
+	return &storedTPM{TrustedPlatformModule: tpm, store: factory}, err
+}
+
+// storedTPM is a TPM that owns the persistent store it was opened over.
+type storedTPM struct {
+	xkms.TrustedPlatformModule
+	store io.Closer
+}
+
+// Close closes the TPM, then its store.
+func (t *storedTPM) Close() error {
+	return errors.Join(t.TrustedPlatformModule.Close(), t.store.Close())
 }
