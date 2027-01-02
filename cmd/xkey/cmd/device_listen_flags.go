@@ -31,10 +31,11 @@ func registerDeviceListenFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("tpm-enrollment", false, "Serve TCG-CSR-IDEVID device enrollment from this host's TPM")
 	cmd.Flags().String("tpm-pcr-bank", "", "PCR bank for the platform policy digest (default: SHA-256); set only if this TPM's SHA-256 bank is not allocated")
 	// --allow-sync opts THIS session in to serving remote.syncPasswords,
-	// remote.syncOATH and remote.syncAll -- the bridge methods that export
+	// remote.syncOATH and remote.syncAll, and a remote.createBackup that
+	// includes the OATH or password store -- the bridge methods that export
 	// the password vault or OATH secrets to the phone. Without it those
-	// three methods are refused (ErrSyncApprovalRequired) regardless of
-	// what else is configured: exporting secrets is never the default
+	// calls are refused (ErrSyncApprovalRequired) regardless of what else
+	// is configured: exporting secrets is never the default
 	// (go-xkms#1306). An enterprise policy sealed under the SO PIN can lock
 	// this decision either way; see resolvePairingPolicy and
 	// allowPhoneSyncExport.
