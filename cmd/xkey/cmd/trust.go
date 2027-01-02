@@ -69,10 +69,10 @@ var (
 	// ErrTrustPEMReadFailed indicates the PEM file could not be read.
 	ErrTrustPEMReadFailed = errors.New("trust: failed to read PEM file")
 
-	// ErrTrustNoCertificates indicates a PEM file yielded no certificates at
+	// ErrTrustNoCertificates indicates PEM data yielded no certificates at
 	// all. It separates a parse failure or an empty file from an import whose
 	// certificates were simply already present.
-	ErrTrustNoCertificates = errors.New("trust: no certificates found in the PEM file")
+	ErrTrustNoCertificates = errors.New("trust: no certificates found in the PEM data")
 
 	// ErrTrustFingerprintRequired indicates a fingerprint argument is required.
 	ErrTrustFingerprintRequired = errors.New("trust: fingerprint argument is required")
@@ -1252,9 +1252,14 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 		return &SentinelCauseError{Sentinel: ErrTrustBootstrapFailed, Cause: err}
 	}
 
-	if len(resp.PEM) == 0 {
-		fmt.Fprintf(os.Stderr, "No certificates returned from bootstrap server.\n")
-		return nil
+	// Checked before the store is opened or the server is contacted. A
+	// certificate that does not parse is left to the import, which names it.
+	certs, err := allPEMBlocks(resp.PEM, "CERTIFICATE")
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrTrustBootstrapFailed, Cause: err}
+	}
+	if len(certs) == 0 {
+		return &SentinelCauseError{Sentinel: ErrTrustBootstrapFailed, Cause: ErrTrustNoCertificates}
 	}
 
 	if resolveXKMSdURL() != "" {
