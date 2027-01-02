@@ -1254,11 +1254,7 @@ func runTrustBootstrap(cmd *cobra.Command, args []string) (err error) {
 
 	// Checked before the store is opened or the server is contacted. A
 	// certificate that does not parse is left to the import, which names it.
-	certs, err := allPEMBlocks(resp.PEM, "CERTIFICATE")
-	if err != nil {
-		return &SentinelCauseError{Sentinel: ErrTrustBootstrapFailed, Cause: err}
-	}
-	if len(certs) == 0 {
+	if _, blockErr := firstAttestationPEMBlock(resp.PEM); blockErr != nil {
 		return &SentinelCauseError{Sentinel: ErrTrustBootstrapFailed, Cause: ErrTrustNoCertificates}
 	}
 
