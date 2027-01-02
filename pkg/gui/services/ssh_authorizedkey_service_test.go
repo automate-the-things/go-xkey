@@ -605,7 +605,8 @@ func TestSSHAuthorizedKeyService_CallKeepsItsSet(t *testing.T) {
 	const name = "laptop"
 	line, fingerprint := newAuthorizedLine(t, "first")
 	otherLine, _ := newAuthorizedLine(t, "second")
-	lines := func(client sshclient.Client) []string {
+	lines := func(t *testing.T, client sshclient.Client) []string {
+		t.Helper()
 		entries, err := client.AuthorizedKeys().List(context.Background(), sshclient.ListAuthorizedKeysRequest{
 			Scope: sshDefaultScope, Owner: sshDefaultOwner,
 		})
@@ -623,8 +624,8 @@ func TestSSHAuthorizedKeyService_CallKeepsItsSet(t *testing.T) {
 		log, otherLog := runAcrossSetters(t, svc, first, second, func() error {
 			return svc.AddAuthorizedKey(name, line)
 		}, "Emit", "Add")
-		require.Equal(t, []string{line}, lines(first))
-		require.Empty(t, lines(second))
+		require.Equal(t, []string{line}, lines(t, first))
+		require.Empty(t, lines(t, second))
 		requireSSHAudit(t, log, audit.OpKeyCreated, sshAuditAuthorizedKeys, name, fingerprint, nil)
 		require.Empty(t, otherLog.entries)
 	})
@@ -644,8 +645,8 @@ func TestSSHAuthorizedKeyService_CallKeepsItsSet(t *testing.T) {
 		log, otherLog := runAcrossSetters(t, svc, first, second, func() error {
 			return svc.RemoveAuthorizedKey(name)
 		}, "Get", "Remove")
-		require.Empty(t, lines(first))
-		require.Equal(t, []string{otherLine}, lines(second))
+		require.Empty(t, lines(t, first))
+		require.Equal(t, []string{otherLine}, lines(t, second))
 		requireSSHAudit(t, log, audit.OpKeyDeleted, sshAuditAuthorizedKeys, name, fingerprint, nil)
 		require.Empty(t, otherLog.entries)
 	})
