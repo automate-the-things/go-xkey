@@ -14,14 +14,21 @@
 package pairing
 
 import (
+	"bytes"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/automate-the-things/go-xkey/internal/tpmparams"
+	"github.com/automate-the-things/go-xkey/pkg/truststore"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	"github.com/jeremyhahn/go-xkms/sdk/go/pairingproto"
 )
 
@@ -144,7 +151,7 @@ func OpenTPMEnroller(config *TPMEnrollerConfig) (TPMEnrollerCloser, error) {
 	}
 
 	logger.Info("TPM opened for TCG device enrollment", slog.String("device", device))
-	return tpm, nil
+	return WithEnrollmentJournal(tpm, config.StoreDir, logger), nil
 }
 
 // tpmEnrollerParams are the parameters OpenTPMEnroller opens the TPM at
@@ -189,4 +196,171 @@ func deviceOpenCause(logger *slog.Logger, device string, err error) error {
 			slog.String("error", closeErr.Error()))
 	}
 	return err
+}
+
+// enrollmentJournalFile is the record of a pair write in progress.
+const enrollmentJournalFile = "pending.json"
+
+// WithEnrollmentJournal returns tpm with a journal for the enrollment pairs
+// that are kept in the TPM store under storeDir. Two certificates cannot be
+// written at once, so a process that ends between the two writes leaves the
+// new IAK certificate beside the old IDevID one, and nothing in the store
+// tells that from a pair. The journal names both pairs until the write is
+// done, and the next enrollment puts the old pair back. It also makes
+// enrollments of several processes over the same store take turns.
+//
+// The journal is in a directory of its own beside storeDir, because the
+// store reads every file in its own. With an empty storeDir there is no
+// store to keep a journal for, and tpm is returned as it is.
+func WithEnrollmentJournal(tpm xkms.TrustedPlatformModule, storeDir string, logger *slog.Logger) xkms.TrustedPlatformModule {
+	if storeDir == "" {
+		return tpm
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &journaledTPM{
+		TrustedPlatformModule: tpm,
+		dir:                   filepath.Clean(storeDir) + "-enrollment",
+		logger:                logger,
+	}
+}
+
+// journaledTPM is a TPM whose enrollment pair writes are journaled.
+type journaledTPM struct {
+	xkms.TrustedPlatformModule
+	dir    string
+	logger *slog.Logger
+}
+
+// pairRecord is the journal entry of one pair write: the DER of the pair
+// that was stored before and of the pair being stored. An empty member is an
+// empty slot.
+type pairRecord struct {
+	PrevIAK    []byte `json:"prev_iak,omitempty"`
+	PrevIDevID []byte `json:"prev_idevid,omitempty"`
+	NewIAK     []byte `json:"new_iak"`
+	NewIDevID  []byte `json:"new_idevid"`
+}
+
+// lockPairWrites takes the turn of this enrollment among the processes that
+// share the store.
+func (j *journaledTPM) lockPairWrites() (unlock func(), err error) {
+	if err := os.MkdirAll(j.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create the enrollment journal directory: %w", err)
+	}
+	release, err := truststore.LockDir(j.dir)
+	if err != nil {
+		return nil, fmt.Errorf("lock the enrollment journal: %w", err)
+	}
+	return func() {
+		if err := release(); err != nil {
+			j.logger.Warn("failed to unlock the enrollment journal", slog.String("error", err.Error()))
+		}
+	}, nil
+}
+
+// beginPairWrite records both pairs before the first certificate is written.
+func (j *journaledTPM) beginPairWrite(prevIAK, prevIDevID, iakCert, idevidCert *x509.Certificate) error {
+	record, err := json.Marshal(pairRecord{
+		PrevIAK:    certDER(prevIAK),
+		PrevIDevID: certDER(prevIDevID),
+		NewIAK:     certDER(iakCert),
+		NewIDevID:  certDER(idevidCert),
+	})
+	if err != nil {
+		return fmt.Errorf("encode the enrollment journal: %w", err)
+	}
+	if err := fsutil.WriteFileAtomic(filepath.Join(j.dir, enrollmentJournalFile), record, 0o600); err != nil {
+		return fmt.Errorf("write the enrollment journal: %w", err)
+	}
+	return nil
+}
+
+// endPairWrite removes the record once the slots hold one of its two pairs.
+// A record that stays is harmless then: the next enrollment finds a whole
+// pair in the slots and removes it.
+func (j *journaledTPM) endPairWrite() {
+	err := os.Remove(filepath.Join(j.dir, enrollmentJournalFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		j.logger.Warn("failed to remove the enrollment journal", slog.String("error", err.Error()))
+	}
+}
+
+// repairPairWrite finds a pair write that was cut off and puts back the pair
+// that was stored before it. Slots that hold a whole pair of the record, or
+// a certificate somebody else has stored since, are left alone.
+func (j *journaledTPM) repairPairWrite() error {
+	iakCert, err := storedCert(j.IAKCertificate)
+	if err != nil {
+		return fmt.Errorf("read the stored IAK certificate: %w", err)
+	}
+	idevidCert, err := storedCert(j.IDevIDCertificate)
+	if err != nil {
+		return fmt.Errorf("read the stored IDevID certificate: %w", err)
+	}
+	iak, idevid := certDER(iakCert), certDER(idevidCert)
+
+	path := filepath.Join(j.dir, enrollmentJournalFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if (iakCert == nil) != (idevidCert == nil) {
+			j.logger.Warn("only one of the two enrollment certificates is stored; an earlier enrollment may have been cut off",
+				slog.Bool("iak", iakCert != nil), slog.Bool("idevid", idevidCert != nil))
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the enrollment journal: %w", err)
+	}
+	var record pairRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		j.logger.Warn("the enrollment journal is unreadable; the stored enrollment certificates may not be a pair",
+			slog.String("path", path), slog.String("error", err.Error()))
+		j.endPairWrite()
+		return nil
+	}
+
+	whole := (bytes.Equal(iak, record.PrevIAK) && bytes.Equal(idevid, record.PrevIDevID)) ||
+		(bytes.Equal(iak, record.NewIAK) && bytes.Equal(idevid, record.NewIDevID))
+	ours := (bytes.Equal(iak, record.PrevIAK) || bytes.Equal(iak, record.NewIAK)) &&
+		(bytes.Equal(idevid, record.PrevIDevID) || bytes.Equal(idevid, record.NewIDevID))
+	if ours && !whole {
+		j.logger.Warn("an earlier enrollment was cut off between its two certificates; restoring the previous pair")
+		if err := putBackCert(iak, record.PrevIAK, j.ProvisionIAKCert, j.DeleteIAKCertificate); err != nil {
+			return fmt.Errorf("repair a cut-off enrollment: restore the previous IAK certificate: %w", err)
+		}
+		if err := putBackCert(idevid, record.PrevIDevID, j.ProvisionIDevIDCert, j.DeleteIDevIDCertificate); err != nil {
+			return fmt.Errorf("repair a cut-off enrollment: restore the previous IDevID certificate: %w", err)
+		}
+	}
+	j.endPairWrite()
+	return nil
+}
+
+// putBackCert makes a slot that holds current hold prev again.
+func putBackCert(
+	current, prev []byte,
+	store func(hierarchyAuth []byte, cert *x509.Certificate) error,
+	remove func(hierarchyAuth []byte) error,
+) error {
+	if bytes.Equal(current, prev) {
+		return nil
+	}
+	if len(prev) == 0 {
+		return remove(nil)
+	}
+	cert, err := x509.ParseCertificate(prev)
+	if err != nil {
+		return err
+	}
+	return store(nil, cert)
+}
+
+// certDER returns the DER of cert, and nothing for an empty slot.
+func certDER(cert *x509.Certificate) []byte {
+	if cert == nil {
+		return nil
+	}
+	return cert.Raw
 }
